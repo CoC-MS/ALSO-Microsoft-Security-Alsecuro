@@ -18,18 +18,19 @@ On start (and every 60 minutes while open) ALSecuro checks the configured CoC-MS
 ## Detect, Defend, Remediate
 
 - **Detect** - read-only assessments across all customers: security assessment (engine + ALSO baseline), tenant-wide settings, apps and permissions, admin roles, MFA methods, inactive users, devices, licences, Defender alerts, Conditional Access gaps.
-- **Defend** - put the ALSO baseline in place: Secure by Default for new tenants and the right policy package per licence.
-- **Remediate** - turn findings into fixes, clone a golden tenant, back up and restore. Dry run first, undo always.
+- **Defend** - put the ALSO baseline in place: the right policy package from your ALSO repositories per customer licence, recommended from the assessment findings and tenant-wide settings.
+- **Remediate** - findings become fixes: recommended ALSO policies deploy automatically (dry run first, CA policies created off, undo available); where automatic deployment is not possible the plan lists **manual remediation steps** with portal links (`config/remediation-guides.json`), exportable as Markdown.
 
-*Run assessment* on the Customers page runs the read-only assessments and (ticked by default) the bundled engine and the Secure by Default checks in a console per customer for the Microsoft sign-in; results import automatically and are merged into the security assessment.
+*Run assessment* on the Customers page runs all read-only assessments (including tenant-wide settings and licences) in the background and, ticked by default, the **Azure security baseline** (47 controls) in a console per customer for the Azure sign-in (needs the `Az.Accounts` and `Az.ResourceGraph` modules); results import automatically into the combined security assessment.
+
+**Switched off for now:** the bundled assessment engine (`features.engine` in `config/app.json`, code and `vendor/zerotrust` tooling kept) and the Secure by Default / Stage 1 flow (UI and API removed; the script is still bundled in `vendor/sbd` and the finding-to-fix map no longer calls it).
 
 ## What it does
 
 | Area | Source | What you get |
 |---|---|---|
-| **Stage 1 - Secure new tenants** | [CoC-MS/ALSO-Microsoft-Security-SecureByDefault](https://github.com/CoC-MS/ALSO-Microsoft-Security-SecureByDefault) (auto-updated, bundled fallback) | Part of the assessment run (optional tick): Discover per customer, result imported automatically. Also guided Enforce, re-apply to drifted steps, Wipe. One console per customer, run one after the other. |
 | **Assessments (native)** | Microsoft Graph, read-only | Enterprise apps, admin roles & PIM, authentication methods, inactive users, sites & groups, devices, Conditional Access (details below). |
-| **Security assessment** | Combines (1) the bundled open-source assessment engine ([microsoft/zerotrustassessment](https://github.com/microsoft/zerotrustassessment), MIT, in `vendor/zerotrust`), (2) your Secure by Default checks **where the engine has no equivalent**, and (3) the native tenant-wide settings report. One score, overlaps counted once (`config/assessment-map.json`). It runs as part of every tenant assessment. | The engine runs **from the bundled folder: nothing is installed or downloaded at run time**, files are verified against `bundle.json` (SHA256) before every run, vendor telemetry off. |
+| **Security assessment** | One score per customer combining the native tenant-wide settings report, the Azure security baseline and - when switched on - (1) the bundled open-source assessment engine ([microsoft/zerotrustassessment](https://github.com/microsoft/zerotrustassessment), MIT, in `vendor/zerotrust`), (2) your Secure by Default checks **where the engine has no equivalent**, and (3) the native tenant-wide settings report. One score, overlaps counted once (`config/assessment-map.json`). It runs as part of every tenant assessment. | The engine runs **from the bundled folder: nothing is installed or downloaded at run time**, files are verified against `bundle.json` (SHA256) before every run, vendor telemetry off. |
 | **Azure** | Your custom 47-control audit, remediation and rollback (`vendor/azure`) | Audit, interactive remediation with snapshots, rollback. Results imported. |
 | **Defender alerts** | Graph security API (`alerts_v2`, incidents), read-only | One **Alerts** page across all customers (severity, status, owner, age, link to the Defender portal), nav badge with open high-severity count, optional 15-minute auto-refresh while the app is open, KPIs on the dashboard. |
 | **Clone & Backup** | Microsoft Graph (separate write sign-in) | DSC-style *configuration as code*: snapshot a golden tenant, **compare** any customer against it, **apply** the difference with dry run, restore point and **undo**; versioned **backups** with compare-with-live and restore. |
@@ -85,7 +86,7 @@ src/Assessments  the 8 native assessments (incl. Defender alerts)
 src/Packages     licence detection, package engine, fixes from findings
 src/Clone        snapshot / compare / apply / undo / backup engine
 src/Reports      dashboard + detail HTML (light default, dark toggle, ALSO branding)
-src/Integrations Stage 1, Azure, security assessment engine, GitHub policy sources
+src/Integrations Azure baseline, assessment engine (off), GitHub policy sources, combined assessment
 src/Server       local web host (loopback, hardened) + JSON API
 src/Web          the UI (index.html, app.css, app.js - plain JavaScript, no external resources)
 tools            Build-ZeroTrustBundle.ps1
@@ -108,3 +109,7 @@ tests            Test-Offline.ps1 (assessments, clone, backup, dashboard against
 ## Credits and licences
 
 The bundled assessment engine is Microsoft's open-source *Zero Trust Assessment* PowerShell module (MIT licence, https://github.com/microsoft/zerotrustassessment); it is presented in this tool simply as the security assessment engine. The Stage 1 script and policy packages are from the CoC-MS ALSO repositories (see `vendor/sbd/LICENSE`).
+
+## Licence detection
+
+Base plans are recognised from SKU part numbers (`config/license-map.json`; note that `O365_BUSINESS_PREMIUM` is Microsoft 365 *Business Standard*, Business Premium is `SPB`). If no SKU matches, the plan is **inferred from the provisioned service plans** and flagged "inferred - verify". The Packages page shows what was detected (plan, add-ons, active SKUs, unrecognised SKUs, errors) so a failed detection is never silent, and the licence can be overridden per customer.

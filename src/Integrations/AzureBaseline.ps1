@@ -63,6 +63,7 @@ function Import-AsoAzureReport {
     $res.GeneratedUtc = $file.LastWriteTimeUtc.ToString('yyyy-MM-ddTHH:mm:ssZ')
     $raw = $sum.RawComplianceScore
     $res.Kpis.Add((New-AsoKpi 'score' 'Raw compliance score' $raw $(if ($raw -ge 80) { 'ok' } elseif ($raw -ge 50) { 'warn' } else { 'bad' }) '%'))
+    $res.Kpis.Add((New-AsoKpi 'compliantCount' 'Compliant checks' $sum.Compliant 'info'))
     $res.Kpis.Add((New-AsoKpi 'nonCompliant' 'Non-compliant findings' $sum.NonCompliant $(if ($sum.NonCompliant) { 'bad' } else { 'ok' })))
     $res.Kpis.Add((New-AsoKpi 'riskAccepted' 'Risk accepted / false positive' ([int]$sum.RiskAccepted + [int]$sum.FalsePositive) 'info'))
     $res.Kpis.Add((New-AsoKpi 'expiredWaivers' 'Expired waivers' $sum.ExpiredWaivers $(if ($sum.ExpiredWaivers) { 'warn' } else { 'ok' })))
@@ -77,5 +78,6 @@ function Import-AsoAzureReport {
                 (New-AsoCol CurrentValue 'Current'), (New-AsoCol ExpectedValue 'Expected'), (New-AsoCol AutoRemediable 'Auto-remediable'), (New-AsoCol WaiverStatus 'Waiver'), (New-AsoCol RemediationHint 'Hint')) `
             @($doc.Results | Where-Object { $_.Status -notin 'Compliant', 'NotApplicable' } | Select-Object ControlId, Status, Severity, Area, ControlName, SubscriptionName, ResourceName, CurrentValue, ExpectedValue, AutoRemediable, WaiverStatus, RemediationHint)))
     Save-AsoResult $res
+    [void](Update-AsoSecurityAssessment -Tenant $Tenant)
     $res
 }

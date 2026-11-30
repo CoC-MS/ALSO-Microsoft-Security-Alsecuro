@@ -6,10 +6,9 @@
       "label": "Microsoft 365 E7",
       "rank": 6,
       "skuPatterns": [
-        "M365_E7",
-        "SPE_E7",
-        "*_E7",
-        "*E7*"
+        "M365_E7*",
+        "SPE_E7*",
+        "*_E7"
       ],
       "implies": [
         "DefenderSuite",
@@ -24,10 +23,10 @@
       "rank": 5,
       "skuPatterns": [
         "SPE_E5",
-        "M365_E5",
+        "SPE_E5_*",
+        "M365_E5*",
         "ENTERPRISEPREMIUM",
-        "SPE_E5_NOPSTNCONF",
-        "ENTERPRISEPREMIUM_NOPSTNCONF"
+        "ENTERPRISEPREMIUM_*"
       ],
       "implies": [
         "DefenderSuite",
@@ -40,9 +39,8 @@
       "rank": 4,
       "skuPatterns": [
         "SPE_E3",
-        "M365_E3",
-        "ENTERPRISEPACK",
-        "SPE_E3_*"
+        "SPE_E3_*",
+        "M365_E3*"
       ]
     },
     {
@@ -52,7 +50,7 @@
       "skuPatterns": [
         "SPB",
         "M365_BUSINESS_PREMIUM*",
-        "O365_BUSINESS_PREMIUM*"
+        "*_SPB"
       ]
     },
     {
@@ -61,8 +59,8 @@
       "rank": 2,
       "skuPatterns": [
         "SPE_F1",
-        "M365_F3",
-        "SPE_F3"
+        "M365_F3*",
+        "SPE_F3*"
       ]
     },
     {
@@ -71,8 +69,7 @@
       "rank": 1,
       "skuPatterns": [
         "M365_F1",
-        "M365_F1_COMM",
-        "DESKLESSPACK"
+        "M365_F1_*"
       ]
     }
   ],
@@ -159,6 +156,46 @@
     ],
     "eDiscoveryPremium": [
       "EQUIVIO_ANALYTICS"
+    ],
+    "DefenderForBusiness": [
+      "MDE_SMB"
+    ]
+  },
+  "inference": {
+    "_comment": "Used only when no SKU part number matched. Evaluated top to bottom against the tenant's provisioned service plans; the result is flagged 'inferred' in the UI.",
+    "rules": [
+      {
+        "base": "E5",
+        "allPlans": [
+          "AAD_PREMIUM_P2",
+          "WINDEFATP",
+          "INTUNE_A"
+        ]
+      },
+      {
+        "base": "BP",
+        "allPlans": [
+          "AAD_PREMIUM",
+          "INTUNE_A",
+          "MDE_SMB"
+        ]
+      },
+      {
+        "base": "E3",
+        "allPlans": [
+          "AAD_PREMIUM",
+          "INTUNE_A",
+          "EXCHANGE_S_ENTERPRISE"
+        ]
+      },
+      {
+        "base": "F3",
+        "allPlans": [
+          "AAD_PREMIUM",
+          "INTUNE_A",
+          "EXCHANGE_S_DESKLESS"
+        ]
+      }
     ]
   }
 }

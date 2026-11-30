@@ -1,0 +1,467 @@
+{
+  "_comment": "Manual remediation steps shown when a finding cannot be fixed automatically (modelled on the Secure by Default script's Manual items).",
+  "guides": {
+    "break-glass": {
+      "title": "Create emergency access (break-glass) accounts",
+      "steps": [
+        "In Microsoft Entra admin center > Users create two cloud-only accounts on the *.onmicrosoft.com domain (ALSO naming: svr_ea_01 and svr_ea_02) with long random passwords stored offline in two separate locations.",
+        "Assign the Global Administrator role permanently (not via PIM) to both accounts.",
+        "Add both accounts to one security group (for example SRV-EA-ACCOUNTS) and exclude that group from every Conditional Access policy.",
+        "Register a phishing-resistant method (FIDO2 key) for at least one account and keep it in a safe.",
+        "Create an alert on any sign-in by these accounts (Entra > Monitoring > Diagnostic settings + Azure Monitor alert)."
+      ],
+      "links": [
+        {
+          "text": "ALSO break-glass best practices",
+          "url": "https://coc-ms.github.io/ALSO-Microsoft-Security-Fundamentals-and-Copilot-Readiness/downloads/break-glass-account-best-practices.pdf"
+        },
+        {
+          "text": "Microsoft Learn: emergency access accounts",
+          "url": "https://learn.microsoft.com/entra/identity/role-based-access-control/security-emergency-access"
+        }
+      ]
+    },
+    "mfa-registration": {
+      "title": "Get every user (and all admins first) registered for MFA",
+      "steps": [
+        "Entra admin center > Protection > Authentication methods > Registration campaign: enable it for all users (Microsoft Authenticator).",
+        "Deploy the Conditional Access policies recommended above (security info registration + MFA) in report-only first, then enforce.",
+        "Admins: register a phishing-resistant method (FIDO2 / passkey) and confirm in the Authentication methods report.",
+        "Follow up with users who stay unregistered (Entra > Protection > Authentication methods > User registration details)."
+      ],
+      "links": [
+        {
+          "text": "Microsoft Learn: registration campaign",
+          "url": "https://learn.microsoft.com/entra/identity/authentication/how-to-mfa-registration-campaign"
+        }
+      ]
+    },
+    "passkeys": {
+      "title": "Roll out phishing-resistant authentication for admins",
+      "steps": [
+        "Entra admin center > Protection > Authentication methods > Policies > Passkey (FIDO2): enable for an admin group.",
+        "Issue FIDO2 security keys (or enable device-bound passkeys in Microsoft Authenticator) to every admin.",
+        "Deploy the Conditional Access policy that requires the 'Phishing-resistant MFA' authentication strength for admin roles (CA105) in report-only, then enforce."
+      ],
+      "links": [
+        {
+          "text": "Microsoft Learn: passkeys (FIDO2)",
+          "url": "https://learn.microsoft.com/entra/identity/authentication/how-to-enable-passkey-fido2"
+        }
+      ]
+    },
+    "auth-methods-policy": {
+      "title": "Retire SMS / voice sign-in methods",
+      "steps": [
+        "Entra admin center > Protection > Authentication methods > Policies.",
+        "Open SMS and Voice call: set to disabled (or limit to a small pilot group).",
+        "Enable Microsoft Authenticator and Passkey (FIDO2) for all users; enable number matching and additional context.",
+        "Run the registration campaign so users move off SMS before you disable it."
+      ],
+      "links": [
+        {
+          "text": "Microsoft Learn: manage authentication methods",
+          "url": "https://learn.microsoft.com/entra/identity/authentication/concept-authentication-methods-manage"
+        }
+      ]
+    },
+    "pim": {
+      "title": "Make privileged roles eligible instead of permanent",
+      "steps": [
+        "Entra admin center > Identity governance > Privileged Identity Management > Microsoft Entra roles > Assignments.",
+        "For each permanent privileged assignment: Update > change assignment type to Eligible.",
+        "Roles > Settings: require MFA (or an authentication context) on activation, a justification, and a maximum activation of 4-8 hours; add approval for Global Administrator.",
+        "Keep only the emergency accounts as permanent Global Administrators."
+      ],
+      "links": [
+        {
+          "text": "Microsoft Learn: PIM roles",
+          "url": "https://learn.microsoft.com/entra/id-governance/privileged-identity-management/pim-how-to-add-role-to-user"
+        }
+      ]
+    },
+    "ga-count": {
+      "title": "Right-size Global Administrators",
+      "steps": [
+        "List Global Administrators (Entra > Roles and administrators > Global Administrator).",
+        "Keep 2 to 5 named accounts plus the emergency accounts; move everyone else to least-privileged roles (Exchange, SharePoint, User, Helpdesk administrator...).",
+        "Admins should use separate cloud-only admin accounts without mailboxes or licences."
+      ],
+      "links": [
+        {
+          "text": "Microsoft Learn: least-privileged roles",
+          "url": "https://learn.microsoft.com/entra/identity/role-based-access-control/delegate-by-task"
+        }
+      ]
+    },
+    "guest-admins": {
+      "title": "Remove privileged roles from guest accounts",
+      "steps": [
+        "Entra > Roles and administrators: filter assignments by user type Guest.",
+        "Remove the role from each guest; if an external admin is needed, use GDAP or a managed internal admin account instead.",
+        "Add an access review for privileged roles (Identity governance > Access reviews)."
+      ],
+      "links": []
+    },
+    "consent": {
+      "title": "Restrict user consent to apps",
+      "steps": [
+        "Entra admin center > Enterprise applications > Consent and permissions > User consent settings.",
+        "Select 'Do not allow user consent' or 'Allow user consent for apps from verified publishers, for selected permissions (Recommended)'.",
+        "Under Admin consent settings enable 'Users can request admin consent to apps they are unable to consent to' and choose reviewers."
+      ],
+      "links": [
+        {
+          "text": "Microsoft Learn: user consent",
+          "url": "https://learn.microsoft.com/entra/identity/enterprise-apps/configure-user-consent"
+        }
+      ]
+    },
+    "app-permissions": {
+      "title": "Review apps with dangerous permissions",
+      "steps": [
+        "Entra > Enterprise applications > the app > Permissions: review application permissions and admin-consented delegated permissions.",
+        "If the app is unused: disable sign-in and delete it. If needed: remove tenant-wide roles such as Mail.ReadWrite, Directory.ReadWrite.All, Sites.FullControl.All and use scoped alternatives (for example Sites.Selected, RBAC for Applications in Exchange).",
+        "Check sign-in logs for the service principal before changing anything; record the owner and the business reason."
+      ],
+      "links": [
+        {
+          "text": "Microsoft Learn: review permissions",
+          "url": "https://learn.microsoft.com/entra/identity/enterprise-apps/manage-application-permissions"
+        }
+      ]
+    },
+    "app-owners": {
+      "title": "Assign owners to enterprise applications",
+      "steps": [
+        "Entra > Enterprise applications > the app > Owners > Add owners (at least two named people).",
+        "If nobody owns the app and it is not in use, disable and delete it."
+      ],
+      "links": []
+    },
+    "app-creds": {
+      "title": "Rotate expired and long-lived app credentials",
+      "steps": [
+        "Entra > App registrations > the app > Certificates & secrets.",
+        "Create a new certificate (preferred) or a secret with an expiry of 6-12 months, update the consuming service, then delete the old credential.",
+        "Remove expired credentials. Prefer managed identities or workload identity federation where possible."
+      ],
+      "links": [
+        {
+          "text": "Microsoft Learn: credentials",
+          "url": "https://learn.microsoft.com/entra/identity-platform/howto-create-service-principal-portal"
+        }
+      ]
+    },
+    "inactive-accounts": {
+      "title": "Clean up inactive accounts",
+      "steps": [
+        "Review the inactive-accounts report; confirm with the business owner.",
+        "Block sign-in for inactive internal users and admins (Entra > Users > account enabled = No), revoke sessions, and remove licences to save cost.",
+        "Delete accounts after your retention period (for example 30 days).",
+        "Guests: create an access review (Identity governance > Access reviews) that removes guests who do not respond."
+      ],
+      "links": [
+        {
+          "text": "Microsoft Learn: access reviews for guests",
+          "url": "https://learn.microsoft.com/entra/id-governance/create-access-review"
+        }
+      ]
+    },
+    "ownerless-groups": {
+      "title": "Fix ownerless groups and sites",
+      "steps": [
+        "Entra > Groups > filter 'no owner' (or use the report list) and assign two owners per Microsoft 365 group / Team.",
+        "SharePoint admin center > Active sites: assign owners to ownerless sites or archive them.",
+        "Enable a group expiration policy (Entra > Groups > Expiration) so unused groups are renewed or removed."
+      ],
+      "links": [
+        {
+          "text": "Microsoft Learn: group expiration",
+          "url": "https://learn.microsoft.com/entra/identity/users/groups-lifecycle"
+        }
+      ]
+    },
+    "stale-devices": {
+      "title": "Clean up stale and unmanaged devices",
+      "steps": [
+        "Intune admin center > Devices > Device clean-up rules: enable automatic removal of devices that have not checked in for 90 days.",
+        "Entra > Devices: disable then delete stale device objects (older than 90 days).",
+        "Enroll or block registered-but-unmanaged devices with a compliant-device Conditional Access policy."
+      ],
+      "links": [
+        {
+          "text": "Microsoft Learn: device clean-up rules",
+          "url": "https://learn.microsoft.com/mem/intune/remote-actions/devices-wipe"
+        }
+      ]
+    },
+    "intune-enrollment": {
+      "title": "Set up Intune automatic enrollment",
+      "steps": [
+        "Intune admin center > Devices > Enrollment > Windows > Automatic enrollment: set MDM user scope to All (or a pilot group).",
+        "Create an Autopilot deployment profile for corporate Windows devices; use Apple/Android enrollment profiles for mobile.",
+        "Pair with a compliant-device Conditional Access policy once devices are enrolled."
+      ],
+      "links": [
+        {
+          "text": "Microsoft Learn: Windows enrollment",
+          "url": "https://learn.microsoft.com/mem/intune/enrollment/windows-enrollment-methods"
+        }
+      ]
+    },
+    "windows-compliance": {
+      "title": "Create a Windows compliance policy",
+      "steps": [
+        "Intune admin center > Devices > Compliance > Create policy > Windows 10 and later.",
+        "Require BitLocker, Secure Boot, code integrity, Microsoft Defender Antimalware and real-time protection, firewall; set a minimum OS version.",
+        "Assign to All devices (or a pilot group first) and set 'Mark device non-compliant' to immediately; then require compliance in Conditional Access."
+      ],
+      "links": [
+        {
+          "text": "Microsoft Learn: compliance policies",
+          "url": "https://learn.microsoft.com/mem/intune/protect/device-compliance-get-started"
+        }
+      ]
+    },
+    "security-defaults": {
+      "title": "Baseline MFA protection: security defaults or Conditional Access",
+      "steps": [
+        "Small tenants without Conditional Access: Entra admin center > Overview > Properties > Manage security defaults > Enabled.",
+        "Tenants with Entra ID P1/P2: do NOT use security defaults - deploy the ALSO Conditional Access baseline instead (recommended policies above), starting in report-only.",
+        "Security defaults and Conditional Access cannot be active together."
+      ],
+      "links": [
+        {
+          "text": "Microsoft Learn: security defaults",
+          "url": "https://learn.microsoft.com/entra/fundamentals/security-defaults"
+        }
+      ]
+    },
+    "ts-users-apps": {
+      "title": "Stop users registering applications",
+      "steps": [
+        "Entra admin center > Identity > Users > User settings.",
+        "Set 'Users can register applications' to No and save.",
+        "Give developers the Application Developer role or a governed process instead."
+      ],
+      "links": [
+        {
+          "text": "Entra user settings",
+          "url": "https://entra.microsoft.com/#view/Microsoft_AAD_UsersAndTenants/UserManagementMenuBlade/~/UserSettings"
+        }
+      ]
+    },
+    "ts-users-groups": {
+      "title": "Stop users creating security groups",
+      "steps": [
+        "Entra admin center > Groups > General.",
+        "Set 'Users can create security groups in Azure portals, API or PowerShell' to No and save."
+      ],
+      "links": [
+        {
+          "text": "Entra group settings",
+          "url": "https://entra.microsoft.com/#view/Microsoft_AAD_IAM/GroupsManagementMenuBlade/~/General"
+        }
+      ]
+    },
+    "ts-tenant-create": {
+      "title": "Restrict tenant creation",
+      "steps": [
+        "Entra admin center > Users > User settings.",
+        "Set 'Restrict non-admin users from creating tenants' to Yes and save."
+      ],
+      "links": [
+        {
+          "text": "Entra user settings",
+          "url": "https://entra.microsoft.com/#view/Microsoft_AAD_UsersAndTenants/UserManagementMenuBlade/~/UserSettings"
+        }
+      ]
+    },
+    "ts-guest-role": {
+      "title": "Restrict guest access to their own objects",
+      "steps": [
+        "Entra admin center > External Identities > External collaboration settings.",
+        "Guest user access: choose 'Guest user access is restricted to properties and memberships of their own directory objects' and save."
+      ],
+      "links": [
+        {
+          "text": "External collaboration settings",
+          "url": "https://entra.microsoft.com/#view/Microsoft_AAD_IAM/AllowlistPolicyBlade"
+        }
+      ]
+    },
+    "ts-invites": {
+      "title": "Limit who can invite guests",
+      "steps": [
+        "Entra admin center > External Identities > External collaboration settings.",
+        "Guest invite settings: choose 'Only users assigned to specific admin roles can invite guest users' and save."
+      ],
+      "links": [
+        {
+          "text": "External collaboration settings",
+          "url": "https://entra.microsoft.com/#view/Microsoft_AAD_IAM/AllowlistPolicyBlade"
+        }
+      ]
+    },
+    "ts-email-join": {
+      "title": "Block email-verified self-join",
+      "steps": [
+        "Connect to Microsoft Graph PowerShell with Policy.ReadWrite.Authorization.",
+        "Run: Update-MgPolicyAuthorizationPolicy -AllowEmailVerifiedUsersToJoinOrganization:$false"
+      ],
+      "links": []
+    },
+    "ts-msol": {
+      "title": "Block legacy MSOnline PowerShell",
+      "steps": [
+        "Connect to Microsoft Graph PowerShell with Policy.ReadWrite.Authorization.",
+        "Run: Update-MgPolicyAuthorizationPolicy -BlockMsolPowerShell:$true",
+        "Make sure no script still depends on the MSOnline module first."
+      ],
+      "links": []
+    },
+    "ts-devmfa": {
+      "title": "Require MFA to register or join devices",
+      "steps": [
+        "Preferred: deploy the Conditional Access policy for the user action 'Register or join devices' with MFA (CA003 / CA203 recommended above).",
+        "Or: Entra admin center > Devices > Device settings > 'Require Multifactor Authentication to register or join devices with Microsoft Entra' = Yes (only without the CA policy)."
+      ],
+      "links": [
+        {
+          "text": "Device settings",
+          "url": "https://entra.microsoft.com/#view/Microsoft_AAD_Devices/DevicesMenuBlade/~/DeviceSettings"
+        }
+      ]
+    },
+    "ts-laps": {
+      "title": "Enable Windows LAPS",
+      "steps": [
+        "Entra admin center > Devices > Device settings > 'Enable Microsoft Entra Local Administrator Password Solution (LAPS)' = Yes.",
+        "Deploy the Windows LAPS configuration policy from the ALSO Windows package (recommended above) so Windows stores and rotates the local admin password in Entra."
+      ],
+      "links": [
+        {
+          "text": "Microsoft Learn: Windows LAPS",
+          "url": "https://learn.microsoft.com/intune/intune-service/protect/windows-laps-overview"
+        }
+      ]
+    },
+    "ts-spo-sharing": {
+      "title": "Tighten SharePoint / OneDrive external sharing",
+      "steps": [
+        "SharePoint admin center > Policies > Sharing.",
+        "Set External sharing for SharePoint and OneDrive to 'New and existing guests' or stricter (never 'Anyone' unless the business requires it and links expire).",
+        "Set default link type to 'Specific people' and limit link expiration."
+      ],
+      "links": [
+        {
+          "text": "SharePoint sharing",
+          "url": "https://admin.microsoft.com/sharepoint?page=sharing&modern=true"
+        }
+      ]
+    },
+    "ts-spo-reshare": {
+      "title": "Stop guests re-sharing content",
+      "steps": [
+        "SharePoint admin center > Policies > Sharing > More external sharing settings.",
+        "Untick 'Allow guests to share items they don't own' and save."
+      ],
+      "links": [
+        {
+          "text": "SharePoint sharing",
+          "url": "https://admin.microsoft.com/sharepoint?page=sharing&modern=true"
+        }
+      ]
+    },
+    "ts-spo-legacy": {
+      "title": "Block legacy authentication in SharePoint",
+      "steps": [
+        "SharePoint admin center > Policies > Access control > Apps that don't use modern authentication: 'Block access'.",
+        "Or: Set-SPOTenant -LegacyAuthProtocolsEnabled $false"
+      ],
+      "links": []
+    },
+    "ts-spo-invitematch": {
+      "title": "Guests must sign in with the invited account",
+      "steps": [
+        "SharePoint admin center > Policies > Sharing > More external sharing settings.",
+        "Tick 'Guests must sign in using the same account to which sharing invitations are sent' and save."
+      ],
+      "links": [
+        {
+          "text": "SharePoint sharing",
+          "url": "https://admin.microsoft.com/sharepoint?page=sharing&modern=true"
+        }
+      ]
+    },
+    "ts-pwexp": {
+      "title": "Set passwords to never expire (with MFA)",
+      "steps": [
+        "Microsoft 365 admin center > Settings > Org settings > Security & privacy > Password expiration policy.",
+        "Tick 'Set passwords to never expire (recommended)' and save. Rely on MFA, banned passwords and risk-based sign-in instead of forced rotation."
+      ],
+      "links": [
+        {
+          "text": "Password expiration policy",
+          "url": "https://admin.microsoft.com/Adminportal/Home#/Settings/Security"
+        }
+      ]
+    },
+    "ts-banned": {
+      "title": "Configure the custom banned password list",
+      "steps": [
+        "Entra admin center > Protection > Authentication methods > Password protection.",
+        "Enable custom banned passwords and add company-specific words (company name, products, locations); keep lockout threshold at 10."
+      ],
+      "links": [
+        {
+          "text": "Password protection",
+          "url": "https://entra.microsoft.com/#view/Microsoft_AAD_ConditionalAccess/ConditionalAccessBlade/~/PasswordProtection"
+        }
+      ]
+    },
+    "ts-techcontact": {
+      "title": "Add a technical contact",
+      "steps": [
+        "Microsoft 365 admin center > Settings > Org settings > Organization profile > Technical contact.",
+        "Enter a monitored shared mailbox so service and security notices are not missed."
+      ],
+      "links": []
+    },
+    "ts-guestown": {
+      "title": "Stop guests owning Microsoft 365 groups",
+      "steps": [
+        "Update the Group.Unified directory setting: AllowGuestsToBeGroupOwner = False.",
+        "Graph PowerShell: create or update the setting from template 'Group.Unified' (Update-MgGroupSetting) with that value."
+      ],
+      "links": [
+        {
+          "text": "Microsoft Learn: group settings",
+          "url": "https://learn.microsoft.com/entra/identity/users/groups-settings-cmdlets"
+        }
+      ]
+    },
+    "alerts-triage": {
+      "title": "Triage Defender alerts",
+      "steps": [
+        "Open the alert from the Alerts page (Defender portal link), assign an analyst and review the evidence.",
+        "Classify (true positive / false positive), contain affected users or devices, and resolve the alert and incident."
+      ],
+      "links": [
+        {
+          "text": "Microsoft Learn: manage incidents",
+          "url": "https://learn.microsoft.com/defender-xdr/manage-incidents"
+        }
+      ]
+    },
+    "azure-remediation": {
+      "title": "Azure baseline findings",
+      "steps": [
+        "Open the Azure page: run Remediate (interactive, per finding) - it writes a rollback snapshot first.",
+        "Findings that cannot be auto-remediated list their own remediation hint in the Azure report."
+      ],
+      "links": []
+    }
+  }
+}

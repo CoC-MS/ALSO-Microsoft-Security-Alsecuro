@@ -12,11 +12,17 @@ function Get-AsoLicenseProfile {
     param([Parameter(Mandatory)]$Tenant)
     $map = Get-AsoLicMap
     $skus = @(Invoke-AsoGraph -Tenant $Tenant -Uri '/subscribedSkus')
-    $active = @($skus | Where-Object { $_.capabilityStatus -eq 'Enabled' -and [int]$_.prepaidUnits.enabled -gt 0 })
+    # 'Warning' = in grace period, still licensed. Units may be 0 for suspended SKUs only.
+    $active = @($skus | Where-Object { $_.capabilityStatus -in 'Enabled', 'Warning' -and ([int]$_.prepaidUnits.enabled + [int]$_.prepaidUnits.warning) -gt 0 })
     $plans = New-Object System.Collections.Generic.HashSet[string]([StringComparer]::OrdinalIgnoreCase)
     foreach ($s in $active) { foreach ($p in @($s.servicePlans)) { if ($p.provisioningStatus -eq 'Success') { [void]$plans.Add([string]$p.servicePlanName) } } }
     $bases = @($map.bases | Where-Object { $b = $_; @($active | Where-Object { Test-AsoAnyLike ([string]$_.skuPartNumber) $b.skuPatterns }).Count -gt 0 } | Sort-Object rank -Descending)
-    $base = $bases | Select-Object -First 1
+    $base = $bases | Select-Object -First 1; $inferred = $false
+    if (-not $base -and $map.inference) {
+        foreach ($rule in $map.inference.rules) { if (@($rule.allPlans | Where-Object { -not $plans.Contains($_) }).Count -eq 0) { $base = $map.bases | Where-Object { $_.id -eq $rule.base } | Select-Object -First 1; $inferred = $true; break } }
+    }
+    $matchedSkus = @($active | Where-Object { $s = $_; (@($map.bases) + @($map.addons) | Where-Object { Test-AsoAnyLike ([string]$s.skuPartNumber) $_.skuPatterns }).Count -gt 0 } | ForEach-Object { [string]$_.skuPartNumber })
+    $unmatched = @($active | Where-Object { $matchedSkus -notcontains [string]$_.skuPartNumber } | ForEach-Object { [string]$_.skuPartNumber })
     $addons = New-Object System.Collections.Generic.List[string]
     foreach ($a in $map.addons) {
         $hit = @($active | Where-Object { Test-AsoAnyLike ([string]$_.skuPartNumber) $a.skuPatterns }).Count -gt 0
@@ -34,7 +40,7 @@ function Get-AsoLicenseProfile {
     }
     [pscustomobject]@{
         Base = $(if ($base) { [string]$base.id } else { '' }); BaseLabel = $(if ($base) { [string]$base.label } else { 'None detected' }); BaseRank = $(if ($base) { [int]$base.rank } else { 0 })
-        Addons = @($addons); Capabilities = $caps; Overridden = $overridden
+        Addons = @($addons); Capabilities = $caps; Overridden = $overridden; Inferred = $inferred; Unmatched = $unmatched; ActiveSkus = @($active | ForEach-Object { [string]$_.skuPartNumber })
         Skus = @($skus | ForEach-Object { [pscustomobject]@{ Sku = [string]$_.skuPartNumber; Status = [string]$_.capabilityStatus; Purchased = [int]$_.prepaidUnits.enabled; Assigned = [int]$_.consumedUnits } })
     }
 }
@@ -146,7 +152,9 @@ function Invoke-AsoLicensingAssessment {
     $res.Kpis.Add((New-AsoKpi 'plan' 'Detected plan' $p.BaseLabel $(if ($p.Base) { 'info' } else { 'warn' })))
     $res.Kpis.Add((New-AsoKpi 'addons' 'Add-ons detected' (@($p.Addons).Count) 'info'))
     $res.Kpis.Add((New-AsoKpi 'packagesEligible' 'Policy packages applicable' $eligible.Count 'info'))
-    $res.Notes.Add("Detected: $($p.BaseLabel)$(if (@($p.Addons).Count) { ' + ' + (@($p.Addons) -join ' + ') })$(if ($p.Overridden) { ' (manual override)' }). Detection is best-effort - verify against the customer's real licences. Capabilities: $($p.Capabilities -join ', ')")
+    if ($p.Unmatched.Count) { $res.Notes.Add("SKUs not recognised as a base plan or add-on (check config/license-map.json): $($p.Unmatched -join ', ')") }
+    if (-not $p.Base) { $res.Notes.Add("No base plan could be determined. Active SKUs: $($p.ActiveSkus -join ', '). Set the licence override on the Packages page.") }
+    $res.Notes.Add("Detected: $($p.BaseLabel)$(if (@($p.Addons).Count) { ' + ' + (@($p.Addons) -join ' + ') })$(if ($p.Overridden) { ' (manual override)' })$(if ($p.Inferred) { ' (inferred from service plans - verify)' }). Detection is best-effort - verify against the customer's real licences. Capabilities: $($p.Capabilities -join ', ')")
     if (-not $p.Base) { $res.Findings.Add((New-AsoFinding -Severity Info -Title 'No Microsoft 365 base plan recognised' -Recommendation 'Set the licence profile manually for this customer (Packages page).')) }
     $res.Tables.Add((New-AsoTable 'recommendations' 'Recommended policy packages (from the licensing guides)' @((New-AsoCol Title 'Package family'), (New-AsoCol Tier 'Recommended tier' badge), (New-AsoCol Support 'Support' badge), (New-AsoCol Eligible 'Applicable'), (New-AsoCol Applies 'Devices'), (New-AsoCol Evidence 'Matched licence row'), (New-AsoCol Reason 'Note')) `
             @($recs | Select-Object Title, Tier, Support, Eligible, Applies, Evidence, Reason)))

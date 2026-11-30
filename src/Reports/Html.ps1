@@ -8,7 +8,6 @@ $script:AsoBrandSub = 'by ALSO Group'
 $script:AsoDashColumns = @(
     @{ A = 'SecurityAssessment'; K = 'overallPct'; H = 'Security score' }
     @{ A = 'TenantSettings'; K = 'drift'; H = 'Tenant setting drift' }
-    @{ A = 'SecureByDefault'; K = 'drift'; H = 'ALSO baseline drift' }
     @{ A = 'Licensing'; K = 'plan'; H = 'Licence plan' }
     @{ A = 'SecurityAlerts'; K = 'openHighCritical'; H = 'High alerts' }
     @{ A = 'SecurityAlerts'; K = 'open'; H = 'Open alerts' }

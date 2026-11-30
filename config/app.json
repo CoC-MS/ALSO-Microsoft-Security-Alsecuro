@@ -130,5 +130,9 @@
     "checkOnStart": true,
     "intervalMinutes": 60,
     "minMinutesBetweenChecks": 30
+  },
+  "features": {
+    "engine": false,
+    "stage1": false
   }
 }

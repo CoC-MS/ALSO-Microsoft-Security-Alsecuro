@@ -103,6 +103,8 @@ function Invoke-AsoTenantSettingsAssessment {
     $res.Kpis.Add((New-AsoKpi 'drift' 'Settings that drift from baseline' $drift.Count $(if ($drift.Count) { 'warn' } else { 'ok' })))
     $res.Kpis.Add((New-AsoKpi 'highDrift' 'High-risk drifts' $hi.Count $(if ($hi.Count) { 'bad' } else { 'ok' })))
     $res.Kpis.Add((New-AsoKpi 'checked' 'Settings checked' $rows.Count 'info'))
+    $res.Kpis.Add((New-AsoKpi 'scored' 'Scored settings' $scored.Count 'info'))
+    $res.Kpis.Add((New-AsoKpi 'compliantCount' 'Compliant settings' ($scored.Count - $drift.Count) 'info'))
     foreach ($r in $drift) { $res.Findings.Add((New-AsoFinding -Severity $r.Severity -Title "Tenant setting: $($r.Setting)" -Detail "Current: $($r.Current) | Expected: $($r.Expected). $($r.Why)" -Count 1 -Key $r.Key -Recommendation 'Fix with Stage 1 (guided) or change it in the portal link.')) }
     if ($unavailable.Count) { $res.Notes.Add("Some settings could not be read (permissions or licence): $($unavailable -join '; '). Sign in again to consent to new read permissions."); if ($res.Status -eq 'Completed') { $res.Status = 'Partial' } }
     $order = @{ Drift = 0; Unavailable = 1; Compliant = 2; Info = 3 }

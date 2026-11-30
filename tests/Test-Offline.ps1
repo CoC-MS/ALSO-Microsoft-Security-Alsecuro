@@ -20,10 +20,10 @@ foreach ($c in Get-AsoCustomers) {
     }
 }
 # ---- combined security assessment (engine + ALSO baseline + tenant settings), demo samples ----
-foreach ($c in Get-AsoCustomers) { Set-AsoDemoTenant $c; $script:AsoCurrentTenantId = $c.TenantId; New-AsoDemoSecurityReports -Tenant $c
+foreach ($c in Get-AsoCustomers) { Set-AsoDemoTenant $c; $script:AsoCurrentTenantId = $c.TenantId; New-AsoDemoSecurityReports -Tenant $c -Azure
     $sa = Get-AsoResult $c.TenantId 'SecurityAssessment'; $ts = Get-AsoResult $c.TenantId 'TenantSettings'
     $k = @{}; foreach ($x in $sa.Kpis) { $k[$x.Key] = $x.Value }; $tk = @{}; foreach ($x in $ts.Kpis) { $tk[$x.Key] = $x.Value }
-    Write-Host ("{0,-26} security score={1}% engineHigh={2} alsoDrift={3} | tenant settings: {4}% compliant, {5} drift, status {6}" -f $c.DisplayName, $k.overallPct, $k.engineHigh, $k.alsoDrift, $tk.compliancePct, $tk.drift, $ts.Status)
+    Write-Host ("{0,-26} security score={1}% azureFindings={2} settingsDrift={3} | tenant settings: {4}% compliant, {5} drift, status {6}" -f $c.DisplayName, $k.overallPct, $k.azureFindings, $k.settingsDrift, $tk.compliancePct, $tk.drift, $ts.Status)
     if ($null -eq $k.overallPct -or $null -eq $tk.compliancePct) { Write-Host '  combined/tenant-settings result incomplete' -ForegroundColor Red; $fail++ } }
 # ---- clone / backup engine ----
 $tenants = @(Get-AsoCustomers); $golden = $tenants | Where-Object DisplayName -like 'Northwind*'; $target = $tenants | Where-Object DisplayName -like 'Contoso*'

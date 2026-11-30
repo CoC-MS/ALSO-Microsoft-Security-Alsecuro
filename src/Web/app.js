@@ -1,7 +1,7 @@
 (function () {
 'use strict';
 var S = { state: null, selected: {}, page: 'home', seen: {}, first: true, cache: {}, timer: null, autoAlerts: null, logPos: 0 };
-var PAGES = [['home', 'Home'], ['customers', 'Customers'], ['dashboard', 'Dashboard'], ['assessment', 'Security Assessment'], ['alerts', 'Alerts'], ['packages', 'Packages & Fixes'], ['stage1', 'Stage 1'], ['clone', 'Clone & Backup'], ['azure', 'Azure'], ['settings', 'Settings']];
+var PAGES = [['home', 'Home'], ['customers', 'Customers'], ['dashboard', 'Dashboard'], ['assessment', 'Security Assessment'], ['alerts', 'Alerts'], ['packages', 'Packages & Fixes'], ['clone', 'Clone & Backup'], ['azure', 'Azure'], ['settings', 'Settings']];
 
 /* ---------- helpers ---------- */
 function $(s, r) { return (r || document).querySelector(s); }
@@ -63,7 +63,7 @@ function makeTable(o) {
   var wrap = el('div', { class: 'card flush' });
   var bar = el('div', { class: 'tablebar' }); var search = el('input', { type: 'text', placeholder: 'Search...' }); var count = el('span', { class: 'muted' });
   if (o.search !== false) { bar.appendChild(search); bar.appendChild(count); wrap.appendChild(bar); }
-  var tw = el('div', { class: 'tw' }); if (o.max) { tw.style.maxHeight = o.max + 'px'; } wrap.appendChild(tw);
+  var tw = el('div', { class: 'tw' }); if (o.max && !o.fill) { tw.style.maxHeight = 'max(' + o.max + 'px, 38vh)'; } wrap.appendChild(tw);
   function visible() {
     var r = st.rows.filter(function (x) { if (!st.q) { return true; } return o.columns.some(function (c) { var v = x[c.k]; return v !== null && v !== undefined && String(v).toLowerCase().indexOf(st.q) >= 0; }); });
     if (st.sort) { var k = st.sort; r = r.slice().sort(function (a, b) { var x = a[k], y = b[k]; if (x === y) { return 0; } if (x === null || x === undefined || x === '') { return 1; } if (y === null || y === undefined || y === '') { return -1; } if (typeof x === 'number' && typeof y === 'number') { return (x - y) * st.dir; } return String(x).localeCompare(String(y)) * st.dir; }); }
@@ -85,6 +85,7 @@ function makeTable(o) {
         if (c.f) { v = c.f(v, r); }
         if (c.t === 'badge') { if (v !== null && v !== undefined && v !== '') { td.appendChild(el('span', { class: badgeClass(v), text: String(v) })); } }
         else if (c.t === 'score') { if (v === null || v === undefined || v === '') { td.appendChild(el('span', { class: 'muted', text: 'not assessed' })); } else { td.appendChild(el('span', { class: 'score ' + (v >= 80 ? 'ok' : v >= 60 ? 'warn' : 'bad'), text: String(v) })); } }
+        else if (c.pre) { td.className += ' pre'; td.textContent = v === null || v === undefined ? '' : String(v); }
         else if (c.t === 'link') { if (v && /^https:\/\//.test(v)) { td.appendChild(el('a', { href: v, target: '_blank', rel: 'noopener noreferrer', text: 'Open' })); } }
         else if (v === true) { td.textContent = 'Yes'; } else if (v === false) { td.textContent = 'No'; } else if (v !== null && v !== undefined) { td.textContent = String(v); }
         tr.appendChild(td);
@@ -161,9 +162,9 @@ var pageBuilders = {
       el('div', { class: 'tiles', id: 'hometiles' })]);
     m.appendChild(hero);
     var pillars = el('div', { class: 'grid3' });
-    [['Detect', 'See the real state of every customer tenant: security assessment, tenant-wide settings, apps and permissions, admin roles, MFA methods, inactive users, devices, licences, Defender alerts and Conditional Access gaps.', 'Run assessment', '#customers'],
-     ['Defend', 'Put the ALSO baseline in place: Secure by Default for new tenants and the right policy package for each licence (Conditional Access, Windows, macOS, iOS, Android, AI security, servers).', 'Deploy baselines', '#packages'],
-     ['Remediate', 'Turn findings into fixes: guided Stage 1 steps, package deployments, a golden tenant to clone, backups and restore. Always dry-run first, always with undo.', 'Fix findings', '#packages']].forEach(function (x) {
+    [['Detect', 'See the real state of every customer tenant: security assessment (tenant-wide settings and Azure baseline), apps and permissions, admin roles, MFA methods, inactive users, devices, licences, Defender alerts and Conditional Access gaps.', 'Run assessment', '#customers'],
+     ['Defend', 'Put the ALSO baseline in place: the right policy package from your ALSO repositories for each customer\u2019s licence (Conditional Access, Windows, macOS, iOS, Android, AI security, servers), recommended from what the assessment found.', 'Deploy baselines', '#packages'],
+     ['Remediate', 'Turn findings into fixes: recommended policies deployed automatically, step-by-step manual guidance where automation is not possible, a golden tenant to clone, backups and restore. Always dry-run first, always with undo.', 'Fix findings', '#packages']].forEach(function (x) {
       pillars.appendChild(el('div', { class: 'card pillar' }, [el('h2', { text: x[0] }), el('p', { class: 'muted', text: x[1] }), el('a', { class: 'btn primary', href: x[3], text: x[2] })]));
     });
     m.appendChild(pillars);
@@ -175,9 +176,10 @@ var pageBuilders = {
     m.appendChild(view.tbl.el);
     var checks = el('div', { class: 'checks' }); view.ac = {};
     ((S.state && S.state.assessments) || []).forEach(function (a) { var c = check(a.title, true); view.ac[a.id] = c.input; checks.appendChild(c.el); });
-    var zt = check('Security assessment engine (bundled, runs in a console per customer)', true), sbd = check('ALSO Secure by Default checks (a console per customer; results are merged into the security assessment)', true); view.sbd = sbd.input; view.zt = zt.input;
-    function run(all) { var ids = Object.keys(view.ac).filter(function (k) { return view.ac[k].checked; }); act('assess', { tenantIds: all ? [] : needSel(), all: all, ids: ids, sbd: view.sbd.checked, zt: view.zt.checked }); }
-    m.appendChild(el('div', { style: 'height:16px' })); m.appendChild(card([el('h2', { text: 'Run assessments (read-only)' }), checks, el('div', { class: 'checks' }, [zt.el, sbd.el]), el('p', { class: 'muted', text: 'The two console checks need a Microsoft sign-in per customer; results import automatically and are combined with the read-only assessments above.' }), el('div', { class: 'toolbar' }, [btn('Assess selected customers', 'primary', function () { run(false); }), btn('Assess all customers', '', function () { run(true); }), btn('Open dashboard', '', function () { location.hash = '#dashboard'; })])]));
+    var az = check('Azure security baseline (47 controls) - opens a console per customer for the Azure sign-in; needs the Az PowerShell modules; results are merged into the security assessment', true); view.az = az.input;
+    var eng = null; if (S.state && S.state.features && S.state.features.engine) { eng = check('Assessment engine (bundled, runs in a console per customer)', true); view.zt = eng.input; }
+    function run(all) { var ids = Object.keys(view.ac).filter(function (k) { return view.ac[k].checked; }); act('assess', { tenantIds: all ? [] : needSel(), all: all, ids: ids, azure: view.az.checked, zt: view.zt ? view.zt.checked : false }); }
+    m.appendChild(el('div', { style: 'height:16px' })); m.appendChild(card([el('h2', { text: 'Run assessments (read-only)' }), checks, el('div', { class: 'checks' }, [az.el].concat(eng ? [eng.el] : [])), el('p', { class: 'muted', text: 'Tenant-wide settings, licences and all other assessments above run read-only in the background. Console checks need a Microsoft sign-in per customer; their results import automatically and are combined into the security assessment.' }), el('div', { class: 'toolbar' }, [btn('Assess selected customers', 'primary', function () { run(false); }), btn('Assess all customers', '', function () { run(true); }), btn('Open dashboard', '', function () { location.hash = '#dashboard'; })])]));
   },
   dashboard: function (m) {
     m.appendChild(el('div', { class: 'toolbar' }, [btn('Refresh dashboard', 'primary', function () { api('POST', 'dashboard', {}).then(function () { var f = $('#dashframe'); if (f) { f.src = '/reports/dashboard.html#embed=1&theme=' + document.documentElement.getAttribute('data-theme') + '&_=' + Date.now(); } }); }), btn('Open in new tab', '', function () { window.open('/reports/dashboard.html#theme=' + document.documentElement.getAttribute('data-theme'), '_blank', 'noopener'); }), btn('Open reports folder', '', function () { api('POST', 'openfolder', { what: 'reports' }); })]));
@@ -187,16 +189,16 @@ var pageBuilders = {
   packages: function (m) {
     m.appendChild(heading('DEPLOYMENT PACKAGES', 'Licences, policy packages and fixes', 'Licences are detected and matched against the licensing guides in your policy repositories, so each customer gets the right package tier. Conditional Access policies are created OFF, Intune policies unassigned, nothing is deleted, and every apply can be undone.'));
     var lo = el('input', { type: 'text', placeholder: 'e.g. BP+DefenderSuite' }), to = el('input', { type: 'text', placeholder: 'e.g. ConditionalAccess:E5,Windows:BP' }); view.lo = lo; view.to = to;
-    view.recs = makeTable({ key: 'k', columns: [{ k: 'tenant', l: 'Customer' }, { k: 'family', l: 'Package family' }, { k: 'tier', l: 'Tier', t: 'badge' }, { k: 'support', l: 'Support', t: 'badge' }, { k: 'applicable', l: 'Applicable' }, { k: 'devices', l: 'Devices' }, { k: 'evidence', l: 'Matched licence (from guide)' }], empty: 'Select customers and click Detect licences.' });
-    m.appendChild(card([el('h2', { text: '1  Detect licences and recommend packages' }), el('div', { class: 'toolbar' }, [btn('Detect licences', 'primary', function () { var s = needSel(); if (s.length) { act('lic/detect', { tenantIds: s, override: lo.value.trim() }); } }), el('label', {}, [document.createTextNode('Licence override '), lo]), el('label', { style: 'margin-left:12px' }, [document.createTextNode('Tier override '), to])]), view.recs.el]));
+    view.lic = el('div'); view.recs = makeTable({ key: 'k', columns: [{ k: 'tenant', l: 'Customer' }, { k: 'family', l: 'Package family' }, { k: 'tier', l: 'Tier', t: 'badge' }, { k: 'support', l: 'Support', t: 'badge' }, { k: 'applicable', l: 'Applicable' }, { k: 'devices', l: 'Devices' }, { k: 'evidence', l: 'Matched licence (from guide)' }], empty: 'Select customers and click Detect licences.' });
+    m.appendChild(card([el('h2', { text: '1  Detect licences and recommend packages' }), el('div', { class: 'toolbar' }, [btn('Detect licences', 'primary', function () { var s = needSel(); if (s.length) { act('lic/detect', { tenantIds: s, override: lo.value.trim() }); } }), el('label', {}, [document.createTextNode('Licence override '), lo]), el('label', { style: 'margin-left:12px' }, [document.createTextNode('Tier override '), to])]), view.lic, view.recs.el]));
     var dry = check('Dry run', true), all = check('Include families without devices', false), bg = el('input', { type: 'text', placeholder: 'break-glass group id (GUID)' }), ca = el('select', {}, [el('option', { value: 'off', text: 'CA policies created OFF' }), el('option', { value: 'report', text: 'CA policies created report-only' })]);
     view.pdry = dry.input; view.pbg = bg; view.pca = ca; view.pall = all.input;
     view.pkg = makeTable({ key: 'id', select: 'multi', max: 380, columns: [{ k: 'tenant', l: 'Customer' }, { k: 'state', l: 'State', t: 'badge' }, { k: 'family', l: 'Package' }, { k: 'tier', l: 'Tier' }, { k: 'type', l: 'Type' }, { k: 'name', l: 'Resource' }, { k: 'detail', l: 'Detail' }], empty: 'Click Compare to see what each package would deploy.' });
     view.psum = el('p', { class: 'muted' });
     m.appendChild(card([el('h2', { text: '2  Compare and deploy recommended packages' }), el('div', { class: 'toolbar' }, [btn('Compare recommended packages', 'primary', function () { var s = needSel(); if (s.length) { act('pkg/compare', { tenantIds: s, tierOverride: to.value.trim(), all: all.input.checked }); } }), btn('Enable changes (write sign-in)', '', function () { var s = needSel(); if (s.length) { act('writesignin', { tenantIds: s }); } }), btn('Deploy selected rows', '', function () { var r = view.pkg.selected(); if (!r.length) { toast('Select Missing rows first.', true); return; } act('pkg/apply', { rowIds: r, dry: dry.input.checked, bg: bg.value.trim(), caState: ca.value }); }), btn('Undo last deployment', 'danger', function () { var s = needSel(); if (s.length) { act('undo', { tenantIds: s, dry: dry.input.checked }); } }), dry.el, all.el, ca, el('span', { style: 'width:10px' }), bg]), view.psum, view.pkg.el]));
-    view.fix = makeTable({ key: 'id', select: 'multi', max: 380, columns: [{ k: 'tenant', l: 'Customer' }, { k: 'severity', l: 'Severity', t: 'badge' }, { k: 'finding', l: 'Finding' }, { k: 'kind', l: 'Fix type', t: 'badge', f: function (v) { return v === 'package' ? 'Package' : v === 'sbd' ? 'Stage 1' : 'Manual'; } }, { k: 'action', l: 'Proposed action' }], empty: 'Run assessments, then click Build fix plan.' });
+    view.fix = makeTable({ key: 'id', select: 'multi', max: 520, columns: [{ k: 'tenant', l: 'Customer' }, { k: 'severity', l: 'Severity', t: 'badge' }, { k: 'finding', l: 'Finding' }, { k: 'kind', l: 'Fix', t: 'badge', f: function (v) { return v === 'package' ? 'Automatic' : 'Manual'; } }, { k: 'action', l: 'Recommendation' }, { k: 'policies', l: 'ALSO policies that would be deployed', pre: true }, { k: 'howto', l: 'Manual steps', pre: true }], empty: 'Run assessments, then click Build fix plan.' });
     function fix(d) { var r = view.fix.selected(); if (!r.length) { toast('Select fixes first (use the search box and Select all).', true); return; } act('fix/apply', { rowIds: r, dry: d, bg: bg.value.trim() }); }
-    m.appendChild(card([el('h2', { text: '3  Fixes proposed from the assessment findings' }), el('div', { class: 'toolbar' }, [btn('Build fix plan', 'primary', function () { var s = needSel(); if (s.length) { api('POST', 'fix/build', { tenantIds: s }).then(function (r) { if (r.ok === false) { toast(r.error, true); return; } view.fix.set(r.rows); toast(r.rows.length + ' proposed fix(es).'); }); } }), btn('Select all', '', function () { view.fix.selectAll(); }), btn('Preview selected (dry run)', '', function () { fix(true); }), btn('Apply selected', '', function () { fix(false); })]), el('p', { class: 'muted', text: 'Package fixes use the licence-appropriate tier and the settings above (dry run, CA state, break-glass). Stage 1 fixes open the guided console. Manual items show guidance.' }), view.fix.el]));
+    m.appendChild(card([el('h2', { text: '3  Fixes proposed from the assessment findings' }), el('div', { class: 'toolbar' }, [btn('Build fix plan', 'primary', function () { var s = needSel(); if (s.length) { api('POST', 'fix/build', { tenantIds: s }).then(function (r) { if (r.ok === false) { toast(r.error, true); return; } view.fix.set(r.rows); toast(r.rows.length + ' proposed fix(es).'); }); } }), btn('Select all', '', function () { view.fix.selectAll(); }), btn('Preview selected (dry run)', '', function () { fix(true); }), btn('Apply selected', '', function () { fix(false); })]), btn('Export plan (Markdown)', '', function () { window.location = '/api/fix/export'; }), el('p', { class: 'muted', text: 'Recommendations come from the assessment findings and the tenant-wide settings. Where an ALSO policy exists in your repositories for the licence tier, it can be deployed automatically (dry run first, CA policies off, undo available). Everything else lists manual steps with portal links.' }), view.fix.el]));
   },
   alerts: function (m) {
     m.appendChild(heading('MONITORING', 'Defender alerts across customers', 'Alerts and incidents from every customer’s Microsoft Defender XDR (read-only). Needs Defender XDR licensing in the tenant.'));
@@ -206,13 +208,6 @@ var pageBuilders = {
     auto.input.onchange = function () { if (S.autoAlerts) { clearInterval(S.autoAlerts); S.autoAlerts = null; } if (auto.input.checked) { S.autoAlerts = setInterval(function () { act('alerts/refresh', { all: true }); }, 900000); } };
     view.alerts = makeTable({ key: 'k', columns: [{ k: 'tenant', l: 'Customer' }, { k: 'severity', l: 'Severity', t: 'badge' }, { k: 'status', l: 'Status', t: 'badge' }, { k: 'title', l: 'Alert' }, { k: 'source', l: 'Source' }, { k: 'created', l: 'Created' }, { k: 'ageHours', l: 'Age (h)', num: true }, { k: 'assignedTo', l: 'Assigned to' }, { k: 'link', l: 'Defender', t: 'link' }], empty: 'No alert data yet. Click Refresh.' });
     m.appendChild(el('div', { class: 'toolbar' }, [btn('Refresh alerts (selected or all)', 'primary', function () { act('alerts/refresh', { tenantIds: selIds(), all: !selIds().length }); }), f, el('span', { style: 'width:12px' }), auto.el])); m.appendChild(view.asum); m.appendChild(view.alerts.el);
-  },
-  stage1: function (m) {
-    m.appendChild(heading('STAGE 1', 'ALSO Secure by Default', 'Secures new tenants from day one and re-applies the baseline to drifted ones. The latest script and policy packages are fetched automatically from your GitHub repositories. Applies to the customers selected on the Customers page; each customer opens its own guided console, one after the other.'));
-    view.src = makeTable({ key: 'Id', search: false, columns: [{ k: 'Name', l: 'Policy source (GitHub)' }, { k: 'Repo', l: 'Repository' }, { k: 'Type', l: 'Type' }, { k: 'Commit', l: 'Commit' }, { k: 'Cached', l: 'Cached' }] }); m.appendChild(view.src.el);
-    view.sinfo = el('span', { class: 'muted' });
-    m.appendChild(el('div', { class: 'toolbar' }, [btn('Check for updates now', 'primary', function () { act('sync', { force: true }); }), view.sinfo]));
-    m.appendChild(card([el('h2', { text: 'Run for selected customers' }), el('div', { class: 'toolbar' }, [btn('1  Discover (read-only)', 'primary', function () { var s = needSel(); if (s.length) { act('sbd', { tenantIds: s, mode: 'Discover' }); } }), btn('2  Enforce (guided)', '', function () { var s = needSel(); if (s.length) { act('sbd', { tenantIds: s, mode: 'Enforce' }); } }), btn('Re-apply to drifted settings', '', function () { var s = needSel(); if (s.length) { act('sbd/drift', { tenantIds: s }); } }), btn('Import latest reports to dashboard', '', function () { var s = needSel(); if (s.length) { act('import', { tenantIds: s, kind: 'sbd' }); } }), btn('Wipe (remove deployed)', 'danger', function () { var s = needSel(); if (s.length) { act('sbd', { tenantIds: s, mode: 'Wipe' }); } })]), view.queue = el('p', { class: 'muted' })]));
   },
   clone: function (m) {
     m.appendChild(heading('CONFIGURATION AS CODE', 'Clone and backup tenant configuration', 'Snapshot one properly configured tenant (golden), compare any customer against it and apply the difference. Nothing is deleted. New Conditional Access policies are created report-only, Intune policies unassigned, and every apply writes a restore point you can undo. Backups keep an exact copy of a tenant’s own configuration for comparison and restore.'));
@@ -235,15 +230,20 @@ var pageBuilders = {
     m.appendChild(card([subs, el('div', { style: 'height:10px' }), el('div', { class: 'toolbar' }, [btn('1  Audit', 'primary', function () { az('Audit'); }), btn('Import latest audit to dashboard', '', function () { var s = needSel(); if (s.length) { act('import', { tenantIds: s, kind: 'azure' }); } }), btn('2  Remediate (interactive)', '', function () { az('Remediate'); }), btn('Rollback', 'danger', function () { az('Rollback'); }), dry.el]), view.az]));
   },
   assessment: function (m) {
-    m.appendChild(heading('DETECT', 'Security assessment', 'Runs automatically with every tenant assessment and combines three sources into one result: an open-source assessment engine bundled inside this tool (identity, devices, network, data, infrastructure, SecOps - nothing is installed or downloaded at run time, vendor telemetry off), the ALSO Secure by Default checks where the engine has no equivalent, and the tenant-wide settings report.'));
-    view.zst = card([el('p', { class: 'muted', text: 'Checking engine bundle...' })]); m.appendChild(view.zst);
-    view.sa = makeTable({ key: 'tenantId', max: 360, columns: [{ k: 'name', l: 'Customer' }, { k: 'overallPct', l: 'Security score %', num: true }, { k: 'engine', l: 'Engine tests failed (high risk)', num: true }, { k: 'also', l: 'ALSO additions with drift', num: true }, { k: 'settings', l: 'Tenant settings with drift', num: true }, { k: 'when', l: 'Last run' }], empty: 'No combined security assessment yet. Run an assessment on the Customers page.' });
+    m.appendChild(heading('DETECT', 'Security assessment', 'One score per customer from everything the assessment covers: the tenant-wide settings report, the Azure security baseline (47 controls) and, when enabled, the bundled assessment engine. Checks that appear in more than one source are counted once. Run it from the Customers page.'));
+    var eng = S.state && S.state.features && S.state.features.engine;
+    var cols = [{ k: 'name', l: 'Customer' }, { k: 'overallPct', l: 'Security score %', num: true }, { k: 'settings', l: 'Tenant settings with drift', num: true }, { k: 'azure', l: 'Azure baseline findings', num: true }].concat(eng ? [{ k: 'engine', l: 'Engine tests failed (high risk)', num: true }] : []).concat([{ k: 'sources', l: 'Sources' }, { k: 'when', l: 'Last run' }]);
+    view.zst = el('div'); if (eng) { m.appendChild(view.zst); }
+    view.sa = makeTable({ key: 'tenantId', columns: cols, empty: 'No security assessment yet. Run an assessment on the Customers page.' });
     m.appendChild(view.sa.el);
-    m.appendChild(card([el('div', { class: 'toolbar' }, [btn('Run engine + Stage 1 checks for selected', 'primary', function () { var s = needSel(); if (s.length) { act('zt/run', { tenantIds: s }); } }), btn('Import results', '', function () { var s = needSel(); if (s.length) { act('import', { tenantIds: s, kind: 'zt' }); } }), btn('Open full engine report', '', function () { var s = needSel(); if (s.length) { window.open('/ztreport/' + encodeURIComponent(s[0]), '_blank', 'noopener'); } })])]));
+    m.appendChild(el('div', { class: 'toolbar', style: 'margin-top:12px' }, [btn('Open dashboard', 'primary', function () { location.hash = '#dashboard'; })].concat(eng ? [btn('Run engine for selected', '', function () { var s = needSel(); if (s.length) { act('zt/run', { tenantIds: s }); } }), btn('Open full engine report', '', function () { var s = needSel(); if (s.length) { window.open('/ztreport/' + encodeURIComponent(s[0]), '_blank', 'noopener'); } })] : [])));
   },
   settings: function (m) {
     m.appendChild(heading('SETTINGS', 'Settings and activity'));
     view.set = card([el('p', { class: 'muted', text: 'Loading...' })]); m.appendChild(view.set);
+    view.src = makeTable({ key: 'Id', search: false, columns: [{ k: 'Name', l: 'Policy repository (GitHub)' }, { k: 'Repo', l: 'Repository' }, { k: 'Type', l: 'Type' }, { k: 'Commit', l: 'Commit' }, { k: 'Cached', l: 'Cached' }] });
+    view.sinfo = el('span', { class: 'muted' });
+    m.appendChild(el('h2', { text: 'Policy repositories and licensing guides (auto-updated)' })); m.appendChild(view.src.el); m.appendChild(el('div', { class: 'toolbar', style: 'margin-top:8px' }, [btn('Check for updates now', 'primary', function () { act('sync', { force: true }); }), view.sinfo]));
     var log = el('pre', { class: 'log', id: 'logbox' }); S.logPos = 0; m.appendChild(el('h2', { text: 'Activity log' })); m.appendChild(log);
   }
 };
@@ -257,13 +257,13 @@ var pageRefresh = {
   },
   customers: function () { var rows = customerRows(), sig = JSON.stringify(rows); if (view.tbl && S.cache.custSig !== sig) { S.cache.custSig = sig; S.cache.custInit = true; view.tbl.set(rows); view.tbl.setSelected(selIds().filter(function (i) { return rows.some(function (c) { return c.tenantId === i; }); })); } },
   packages: function () {
-    var s = selIds(); api('GET', 'recs?tenants=' + encodeURIComponent(s.join(','))).then(function (r) { view.recs.set((r.rows || []).map(function (x, i) { x.k = i; return x; })); });
-    api('GET', 'pkg').then(function (r) { view.pkg.set(r.rows || []); var g = function (st) { return (r.rows || []).filter(function (x) { return x.state === st; }).length; }; view.psum.textContent = 'To deploy (missing): ' + g('Missing') + '  |  Already present: ' + g('InDesiredState') + '  |  Manual (not auto-deployable): ' + g('Unsupported') + '  |  Unreadable: ' + g('Unreadable') + '  -  select rows and Deploy.'; });
+    var s = selIds(); api('GET', 'recs?tenants=' + encodeURIComponent(s.join(','))).then(function (r) { if (!view.recs) { return; } view.recs.set((r.rows || []).map(function (x, i) { x.k = i; return x; })); });
+    api('GET', 'licinfo?tenants=' + encodeURIComponent(s.join(','))).then(function (r) { if (!view.lic) { return; } view.lic.textContent = (r.rows || []).forEach ? '' : ''; (r.rows || []).forEach(function (x) { var box = el('div', { class: 'note' + (x.ok ? '' : ' warn') }); box.appendChild(el('b', { text: x.tenant + ': ' })); box.appendChild(document.createTextNode(x.ok ? x.plan + (x.addons ? ' + ' + x.addons : '') : (x.plan || 'not detected'))); if (x.skus) { box.appendChild(el('div', { class: 'muted', text: 'Active SKUs: ' + x.skus })); } if (x.notes) { box.appendChild(el('div', { class: 'muted', text: x.notes })); } view.lic.appendChild(box); }); });
+    api('GET', 'pkg').then(function (r) { if (!view.pkg) { return; } view.pkg.set(r.rows || []); var g = function (st) { return (r.rows || []).filter(function (x) { return x.state === st; }).length; }; if (view.psum) view.psum.textContent = 'To deploy (missing): ' + g('Missing') + '  |  Already present: ' + g('InDesiredState') + '  |  Manual (not auto-deployable): ' + g('Unsupported') + '  |  Unreadable: ' + g('Unreadable') + '  -  select rows and Deploy.'; });
   },
   alerts: function () {
     api('GET', 'alerts?filter=' + encodeURIComponent(view.af ? view.af.value : 'open')).then(function (r) { if (!view.alerts) { return; } S.cache.alertsHigh = r.high; updateChrome(); view.alerts.set((r.rows || []).map(function (x, i) { x.k = i; return x; })); view.asum.textContent = r.rows && (r.open + ' open alert(s), ' + r.high + ' high severity, across ' + r.customers + ' customer(s).'); });
   },
-  stage1: function () { api('GET', 'sources').then(function (r) { if (view.src) { view.src.set(r.sources || []); view.sinfo.textContent = '  ' + r.text; } }); if (view.queue) { view.queue.textContent = (S.state && S.state.queue) || ''; } },
   clone: function () {
     api('GET', 'golden').then(function (r) {
       if (!view.golden) { return; }
@@ -276,14 +276,15 @@ var pageRefresh = {
   azure: function () { api('GET', 'azure/ready').then(function (r) { if (view.az) { view.az.textContent = r.ready ? 'Remediation and rollback scripts are ready.' : 'Audit is ready. Remediation/rollback also need these files in vendor\\azure (part of your original script package): ' + (r.missing || []).join(', '); } }); },
   assessment: function () {
     api('GET', 'secassess').then(function (r) { if (view.sa) { view.sa.set(r.rows || []); } });
+    if (!(S.state && S.state.features && S.state.features.engine)) { return; }
     api('GET', 'zt/status').then(function (r) {
-      if (!view.zst) { return; } var s = r.status; view.zst.textContent = '';
-      view.zst.appendChild(el('h2', { text: s.Ready ? 'Assessment engine ready' : 'Assessment engine bundle needed' })); view.zst.appendChild(note(s.Message, s.Ready ? '' : 'warn'));
-      if (!s.Ready) { view.zst.appendChild(el('div', { class: 'toolbar' }, [btn('Build the engine bundle (one time, needs internet)', 'primary', function () { act('zt/build'); }), el('span', { class: 'muted', text: 'Or run the "Build assessment engine bundle" GitHub Action and pull the result.' })])); }
-      else { view.zst.appendChild(el('div', { class: 'kv' }, [el('b', { text: 'Engine version' }), el('span', { text: s.Version }), el('b', { text: 'Built' }), el('span', { text: s.BuiltUtc }), el('b', { text: 'Needs PowerShell' }), el('span', { text: s.RequiredPwsh })])); view.zst.appendChild(el('div', { class: 'toolbar', style: 'margin-top:10px' }, [btn('Rebuild / update bundle', '', function () { act('zt/build'); })])); }
+      if (!view.zst) { return; } var s = r.status; view.zst.textContent = ''; var c = card([]); view.zst.appendChild(c);
+      c.appendChild(el('h2', { text: s.Ready ? 'Assessment engine ready' : 'Assessment engine bundle needed' })); c.appendChild(note(s.Message, s.Ready ? '' : 'warn'));
+      if (!s.Ready) { c.appendChild(el('div', { class: 'toolbar' }, [btn('Build the engine bundle (one time, needs internet)', 'primary', function () { act('zt/build'); })])); }
     });
   },
   settings: function () {
+    api('GET', 'sources').then(function (r) { if (view.src) { view.src.set(r.sources || []); view.sinfo.textContent = '  ' + r.text; } });
     api('GET', 'settings').then(function (r) {
       if (!view.set) { return; } view.set.textContent = '';
       view.set.appendChild(el('div', { class: 'kv' }, [el('b', { text: 'Data folder' }), el('span', { text: r.dataDir }), el('b', { text: 'PowerShell' }), el('span', { text: r.pwsh })]));

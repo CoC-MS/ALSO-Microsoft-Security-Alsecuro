@@ -3,34 +3,95 @@
 
 function Get-AsoRemediationRules { @((Read-AsoJson (Join-Path (Get-AsoRoot) 'config/remediation-map.json')).rules) }
 
+$script:AsoGuides = $null
+function Get-AsoRemediationGuide([string]$Id) {
+    if (-not $script:AsoGuides) { $script:AsoGuides = (Read-AsoJson (Join-Path (Get-AsoRoot) 'config/remediation-guides.json')).guides }
+    if ($Id) { $script:AsoGuides.$Id }
+}
+
+function Get-AsoFeature([string]$Name) { $f = (Get-AsoConfig).features; if ($null -eq $f -or $null -eq $f.$Name) { $false } else { [bool]$f.$Name } }
+
+$script:AsoPkgDocCache = @{}
+function Get-AsoPackagePolicyPreview {
+    <# Names of the policies in the licence-appropriate ALSO package that an action would deploy (no tenant calls). #>
+    param($Tenant, $Action)
+    $profile = Get-AsoTenantProfileFromResult $Tenant
+    if (-not $profile) { return [pscustomobject]@{ Available = $false; Tier = ''; Names = @(); Note = 'Run "Detect licences" for this customer to see which package fits.' } }
+    $f = Get-AsoPackageFamily ([string]$Action.family); if (-not $f) { return [pscustomobject]@{ Available = $false; Tier = ''; Names = @(); Note = 'Unknown package family.' } }
+    $rec = Resolve-AsoPackageTier -Family $f -Profile $profile
+    if (-not $rec.Eligible -or -not $rec.Tier) { return [pscustomobject]@{ Available = $false; Tier = ''; Names = @(); Note = "Not covered by this tenant's licence ($($rec.Reason))." } }
+    $key = "$($f.id)|$($rec.Tier)|$($rec.Reason)"
+    if (-not $script:AsoPkgDocCache.ContainsKey($key)) { try { $script:AsoPkgDocCache[$key] = New-AsoPackageSnapshot -Family $f -Tier $rec.Tier -ServerTag $(if ($f.serverTag) { $rec.Reason } else { '' }) } catch { $script:AsoPkgDocCache[$key] = $null; $err = $_.Exception.Message } }
+    $doc = $script:AsoPkgDocCache[$key]
+    if (-not $doc) { return [pscustomobject]@{ Available = $false; Tier = $rec.Tier; Names = @(); Note = "Package not available: $err" } }
+    $types = @($Action.types | Where-Object { $_ })
+    $names = @($doc.resources | Where-Object {
+            $t = ([string]$_.type).Split('/')[-1]
+            if ($types.Count -and $types -notcontains $t) { return $false }
+            if (-not $types.Count -and $t -ne 'ConditionalAccessPolicy') { return $false }
+            if ($Action.filter -and $_.key -notmatch $Action.filter) { return $false }
+            $true } | ForEach-Object { [string]$_.key })
+    [pscustomobject]@{ Available = ($names.Count -gt 0); Tier = [string]$rec.Tier; Names = $names; Note = $(if (-not $names.Count) { 'No matching policy in this package tier.' } else { '' }) }
+}
+
+function Format-AsoGuide($Guide) {
+    if (-not $Guide) { return '' }
+    $i = 0; $lines = @($Guide.steps | ForEach-Object { $i++; "$i. $_" })
+    if ($Guide.links -and @($Guide.links).Count) { $lines += (@($Guide.links) | ForEach-Object { "Link: $($_.text) - $($_.url)" }) }
+    $lines -join "`n"
+}
+
 function Get-AsoRemediationPlan {
-    <# One row per (finding x action) for a tenant, from its stored assessment results. #>
+    <# One row per (finding x action) for a tenant, from its stored assessment results. package = deploy recommended policies from the ALSO repos; manual = step-by-step guide. #>
     param([Parameter(Mandatory)]$Tenant)
     $rules = Get-AsoRemediationRules; $out = New-Object System.Collections.Generic.List[object]
     foreach ($id in Get-AsoAllResultIds) {
-        if ($id -eq 'SecurityAssessment') { continue }   # copies of findings that already live in their source results
+        if ($id -in 'SecurityAssessment') { continue }   # copies of findings that already live in their source results
         $r = Get-AsoResult $Tenant.TenantId $id; if (-not $r) { continue }
         foreach ($f in @($r.Findings)) {
-            if ($f.Severity -eq 'Info' -and $id -notin 'SecureByDefault') { continue }
+            if ($f.Severity -eq 'Info') { continue }
             foreach ($rule in ($rules | Where-Object { $_.area -eq $id })) {
-                $hit = $false; $m = $null
+                $hit = $false
                 if ($rule.key) { $hit = ([string]$f.Key -eq [string]$rule.key) }
                 elseif ($rule.keys) { $hit = (@($rule.keys) -contains [string]$f.Key) }
-                elseif ($rule.title) { $m = [regex]::Match([string]$f.Title, [string]$rule.title); $hit = $m.Success }
+                elseif ($rule.title) { $hit = [regex]::IsMatch([string]$f.Title, [string]$rule.title) }
                 if (-not $hit) { continue }
                 foreach ($a in @($rule.actions)) {
-                    $steps = @($a.steps | Where-Object { $_ }); if ($a.stepsFromTitle -and $m -and $m.Groups['step'].Success) { $steps = @($m.Groups['step'].Value) }
-                    $out.Add([pscustomobject]@{
-                            Tenant = $Tenant.DisplayName; TenantId = $Tenant.TenantId; Area = $r.Title; Severity = [string]$f.Severity; Finding = [string]$f.Title; Count = [int]$f.Count
-                            Kind = [string]$a.kind; Action = [string]$a.label; Family = [string]$a.family; Filter = [string]$a.filter; Types = @($a.types | Where-Object { $_ }); Steps = $steps
-                            Auto = ($a.kind -in 'package', 'sbd')
-                        })
+                    if ($a.kind -notin 'package', 'manual') { continue }
+                    $row = [ordered]@{
+                        Tenant = $Tenant.DisplayName; TenantId = $Tenant.TenantId; Area = $r.Title; Severity = [string]$f.Severity; Finding = [string]$f.Title; Count = [int]$f.Count
+                        Kind = [string]$a.kind; Action = [string]$a.label; Family = [string]$a.family; Filter = [string]$a.filter; Types = @($a.types | Where-Object { $_ }); Steps = @()
+                        Policies = ''; Howto = ''; Available = $true; Auto = ($a.kind -eq 'package')
+                    }
+                    if ($a.kind -eq 'package') {
+                        $pv = Get-AsoPackagePolicyPreview -Tenant $Tenant -Action $a
+                        $row.Available = $pv.Available; $row.Auto = $pv.Available
+                        $row.Policies = if ($pv.Names.Count) { "ALSO $($a.family) $($pv.Tier): " + ((@($pv.Names | Select-Object -First 5) | ForEach-Object { $_ -replace '^BP-ALSO-', '' }) -join "`n") + $(if ($pv.Names.Count -gt 5) { "`n+ $($pv.Names.Count - 5) more" }) } else { $pv.Note }
+                    } elseif ($a.guide) { $row.Howto = Format-AsoGuide (Get-AsoRemediationGuide ([string]$a.guide)) }
+                    $out.Add([pscustomobject]$row)
                 }
             }
         }
     }
     $rank = @{ Critical = 0; High = 1; Medium = 2; Low = 3; Info = 4 }
-    @($out | Sort-Object @{e = { $rank[$_.Severity] } }, Finding)
+    $seen = @{}; $dedup = New-Object System.Collections.Generic.List[object]
+    foreach ($r in ($out | Sort-Object @{e = { $rank[$_.Severity] } }, Finding)) { $k = "$($r.Finding)|$($r.Kind)|$($r.Action)"; if (-not $seen.ContainsKey($k)) { $seen[$k] = $true; $dedup.Add($r) } }
+    $dedup.ToArray()
+}
+
+function ConvertTo-AsoFixMarkdown($Rows) {
+    $md = New-Object System.Text.StringBuilder; [void]$md.AppendLine("# ALSecuro remediation plan`n`nGenerated $((Get-Date).ToString('yyyy-MM-dd HH:mm'))`n")
+    foreach ($g in ($Rows | Group-Object Tenant)) {
+        [void]$md.AppendLine("## $($g.Name)`n")
+        foreach ($r in $g.Group) {
+            [void]$md.AppendLine("### [$($r.Severity)] $($r.Finding)")
+            [void]$md.AppendLine("**Action:** $($r.Action)  ")
+            if ($r.Kind -eq 'package') { [void]$md.AppendLine("**Recommended ALSO policies (automatic deployment):**`n" + (($r.Policies -split "`n" | ForEach-Object { "- $_" }) -join "`n")) }
+            if ($r.Howto) { [void]$md.AppendLine("**Manual steps:**`n" + ($r.Howto -split "`n" | ForEach-Object { if ($_ -match '^\d+\. ') { $_ } elseif ($_ -match '^Link: ') { "- $_" } else { $_ } }) -join "`n") }
+            [void]$md.AppendLine('')
+        }
+    }
+    $md.ToString()
 }
 
 function Select-AsoPackageRows {
