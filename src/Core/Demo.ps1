@@ -107,6 +107,7 @@ function Get-AsoDemoConfig {
         if (& $keep 0.6) { [void]$cfg.compliance.Add(@{ '@odata.type' = '#microsoft.graph.iosCompliancePolicy'; id = (New-DemoGuid 'iOS - Baseline'); displayName = 'iOS - Baseline'; passcodeRequired = $true; osMinimumVersion = '17.0' }) }
         $cfg.catalog = New-Object System.Collections.ArrayList
         if (& $keep 0.6) { [void]$cfg.catalog.Add(@{ id = (New-DemoGuid 'Win - Defender baseline'); name = 'Win - Defender baseline'; platforms = 'windows10'; technologies = 'mdm'; description = ''; settingCount = 1; createdDateTime = (New-DemoDate 60) }) }
+        $cfg.extra = @{}
         $cfg.catSettings = @(@{ id = '0'; settingInstance = @{ '@odata.type' = '#microsoft.graph.deviceManagementConfigurationChoiceSettingInstance'; settingDefinitionId = 'device_vendor_msft_policy_config_defender_allowrealtimemonitoring'; choiceSettingValue = @{ value = 'device_vendor_msft_policy_config_defender_allowrealtimemonitoring_1'; children = @() } } })
         $script:AsoDemoCfg = $cfg; $script:AsoDemoCfgFor = $tid
     } finally { $script:AsoDemoRng = $save }
@@ -122,6 +123,8 @@ function Invoke-AsoDemoHandler {
         $lists = @{ '/identity/conditionalAccess/policies' = $cfg.ca; '/identity/conditionalAccess/namedLocations' = $cfg.locations; '/deviceManagement/deviceCompliancePolicies' = $cfg.compliance; '/deviceManagement/configurationPolicies' = $cfg.catalog }
         $base = ($path -replace '/[0-9a-fA-F\-]{36}$', '')
         $bodyH = $Body | ConvertTo-Json -Depth 30 | ConvertFrom-Json -AsHashtable
+        if ($Method -eq 'POST' -and -not $lists.ContainsKey($base)) { $bodyH['id'] = [guid]::NewGuid().ToString(); if (-not $cfg.extra.ContainsKey($base)) { $cfg.extra[$base] = New-Object System.Collections.ArrayList }; [void]$cfg.extra[$base].Add($bodyH); return ConvertTo-DemoObj @{ id = $bodyH['id'] } }
+        if ($Method -eq 'DELETE' -and -not $lists.ContainsKey($base) -and $cfg.extra.ContainsKey($base)) { $id = $path.Split('/')[-1]; foreach ($h in @($cfg.extra[$base] | Where-Object { $_.id -eq $id })) { $cfg.extra[$base].Remove($h) }; return $null }
         if ($Method -eq 'POST' -and $lists.ContainsKey($base)) { $bodyH['id'] = [guid]::NewGuid().ToString(); [void]$lists[$base].Add($bodyH); return ConvertTo-DemoObj @{ id = $bodyH['id'] } }
         if ($Method -eq 'DELETE' -and $lists.ContainsKey($base)) { $id = $path.Split('/')[-1]; $hit = @($lists[$base] | Where-Object { $_.id -eq $id }); foreach ($h in $hit) { $lists[$base].Remove($h) }; return $null }
         if ($Method -in 'PATCH', 'PUT') {
@@ -212,9 +215,19 @@ function Invoke-AsoDemoHandler {
                     createdDateTime = (New-DemoDate (1 + $i * 2)); lastUpdateDateTime = (New-DemoDate $i); assignedTo = $(if ($i % 4 -eq 0) { 'soc@msp.example' } else { $null }); alertWebUrl = "https://security.microsoft.com/alerts/da$i"; mitreTechniques = @('T1078') } } }
         }
         '/security/incidents' { $out = @{ value = @(1..([int](2 + 6 * (1 - $q)))) | ForEach-Object { @{ id = "$_"; displayName = "Incident $_ - multi-stage"; severity = @('low', 'medium', 'high')[$_ % 3]; status = @('active', 'inProgress', 'resolved')[$_ % 3]; classification = 'unknown'; assignedTo = $null; createdDateTime = (New-DemoDate (2 * $_)); lastUpdateDateTime = (New-DemoDate $_); incidentWebUrl = "https://security.microsoft.com/incidents/$_" } } } }
+        '/authenticationContextClassReferences|/deviceManagement/(windowsAutopilotDeploymentProfiles|deviceEnrollmentConfigurations|notificationMessageTemplates|deviceManagementScripts|deviceHealthScripts|windowsDriverUpdateProfiles|compliancePolicies)' { $out = @{ value = @() } }
+        '/subscribedSkus' {
+            $pl = { param($n) @($n | ForEach-Object { @{ servicePlanName = $_; provisioningStatus = 'Success' } }) }
+            $sk = @(@{ skuPartNumber = 'SPB'; capabilityStatus = 'Enabled'; prepaidUnits = @{ enabled = 25 }; consumedUnits = 22; servicePlans = (& $pl 'AAD_PREMIUM', 'INTUNE_A', 'WINDEFATP') })
+            if ($q -ge 0.9) { $sk = @(@{ skuPartNumber = 'SPE_E5'; capabilityStatus = 'Enabled'; prepaidUnits = @{ enabled = 40 }; consumedUnits = 33; servicePlans = (& $pl 'AAD_PREMIUM', 'AAD_PREMIUM_P2', 'INTUNE_A', 'WINDEFATP', 'ATP_ENTERPRISE', 'ATA', 'ADALLOM_S_STANDALONE', 'MIP_S_CLP2', 'INSIDER_RISK', 'EQUIVIO_ANALYTICS') }) }
+            elseif ($q -ge 0.5) { $sk += @{ skuPartNumber = 'M365_DEFENDER_SUITE'; capabilityStatus = 'Enabled'; prepaidUnits = @{ enabled = 25 }; consumedUnits = 20; servicePlans = (& $pl 'WINDEFATP', 'ATP_ENTERPRISE', 'ATA', 'ADALLOM_S_STANDALONE') } }
+            $out = @{ value = $sk }
+        }
         '/organization' { $out = @{ value = @(@{ id = $script:AsoCurrentTenantId; displayName = 'Demo' }) } }
         default { throw "Demo handler: no fixture for $Method $path" }
     }
     if ($out -is [int]) { return $out }
+    $bp = ($path -split '\?')[0]; $cx = Get-AsoDemoConfig
+    if ($out -is [hashtable] -and $out.ContainsKey('value') -and $cx.extra.ContainsKey($bp)) { $out['value'] = @($out['value']) + @($cx.extra[$bp]) }
     ConvertTo-DemoObj $out
 }

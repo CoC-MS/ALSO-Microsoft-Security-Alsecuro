@@ -21,7 +21,7 @@ function Set-AsoCustomer {
     param(
         [Parameter(Mandatory)][string]$TenantId, [string]$DisplayName, [string]$DefaultDomain,
         [ValidateSet('Direct', 'GDAP', 'Demo')][string]$Source, [string]$Via, [string[]]$Tags, [string]$Notes,
-        [string]$SignedInAs, [string[]]$AzureSubscriptionIds
+        [string]$SignedInAs, [string[]]$AzureSubscriptionIds, [string]$LicenseOverride
     )
     $all = @(Get-AsoCustomers)
     $c = $all | Where-Object { $_.TenantId -ieq $TenantId } | Select-Object -First 1
@@ -30,7 +30,7 @@ function Set-AsoCustomer {
             AddedUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); SignedInAs = ''; AzureSubscriptionIds = @() }
         $all += $c
     }
-    foreach ($k in 'DisplayName', 'DefaultDomain', 'Source', 'Via', 'Notes', 'SignedInAs') {
+    foreach ($k in 'DisplayName', 'DefaultDomain', 'Source', 'Via', 'Notes', 'SignedInAs', 'LicenseOverride') {
         if ($PSBoundParameters.ContainsKey($k) -and $null -ne $PSBoundParameters[$k]) { $c | Add-Member -NotePropertyName $k -NotePropertyValue $PSBoundParameters[$k] -Force }
     }
     if ($PSBoundParameters.ContainsKey('Tags')) { $c | Add-Member -NotePropertyName Tags -NotePropertyValue @($Tags) -Force }

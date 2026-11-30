@@ -7,6 +7,19 @@ function Test-AsoRepoName([string]$Repo, [string]$Branch) {
     ($Repo -match '^[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+$') -and ($Branch -match '^[A-Za-z0-9_.\-/]+$') -and ($Branch -notmatch '\.\.')
 }
 
+function Get-AsoSourceContent($Source) { $p = Join-Path (Get-AsoSourceDir $Source) 'content'; if (Test-Path $p) { $p } else { $null } }
+
+function Get-AsoFileManifest([string]$Root) {
+    # relative path -> sha256 (used to tell the operator which policies are new / changed after an update)
+    $m = @{}
+    if (-not (Test-Path $Root)) { return $m }
+    $len = $Root.Length
+    foreach ($f in Get-ChildItem $Root -Recurse -File -Include *.json, *.md, *.ps1 -ErrorAction SilentlyContinue) {
+        $m[$f.FullName.Substring($len).TrimStart('\', '/')] = (Get-FileHash $f.FullName -Algorithm SHA256).Hash
+    }
+    $m
+}
+
 function Get-AsoSourceDir($Source) { Join-Path (Get-AsoSubDir 'sources') $Source.id }
 
 function Update-AsoPolicySource {
@@ -21,7 +34,8 @@ function Update-AsoPolicySource {
     try { $commit = (Invoke-RestMethod -Uri "https://api.github.com/repos/$($Source.repo)/commits/$branch" -Headers $headers -TimeoutSec 30).sha } catch { Write-AsoLog "Commit lookup failed for $($Source.repo): $($_.Exception.Message)" 'WARN' }
     $stamp = Join-Path $dest '.commit'
     if ($commit -and (Test-Path $stamp) -and ((Get-Content $stamp -Raw).Trim() -eq $commit) -and (Test-Path (Join-Path $dest 'content'))) {
-        return [pscustomobject]@{ Path = (Join-Path $dest 'content'); Commit = $commit; Updated = $false }
+        Set-Content -Path (Join-Path $dest '.checked') -Value (Get-Date).ToUniversalTime().ToString('o') -Encoding ASCII
+        return [pscustomobject]@{ Path = (Join-Path $dest 'content'); Commit = $commit; Updated = $false; Added = 0; Changed = 0; Removed = 0 }
     }
     if ($Source.commit -and $commit -and ($commit -ne $Source.commit)) { throw "Source '$($Source.name)' is pinned to $($Source.commit) but the branch is at $commit. Update the pin in config after review." }
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ("alsecuro-" + [guid]::NewGuid().ToString('N'))
@@ -33,13 +47,20 @@ function Update-AsoPolicySource {
         Expand-Archive -Path $zip -DestinationPath (Join-Path $tmp 'x') -Force
         $inner = Get-ChildItem (Join-Path $tmp 'x') -Directory | Select-Object -First 1
         if (-not $inner) { throw 'Downloaded archive is empty.' }
+        $oldManifest = Get-AsoFileManifest (Join-Path $dest 'content')
         if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
         New-Item -ItemType Directory -Path $dest -Force | Out-Null
         Move-Item $inner.FullName (Join-Path $dest 'content')
         Set-Content -Path $stamp -Value $commit -Encoding ASCII
+        $newManifest = Get-AsoFileManifest (Join-Path $dest 'content')
+        $added = @($newManifest.Keys | Where-Object { -not $oldManifest.ContainsKey($_) }).Count
+        $changed = @($newManifest.Keys | Where-Object { $oldManifest.ContainsKey($_) -and $oldManifest[$_] -ne $newManifest[$_] }).Count
+        $removed = @($oldManifest.Keys | Where-Object { -not $newManifest.ContainsKey($_) }).Count
+        Save-AsoJson -Object @{ commit = $commit; updatedUtc = (Get-Date).ToUniversalTime().ToString('o'); added = $added; changed = $changed; removed = $removed } -Path (Join-Path $dest '.update.json')
     } finally { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
     Write-AsoLog "Policy source '$($Source.name)' updated to $commit"
-    [pscustomobject]@{ Path = (Join-Path $dest 'content'); Commit = $commit; Updated = $true }
+    $u = Read-AsoJson (Join-Path $dest '.update.json')
+    [pscustomobject]@{ Path = (Join-Path $dest 'content'); Commit = $commit; Updated = $true; Added = [int]$u.added; Changed = [int]$u.changed; Removed = [int]$u.removed }
 }
 
 function Get-AsoPolicySourceStatus {
@@ -54,4 +75,27 @@ function Get-AsoPolicyFileCounts($Source) {
     $root = Join-Path (Get-AsoSourceDir $Source) 'content'
     if (-not (Test-Path $root)) { return $null }
     [pscustomobject]@{ Json = @(Get-ChildItem $root -Recurse -Filter *.json -ErrorAction SilentlyContinue).Count; Scripts = @(Get-ChildItem $root -Recurse -Filter *.ps1 -ErrorAction SilentlyContinue).Count }
+}
+
+
+function Invoke-AsoAutoSync {
+    <#
+      Keeps every configured GitHub source current (policy packages, licensing guides in the READMEs, Stage 1 script).
+      Cheap: one commit lookup per repo, download only when the branch moved. Throttled (minMinutesBetweenChecks) unless -Force.
+      Returns a summary object; never throws for a single failing repo (offline use keeps the cached copy).
+    #>
+    param([switch]$Force, [scriptblock]$OnProgress)
+    $cfg = Get-AsoConfig; $min = if ($cfg.autoSync.minMinutesBetweenChecks) { [int]$cfg.autoSync.minMinutesBetweenChecks } else { 30 }
+    $sum = [pscustomobject]@{ Checked = 0; Updated = 0; Added = 0; Changed = 0; Failed = 0; Messages = New-Object System.Collections.Generic.List[string] }
+    foreach ($s in Get-AsoPolicySources) {
+        $chk = Join-Path (Get-AsoSourceDir $s) '.checked'
+        if (-not $Force -and (Test-Path $chk) -and ((Get-Date) - (Get-Item $chk).LastWriteTime).TotalMinutes -lt $min -and (Get-AsoSourceContent $s)) { continue }
+        if ($OnProgress) { & $OnProgress "Checking $($s.name) for updates..." }
+        try {
+            $r = Update-AsoPolicySource -Source $s; $sum.Checked++
+            if ($r.Updated) { $sum.Updated++; $sum.Added += $r.Added; $sum.Changed += $r.Changed; $sum.Messages.Add("$($s.name): $($r.Added) new, $($r.Changed) changed file(s)") }
+            Set-Content -Path $chk -Value (Get-Date).ToUniversalTime().ToString('o') -Encoding ASCII -ErrorAction SilentlyContinue
+        } catch { $sum.Failed++; Write-AsoLog "Auto-sync $($s.name): $($_.Exception.Message)" 'WARN' }
+    }
+    $sum
 }

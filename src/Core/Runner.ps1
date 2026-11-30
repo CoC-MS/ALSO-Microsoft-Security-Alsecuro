@@ -9,6 +9,7 @@ function Get-AsoAssessmentCatalog {
         [pscustomobject]@{ Id = 'SitesGroups'; Title = 'Sites & groups'; Fn = 'Invoke-AsoSitesGroupsAssessment'; Icon = 'Sites' }
         [pscustomobject]@{ Id = 'Devices'; Title = 'Devices'; Fn = 'Invoke-AsoDevicesAssessment'; Icon = 'Devices' }
         [pscustomobject]@{ Id = 'ConditionalAccess'; Title = 'Conditional Access'; Fn = 'Invoke-AsoConditionalAccessAssessment'; Icon = 'CA' }
+        [pscustomobject]@{ Id = 'Licensing'; Title = 'Licensing and recommended packages'; Fn = 'Invoke-AsoLicensingAssessment'; Icon = 'Lic' }
         [pscustomobject]@{ Id = 'SecurityAlerts'; Title = 'Defender alerts'; Fn = 'Invoke-AsoSecurityAlertsAssessment'; Icon = 'Alerts' }
     )
 }
@@ -21,7 +22,7 @@ function Get-AsoAllResultIds {
 function Get-AsoModuleFiles {
     # Callers must dot-source the returned paths at THEIR OWN top level: foreach ($f in Get-AsoModuleFiles) { . $f }
     param([string]$Root = (Get-AsoRoot))
-    foreach ($dir in 'src/Core', 'src/Assessments', 'src/Reports', 'src/Integrations', 'src/Clone') {
+    foreach ($dir in 'src/Core', 'src/Assessments', 'src/Reports', 'src/Integrations', 'src/Clone', 'src/Packages') {
         Get-ChildItem (Join-Path $Root $dir) -Filter *.ps1 -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object { $_.FullName }
     }
 }
@@ -59,6 +60,7 @@ function Start-AsoJob {
     #>
     param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][scriptblock]$Script, [hashtable]$Arguments = @{}, $Queue)
     $iss = [initialsessionstate]::CreateDefault()
+    try { $iss.ExecutionPolicy = [Microsoft.PowerShell.ExecutionPolicy]::Bypass } catch { }
     $rs = [runspacefactory]::CreateRunspace($iss); $rs.ApartmentState = 'MTA'; $rs.Open()
     $rs.SessionStateProxy.SetVariable('AsoRootPath', (Get-AsoRoot))
     $rs.SessionStateProxy.SetVariable('AsoAuthStateShared', (Get-AsoAuthState))

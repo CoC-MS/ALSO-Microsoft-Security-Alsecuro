@@ -82,6 +82,7 @@
           <RadioButton x:Name="NavHome" Content="Home" GroupName="nav" Style="{StaticResource NavBtn}" IsChecked="True"/>
           <RadioButton x:Name="NavCustomers" Content="Customers" GroupName="nav" Style="{StaticResource NavBtn}"/>
           <RadioButton x:Name="NavDashboard" Content="Dashboard" GroupName="nav" Style="{StaticResource NavBtn}"/>
+          <RadioButton x:Name="NavPackages" Content="Packages &amp; Fixes" GroupName="nav" Style="{StaticResource NavBtn}"/>
           <RadioButton x:Name="NavAlerts" Content="Alerts" GroupName="nav" Style="{StaticResource NavBtn}"/>
           <RadioButton x:Name="NavStage1" Content="Stage 1" GroupName="nav" Style="{StaticResource NavBtn}"/>
           <RadioButton x:Name="NavClone" Content="Clone &amp; Backup" GroupName="nav" Style="{StaticResource NavBtn}"/>
@@ -161,6 +162,7 @@
           <StackPanel>
             <TextBlock Text="Run assessments (read-only)" Style="{StaticResource H2}"/>
             <WrapPanel x:Name="AssessChecks" Margin="0,0,0,6"/>
+            <CheckBox x:Name="ChkIncludeSbd" Content="Also run the Stage 1 (Secure by Default) baseline check - opens a guided console per customer, result is imported automatically" Margin="0,2,0,6"/>
             <StackPanel Orientation="Horizontal" Margin="0,4,0,8">
               <Button x:Name="BtnAssessSel" Content="Assess selected customers" Style="{StaticResource Primary}"/>
               <Button x:Name="BtnAssessAll" Content="Assess all customers"/>
@@ -188,12 +190,12 @@
       <ScrollViewer x:Name="PageStage1" Visibility="Collapsed" VerticalScrollBarVisibility="Auto"><StackPanel>
         <TextBlock Text="STAGE 1" Style="{StaticResource Eyebrow}"/>
         <TextBlock Text="ALSO Secure by Default" Style="{StaticResource H1}" Margin="0,2,0,6"/>
-        <TextBlock Style="{StaticResource MutedText}" Margin="0,0,0,12" Text="Secures new tenants from day one and re-applies the baseline to drifted ones. Applies to the customers selected on the Customers page. Each customer opens its own guided console, one after the other. Sign in there with a Global Administrator of that customer."/>
+        <TextBlock Style="{StaticResource MutedText}" Margin="0,0,0,12" Text="Secures new tenants from day one and re-applies the baseline to drifted ones. The latest published script and policy packages are fetched automatically from your GitHub repositories. Applies to the customers selected on the Customers page. Each customer opens its own guided console, one after the other. Sign in there with a Global Administrator of that customer."/>
         <Border Style="{StaticResource Card}" Padding="0"><DataGrid x:Name="GridSources" BorderThickness="0" MaxHeight="170">
           <DataGrid.Columns>
             <DataGridTextColumn Header="Policy source (GitHub)" Binding="{Binding Name}" Width="3*"/><DataGridTextColumn Header="Repository" Binding="{Binding Repo}" Width="3*"/>
             <DataGridTextColumn Header="Commit" Binding="{Binding Commit}" Width="90"/><DataGridTextColumn Header="Cached" Binding="{Binding Cached}" Width="140"/></DataGrid.Columns></DataGrid></Border>
-        <StackPanel Orientation="Horizontal" Margin="0,0,0,18"><Button x:Name="BtnSync" Content="Sync policies from GitHub" Style="{StaticResource Primary}"/><TextBlock x:Name="SyncInfo" Style="{StaticResource MutedText}" VerticalAlignment="Center"/></StackPanel>
+        <StackPanel Orientation="Horizontal" Margin="0,0,0,18"><Button x:Name="BtnSync" Content="Check for updates now" Style="{StaticResource Primary}"/><TextBlock x:Name="SyncInfo" Style="{StaticResource MutedText}" VerticalAlignment="Center"/></StackPanel>
         <TextBlock Text="Run for selected customers" Style="{StaticResource H2}"/>
         <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
           <Button x:Name="BtnSbdDiscover" Content="1  Discover (read-only)" Style="{StaticResource Primary}"/>
@@ -230,6 +232,46 @@
         <StackPanel Orientation="Horizontal">
           <Button x:Name="BtnZtRun" Content="1  Run for selected customers" Style="{StaticResource Primary}"/><Button x:Name="BtnZtImport" Content="Import results to dashboard"/><Button x:Name="BtnZtOpen" Content="Open Microsoft report"/>
         </StackPanel>
+      </StackPanel></ScrollViewer>
+
+      <!-- PACKAGES & FIXES -->
+      <ScrollViewer x:Name="PagePackages" Visibility="Collapsed" VerticalScrollBarVisibility="Auto"><StackPanel>
+        <TextBlock Text="DEPLOYMENT PACKAGES" Style="{StaticResource Eyebrow}"/>
+        <TextBlock Text="Licences, policy packages and fixes" Style="{StaticResource H1}" Margin="0,2,0,6"/>
+        <TextBlock Style="{StaticResource MutedText}" Margin="0,0,0,12" Text="The tenant's licences are detected and matched against the licensing guides in your policy repositories, so each customer gets the right package tier (BP / E5 / E7 / Full). Packages and fixes are compared with the tenant first; Conditional Access policies are created OFF, Intune policies unassigned, nothing is deleted, and every apply can be undone."/>
+        <Border Style="{StaticResource Card}"><StackPanel>
+          <TextBlock Text="1  Detect licences and recommend packages (selected customers)" Style="{StaticResource H2}"/>
+          <StackPanel Orientation="Horizontal" Margin="0,0,0,8"><Button x:Name="BtnLicDetect" Content="Detect licences" Style="{StaticResource Primary}"/>
+            <TextBlock Text="Licence override (e.g. BP+DefenderSuite):" Style="{StaticResource MutedText}" VerticalAlignment="Center" Margin="8,0,6,0"/><TextBox x:Name="TxtLicOverride" Width="220"/>
+            <TextBlock Text="Tier override (e.g. ConditionalAccess:E5,Windows:BP):" Style="{StaticResource MutedText}" VerticalAlignment="Center" Margin="16,0,6,0"/><TextBox x:Name="TxtTierOverride" Width="260"/></StackPanel>
+          <DataGrid x:Name="GridRecs" MaxHeight="230"><DataGrid.Columns>
+            <DataGridTextColumn Header="Customer" Binding="{Binding Tenant}" Width="1.5*"/><DataGridTextColumn Header="Package family" Binding="{Binding Title}" Width="2*"/><DataGridTextColumn Header="Tier" Binding="{Binding Tier}" Width="60"/><DataGridTextColumn Header="Support" Binding="{Binding Support}" Width="80"/>
+            <DataGridTextColumn Header="Applicable" Binding="{Binding Eligible}" Width="80"/><DataGridTextColumn Header="Devices" Binding="{Binding Applies}" Width="130"/><DataGridTextColumn Header="Matched licence (from guide)" Binding="{Binding Evidence}" Width="3*"/></DataGrid.Columns></DataGrid>
+        </StackPanel></Border>
+        <Border Style="{StaticResource Card}"><StackPanel>
+          <TextBlock Text="2  Compare and deploy recommended packages" Style="{StaticResource H2}"/>
+          <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+            <Button x:Name="BtnPkgCompare" Content="Compare recommended packages" Style="{StaticResource Primary}"/><Button x:Name="BtnPkgWrite" Content="Enable changes (write sign-in)"/><Button x:Name="BtnPkgApply" Content="Deploy selected rows"/><Button x:Name="BtnPkgUndo" Content="Undo last deployment" Style="{StaticResource Danger}"/>
+            <CheckBox x:Name="ChkPkgDry" Content="Dry run" IsChecked="True" VerticalAlignment="Center" Margin="10,0,10,0"/>
+            <CheckBox x:Name="ChkPkgAll" Content="Include families without devices" VerticalAlignment="Center" Margin="0,0,10,0"/>
+            <TextBlock Text="CA policies created as:" Style="{StaticResource MutedText}" VerticalAlignment="Center" Margin="0,0,6,0"/><ComboBox x:Name="CmbCaState" Width="150" SelectedIndex="0"><ComboBoxItem Content="Off (disabled)"/><ComboBoxItem Content="Report-only"/></ComboBox>
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" Margin="0,0,0,6"><TextBlock Text="Break-glass group id to exclude from new CA policies:" Style="{StaticResource MutedText}" VerticalAlignment="Center" Margin="0,0,6,0"/><TextBox x:Name="TxtPkgBreakGlass" Width="290"/></StackPanel>
+          <TextBlock x:Name="PkgSummary" Style="{StaticResource MutedText}" Margin="0,0,0,6" Text="Select customers, then Compare."/>
+          <DataGrid x:Name="GridPkg" MaxHeight="320"><DataGrid.Columns>
+            <DataGridTextColumn Header="Customer" Binding="{Binding Tenant}" Width="1.3*"/><DataGridTextColumn Header="State" Binding="{Binding State}" Width="100"/><DataGridTextColumn Header="Package" Binding="{Binding Family}" Width="1.2*"/><DataGridTextColumn Header="Tier" Binding="{Binding Tier}" Width="55"/>
+            <DataGridTextColumn Header="Type" Binding="{Binding Type}" Width="1.5*"/><DataGridTextColumn Header="Resource" Binding="{Binding Name}" Width="3*"/><DataGridTextColumn Header="Detail" Binding="{Binding Detail}" Width="2*"/></DataGrid.Columns></DataGrid>
+        </StackPanel></Border>
+        <Border Style="{StaticResource Card}"><StackPanel>
+          <TextBlock Text="3  Fixes proposed from the assessment findings" Style="{StaticResource H2}"/>
+          <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+            <Button x:Name="BtnFixBuild" Content="Build fix plan" Style="{StaticResource Primary}"/><Button x:Name="BtnFixPreview" Content="Preview selected (dry run)"/><Button x:Name="BtnFixApply" Content="Apply selected"/>
+            <TextBlock Text="Package fixes use the licence-appropriate tier and the settings above (dry run, CA state, break-glass). Stage 1 fixes open the guided console." Style="{StaticResource MutedText}" VerticalAlignment="Center" Margin="10,0,0,0"/>
+          </StackPanel>
+          <DataGrid x:Name="GridFix" MaxHeight="360"><DataGrid.Columns>
+            <DataGridTextColumn Header="Customer" Binding="{Binding Tenant}" Width="1.2*"/><DataGridTextColumn Header="Severity" Binding="{Binding Severity}" Width="75"/><DataGridTextColumn Header="Finding" Binding="{Binding Finding}" Width="3*"/>
+            <DataGridTextColumn Header="Fix type" Binding="{Binding Kind}" Width="75"/><DataGridTextColumn Header="Proposed action" Binding="{Binding Action}" Width="4*"/></DataGrid.Columns></DataGrid>
+        </StackPanel></Border>
       </StackPanel></ScrollViewer>
 
       <!-- ALERTS -->
@@ -306,7 +348,7 @@
 
     <!-- Status bar -->
     <Border Grid.Row="4" Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Padding="22,8">
-      <DockPanel><TextBlock DockPanel.Dock="Right" Text="ALSecuro by ALSO Group - local only" Style="{StaticResource MutedText}"/><TextBlock x:Name="StatusText" Text="Ready." Style="{StaticResource MutedText}"/></DockPanel>
+      <DockPanel><TextBlock DockPanel.Dock="Right" Text="ALSecuro by ALSO Group - local only" Style="{StaticResource MutedText}" Margin="16,0,0,0"/><TextBlock x:Name="SyncStatusText" DockPanel.Dock="Right" Text="Policies: checking..." Style="{StaticResource MutedText}"/><TextBlock x:Name="StatusText" Text="Ready." Style="{StaticResource MutedText}"/></DockPanel>
     </Border>
   </Grid>
 </Window>

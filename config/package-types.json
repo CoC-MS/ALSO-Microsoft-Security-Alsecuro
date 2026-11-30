@@ -1,0 +1,161 @@
+{
+  "_comment": "Folder name inside a package -> Graph resource. beta=true uses the Graph beta endpoint. unsupported=true: listed but not auto-deployed.",
+  "types": {
+    "Groups": {
+      "id": "Group",
+      "list": "/groups?$select=id,displayName&$top=999",
+      "create": "/groups",
+      "key": "displayName",
+      "order": 0,
+      "risk": "Low",
+      "whitelist": [
+        "displayName",
+        "description",
+        "mailEnabled",
+        "mailNickname",
+        "securityEnabled",
+        "groupTypes",
+        "membershipRule",
+        "membershipRuleProcessingState"
+      ]
+    },
+    "NamedLocations": {
+      "id": "NamedLocation",
+      "order": 1
+    },
+    "AuthenticationContext": {
+      "id": "AuthenticationContext",
+      "list": "/identity/conditionalAccess/authenticationContextClassReferences",
+      "create": "/identity/conditionalAccess/authenticationContextClassReferences",
+      "key": "displayName",
+      "order": 2,
+      "risk": "Low",
+      "keepId": true,
+      "whitelist": [
+        "id",
+        "displayName",
+        "description",
+        "isAvailable"
+      ]
+    },
+    "CompliancePolicies": {
+      "id": "IntuneCompliancePolicy",
+      "order": 5
+    },
+    "CompliancePoliciesV2": {
+      "id": "IntuneComplianceV2",
+      "list": "/deviceManagement/compliancePolicies",
+      "create": "/deviceManagement/compliancePolicies",
+      "key": "name",
+      "beta": true,
+      "order": 5,
+      "risk": "Medium"
+    },
+    "SettingsCatalog": {
+      "id": "IntuneSettingsCatalog",
+      "order": 6
+    },
+    "DeviceConfiguration": {
+      "id": "IntuneDeviceConfiguration",
+      "order": 7
+    },
+    "AppProtection": {
+      "id": "AppProtection",
+      "order": 8,
+      "special": "appProtection"
+    },
+    "AutoPilot": {
+      "id": "AutopilotProfile",
+      "list": "/deviceManagement/windowsAutopilotDeploymentProfiles",
+      "create": "/deviceManagement/windowsAutopilotDeploymentProfiles",
+      "key": "displayName",
+      "beta": true,
+      "order": 9,
+      "risk": "Medium"
+    },
+    "EnrollmentStatusPage": {
+      "id": "EnrollmentConfiguration",
+      "list": "/deviceManagement/deviceEnrollmentConfigurations",
+      "create": "/deviceManagement/deviceEnrollmentConfigurations",
+      "key": "displayName",
+      "beta": true,
+      "order": 9,
+      "risk": "Medium"
+    },
+    "Notifications": {
+      "id": "NotificationTemplate",
+      "list": "/deviceManagement/notificationMessageTemplates",
+      "create": "/deviceManagement/notificationMessageTemplates",
+      "key": "displayName",
+      "beta": true,
+      "order": 9,
+      "risk": "Low"
+    },
+    "PowerShellScripts": {
+      "id": "PlatformScript",
+      "list": "/deviceManagement/deviceManagementScripts",
+      "create": "/deviceManagement/deviceManagementScripts",
+      "key": "displayName",
+      "beta": true,
+      "order": 9,
+      "risk": "High"
+    },
+    "DeviceHealthScripts": {
+      "id": "HealthScript",
+      "list": "/deviceManagement/deviceHealthScripts",
+      "create": "/deviceManagement/deviceHealthScripts",
+      "key": "displayName",
+      "beta": true,
+      "order": 9,
+      "risk": "Medium"
+    },
+    "DriverUpdateProfiles": {
+      "id": "DriverUpdateProfile",
+      "list": "/deviceManagement/windowsDriverUpdateProfiles",
+      "create": "/deviceManagement/windowsDriverUpdateProfiles",
+      "key": "displayName",
+      "beta": true,
+      "order": 9,
+      "risk": "Medium"
+    },
+    "UpdatePolicies": {
+      "id": "UpdateRing",
+      "list": "/deviceManagement/deviceConfigurations",
+      "create": "/deviceManagement/deviceConfigurations",
+      "key": "displayName",
+      "beta": true,
+      "order": 9,
+      "risk": "Medium"
+    },
+    "ConditionalAccess": {
+      "id": "ConditionalAccessPolicy",
+      "order": 10,
+      "special": "conditionalAccess"
+    },
+    "AdministrativeTemplates": {
+      "id": "AdminTemplate",
+      "unsupported": true,
+      "note": "Group Policy (ADMX) profiles need IntuneManagement or manual import."
+    },
+    "ADMXFiles": {
+      "id": "AdmxFile",
+      "unsupported": true,
+      "note": "Custom ADMX ingestion - manual."
+    },
+    "Applications": {
+      "id": "Application",
+      "unsupported": true,
+      "note": "App packages/binaries - add in Intune."
+    },
+    "AppConfigurationManagedDevice": {
+      "id": "AppConfig",
+      "unsupported": true,
+      "note": "App configuration - import with IntuneManagement."
+    },
+    "HardwareConfigurations": {
+      "id": "HardwareConfig",
+      "unsupported": true,
+      "note": "Hardware configurations - manual."
+    }
+  }
+}

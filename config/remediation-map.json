@@ -1,0 +1,463 @@
+{
+  "_comment": "Finding -> remediation actions. Match by area plus finding Key (exact) or Title (regex). Actions: package (deploy matching policies from the licence-appropriate ALSO package; CA policies are created OFF, Intune unassigned), sbd (guided Stage 1 step), manual (guidance).",
+  "rules": [
+    {
+      "id": "ca-mfa-all",
+      "area": "ConditionalAccess",
+      "key": "CA-MFA-ALL",
+      "actions": [
+        {
+          "kind": "package",
+          "family": "ConditionalAccess",
+          "filter": "CA000|CA200",
+          "label": "Deploy ALSO MFA policies for all users (CA000/CA200)"
+        }
+      ]
+    },
+    {
+      "id": "ca-mfa-admin",
+      "area": "ConditionalAccess",
+      "key": "CA-MFA-ADMIN",
+      "actions": [
+        {
+          "kind": "package",
+          "family": "ConditionalAccess",
+          "filter": "CA100|CA101|CA105",
+          "label": "Deploy ALSO admin MFA / phishing-resistant policies (CA100/101/105)"
+        }
+      ]
+    },
+    {
+      "id": "ca-legacy",
+      "area": "ConditionalAccess",
+      "key": "CA-LEGACY",
+      "actions": [
+        {
+          "kind": "package",
+          "family": "ConditionalAccess",
+          "filter": "CA002",
+          "label": "Deploy block legacy authentication (CA002)"
+        }
+      ]
+    },
+    {
+      "id": "ca-guest",
+      "area": "ConditionalAccess",
+      "key": "CA-GUEST-MFA",
+      "actions": [
+        {
+          "kind": "package",
+          "family": "ConditionalAccess",
+          "filter": "CA400",
+          "label": "Deploy guest MFA policy (CA400)"
+        }
+      ]
+    },
+    {
+      "id": "ca-azure",
+      "area": "ConditionalAccess",
+      "key": "CA-AZURE-MGMT",
+      "actions": [
+        {
+          "kind": "package",
+          "family": "ConditionalAccess",
+          "filter": "CA100",
+          "label": "Deploy admin portal / Azure management MFA (CA100)"
+        }
+      ]
+    },
+    {
+      "id": "ca-register",
+      "area": "ConditionalAccess",
+      "key": "CA-REGISTER",
+      "actions": [
+        {
+          "kind": "package",
+          "family": "ConditionalAccess",
+          "filter": "CA003|CA203",
+          "label": "Deploy security-info registration protection (CA003/CA203)"
+        }
+      ]
+    },
+    {
+      "id": "ca-signin-risk",
+      "area": "ConditionalAccess",
+      "key": "CA-SIGNIN-RISK",
+      "actions": [
+        {
+          "kind": "package",
+          "family": "ConditionalAccess",
+          "filter": "Risk",
+          "label": "Deploy sign-in risk policies (E5 package, needs Entra ID P2)"
+        }
+      ]
+    },
+    {
+      "id": "ca-user-risk",
+      "area": "ConditionalAccess",
+      "key": "CA-USER-RISK",
+      "actions": [
+        {
+          "kind": "package",
+          "family": "ConditionalAccess",
+          "filter": "Risk",
+          "label": "Deploy user risk policies (E5 package, needs Entra ID P2)"
+        }
+      ]
+    },
+    {
+      "id": "ca-device",
+      "area": "ConditionalAccess",
+      "key": "CA-DEVICE",
+      "actions": [
+        {
+          "kind": "package",
+          "family": "ConditionalAccess",
+          "filter": "CA107|CA108|CA110|CA205|CA208|CA211",
+          "label": "Deploy compliant-device policies (needs Intune compliance policies deployed first)"
+        },
+        {
+          "kind": "package",
+          "family": "Windows",
+          "types": [
+            "IntuneCompliancePolicy"
+          ],
+          "label": "Deploy Windows compliance policies"
+        }
+      ]
+    },
+    {
+      "id": "ca-session",
+      "area": "ConditionalAccess",
+      "key": "CA-ADMIN-SESSION",
+      "actions": [
+        {
+          "kind": "package",
+          "family": "ConditionalAccess",
+          "filter": "CA102|CA103",
+          "label": "Deploy admin sign-in frequency / persistent browser policies (CA102/103)"
+        }
+      ]
+    },
+    {
+      "id": "ca-bg",
+      "area": "ConditionalAccess",
+      "key": "CA-BG",
+      "actions": [
+        {
+          "kind": "sbd",
+          "steps": [
+            "BreakGlass"
+          ],
+          "label": "Create emergency access accounts (Stage 1: BreakGlass)"
+        }
+      ]
+    },
+    {
+      "id": "ca-excl",
+      "area": "ConditionalAccess",
+      "title": "excessive exclusions",
+      "actions": [
+        {
+          "kind": "manual",
+          "label": "Replace individual exclusions with one governed break-glass group; time-box temporary exclusions."
+        }
+      ]
+    },
+    {
+      "id": "am-admin-nomfa",
+      "area": "AuthMethods",
+      "title": "Administrators without MFA",
+      "actions": [
+        {
+          "kind": "package",
+          "family": "ConditionalAccess",
+          "filter": "CA100|CA101",
+          "label": "Deploy admin MFA policies"
+        },
+        {
+          "kind": "sbd",
+          "steps": [
+            "Fido2",
+            "AuthMethods"
+          ],
+          "label": "Enable passkeys/FIDO2 and authentication methods (Stage 1)"
+        }
+      ]
+    },
+    {
+      "id": "am-nomfa",
+      "area": "AuthMethods",
+      "title": "Users without MFA",
+      "actions": [
+        {
+          "kind": "package",
+          "family": "ConditionalAccess",
+          "filter": "CA000|CA200|CA003",
+          "label": "Deploy MFA for all users + registration protection"
+        }
+      ]
+    },
+    {
+      "id": "am-phish",
+      "area": "AuthMethods",
+      "title": "phishing-resistant",
+      "actions": [
+        {
+          "kind": "package",
+          "family": "ConditionalAccess",
+          "filter": "CA105",
+          "label": "Deploy phishing-resistant MFA for admins (CA105)"
+        },
+        {
+          "kind": "sbd",
+          "steps": [
+            "Fido2"
+          ],
+          "label": "Enable passkeys/FIDO2 (Stage 1)"
+        }
+      ]
+    },
+    {
+      "id": "am-weak",
+      "area": "AuthMethods",
+      "title": "SMS / voice",
+      "actions": [
+        {
+          "kind": "sbd",
+          "steps": [
+            "AuthMethods",
+            "Fido2"
+          ],
+          "label": "Harden authentication methods policy (Stage 1)"
+        }
+      ]
+    },
+    {
+      "id": "dev-noncompliant",
+      "area": "Devices",
+      "title": "Non-compliant|without disk encryption",
+      "actions": [
+        {
+          "kind": "package",
+          "family": "Windows",
+          "types": [
+            "IntuneCompliancePolicy",
+            "IntuneSettingsCatalog"
+          ],
+          "filter": "Compliance|BitLocker|Encryption|Defender",
+          "label": "Deploy Windows compliance + BitLocker/Defender baselines"
+        },
+        {
+          "kind": "package",
+          "family": "iOS",
+          "types": [
+            "IntuneCompliancePolicy"
+          ],
+          "label": "Deploy iOS compliance policies"
+        },
+        {
+          "kind": "package",
+          "family": "Android",
+          "types": [
+            "IntuneCompliancePolicy",
+            "IntuneDeviceConfiguration"
+          ],
+          "label": "Deploy Android compliance/config"
+        },
+        {
+          "kind": "package",
+          "family": "MacOS",
+          "types": [
+            "IntuneCompliancePolicy",
+            "IntuneSettingsCatalog"
+          ],
+          "filter": "Compliance|FileVault",
+          "label": "Deploy macOS compliance/FileVault"
+        }
+      ]
+    },
+    {
+      "id": "dev-jailbreak",
+      "area": "Devices",
+      "title": "Jailbroken",
+      "actions": [
+        {
+          "kind": "package",
+          "family": "iOS",
+          "types": [
+            "IntuneCompliancePolicy"
+          ],
+          "label": "Deploy iOS compliance (jailbreak block)"
+        },
+        {
+          "kind": "package",
+          "family": "Android",
+          "types": [
+            "IntuneCompliancePolicy"
+          ],
+          "label": "Deploy Android compliance (root block)"
+        }
+      ]
+    },
+    {
+      "id": "dev-unmanaged",
+      "area": "Devices",
+      "title": "not managed by Intune",
+      "actions": [
+        {
+          "kind": "package",
+          "family": "ConditionalAccess",
+          "filter": "CA005|CA203|CA205|CA211",
+          "label": "Deploy enrollment / compliant-device CA policies"
+        },
+        {
+          "kind": "sbd",
+          "steps": [
+            "IntuneEnrollment"
+          ],
+          "label": "Configure Intune enrollment (Stage 1)"
+        }
+      ]
+    },
+    {
+      "id": "app-consent",
+      "area": "EnterpriseApps",
+      "title": "delegated high-privilege",
+      "actions": [
+        {
+          "kind": "sbd",
+          "steps": [
+            "Consent"
+          ],
+          "label": "Restrict user consent + admin consent workflow (Stage 1: Consent)"
+        }
+      ]
+    },
+    {
+      "id": "app-critical",
+      "area": "EnterpriseApps",
+      "title": "critical permissions",
+      "actions": [
+        {
+          "kind": "manual",
+          "label": "Review each flagged app in Entra > Enterprise applications; remove tenant-wide high-privilege roles or replace with scoped permissions (e.g. Sites.Selected)."
+        }
+      ]
+    },
+    {
+      "id": "app-owner",
+      "area": "EnterpriseApps",
+      "title": "without an owner",
+      "actions": [
+        {
+          "kind": "manual",
+          "label": "Assign two owners per app or retire the app."
+        }
+      ]
+    },
+    {
+      "id": "app-creds",
+      "area": "EnterpriseApps",
+      "title": "credential|secret",
+      "actions": [
+        {
+          "kind": "manual",
+          "label": "Rotate / remove expired and long-lived secrets; prefer certificates or workload identity federation."
+        }
+      ]
+    },
+    {
+      "id": "role-perm",
+      "area": "Roles",
+      "title": "permanently",
+      "actions": [
+        {
+          "kind": "sbd",
+          "steps": [
+            "PrivilegedAccess"
+          ],
+          "label": "Configure PIM / privileged access (Stage 1: PrivilegedAccess)"
+        }
+      ]
+    },
+    {
+      "id": "role-ga",
+      "area": "Roles",
+      "title": "Global Administrators",
+      "actions": [
+        {
+          "kind": "manual",
+          "label": "Reduce Global Administrators to 2-5; use least-privileged roles and PIM."
+        }
+      ]
+    },
+    {
+      "id": "role-guest",
+      "area": "Roles",
+      "title": "Guest accounts hold",
+      "actions": [
+        {
+          "kind": "manual",
+          "label": "Remove privileged roles from guest accounts."
+        }
+      ]
+    },
+    {
+      "id": "sbd-drift",
+      "area": "SecureByDefault",
+      "title": "Baseline drift: (?<step>\\w+)",
+      "actions": [
+        {
+          "kind": "sbd",
+          "stepsFromTitle": true,
+          "label": "Re-apply Stage 1 step (guided)"
+        }
+      ]
+    },
+    {
+      "id": "inactive",
+      "area": "InactiveUsers",
+      "title": ".",
+      "actions": [
+        {
+          "kind": "manual",
+          "label": "Disable then delete inactive accounts; reclaim licences; run guest access reviews."
+        }
+      ]
+    },
+    {
+      "id": "sites",
+      "area": "SitesGroups",
+      "title": ".",
+      "actions": [
+        {
+          "kind": "manual",
+          "label": "Assign owners to ownerless groups/sites; enable group expiration and site lifecycle policies."
+        }
+      ]
+    },
+    {
+      "id": "alerts",
+      "area": "SecurityAlerts",
+      "title": ".",
+      "actions": [
+        {
+          "kind": "manual",
+          "label": "Triage in the Defender portal (use the link in the Alerts page)."
+        }
+      ]
+    },
+    {
+      "id": "zt",
+      "area": "ZeroTrust",
+      "title": ".",
+      "actions": [
+        {
+          "kind": "manual",
+          "label": "Open the Microsoft Zero Trust report for per-test remediation guidance."
+        }
+      ]
+    }
+  ]
+}

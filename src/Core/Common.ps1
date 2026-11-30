@@ -88,8 +88,8 @@ function New-AsoKpi {
 }
 
 function New-AsoFinding {
-    param([ValidateSet('Critical', 'High', 'Medium', 'Low', 'Info')][string]$Severity, [string]$Title, [string]$Detail = '', [int]$Count = 0, [string]$Recommendation = '')
-    [pscustomobject]@{ Severity = $Severity; Title = $Title; Detail = $Detail; Count = $Count; Recommendation = $Recommendation }
+    param([ValidateSet('Critical', 'High', 'Medium', 'Low', 'Info')][string]$Severity, [string]$Title, [string]$Detail = '', [int]$Count = 0, [string]$Recommendation = '', [string]$Key = '')
+    [pscustomobject]@{ Severity = $Severity; Title = $Title; Detail = $Detail; Count = $Count; Recommendation = $Recommendation; Key = $Key }
 }
 
 function New-AsoTable {

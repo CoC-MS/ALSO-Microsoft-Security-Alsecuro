@@ -3,10 +3,13 @@
 function Get-AsoSbdSource { Get-AsoPolicySources | Where-Object { $_.id -eq 'sbd' } | Select-Object -First 1 }
 
 function Get-AsoSbdScriptPath {
+    # Latest published version (auto-synced) if present, otherwise the copy bundled with the app.
     $src = Get-AsoSbdSource; if (-not $src) { throw 'Source "sbd" is not configured in config/app.json.' }
     $p = Join-Path (Join-Path (Get-AsoSourceDir $src) 'content') ([string]$src.entry)
-    if (-not (Test-Path $p)) { throw 'The Stage 1 script is not downloaded yet. Use "Sync policies" first.' }
-    $p
+    if (Test-Path $p) { return $p }
+    $fb = Join-Path (Get-AsoRoot) ('vendor/sbd/' + [string]$src.entry)
+    if (Test-Path $fb) { return $fb }
+    throw 'The Stage 1 script is not available (no synced copy and no bundled copy).'
 }
 
 function Start-AsoSbdRun {

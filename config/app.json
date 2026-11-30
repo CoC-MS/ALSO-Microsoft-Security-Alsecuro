@@ -21,25 +21,114 @@
   },
   "policySources": [
     {
-      "name": "ALSO Secure by Default (Stage 1)",
       "id": "sbd",
-      "type": "script",
+      "name": "ALSO Secure by Default (Stage 1)",
       "repo": "CoC-MS/ALSO-Microsoft-Security-SecureByDefault",
       "branch": "main",
+      "type": "script",
+      "enabled": true,
       "entry": "scripts/Invoke-SecureByDefault.ps1",
-      "enabled": true
+      "fallback": "vendor/sbd"
     },
     {
-      "name": "ALSO Microsoft Security Fundamentals and Copilot Readiness (policy packages)",
-      "id": "fundamentals",
-      "type": "policies",
-      "repo": "CoC-MS/ALSO-Microsoft-Security-Fundamentals-and-Copilot-Readiness",
+      "id": "ca",
+      "name": "Conditional Access",
+      "repo": "CoC-MS/ALSO-Microsoft-Security-Conditional-Access",
       "branch": "main",
-      "enabled": true
+      "type": "package",
+      "enabled": true,
+      "family": "ConditionalAccess"
+    },
+    {
+      "id": "windows",
+      "name": "Windows",
+      "repo": "CoC-MS/ALSO-Microsoft-Security-Windows",
+      "branch": "main",
+      "type": "package",
+      "enabled": true,
+      "family": "Windows"
+    },
+    {
+      "id": "windowsserver",
+      "name": "Windows Server",
+      "repo": "CoC-MS/ALSO-Microsoft-Security-WindowsServer",
+      "branch": "main",
+      "type": "package",
+      "enabled": true,
+      "family": "WindowsServer"
+    },
+    {
+      "id": "linux",
+      "name": "Linux",
+      "repo": "CoC-MS/ALSO-Microsoft-Security-Linux",
+      "branch": "main",
+      "type": "package",
+      "enabled": true,
+      "family": "Linux"
+    },
+    {
+      "id": "macos",
+      "name": "macOS",
+      "repo": "CoC-MS/ALSO-Microsoft-Security-MacOS",
+      "branch": "main",
+      "type": "package",
+      "enabled": true,
+      "family": "MacOS"
+    },
+    {
+      "id": "ios",
+      "name": "iOS and iPadOS",
+      "repo": "CoC-MS/ALSO-Microsoft-Security-iOSandiPadOS",
+      "branch": "main",
+      "type": "package",
+      "enabled": true,
+      "family": "iOS"
+    },
+    {
+      "id": "android",
+      "name": "Android",
+      "repo": "CoC-MS/ALSO-Microsoft-Security-Android",
+      "branch": "main",
+      "type": "package",
+      "enabled": true,
+      "family": "Android"
+    },
+    {
+      "id": "aiwin11",
+      "name": "AI Security Windows 11",
+      "repo": "CoC-MS/ALSO-Microsoft-Security-AI-Security-Windows11",
+      "branch": "main",
+      "type": "package",
+      "enabled": true,
+      "family": "AIWindows11"
+    },
+    {
+      "id": "purview",
+      "name": "Purview (deployed by Stage 1)",
+      "repo": "CoC-MS/ALSO-Microsoft-Security-Purview",
+      "branch": "main",
+      "type": "reference",
+      "enabled": true,
+      "family": "Purview"
+    },
+    {
+      "id": "attackprevention",
+      "name": "Attack Prevention templates",
+      "repo": "CoC-MS/CoC-MS-ALSO-Microsoft-Security-AttackPrevention",
+      "branch": "main",
+      "type": "reference",
+      "enabled": true,
+      "family": "AttackPrevention"
     }
   ],
   "zeroTrust": {
     "module": "ZeroTrustAssessment",
     "days": 30
+  },
+  "autoSync": {
+    "enabled": true,
+    "checkOnStart": true,
+    "intervalMinutes": 60,
+    "minMinutesBetweenChecks": 30
   }
 }

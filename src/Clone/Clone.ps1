@@ -24,7 +24,21 @@ function Get-AsoCloneTypes {
         @{ Id = 'ConditionalAccessPolicy'; Title = 'Conditional Access policies'; Kind = 'collection'; List = '/identity/conditionalAccess/policies'; Key = 'displayName'; Create = '/identity/conditionalAccess/policies'; Update = 'PATCH'; Order = 10; Risk = 'High' }
     ) | ForEach-Object { [pscustomobject]$_ }
 }
-function Get-AsoCloneType([string]$Id) { Get-AsoCloneTypes | Where-Object { $_.Id -eq $Id } | Select-Object -First 1 }
+function Get-AsoAllCloneTypes {
+    # Built-in types + types declared in config/package-types.json (deployable package folders and 'unsupported' placeholders)
+    $all = New-Object System.Collections.Generic.List[object]
+    foreach ($t in Get-AsoCloneTypes) { $all.Add($t) }
+    $known = @{}; foreach ($t in $all) { $known[$t.Id] = $true }
+    $pt = Read-AsoJson (Join-Path (Get-AsoRoot) 'config/package-types.json')
+    foreach ($p in $pt.types.PSObject.Properties) {
+        $d = $p.Value
+        if ($known.ContainsKey([string]$d.id)) { continue }; $known[[string]$d.id] = $true
+        if ($d.unsupported) { $all.Add([pscustomobject]@{ Id = [string]$d.id; Title = $p.Name; Kind = 'unsupported'; Unsupported = $true; Note = [string]$d.note; Order = 99; Risk = 'Info' }); continue }
+        $all.Add([pscustomobject]@{ Id = [string]$d.id; Title = $p.Name; Kind = 'collection'; List = [string]$d.list; Key = [string]$d.key; Create = [string]$d.create; Update = 'PATCH'; Beta = [bool]$d.beta; Order = [int]$d.order; Risk = [string]$d.risk; Whitelist = @($d.whitelist); KeepId = [bool]$d.keepId; PackageOnly = $true })
+    }
+    $all.ToArray()
+}
+function Get-AsoCloneType([string]$Id) { Get-AsoAllCloneTypes | Where-Object { $_.Id -eq $Id } | Select-Object -First 1 }
 
 # ---------- normalisation ----------
 function ConvertTo-AsoCleanBody {
@@ -94,11 +108,12 @@ function ConvertTo-AsoPortableCa {
 function Get-AsoCloneResources {
     <# Reads one type from a tenant. Returns raw objects (id included). #>
     param($Tenant, $Type)
-    if ($Type.Kind -eq 'singleton') { $r = Invoke-AsoGraph -Tenant $Tenant -Uri $Type.List; return @($r) }
+    $beta = [bool]$Type.Beta
+    if ($Type.Kind -eq 'singleton') { $r = Invoke-AsoGraph -Tenant $Tenant -Uri $Type.List -Beta:$beta; return @($r) }
     $uri = $Type.List
-    if ($Type.ListProp) { $r = Invoke-AsoGraph -Tenant $Tenant -Uri $uri; return @($r.$($Type.ListProp)) }
-    $items = @(Invoke-AsoGraph -Tenant $Tenant -Uri $uri)
-    if ($Type.Settings) { foreach ($i in $items) { $i | Add-Member -NotePropertyName settings -NotePropertyValue @(Invoke-AsoGraph -Tenant $Tenant -Uri "$($Type.List)/$($i.id)/settings") -Force } }
+    if ($Type.ListProp) { $r = Invoke-AsoGraph -Tenant $Tenant -Uri $uri -Beta:$beta; return @($r.$($Type.ListProp)) }
+    $items = @(Invoke-AsoGraph -Tenant $Tenant -Uri $uri -Beta:$beta)
+    if ($Type.Settings) { foreach ($i in $items) { $i | Add-Member -NotePropertyName settings -NotePropertyValue @(Invoke-AsoGraph -Tenant $Tenant -Uri "$($Type.List)/$($i.id)/settings" -Beta:$beta) -Force } }
     $items
 }
 
@@ -164,19 +179,22 @@ function Test-AsoTenantAgainstSnapshot {
     $out = New-Object System.Collections.Generic.List[object]
     $locNames = @{}; $cache = @{}
     $typeIds = @($Snapshot.resources | ForEach-Object { ([string]$_.type).Split('/')[-1] } | Select-Object -Unique)
-    foreach ($d in (Get-AsoCloneTypes | Where-Object { $typeIds -contains $_.Id } | Sort-Object Order)) {
+    foreach ($d in (Get-AsoAllCloneTypes | Where-Object { $typeIds -contains $_.Id -and -not $_.Unsupported } | Sort-Object Order)) {
         if ($OnProgress) { & $OnProgress "Comparing $($d.Title) in $($Tenant.DisplayName)..." }
         try { $cache[$d.Id] = @(Get-AsoCloneResources -Tenant $Tenant -Type $d) }
         catch { foreach ($r in @($Snapshot.resources | Where-Object { $_.type -eq "ALSO.Tenant/$($d.Id)" })) { $out.Add([pscustomobject]@{ Tenant = $Tenant.DisplayName; TenantId = $Tenant.TenantId; Type = $d.Id; Name = $r.key; State = 'Unreadable'; Detail = $_.Exception.Message; Diff = @(); Risk = $d.Risk; Resource = $r; CurrentId = '' }) }; continue }
         if ($d.Id -eq 'NamedLocation') { foreach ($l in $cache[$d.Id]) { $locNames[[string]$l.id] = [string]$l.displayName } }
     }
     foreach ($r in @($Snapshot.resources)) {
-        $d = Get-AsoCloneType (([string]$r.type).Split('/')[-1]); if (-not $d -or -not $cache.ContainsKey($d.Id)) { continue }
+        $d = Get-AsoCloneType (([string]$r.type).Split('/')[-1]); if (-not $d) { continue }
+        if ($d.Unsupported) { $out.Add([pscustomobject]@{ Tenant = $Tenant.DisplayName; TenantId = $Tenant.TenantId; Type = $d.Id; Name = [string]$r.key; State = 'Unsupported'; Detail = [string]$d.Note; Diff = @(); Risk = 'Info'; Resource = $r; CurrentId = '' }); continue }
+        if (-not $cache.ContainsKey($d.Id)) { continue }
         $row = [ordered]@{ Tenant = $Tenant.DisplayName; TenantId = $Tenant.TenantId; Type = $d.Id; Name = [string]$r.key; State = ''; Detail = ''; Diff = @(); Risk = $d.Risk; Resource = $r; CurrentId = '' }
         if ($r.needsMapping -and $Snapshot.mode -eq 'Portable') { $row.State = 'NeedsMapping'; $row.Detail = (@($r.notes) -join ' '); $out.Add([pscustomobject]$row); continue }
         $current = if ($d.Kind -eq 'singleton') { @($cache[$d.Id])[0] } else { @($cache[$d.Id] | Where-Object { [string]$_.$($d.Key) -eq [string]$r.key }) | Select-Object -First 1 }
         if (-not $current) { $row.State = 'Missing'; $row.Detail = $(if ($d.NoCreate) { 'Not present and cannot be created' } else { 'Will be created' }); $out.Add([pscustomobject]$row); continue }
         $row.CurrentId = [string]$current.id
+        if ($Snapshot.mode -eq 'Package') { $row.State = 'InDesiredState'; $row.Detail = 'Already present (matched by name)'; $out.Add([pscustomobject]$row); continue }
         # normalise current to the same shape as the snapshot
         if ($d.Id -eq 'ConditionalAccessPolicy' -and $Snapshot.mode -eq 'Portable') { $cur = (ConvertTo-AsoPortableCa -Policy $current -LocationNames $locNames).Body }
         elseif ($d.Keep) { $cur = [ordered]@{}; foreach ($k in $d.Keep) { if ($null -ne $current.$k) { $cur[$k] = ConvertTo-AsoCleanBody $current.$k $false } } }
@@ -244,44 +262,72 @@ function Merge-AsoCaTenantRefs {
     }
 }
 
+function Resolve-AsoPackageIds {
+    # Replace the package author's object ids (groups, locations, auth contexts) with the ids of the same-named objects in the target tenant.
+    param([string]$Json, $Migration, [hashtable]$TargetMap)
+    $missing = @()
+    foreach ($o in @($Migration)) {
+        $type = [string]$o.Type; $name = [string]$o.DisplayName; $old = [string]$o.Id
+        if (-not $old -or $Json -notlike "*$old*") { continue }
+        $m = $TargetMap[$type]
+        if ($m -and $m.ContainsKey($name)) { if ($m[$name] -ne $old) { $Json = $Json.Replace($old, [string]$m[$name]) } } else { $missing += "$type '$name'" }
+    }
+    @{ Json = $Json; Missing = $missing }
+}
+
 function Invoke-AsoCloneApply {
     <#
       DSC "Set" for the selected Test rows (Missing / Drifted). Never deletes. Writes a restore point BEFORE finishing (also on error).
       -RestoreOriginalState : (backup restore) create CA policies in their original state instead of report-only.
     #>
-    param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)]$Rows, [Parameter(Mandatory)]$Snapshot, [string[]]$ExcludeGroupIds, [switch]$RestoreOriginalState, [switch]$WhatIf, [scriptblock]$OnProgress)
+    param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)]$Rows, [Parameter(Mandatory)]$Snapshot, [string[]]$ExcludeGroupIds, [switch]$RestoreOriginalState, [string]$PackageCaState = 'disabled', [switch]$WhatIf, [scriptblock]$OnProgress)
     $ts = (Get-Date).ToString('yyyyMMdd-HHmmss')
     $rp = [ordered]@{ schema = 'alsecuro.restore-point/1'; tenantId = $Tenant.TenantId; tenantName = $Tenant.DisplayName; createdUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); snapshot = $Snapshot.name; whatIf = [bool]$WhatIf; created = @(); updated = @() }
     $results = New-Object System.Collections.Generic.List[object]
     $targetLoc = @{}
     try { foreach ($l in @(Invoke-AsoGraph -Tenant $Tenant -Uri '/identity/conditionalAccess/namedLocations')) { $targetLoc[[string]$l.displayName] = [string]$l.id } } catch { }
-    $todo = @($Rows | Where-Object { $_.State -in 'Missing', 'Drifted' } | Sort-Object @{e = { (Get-AsoCloneType $_.Type).Order } })
+    $isPackage = ($Snapshot.mode -eq 'Package')
+    $targetMap = @{ Group = @{}; NamedLocation = @{}; AuthenticationContext = @{} }
+    if ($isPackage) {
+        foreach ($pair in @(@('Group', '/groups?$select=id,displayName&$top=999', 'displayName', $false), @('NamedLocation', '/identity/conditionalAccess/namedLocations', 'displayName', $false), @('AuthenticationContext', '/identity/conditionalAccess/authenticationContextClassReferences', 'displayName', $false))) {
+            try { foreach ($x in @(Invoke-AsoGraph -Tenant $Tenant -Uri $pair[1])) { $targetMap[$pair[0]][[string]$x.$($pair[2])] = [string]$x.id } } catch { }
+        }
+    }
+    $todo = @($Rows | Where-Object { $_.State -in 'Missing', 'Drifted' -and ($_.State -eq 'Missing' -or -not $isPackage) } | Sort-Object @{e = { (Get-AsoCloneType $_.Type).Order } })
     try {
         foreach ($row in $todo) {
             $d = Get-AsoCloneType $row.Type
             if ($OnProgress) { & $OnProgress "$(if ($WhatIf) { 'Planning' } else { 'Applying' }) $($d.Id): $($row.Name)" }
             $r = [ordered]@{ Type = $d.Id; Name = $row.Name; Action = ''; Outcome = ''; Detail = '' }
             try {
-                $body = $row.Resource.properties | ConvertTo-Json -Depth 30 | ConvertFrom-Json -AsHashtable
+                $json = $row.Resource.properties | ConvertTo-Json -Depth 30
+                if ($isPackage -and $d.Id -in 'ConditionalAccessPolicy') {
+                    $rz = Resolve-AsoPackageIds -Json $json -Migration $Snapshot.migration -TargetMap $targetMap
+                    if ($rz.Missing.Count) { throw "Dependencies not found in the target tenant: $(($rz.Missing | Select-Object -Unique) -join ', '). Deploy the package Groups/Named locations first." }
+                    $json = $rz.Json
+                }
+                $body = $json | ConvertFrom-Json -AsHashtable
+                if ($isPackage -and $d.Id -eq 'Group' -and -not $body.ContainsKey('mailNickname')) { $body['mailNickname'] = 'also-' + [guid]::NewGuid().ToString('N').Substring(0, 12) }
                 if ($d.Id -eq 'ConditionalAccessPolicy') {
                     if ($Snapshot.mode -eq 'Portable') { $miss = Resolve-AsoCaLocationTokens -Body $body -TargetLocIds $targetLoc; if ($miss) { throw "Named location(s) not found in target: $($miss -join ', ')" } }
                 }
                 if ($row.State -eq 'Missing') {
                     if ($d.NoCreate) { throw 'Cannot be created (exists by default).' }
                     if ($d.Id -eq 'ConditionalAccessPolicy') {
-                        if (-not $RestoreOriginalState) { $body['state'] = 'enabledForReportingButNotEnforced' }
+                        if ($isPackage) { $body['state'] = $PackageCaState } elseif (-not $RestoreOriginalState) { $body['state'] = 'enabledForReportingButNotEnforced' }
                         if ($ExcludeGroupIds) { $body['conditions']['users']['excludeGroups'] = @(@($body['conditions']['users']['excludeGroups']) + $ExcludeGroupIds | Select-Object -Unique) }
                     }
                     $r.Action = "POST $($d.Create)"
-                    if ($WhatIf) { $r.Outcome = 'WhatIf'; $r.Detail = 'Would create' }
+                    if ($WhatIf) { $r.Outcome = 'WhatIf'; $r.Detail = 'Would create'; if ($targetMap.ContainsKey($d.Id)) { $targetMap[$d.Id][[string]$row.Name] = 'planned-' + [guid]::NewGuid().ToString() } }
                     else {
-                        $new = Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri $d.Create -Body $body -Write
-                        $rp.created += [ordered]@{ type = $d.Id; name = $row.Name; id = [string]$new.id; uri = $d.Create }
+                        $new = Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri $d.Create -Body $body -Write -Beta:([bool]$d.Beta)
+                        $rp.created += [ordered]@{ type = $d.Id; name = $row.Name; id = [string]$new.id; uri = $d.Create; beta = [bool]$d.Beta }
                         if ($d.Id -eq 'NamedLocation') { $targetLoc[[string]$row.Name] = [string]$new.id }
-                        $r.Outcome = 'Created'; $r.Detail = $(if ($d.Id -eq 'ConditionalAccessPolicy' -and -not $RestoreOriginalState) { 'Created in REPORT-ONLY mode' } elseif ($d.Id -like 'Intune*' -or $d.Id -like 'AppProtection*') { 'Created without assignments' } else { 'Created' })
+                        if ($targetMap.ContainsKey($d.Id)) { $targetMap[$d.Id][[string]$row.Name] = [string]$new.id }
+                        $r.Outcome = 'Created'; $r.Detail = $(if ($d.Id -eq 'ConditionalAccessPolicy' -and $isPackage) { "Created, state: $PackageCaState (review, pilot, then enable)" } elseif ($d.Id -eq 'ConditionalAccessPolicy' -and -not $RestoreOriginalState) { 'Created in REPORT-ONLY mode' } elseif ($d.Id -like 'Intune*' -or $d.Id -like 'AppProtection*') { 'Created without assignments' } else { 'Created' })
                     }
                 } else {
-                    $cur = if ($d.Kind -eq 'singleton') { Invoke-AsoGraph -Tenant $Tenant -Uri $d.List } else { Invoke-AsoGraph -Tenant $Tenant -Uri "$($d.List)/$($row.CurrentId)" }
+                    $cur = if ($d.Kind -eq 'singleton') { Invoke-AsoGraph -Tenant $Tenant -Uri $d.List -Beta:([bool]$d.Beta) } else { Invoke-AsoGraph -Tenant $Tenant -Uri "$($d.List)/$($row.CurrentId)" -Beta:([bool]$d.Beta) }
                     if ($d.Id -eq 'ConditionalAccessPolicy') { $body.Remove('state'); if ($Snapshot.mode -eq 'Portable') { Merge-AsoCaTenantRefs -Body $body -Current $cur } }
                     $path = if ($d.UpdatePath) { "$($d.UpdatePath)/$($row.CurrentId)" } elseif ($d.Kind -eq 'singleton') { $d.List } else { "$($d.List)/$($row.CurrentId)" }
                     if ($d.Id -eq 'AuthMethodConfig' -and -not $body.Contains('@odata.type') -and $cur.'@odata.type') { $body['@odata.type'] = $cur.'@odata.type' }
@@ -290,8 +336,8 @@ function Invoke-AsoCloneApply {
                     else {
                         $prior = ConvertTo-AsoCleanBody $cur
                         if ($d.Settings -and $null -eq $prior['settings']) { $prior['settings'] = ConvertTo-AsoCleanBody @(Invoke-AsoGraph -Tenant $Tenant -Uri "$($d.List)/$($row.CurrentId)/settings") $false }
-                        $rp.updated += [ordered]@{ type = $d.Id; name = $row.Name; id = $row.CurrentId; method = $d.Update; path = $path; prior = $prior }
-                        [void](Invoke-AsoGraph -Tenant $Tenant -Method $d.Update -Uri $path -Body $body -Write)
+                        $rp.updated += [ordered]@{ type = $d.Id; name = $row.Name; id = $row.CurrentId; method = $d.Update; path = $path; prior = $prior; beta = [bool]$d.Beta }
+                        [void](Invoke-AsoGraph -Tenant $Tenant -Method $d.Update -Uri $path -Body $body -Write -Beta:([bool]$d.Beta))
                         $r.Outcome = 'Updated'; $r.Detail = "Updated $($row.Diff.Count) propert$(if ($row.Diff.Count -eq 1) { 'y' } else { 'ies' })"
                     }
                 }
@@ -326,7 +372,7 @@ function Undo-AsoCloneApply {
         try {
             if ($WhatIf) { $o.Outcome = 'WhatIf' } else {
                 $body = $u.prior | ConvertTo-Json -Depth 40 | ConvertFrom-Json -AsHashtable
-                [void](Invoke-AsoGraph -Tenant $Tenant -Method $u.method -Uri $u.path -Body $body -Write); $o.Outcome = 'Reverted'
+                [void](Invoke-AsoGraph -Tenant $Tenant -Method $u.method -Uri $u.path -Body $body -Write -Beta:([bool]$u.beta)); $o.Outcome = 'Reverted'
             }
         } catch { $o.Outcome = 'Failed'; $o.Detail = $_.Exception.Message }
         $out.Add([pscustomobject]$o)
@@ -335,7 +381,7 @@ function Undo-AsoCloneApply {
         $o = [ordered]@{ Action = 'Delete created'; Type = $c.type; Name = $c.name; Outcome = ''; Detail = '' }
         try {
             if ($WhatIf) { $o.Outcome = 'WhatIf' } else {
-                try { [void](Invoke-AsoGraph -Tenant $Tenant -Method DELETE -Uri "$($c.uri)/$($c.id)" -Write); $o.Outcome = 'Deleted' }
+                try { [void](Invoke-AsoGraph -Tenant $Tenant -Method DELETE -Uri "$($c.uri)/$($c.id)" -Write -Beta:([bool]$c.beta)); $o.Outcome = 'Deleted' }
                 catch { if ((Get-AsoStatusCode $_) -eq 404) { $o.Outcome = 'AlreadyGone' } else { throw } }
             }
         } catch { $o.Outcome = 'Failed'; $o.Detail = $_.Exception.Message }

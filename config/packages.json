@@ -1,0 +1,152 @@
+{
+  "_comment": "Policy package families. 'source' = id in config/app.json policySources. 'tiers' = folder inside the repo. Licence -> tier is resolved from the guide tables in the repo README.",
+  "families": [
+    {
+      "id": "ConditionalAccess",
+      "title": "Conditional Access",
+      "source": "ca",
+      "os": null,
+      "guide": true,
+      "tierOrder": [
+        "BP",
+        "E5",
+        "E7"
+      ],
+      "tiers": {
+        "BP": "ALSO_CA_BP",
+        "E5": "ALSO_CA_E5",
+        "E7": "ALSO_CA_E7"
+      },
+      "defaultTier": "BP"
+    },
+    {
+      "id": "Windows",
+      "title": "Windows 11 (Intune)",
+      "source": "windows",
+      "os": "Windows",
+      "guide": true,
+      "tierOrder": [
+        "BP",
+        "E5",
+        "Full"
+      ],
+      "tiers": {
+        "BP": "Windows/BP",
+        "E5": "Windows/E5",
+        "Full": "Windows/Full"
+      },
+      "defaultTier": "BP"
+    },
+    {
+      "id": "AIWindows11",
+      "title": "AI security for Windows 11",
+      "source": "aiwin11",
+      "os": "Windows",
+      "guide": true,
+      "tierOrder": [
+        "BP",
+        "E7"
+      ],
+      "tiers": {
+        "BP": "ALSO_AI_SECURITY_WINDOWS11_BP",
+        "E7": "ALSO_AI_SECURITY_WINDOWS11_E7"
+      },
+      "defaultTier": "BP"
+    },
+    {
+      "id": "MacOS",
+      "title": "macOS",
+      "source": "macos",
+      "os": "macOS",
+      "guide": true,
+      "tierOrder": [
+        "BP",
+        "E5"
+      ],
+      "tiers": {
+        "BP": "ALSO_MACOS_BP",
+        "E5": "ALSO_MACOS_E5"
+      },
+      "defaultTier": "BP"
+    },
+    {
+      "id": "iOS",
+      "title": "iOS / iPadOS",
+      "source": "ios",
+      "os": "iOS",
+      "guide": true,
+      "tierOrder": [
+        "BP",
+        "E5"
+      ],
+      "tiers": {
+        "BP": "ALSO_IOS_BP",
+        "E5": "ALSO_IOS_E5"
+      },
+      "defaultTier": "BP"
+    },
+    {
+      "id": "Android",
+      "title": "Android",
+      "source": "android",
+      "os": "Android",
+      "guide": true,
+      "tierOrder": [
+        "BP",
+        "E5",
+        "Full"
+      ],
+      "tiers": {
+        "BP": "Android/BP",
+        "E5": "Android/E5",
+        "Full": "Android/Full"
+      },
+      "defaultTier": "BP"
+    },
+    {
+      "id": "WindowsServer",
+      "title": "Windows Server (Defender for servers)",
+      "source": "windowsserver",
+      "os": "Windows Server",
+      "guide": false,
+      "serverTag": true,
+      "tierOrder": [
+        "ALL"
+      ],
+      "tiers": {
+        "ALL": "ALSO_WINDOWSSERVER_POLICIES"
+      },
+      "defaultTier": "ALL"
+    },
+    {
+      "id": "LinuxServer",
+      "title": "Linux Server (Defender for servers)",
+      "source": "linux",
+      "os": "Linux",
+      "guide": false,
+      "serverTag": true,
+      "tierOrder": [
+        "ALL"
+      ],
+      "tiers": {
+        "ALL": "ALSO_LINUX_SERVER"
+      },
+      "defaultTier": "ALL"
+    },
+    {
+      "id": "LinuxDesktop",
+      "title": "Linux Desktop",
+      "source": "linux",
+      "os": "Linux",
+      "guide": false,
+      "needsAddon": "DefenderSuite",
+      "tierOrder": [
+        "ALL"
+      ],
+      "tiers": {
+        "ALL": "ALSO_LINUX_DESKTOP"
+      },
+      "defaultTier": "ALL"
+    }
+  ]
+}

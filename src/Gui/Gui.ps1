@@ -20,7 +20,12 @@ function Set-AsoUiTheme([string]$Name) {
     $t = $script:Themes[$Name]
     foreach ($k in $t.Keys) {
         $c = [Windows.Media.ColorConverter]::ConvertFromString($t[$k])
-        $script:Window.Resources[$k] = New-Object Windows.Media.SolidColorBrush $c
+        # IMPORTANT: hand WPF a real .NET brush (not a PowerShell-wrapped PSObject), otherwise DynamicResource yields the string '#FFxxxxxx'.
+        $brush = [Windows.Media.SolidColorBrush]::new([Windows.Media.Color]$c)
+        $brush.Freeze()
+        $res = $script:Window.Resources
+        if ($res.Contains($k)) { $res.Remove($k) }
+        $res.Add($k, [object]$brush.psobject.BaseObject)
     }
     $script:Ui.ThemeToggle.Content = if ($Name -eq 'dark') { 'Light mode' } else { 'Dark mode' }
     $script:Ui.ThemeToggle.IsChecked = ($Name -eq 'dark')
@@ -43,11 +48,12 @@ function Set-AsoStep([int]$N) {
 }
 
 function Show-AsoPage([string]$Page) {
-    foreach ($p in 'Home', 'Customers', 'Dashboard', 'Alerts', 'Stage1', 'Clone', 'Azure', 'Zt', 'Settings') { $script:Ui["Page$p"].Visibility = if ($p -eq $Page) { 'Visible' } else { 'Collapsed' } }
+    foreach ($p in 'Home', 'Customers', 'Dashboard', 'Packages', 'Alerts', 'Stage1', 'Clone', 'Azure', 'Zt', 'Settings') { $script:Ui["Page$p"].Visibility = if ($p -eq $Page) { 'Visible' } else { 'Collapsed' } }
     switch ($Page) {
         'Home' { Set-AsoStep 1; Update-AsoHome }
         'Customers' { Set-AsoStep 1; Update-AsoCustomerGrid }
         'Dashboard' { Set-AsoStep 2; Show-AsoDashboardPage }
+        'Packages' { Set-AsoStep 3; Show-AsoRecs }
         'Alerts' { Set-AsoStep 2; Update-AsoAlertsGrid }
         'Stage1' { Set-AsoStep 3; Update-AsoSourceGrid }
         'Clone' { Set-AsoStep 3; Update-AsoCloneUi }
@@ -157,13 +163,15 @@ function Invoke-AsoTick {
             if ($j.OnDone) { try { & $j.OnDone $st } catch { Write-AsoLog "OnDone error: $($_.Exception.Message)" 'ERROR' } }
         }
     }
-    $script:AlertTick++
+    $script:AlertTick++; $script:SyncTick++
+    $iv = [int](Get-AsoConfig).autoSync.intervalMinutes; if ($iv -lt 5) { $iv = 60 }
+    if ((Get-AsoConfig).autoSync.enabled -ne $false -and $script:SyncTick -ge ($iv * 120) -and $script:ActiveJobs.Count -eq 0) { $script:SyncTick = 0; Invoke-AsoSync $false }
     if ($script:Ui.ChkAutoAlerts.IsChecked -and $script:AlertTick -ge 1800 -and $script:ActiveJobs.Count -eq 0) { $script:AlertTick = 0; Invoke-AsoAlertsRefresh }
     # console queue (one guided console at a time)
-    if ($script:ConsoleProc -and $script:ConsoleProc.HasExited) { $script:ConsoleProc = $null }
+    if ($script:ConsoleProc -and $script:ConsoleProc.HasExited) { $script:ConsoleProc = $null; if ($script:ConsoleOnExit) { $cb = $script:ConsoleOnExit; $script:ConsoleOnExit = $null; try { & $cb } catch { Write-AsoLog "Console exit hook: $($_.Exception.Message)" 'WARN' } } }
     if (-not $script:ConsoleProc -and $script:ConsoleQueue.Count -gt 0) {
         $task = $script:ConsoleQueue.Dequeue()
-        try { $script:ConsoleProc = & $task.Action; $script:Ui.QueueText.Text = "Running: $($task.Title) ($($script:ConsoleQueue.Count) more queued)" }
+        try { $script:ConsoleProc = & $task.Action; $script:ConsoleOnExit = $task.OnExit; $script:Ui.QueueText.Text = "Running: $($task.Title) ($($script:ConsoleQueue.Count) more queued)" }
         catch { Show-AsoMessage "$($task.Title): $($_.Exception.Message)" 'Error'; Write-AsoLog "$($task.Title): $($_.Exception.Message)" 'ERROR' }
     } elseif (-not $script:ConsoleProc) { if ($script:Ui.QueueText.Text -like 'Running*') { $script:Ui.QueueText.Text = 'Queue finished. Use "Import latest reports to dashboard".' } }
     # log tail
@@ -181,7 +189,7 @@ function Invoke-AsoTick {
     } catch { }
 }
 
-function Add-AsoConsoleTask([string]$Title, [scriptblock]$Action) { $script:ConsoleQueue.Enqueue(@{ Title = $Title; Action = $Action }); $script:Ui.QueueText.Text = "Queued: $Title ($($script:ConsoleQueue.Count) waiting)" }
+function Add-AsoConsoleTask([string]$Title, [scriptblock]$Action, [scriptblock]$OnExit = $null) { $script:ConsoleQueue.Enqueue(@{ Title = $Title; Action = $Action; OnExit = $OnExit }); $script:Ui.QueueText.Text = "Queued: $Title ($($script:ConsoleQueue.Count) waiting)" }
 
 # ---------------- actions ----------------
 function Invoke-AsoSignIn {
@@ -208,6 +216,7 @@ function Invoke-AsoAssess([bool]$All) {
     $need = @($targets | Where-Object { $_.Source -ne 'Demo' -and -not (Test-AsoSignedIn -Tenant $_) })
     if ($need.Count) { Show-AsoMessage ("These customers need a sign-in first (sign in on the Customers page):`n`n" + (($need | ForEach-Object { $_.DisplayName }) -join "`n")); return }
     $script:Ui.Progress.Value = 0
+    $script:PendingSbd = if ($script:Ui.ChkIncludeSbd.IsChecked) { @($targets | Where-Object { $_.Source -ne 'Demo' }) } else { @() }
     Add-AsoGuiJob -Name 'Assessment' -Arguments @{ Tenants = @($targets); Ids = @($ids) } -Script {
         $cfg = Get-AsoConfig; $n = @($AsoArgs.Tenants).Count; $i = 0
         foreach ($t in @($AsoArgs.Tenants)) {
@@ -219,14 +228,22 @@ function Invoke-AsoAssess([bool]$All) {
         Stop-AsoDemo
         Send-AsoMessage 'PROGRESS|100|Assessment finished.'
         [void](Export-AsoDashboard)
-    } -OnDone { param($s) Update-AsoCustomerGrid; Update-AsoHome; if (-not $s.Failed) { Show-AsoPage 'Dashboard'; $script:Ui.NavDashboard.IsChecked = $true } }
+    } -OnDone { param($s)
+        foreach ($c in @($script:PendingSbd)) { $t = $c; $sb = { Start-AsoSbdRun -Tenant $t -Mode Discover }.GetNewClosure(); $ex = { [void](Import-AsoSbdReport -Tenant $t); Update-AsoCustomerGrid }.GetNewClosure(); Add-AsoConsoleTask "Stage 1 baseline check - $($t.DisplayName)" $sb $ex }
+        $script:PendingSbd = @()
+        Update-AsoCustomerGrid; Update-AsoHome; if (-not $s.Failed) { Show-AsoPage 'Dashboard'; $script:Ui.NavDashboard.IsChecked = $true } }
 }
 
-function Invoke-AsoSync {
-    $script:Ui.SyncInfo.Text = '  Downloading...'
-    Add-AsoGuiJob -Name 'Sync policies from GitHub' -Script {
-        foreach ($s in Get-AsoPolicySources) { Send-AsoMessage "Syncing $($s.name)"; try { [void](Update-AsoPolicySource -Source $s) } catch { Write-AsoLog "Sync $($s.name): $($_.Exception.Message)" 'ERROR'; throw } }
-    } -OnDone { param($s) $script:Ui.SyncInfo.Text = if ($s.Failed) { '  Sync failed - see Settings > Activity log.' } else { '  Up to date.' }; Update-AsoSourceGrid }
+function Invoke-AsoSync([bool]$Force = $true) {
+    $script:Ui.SyncInfo.Text = '  Checking GitHub...'; $script:Ui.SyncStatusText.Text = 'Policies: checking for updates...'
+    $f = $Force
+    Add-AsoGuiJob -Name 'Check for policy updates' -Arguments @{ Force = $f } -Script { Invoke-AsoAutoSync -Force:([bool]$AsoArgs.Force) -OnProgress { param($m) Send-AsoMessage $m } } -OnDone { param($s)
+        $sum = @($s.Output | Where-Object { $_.PSObject.Properties['Checked'] }) | Select-Object -First 1
+        $when = (Get-Date).ToString('HH:mm')
+        if ($s.Failed -or -not $sum) { $script:Ui.SyncStatusText.Text = "Policies: could not check ($when) - using cached copy"; $script:Ui.SyncInfo.Text = '  Offline or GitHub unreachable - cached copy in use.' }
+        elseif ($sum.Updated) { $script:Ui.SyncStatusText.Text = "Policies: $($sum.Updated) repo(s) updated at $when ($($sum.Added) new, $($sum.Changed) changed files)"; $script:Ui.SyncInfo.Text = '  ' + (($sum.Messages) -join ' | ') }
+        else { $script:Ui.SyncStatusText.Text = "Policies: up to date ($when)"; $script:Ui.SyncInfo.Text = '  Everything is up to date.' }
+        Update-AsoSourceGrid; Show-AsoRecs }
 }
 
 function Invoke-AsoSbd([string]$Mode) {
@@ -451,6 +468,139 @@ function Invoke-AsoBackupCompare {
     } -OnDone { param($s) Set-AsoCloneResults @($s.Output) }
 }
 
+# ---------------- packages & fixes ----------------
+function ConvertFrom-AsoTierOverride([string]$Text) {
+    $h = @{}; foreach ($p in ($Text -split '[,;]')) { $kv = $p.Split(':'); if ($kv.Count -eq 2 -and $kv[0].Trim() -and $kv[1].Trim()) { $h[$kv[0].Trim()] = $kv[1].Trim() } }; $h
+}
+
+function Show-AsoRecs {
+    $rows = New-Object System.Collections.Generic.List[object]
+    foreach ($c in @(Get-AsoSelectedCustomers)) {
+        $r = Get-AsoResult $c.TenantId 'Licensing'; if (-not $r) { continue }
+        $t = @($r.Tables | Where-Object { $_.Id -eq 'recommendations' })[0]
+        foreach ($x in @($t.Rows)) { $rows.Add([pscustomobject]@{ Tenant = $c.DisplayName; Title = $x.Title; Tier = $x.Tier; Support = $x.Support; Eligible = $(if ($x.Eligible) { 'Yes' } else { 'No' }); Applies = $x.Applies; Evidence = $(if ($x.Eligible) { $x.Evidence } else { $x.Reason }) }) }
+    }
+    $script:Ui.GridRecs.ItemsSource = $rows.ToArray()
+}
+
+function Invoke-AsoLicenseDetect {
+    $sel = Require-AsoSelection; if (-not $sel) { return }
+    $ov = $script:Ui.TxtLicOverride.Text.Trim()
+    if ($ov) { foreach ($c in @($sel)) { [void](Set-AsoCustomer -TenantId $c.TenantId -LicenseOverride $ov) } }
+    $sel = @(Get-AsoSelectedCustomers)
+    $need = @($sel | Where-Object { $_.Source -ne 'Demo' -and -not (Test-AsoSignedIn -Tenant $_) }); if ($need.Count) { Show-AsoMessage "Sign in first: $(($need | ForEach-Object { $_.DisplayName }) -join ', ')"; return }
+    Add-AsoGuiJob -Name 'Detect licences' -Arguments @{ Tenants = @($sel) } -Script {
+        $cfg = Get-AsoConfig
+        foreach ($t in @($AsoArgs.Tenants)) {
+            if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
+            [void](Invoke-AsoTenantAssessment -Tenant $t -Assessments @('Devices', 'Licensing') -Config $cfg)
+        }
+        Stop-AsoDemo
+    } -OnDone { param($s) Show-AsoRecs }
+}
+
+function Invoke-AsoPackageCompare {
+    $sel = Require-AsoSelection; if (-not $sel) { return }
+    $need = @($sel | Where-Object { $_.Source -ne 'Demo' -and -not (Test-AsoSignedIn -Tenant $_) }); if ($need.Count) { Show-AsoMessage "Sign in first: $(($need | ForEach-Object { $_.DisplayName }) -join ', ')"; return }
+    $ov = ConvertFrom-AsoTierOverride $script:Ui.TxtTierOverride.Text; $only = -not [bool]$script:Ui.ChkPkgAll.IsChecked
+    Add-AsoGuiJob -Name 'Compare packages' -Arguments @{ Tenants = @($sel); Ov = $ov; Only = $only } -Script {
+        foreach ($t in @($AsoArgs.Tenants)) {
+            if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
+            $profile = Get-AsoTenantProfileFromResult $t; if (-not $profile) { $profile = Get-AsoLicenseProfile -Tenant $t }
+            $plan = Get-AsoPackagePlan -Tenant $t -Profile $profile -TierOverride $AsoArgs.Ov -OnlyApplicable ([bool]$AsoArgs.Only) -OnProgress { param($m) Send-AsoMessage $m }
+            [pscustomobject]@{ Tenant = $t; Rows = @($plan.Rows); Docs = $plan.Docs }
+        }
+        Stop-AsoDemo
+    } -OnDone { param($s)
+        $script:PkgSets = @{}; $all = New-Object System.Collections.Generic.List[object]
+        foreach ($set in @($s.Output)) { if (-not $set.Tenant) { continue }; $script:PkgSets[$set.Tenant.TenantId] = $set; foreach ($r in $set.Rows) { $all.Add($r) } }
+        $script:Ui.GridPkg.ItemsSource = [System.Collections.ObjectModel.ObservableCollection[object]]::new([object[]]@($all | Sort-Object Tenant, Family, @{e = { switch ($_.State) { 'Missing' { 0 } 'Unsupported' { 2 } default { 1 } } } }, Type, Name))
+        $g = { param($st) @($all | Where-Object State -eq $st).Count }
+        $script:Ui.PkgSummary.Text = "To deploy (missing): $(& $g 'Missing')  |  Already present: $(& $g 'InDesiredState')  |  Not auto-deployable (manual): $(& $g 'Unsupported')  |  Unreadable: $(& $g 'Unreadable')  -  select rows (Ctrl/Shift) and Deploy."
+    }
+}
+
+function Invoke-AsoPackageApplyGui {
+    $rows = @($script:Ui.GridPkg.SelectedItems | Where-Object { $_.State -eq 'Missing' })
+    if (-not $rows.Count) { Show-AsoMessage 'Select Missing rows in the results table first (Ctrl+A selects all).'; return }
+    $dry = [bool]$script:Ui.ChkPkgDry.IsChecked
+    $bg = $script:Ui.TxtPkgBreakGlass.Text.Trim(); if ($bg -and $bg -notmatch '^[0-9a-fA-F\-]{36}$') { Show-AsoMessage 'Break-glass group id must be a GUID.'; return }
+    $caState = if ($script:Ui.CmbCaState.SelectedIndex -eq 1) { 'enabledForReportingButNotEnforced' } else { 'disabled' }
+    $groups = $rows | Group-Object TenantId, Family
+    if (-not $dry) {
+        $need = @($rows | Group-Object TenantId | ForEach-Object { Get-AsoCustomer $_.Name } | Where-Object { $_.Source -ne 'Demo' -and -not (Test-AsoSignedIn -Tenant $_ -Client GraphWrite) })
+        if ($need.Count) { Show-AsoMessage "Changes are not enabled for: $(($need | ForEach-Object { $_.DisplayName }) -join ', ').`nUse 'Enable changes (write sign-in)' first."; return }
+        if (-not (Confirm-Aso "DEPLOY $($rows.Count) policy object(s) to $(@($rows | Group-Object TenantId).Count) customer(s)?`n`nConditional Access policies are created $(if ($caState -eq 'disabled') { 'OFF' } else { 'REPORT-ONLY' }), Intune policies are created unassigned, nothing is deleted, and a restore point is written (Undo).")) { return }
+    }
+    $payload = @($groups | ForEach-Object { $first = $_.Group[0]; @{ Tenant = (Get-AsoCustomer $first.TenantId); Rows = @($_.Group); Doc = $script:PkgSets[$first.TenantId].Docs[$first.Family] } })
+    Add-AsoGuiJob -Name $(if ($dry) { 'Package dry run' } else { 'Deploy packages' }) -Arguments @{ Groups = $payload; Dry = $dry; Bg = $bg; Ca = $caState } -Script {
+        foreach ($g in @($AsoArgs.Groups)) {
+            $t = $g.Tenant; if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
+            $ex = if ($AsoArgs.Bg) { @($AsoArgs.Bg) } else { @() }
+            $r = Invoke-AsoCloneApply -Tenant $t -Rows $g.Rows -Snapshot $g.Doc -ExcludeGroupIds $ex -PackageCaState $AsoArgs.Ca -WhatIf:([bool]$AsoArgs.Dry) -OnProgress { param($m) Send-AsoMessage $m }
+            foreach ($x in $r) { Write-AsoLog "Package $($t.DisplayName): $($x.Type)/$($x.Name) -> $($x.Outcome) $($x.Detail)" }
+            $r
+        }
+        Stop-AsoDemo
+    } -OnDone { param($s)
+        $o = @($s.Output | Where-Object { $_.Outcome }); $f = @($o | Where-Object Outcome -eq 'Failed')
+        Show-AsoMessage ("Done: " + ((($o | Group-Object Outcome | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', ')) + $(if ($f.Count) { "`n`nFailures (first 5):`n" + (($f | Select-Object -First 5 | ForEach-Object { "$($_.Name): $($_.Detail)" }) -join "`n") } else { '' }) + "`n`nRe-run Compare to verify.")
+    }
+}
+
+function Invoke-AsoPackageUndo {
+    $sel = @(Get-AsoSelectedCustomers); if ($sel.Count -ne 1) { Show-AsoMessage 'Select exactly one customer.'; return }
+    $rp = @(Get-AsoRestorePoints $sel[0]) | Select-Object -First 1; if (-not $rp) { Show-AsoMessage 'No restore point for this customer.'; return }
+    $dry = [bool]$script:Ui.ChkPkgDry.IsChecked
+    if (-not $dry) {
+        if ($sel[0].Source -ne 'Demo' -and -not (Test-AsoSignedIn -Tenant $sel[0] -Client GraphWrite)) { Show-AsoMessage "Enable changes (write sign-in) for $($sel[0].DisplayName) first."; return }
+        if (-not (Confirm-Aso "Undo the deployment from $($rp.Created)? ($($rp.Created_n) created objects are DELETED, $($rp.Updated_n) updated ones are reverted.)")) { return }
+    }
+    Add-AsoGuiJob -Name 'Undo deployment' -Arguments @{ T = $sel[0]; F = $rp.File; Dry = $dry } -Script {
+        $t = $AsoArgs.T; if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId }
+        $r = Undo-AsoCloneApply -Tenant $t -RestorePointFile $AsoArgs.F -WhatIf:([bool]$AsoArgs.Dry); Stop-AsoDemo; $r
+    } -OnDone { param($s) Show-AsoMessage ("Undo: " + ((@($s.Output) | Group-Object Outcome | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', ')) }
+}
+
+function Invoke-AsoFixBuild {
+    $sel = Require-AsoSelection; if (-not $sel) { return }
+    $rows = New-Object System.Collections.Generic.List[object]
+    foreach ($c in @($sel)) { foreach ($r in (Get-AsoRemediationPlan -Tenant $c)) { $rows.Add($r) } }
+    $script:Ui.GridFix.ItemsSource = [System.Collections.ObjectModel.ObservableCollection[object]]::new([object[]]$rows.ToArray())
+    Set-AsoStatus "$($rows.Count) proposed fix(es) from the latest assessment results. Run Assess first if this is empty."
+}
+
+function Invoke-AsoFixApply([bool]$Dry) {
+    $rows = @($script:Ui.GridFix.SelectedItems); if (-not $rows.Count) { Show-AsoMessage 'Select fixes in the table first (Ctrl+A selects all).'; return }
+    $manual = @($rows | Where-Object Kind -eq 'manual'); $sbd = @($rows | Where-Object Kind -eq 'sbd'); $pkg = @($rows | Where-Object Kind -eq 'package')
+    $bg = $script:Ui.TxtPkgBreakGlass.Text.Trim(); if ($bg -and $bg -notmatch '^[0-9a-fA-F\-]{36}$') { Show-AsoMessage 'Break-glass group id must be a GUID (field on this page).'; return }
+    if (-not $Dry -and $pkg.Count) {
+        $need = @($pkg | Group-Object TenantId | ForEach-Object { Get-AsoCustomer $_.Name } | Where-Object { $_.Source -ne 'Demo' -and -not (Test-AsoSignedIn -Tenant $_ -Client GraphWrite) })
+        if ($need.Count) { Show-AsoMessage "Changes are not enabled for: $(($need | ForEach-Object { $_.DisplayName }) -join ', ').`nUse 'Enable changes (write sign-in)' first."; return }
+        if (-not (Confirm-Aso "APPLY $($pkg.Count) package fix(es)? Conditional Access policies are created OFF, Intune policies unassigned, nothing is deleted, restore point written.")) { return }
+    }
+    if (-not $Dry -and $sbd.Count -and -not (Confirm-Aso "Queue $($sbd.Count) Stage 1 step(s) as guided consoles (you approve each change there)?")) { return }
+    if ($sbd.Count -and -not $Dry) {
+        foreach ($g in ($sbd | Group-Object TenantId)) { $t = Get-AsoCustomer $g.Name; $steps = @($g.Group | ForEach-Object { $_.Steps } | Select-Object -Unique); $tt = $t; $st = $steps; $sb = { Start-AsoSbdRun -Tenant $tt -Mode Enforce -Steps $st }.GetNewClosure(); Add-AsoConsoleTask "Stage 1 fix ($($st -join ',')) - $($t.DisplayName)" $sb }
+    }
+    if ($pkg.Count) {
+        $caState = if ($script:Ui.CmbCaState.SelectedIndex -eq 1) { 'enabledForReportingButNotEnforced' } else { 'disabled' }
+        $payload = @($pkg | Group-Object TenantId | ForEach-Object { @{ Tenant = (Get-AsoCustomer $_.Name); Rows = @($_.Group) } })
+        Add-AsoGuiJob -Name $(if ($Dry) { 'Fix preview' } else { 'Apply fixes' }) -Arguments @{ Groups = $payload; Dry = $Dry; Bg = $bg } -Script {
+            foreach ($g in @($AsoArgs.Groups)) {
+                $t = $g.Tenant; if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
+                $ex = if ($AsoArgs.Bg) { @($AsoArgs.Bg) } else { @() }
+                Invoke-AsoRemediationPackages -Tenant $t -PlanRows $g.Rows -ExcludeGroupIds $ex -WhatIf:([bool]$AsoArgs.Dry) -OnProgress { param($m) Send-AsoMessage $m }
+            }
+            Stop-AsoDemo
+        } -OnDone { param($s)
+            $o = @($s.Output | Where-Object { $_.Outcome }); $f = @($o | Where-Object Outcome -eq 'Failed')
+            Show-AsoMessage ("Package fixes: " + ((($o | Group-Object Outcome | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', ')) + $(if ($f.Count) { "`n`nFailures (first 5):`n" + (($f | Select-Object -First 5 | ForEach-Object { "$($_.Name): $($_.Detail)" }) -join "`n") } else { '' }))
+        }
+    }
+    if ($manual.Count) { Set-AsoStatus "$($manual.Count) selected fix(es) are manual - see the 'Proposed action' column for guidance." }
+}
+
 # ---------------- main ----------------
 function Show-AsoMainWindow {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
@@ -477,7 +627,7 @@ function Show-AsoMainWindow {
     $start = if ($saved -and $saved.theme -in 'light', 'dark') { [string]$saved.theme } else { 'light' }
     Set-AsoUiTheme $start
 
-    $nav = @{ NavHome = 'Home'; NavCustomers = 'Customers'; NavDashboard = 'Dashboard'; NavAlerts = 'Alerts'; NavClone = 'Clone'; NavStage1 = 'Stage1'; NavAzure = 'Azure'; NavZt = 'Zt'; NavSettings = 'Settings' }
+    $nav = @{ NavHome = 'Home'; NavCustomers = 'Customers'; NavDashboard = 'Dashboard'; NavPackages = 'Packages'; NavAlerts = 'Alerts'; NavClone = 'Clone'; NavStage1 = 'Stage1'; NavAzure = 'Azure'; NavZt = 'Zt'; NavSettings = 'Settings' }
     foreach ($k in $nav.Keys) { $page = $nav[$k]; $script:Ui[$k].Add_Checked({ param($s, $e) Show-AsoPage $script:NavMap[$s.Name] }) }
     $script:NavMap = @{}; foreach ($k in $nav.Keys) { $script:NavMap[$k] = $nav[$k] }
 
@@ -499,7 +649,7 @@ function Show-AsoMainWindow {
     $script:Ui.BtnDashRefresh.Add_Click({ Show-AsoDashboardPage })
     $script:Ui.BtnDashBrowser.Add_Click({ if ($script:DashPath) { Start-Process $script:DashPath } })
     $script:Ui.BtnDashFolder.Add_Click({ Start-Process (Get-AsoSubDir 'reports') })
-    $script:Ui.BtnSync.Add_Click({ Invoke-AsoSync })
+    $script:Ui.BtnSync.Add_Click({ Invoke-AsoSync $true })
     $script:Ui.BtnSbdDiscover.Add_Click({ Invoke-AsoSbd 'Discover' }); $script:Ui.BtnSbdEnforce.Add_Click({ Invoke-AsoSbd 'Enforce' }); $script:Ui.BtnSbdWipe.Add_Click({ Invoke-AsoSbd 'Wipe' })
     $script:Ui.BtnSbdDrift.Add_Click({ Invoke-AsoSbdDrift }); $script:Ui.BtnSbdImport.Add_Click({ Invoke-AsoImport 'sbd' })
     $script:Ui.BtnAzAudit.Add_Click({ Invoke-AsoAzure 'Audit' }); $script:Ui.BtnAzRemediate.Add_Click({ Invoke-AsoAzure 'Remediate' }); $script:Ui.BtnAzRollback.Add_Click({ Invoke-AsoAzure 'Rollback' }); $script:Ui.BtnAzImport.Add_Click({ Invoke-AsoImport 'azure' })
@@ -515,7 +665,12 @@ function Show-AsoMainWindow {
     $script:Ui.BtnBackupSel.Add_Click({ Invoke-AsoBackup $false }); $script:Ui.BtnBackupAll.Add_Click({ Invoke-AsoBackup $true }); $script:Ui.BtnBackupCompare.Add_Click({ Invoke-AsoBackupCompare })
     $script:Ui.BtnBackupOpen.Add_Click({ $s = @(Get-AsoSelectedCustomers) | Select-Object -First 1; if ($s) { Start-Process (Get-AsoBackupDir $s) } else { Start-Process (Get-AsoSubDir 'tenants') } })
     $script:Ui.GridCustomers.Add_SelectionChanged({ if ($script:Ui.PageClone.Visibility -eq 'Visible') { Update-AsoCloneUi } })
-    $script:AlertTick = 0
+    $script:AlertTick = 0; $script:SyncTick = 0
+    $script:Ui.BtnLicDetect.Add_Click({ Invoke-AsoLicenseDetect }); $script:Ui.BtnPkgCompare.Add_Click({ Invoke-AsoPackageCompare })
+    $script:Ui.BtnPkgApply.Add_Click({ Invoke-AsoPackageApplyGui }); $script:Ui.BtnPkgUndo.Add_Click({ Invoke-AsoPackageUndo })
+    $script:Ui.BtnPkgWrite.Add_Click({ $sel = Require-AsoSelection; if (-not $sel) { return }; if (-not (Confirm-Aso 'This asks for WRITE permissions (Conditional Access, authentication methods, Intune policies, groups) for the selected customers. Sign in with an admin of each customer. Continue?')) { return }; foreach ($c in @($sel)) { if ($c.Source -ne 'Demo') { Add-AsoGuiJob -Name "Enable changes $($c.DisplayName)" -Arguments @{ T = $c.TenantId } -Script { Connect-AsoTenantWrite -TenantId $AsoArgs.T | Out-Null } } } })
+    $script:Ui.BtnFixBuild.Add_Click({ Invoke-AsoFixBuild }); $script:Ui.BtnFixPreview.Add_Click({ Invoke-AsoFixApply $true }); $script:Ui.BtnFixApply.Add_Click({ Invoke-AsoFixApply $false })
+    $script:Ui.GridCustomers.Add_SelectionChanged({ if ($script:Ui.PagePackages.Visibility -eq 'Visible') { Show-AsoRecs } })
     $script:Ui.BtnOpenData.Add_Click({ Start-Process (Get-AsoDataDir) })
     $script:Ui.BtnOpenConfig.Add_Click({ Start-Process notepad.exe (Join-Path (Get-AsoRoot) 'config\app.json') })
 
@@ -527,5 +682,6 @@ function Show-AsoMainWindow {
         })
     Show-AsoPage 'Home'
     Write-AsoLog 'ALSecuro started'
+    if ((Get-AsoConfig).autoSync.checkOnStart -ne $false) { Invoke-AsoSync $false }
     [void]$script:Window.ShowDialog()
 }

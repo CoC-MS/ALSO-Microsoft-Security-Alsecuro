@@ -1,0 +1,164 @@
+{
+  "_comment": "Best-effort SKU / service-plan detection. The licensing GUIDES themselves are read live from the policy repos; this file only translates a tenant's Microsoft SKUs into the licence names used in those guides. Edit patterns if Microsoft renames SKUs. The operator can always override the detected profile per customer.",
+  "bases": [
+    {
+      "id": "E7",
+      "label": "Microsoft 365 E7",
+      "rank": 6,
+      "skuPatterns": [
+        "M365_E7",
+        "SPE_E7",
+        "*_E7",
+        "*E7*"
+      ],
+      "implies": [
+        "DefenderSuite",
+        "PurviewSuite",
+        "IntuneSuite",
+        "Agent365"
+      ]
+    },
+    {
+      "id": "E5",
+      "label": "Microsoft 365 E5",
+      "rank": 5,
+      "skuPatterns": [
+        "SPE_E5",
+        "M365_E5",
+        "ENTERPRISEPREMIUM",
+        "SPE_E5_NOPSTNCONF",
+        "ENTERPRISEPREMIUM_NOPSTNCONF"
+      ],
+      "implies": [
+        "DefenderSuite",
+        "PurviewSuite"
+      ]
+    },
+    {
+      "id": "E3",
+      "label": "Microsoft 365 E3",
+      "rank": 4,
+      "skuPatterns": [
+        "SPE_E3",
+        "M365_E3",
+        "ENTERPRISEPACK",
+        "SPE_E3_*"
+      ]
+    },
+    {
+      "id": "BP",
+      "label": "Microsoft 365 Business Premium",
+      "rank": 3,
+      "skuPatterns": [
+        "SPB",
+        "M365_BUSINESS_PREMIUM*",
+        "O365_BUSINESS_PREMIUM*"
+      ]
+    },
+    {
+      "id": "F3",
+      "label": "Microsoft 365 F3",
+      "rank": 2,
+      "skuPatterns": [
+        "SPE_F1",
+        "M365_F3",
+        "SPE_F3"
+      ]
+    },
+    {
+      "id": "F1",
+      "label": "Microsoft 365 F1",
+      "rank": 1,
+      "skuPatterns": [
+        "M365_F1",
+        "M365_F1_COMM",
+        "DESKLESSPACK"
+      ]
+    }
+  ],
+  "addons": [
+    {
+      "id": "DefenderSuite",
+      "label": "Defender Suite",
+      "skuPatterns": [
+        "*DEFENDER_SUITE*",
+        "*DEFENDER*SUITE*",
+        "*MDE_SUITE*"
+      ],
+      "servicePlansAll": [
+        "WINDEFATP",
+        "ATP_ENTERPRISE",
+        "ATA",
+        "ADALLOM_S_STANDALONE"
+      ]
+    },
+    {
+      "id": "PurviewSuite",
+      "label": "Purview Suite",
+      "skuPatterns": [
+        "*PURVIEW_SUITE*",
+        "*COMPLIANCE_SUITE*",
+        "*INFORMATION_PROTECTION_COMPLIANCE*",
+        "M365_E5_COMPLIANCE*"
+      ],
+      "servicePlansAll": [
+        "MIP_S_CLP2",
+        "INSIDER_RISK",
+        "EQUIVIO_ANALYTICS"
+      ]
+    },
+    {
+      "id": "Agent365",
+      "label": "Agent 365",
+      "skuPatterns": [
+        "*AGENT_365*",
+        "*AGENT365*",
+        "*A365*"
+      ]
+    },
+    {
+      "id": "IntuneSuite",
+      "label": "Intune Suite",
+      "skuPatterns": [
+        "*INTUNE_SUITE*"
+      ],
+      "servicePlansAny": [
+        "INTUNE_P2",
+        "INTUNE_SUITE*"
+      ]
+    }
+  ],
+  "capabilities": {
+    "EntraP1": [
+      "AAD_PREMIUM"
+    ],
+    "EntraP2": [
+      "AAD_PREMIUM_P2"
+    ],
+    "Intune": [
+      "INTUNE_A"
+    ],
+    "DefenderEndpointP2": [
+      "WINDEFATP"
+    ],
+    "DefenderOffice365P2": [
+      "ATP_ENTERPRISE"
+    ],
+    "DefenderIdentity": [
+      "ATA"
+    ],
+    "DefenderCloudApps": [
+      "ADALLOM_S_STANDALONE",
+      "ADALLOM_S_O365"
+    ],
+    "PurviewInfoProtectionP2": [
+      "MIP_S_CLP2"
+    ],
+    "InsiderRisk": [
+      "INSIDER_RISK"
+    ],
+    "eDiscoveryPremium": [
+      "EQUIVIO_ANALYTICS"
+    ]
+  }
+}

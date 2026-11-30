@@ -5,20 +5,28 @@ tenants across many customers - from one window. No web server, no cloud service
 
 ## Start
 
+> **Windows security prompt on `Start.cmd`:** files downloaded from the internet are blocked by Windows. Right-click the downloaded ZIP > Properties > **Unblock** *before* extracting, or run once in PowerShell: `Get-ChildItem -Recurse <folder> | Unblock-File`. The app itself runs the PowerShell scripts with a process-level execution-policy bypass.
+
 1. Install PowerShell 7 once: `winget install --id Microsoft.PowerShell`
 2. Double-click **`Start.cmd`** (or run `./Start-ALSecuro.ps1`). The window opens in light mode (toggle dark mode top-right).
 3. **Sign in to a customer**, or **Sign in as partner (GDAP)** to import every GDAP customer, or **Try with demo data**.
+
+## Always current: policies and licensing guides sync from your GitHub repos
+
+On start (and every 60 minutes while open) ALSecuro checks the configured CoC-MS repositories for new commits and downloads only what changed: Conditional Access, Windows, Windows Server, Linux, macOS, iOS/iPadOS, Android and AI-Security packages, plus the Secure by Default script (a bundled copy is the offline fallback). The **licensing guides are read live from each repo's README**, so if you change a licensing table or publish a new policy, the next sync picks it up; the status bar shows what changed ("2 repos updated, 3 new, 5 changed files"). Sources are listed in `config/app.json` (`policySources`, optional commit pinning). Offline? The cached copy is used.
 
 ## What it does
 
 | Area | Source | What you get |
 |---|---|---|
-| **Stage 1 - Secure new tenants** | [CoC-MS/ALSO-Microsoft-Security-SecureByDefault](https://github.com/CoC-MS/ALSO-Microsoft-Security-SecureByDefault) (synced from GitHub) | Discover (read-only), guided Enforce, re-apply to drifted steps, Wipe. One console per customer, run one after the other. Reports imported to the dashboard. |
+| **Stage 1 - Secure new tenants** | [CoC-MS/ALSO-Microsoft-Security-SecureByDefault](https://github.com/CoC-MS/ALSO-Microsoft-Security-SecureByDefault) (auto-updated, bundled fallback) | Part of the assessment run (optional tick): Discover per customer, result imported automatically. Also guided Enforce, re-apply to drifted steps, Wipe. One console per customer, run one after the other. |
 | **Assessments (native)** | Microsoft Graph, read-only | Enterprise apps, admin roles & PIM, authentication methods, inactive users, sites & groups, devices, Conditional Access (details below). |
 | **Zero Trust** | [microsoft/zerotrustassessment](https://github.com/microsoft/zerotrustassessment) | Runs Microsoft's official module per customer (installed on demand) and imports pass rate / failed tests. |
 | **Azure** | Your custom 47-control audit, remediation and rollback (`vendor/azure`) | Audit, interactive remediation with snapshots, rollback. Results imported. |
 | **Defender alerts** | Graph security API (`alerts_v2`, incidents), read-only | One **Alerts** page across all customers (severity, status, owner, age, link to the Defender portal), nav badge with open high-severity count, optional 15-minute auto-refresh while the app is open, KPIs on the dashboard. |
 | **Clone & Backup** | Microsoft Graph (separate write sign-in) | DSC-style *configuration as code*: snapshot a golden tenant, **compare** any customer against it, **apply** the difference with dry run, restore point and **undo**; versioned **backups** with compare-with-live and restore. |
+| **Licences & deployment packages** | Graph `subscribedSkus` + the licensing guides in the policy repos | Detects each tenant's plan and add-ons (Business Premium / E3 / E5 / E7, Defender Suite, Purview Suite, Agent 365, Intune Suite) and picks the right package tier per family (BP / E5 / E7 / Full, MDBS / MDES for servers) exactly as your guides define. Compare with the tenant, deploy missing policies with dry run, restore point and undo. |
+| **Fixes from findings** | `config/remediation-map.json` | Every finding maps to actions: deploy the matching policies from the licence-appropriate package (e.g. *Legacy authentication not blocked* -> CA002), run the guided Stage 1 step, or show guidance. |
 | **Dashboard** | local HTML, offline | Customers x KPIs matrix, health score, top findings, drill-down to detailed, searchable, sortable, CSV-exportable reports per customer and area. |
 
 ### Assessments
@@ -63,13 +71,15 @@ Covered areas: Conditional Access policies and named locations, tenant user/gues
 Start.cmd / Start-ALSecuro.ps1   launcher
 src/Core         auth (PKCE), Graph/ARM client, store, runner (background jobs), demo transport
 src/Assessments  the 8 native assessments (incl. Defender alerts)
+src/Packages     licence detection, package engine, fixes from findings
 src/Clone        snapshot / compare / apply / undo / backup engine
 src/Reports      dashboard + detail HTML (light default, dark toggle, ALSO branding)
 src/Integrations Stage 1, Azure, Zero Trust, GitHub policy sources
 src/Gui          WPF window (MainWindow.xaml + Gui.ps1)
 vendor/azure     ALSO Azure audit / remediation / rollback scripts
 config           thresholds, dangerous permissions, CA baseline
-tests            Test-Offline.ps1 (all assessments + dashboard against a fake Graph)
+tests            Test-Offline.ps1 (assessments, clone, backup, dashboard against a fake Graph)
+                 Test-Packages.ps1 (licence guides, package conversion, deploy/undo using the real repo content)
 ```
 
 ## Known limits / to finish

@@ -1,0 +1,2 @@
+Bundled copy of CoC-MS/ALSO-Microsoft-Security-SecureByDefault (Apache-2.0), used as offline fallback.
+ALSecuro automatically updates to the latest published version from GitHub when online.
