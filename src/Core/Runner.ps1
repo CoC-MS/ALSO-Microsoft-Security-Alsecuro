@@ -9,18 +9,19 @@ function Get-AsoAssessmentCatalog {
         [pscustomobject]@{ Id = 'SitesGroups'; Title = 'Sites & groups'; Fn = 'Invoke-AsoSitesGroupsAssessment'; Icon = 'Sites' }
         [pscustomobject]@{ Id = 'Devices'; Title = 'Devices'; Fn = 'Invoke-AsoDevicesAssessment'; Icon = 'Devices' }
         [pscustomobject]@{ Id = 'ConditionalAccess'; Title = 'Conditional Access'; Fn = 'Invoke-AsoConditionalAccessAssessment'; Icon = 'CA' }
+        [pscustomobject]@{ Id = 'SecurityAlerts'; Title = 'Defender alerts'; Fn = 'Invoke-AsoSecurityAlertsAssessment'; Icon = 'Alerts' }
     )
 }
 
 function Get-AsoAllResultIds {
     # Assessments run by the app + results imported from the external tools (Stage 1, Azure, Zero Trust).
-    @((Get-AsoAssessmentCatalog | ForEach-Object { $_.Id }) + 'SecureByDefault', 'AzureBaseline', 'ZeroTrust')
+    @((Get-AsoAssessmentCatalog | ForEach-Object { $_.Id }) + 'SecureByDefault', 'AzureBaseline', 'ZeroTrust', 'GoldenDrift', 'Backups')
 }
 
 function Get-AsoModuleFiles {
     # Callers must dot-source the returned paths at THEIR OWN top level: foreach ($f in Get-AsoModuleFiles) { . $f }
     param([string]$Root = (Get-AsoRoot))
-    foreach ($dir in 'src/Core', 'src/Assessments', 'src/Reports', 'src/Integrations') {
+    foreach ($dir in 'src/Core', 'src/Assessments', 'src/Reports', 'src/Integrations', 'src/Clone') {
         Get-ChildItem (Join-Path $Root $dir) -Filter *.ps1 -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object { $_.FullName }
     }
 }

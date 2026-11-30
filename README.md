@@ -17,6 +17,8 @@ tenants across many customers - from one window. No web server, no cloud service
 | **Assessments (native)** | Microsoft Graph, read-only | Enterprise apps, admin roles & PIM, authentication methods, inactive users, sites & groups, devices, Conditional Access (details below). |
 | **Zero Trust** | [microsoft/zerotrustassessment](https://github.com/microsoft/zerotrustassessment) | Runs Microsoft's official module per customer (installed on demand) and imports pass rate / failed tests. |
 | **Azure** | Your custom 47-control audit, remediation and rollback (`vendor/azure`) | Audit, interactive remediation with snapshots, rollback. Results imported. |
+| **Defender alerts** | Graph security API (`alerts_v2`, incidents), read-only | One **Alerts** page across all customers (severity, status, owner, age, link to the Defender portal), nav badge with open high-severity count, optional 15-minute auto-refresh while the app is open, KPIs on the dashboard. |
+| **Clone & Backup** | Microsoft Graph (separate write sign-in) | DSC-style *configuration as code*: snapshot a golden tenant, **compare** any customer against it, **apply** the difference with dry run, restore point and **undo**; versioned **backups** with compare-with-live and restore. |
 | **Dashboard** | local HTML, offline | Customers x KPIs matrix, health score, top findings, drill-down to detailed, searchable, sortable, CSV-exportable reports per customer and area. |
 
 ### Assessments
@@ -29,7 +31,22 @@ tenants across many customers - from one window. No web server, no cloud service
 6. **Devices** - non-compliant, inactive, unencrypted, jailbroken, stale Entra objects, registered but not in Intune.
 7. **Conditional Access** - inventory, **exclusion analysis** (too many users/groups/guests/trusted locations/apps, principals excluded from many policies), **coverage gap analysis** against a baseline checklist (`config/ca-baseline.json`), and **drift** since the previous run.
 
+8. **Defender alerts** - alerts and incidents of the last 30 days (needs Defender XDR licensing), open / high / unassigned / oldest open, links to the Defender portal.
+
 Thresholds (inactivity days, credential lifetime, exclusion limits, ...) live in `config/app.json`.
+
+### Clone & Backup (configuration as code)
+
+A snapshot is a declarative document (`resources: [{ name, type, properties }]`, schema `alsecuro.tenant-config/1`) in the spirit of PowerShell DSC: **Get** (snapshot) -> **Test** (compare) -> **Set** (apply). It is applied by this app's own engine over Microsoft Graph, not by the DSC runtime.
+
+Covered areas: Conditional Access policies and named locations, tenant user/guest settings (authorization policy), authentication methods policy, admin consent workflow, Intune compliance policies, settings catalog policies, device configuration profiles, app protection (iOS/Android).
+
+- **Golden (portable)**: tenant-specific references are removed (users, groups) or tokenised (named locations by name). CA policies that only target specific users/groups are marked *needs manual mapping* and are not applied.
+- **Apply is conservative**: never deletes; new CA policies are created **report-only** (optionally excluding your break-glass group); Intune policies are created **unassigned**; drifted CA policies keep the target's own user/group references and state; a **restore point** is written first and **Undo last apply** deletes what was created and writes back the prior state. **Dry run is on by default.**
+- **Backups** are exact (references kept) and stored per customer with retention (30). *Compare latest backup with live* shows what was deleted or changed since; select rows and Apply to restore (restored CA policies return report-only).
+- Writes need **Enable changes (write sign-in)** - a separate sign-in with write scopes, per customer, held in memory only. Assessments never use it.
+- Backups run on demand ("Back up all customers"). Unattended scheduled backups would need app-only credentials (certificate) per customer - not included, because tokens here are never persisted.
+- Snapshot files can be exported/imported (e.g. keep your golden configs in a private Git repo).
 
 ## Security design
 
@@ -45,7 +62,8 @@ Thresholds (inactivity days, credential lifetime, exclusion limits, ...) live in
 ```
 Start.cmd / Start-ALSecuro.ps1   launcher
 src/Core         auth (PKCE), Graph/ARM client, store, runner (background jobs), demo transport
-src/Assessments  the 7 native assessments
+src/Assessments  the 8 native assessments (incl. Defender alerts)
+src/Clone        snapshot / compare / apply / undo / backup engine
 src/Reports      dashboard + detail HTML (light default, dark toggle, ALSO branding)
 src/Integrations Stage 1, Azure, Zero Trust, GitHub policy sources
 src/Gui          WPF window (MainWindow.xaml + Gui.ps1)

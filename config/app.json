@@ -15,6 +15,7 @@
     "caMaxExcludedGroups": 2,
     "caMaxExcludedGroupMembers": 25,
     "caStalePolicyDays": 30,
+    "alertLookbackDays": 30,
     "maxGlobalAdmins": 5,
     "minGlobalAdmins": 2
   },

@@ -78,15 +78,17 @@
           <Border BorderBrush="{DynamicResource Accent}" BorderThickness="1" CornerRadius="10" Padding="8,1" VerticalAlignment="Center"><TextBlock Text="Public Preview" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource Accent}"/></Border>
         </StackPanel>
         <ToggleButton x:Name="ThemeToggle" DockPanel.Dock="Right" Content="Dark mode" Padding="14,8" Cursor="Hand" VerticalAlignment="Center" Background="{DynamicResource Panel2}" Foreground="{DynamicResource Text}" BorderBrush="{DynamicResource Line}"/>
-        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+        <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
           <RadioButton x:Name="NavHome" Content="Home" GroupName="nav" Style="{StaticResource NavBtn}" IsChecked="True"/>
           <RadioButton x:Name="NavCustomers" Content="Customers" GroupName="nav" Style="{StaticResource NavBtn}"/>
           <RadioButton x:Name="NavDashboard" Content="Dashboard" GroupName="nav" Style="{StaticResource NavBtn}"/>
-          <RadioButton x:Name="NavStage1" Content="Stage 1: Secure by Default" GroupName="nav" Style="{StaticResource NavBtn}"/>
+          <RadioButton x:Name="NavAlerts" Content="Alerts" GroupName="nav" Style="{StaticResource NavBtn}"/>
+          <RadioButton x:Name="NavStage1" Content="Stage 1" GroupName="nav" Style="{StaticResource NavBtn}"/>
+          <RadioButton x:Name="NavClone" Content="Clone &amp; Backup" GroupName="nav" Style="{StaticResource NavBtn}"/>
           <RadioButton x:Name="NavAzure" Content="Azure" GroupName="nav" Style="{StaticResource NavBtn}"/>
           <RadioButton x:Name="NavZt" Content="Zero Trust" GroupName="nav" Style="{StaticResource NavBtn}"/>
           <RadioButton x:Name="NavSettings" Content="Settings" GroupName="nav" Style="{StaticResource NavBtn}"/>
-        </StackPanel>
+        </WrapPanel>
       </DockPanel>
     </Border>
 
@@ -228,6 +230,65 @@
         <StackPanel Orientation="Horizontal">
           <Button x:Name="BtnZtRun" Content="1  Run for selected customers" Style="{StaticResource Primary}"/><Button x:Name="BtnZtImport" Content="Import results to dashboard"/><Button x:Name="BtnZtOpen" Content="Open Microsoft report"/>
         </StackPanel>
+      </StackPanel></ScrollViewer>
+
+      <!-- ALERTS -->
+      <Grid x:Name="PageAlerts" Visibility="Collapsed">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+        <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,8">
+          <Button x:Name="BtnAlertsRefresh" Content="Refresh alerts (selected or all)" Style="{StaticResource Primary}"/>
+          <Button x:Name="BtnAlertsOpen" Content="Open in Defender portal"/>
+          <ComboBox x:Name="CmbAlertSev" Width="150" Margin="0,0,12,0" SelectedIndex="1"><ComboBoxItem Content="All severities"/><ComboBoxItem Content="Open only"/><ComboBoxItem Content="High only"/></ComboBox>
+          <CheckBox x:Name="ChkAutoAlerts" Content="Auto-refresh every 15 min" VerticalAlignment="Center"/>
+        </StackPanel>
+        <TextBlock Grid.Row="1" x:Name="AlertsSummary" Style="{StaticResource MutedText}" Margin="0,0,0,8" Text="No alert data yet. Refresh to pull alerts from your customers' Defender portals."/>
+        <Border Grid.Row="2" Style="{StaticResource Card}" Padding="0" Margin="0">
+          <DataGrid x:Name="GridAlerts" BorderThickness="0">
+            <DataGrid.Columns>
+              <DataGridTextColumn Header="Customer" Binding="{Binding Tenant}" Width="1.4*"/><DataGridTextColumn Header="Severity" Binding="{Binding Severity}" Width="85"/>
+              <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="95"/><DataGridTextColumn Header="Alert" Binding="{Binding Title}" Width="3*"/>
+              <DataGridTextColumn Header="Source" Binding="{Binding Source}" Width="1.6*"/><DataGridTextColumn Header="Created" Binding="{Binding Created}" Width="130"/>
+              <DataGridTextColumn Header="Age (h)" Binding="{Binding AgeHours}" Width="70"/><DataGridTextColumn Header="Assigned to" Binding="{Binding AssignedTo}" Width="1.2*"/>
+            </DataGrid.Columns>
+          </DataGrid>
+        </Border>
+      </Grid>
+
+      <!-- CLONE & BACKUP -->
+      <ScrollViewer x:Name="PageClone" Visibility="Collapsed" VerticalScrollBarVisibility="Auto"><StackPanel>
+        <TextBlock Text="CONFIGURATION AS CODE" Style="{StaticResource Eyebrow}"/>
+        <TextBlock Text="Clone and backup tenant configuration" Style="{StaticResource H1}" Margin="0,2,0,6"/>
+        <TextBlock Style="{StaticResource MutedText}" Margin="0,0,0,12" Text="Snapshot one properly configured tenant (golden), compare any customer against it, and apply the difference. Nothing is deleted. New Conditional Access policies are created REPORT-ONLY, Intune policies UNASSIGNED, and every apply writes a restore point you can undo. Backups keep an exact copy of a tenant's own configuration for comparison and restore."/>
+        <Border Style="{StaticResource Card}"><StackPanel>
+          <TextBlock Text="1  Golden configurations" Style="{StaticResource H2}"/>
+          <WrapPanel x:Name="CloneTypes" Margin="0,0,0,6"/>
+          <StackPanel Orientation="Horizontal" Margin="0,4,0,8"><Button x:Name="BtnGoldenCreate" Content="Snapshot selected customer as golden" Style="{StaticResource Primary}"/><Button x:Name="BtnGoldenImport" Content="Import file"/><Button x:Name="BtnGoldenExport" Content="Export file"/><Button x:Name="BtnGoldenFolder" Content="Open folder"/></StackPanel>
+          <DataGrid x:Name="GridGolden" MaxHeight="150"><DataGrid.Columns>
+            <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="3*"/><DataGridTextColumn Header="Source tenant" Binding="{Binding Source}" Width="2*"/><DataGridTextColumn Header="Created" Binding="{Binding Created}" Width="140"/><DataGridTextColumn Header="Resources" Binding="{Binding Resources}" Width="80"/></DataGrid.Columns></DataGrid>
+        </StackPanel></Border>
+        <Border Style="{StaticResource Card}"><StackPanel>
+          <TextBlock Text="2  Compare and apply to selected customers" Style="{StaticResource H2}"/>
+          <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+            <Button x:Name="BtnCloneWrite" Content="Enable changes (write sign-in)"/><Button x:Name="BtnCloneCompare" Content="Compare with golden" Style="{StaticResource Primary}"/>
+            <Button x:Name="BtnCloneApply" Content="Apply selected results"/><Button x:Name="BtnCloneUndo" Content="Undo last apply" Style="{StaticResource Danger}"/>
+            <CheckBox x:Name="ChkCloneDry" Content="Dry run (no changes)" IsChecked="True" VerticalAlignment="Center" Margin="10,0,16,0"/>
+            <TextBlock Text="Break-glass group id to exclude from new CA policies:" Style="{StaticResource MutedText}" VerticalAlignment="Center" Margin="0,0,6,0"/><TextBox x:Name="TxtBreakGlass" Width="290"/>
+          </StackPanel>
+          <TextBlock x:Name="CloneSummary" Style="{StaticResource MutedText}" Margin="0,0,0,6" Text="Select customers on the Customers page, pick a golden config, then Compare."/>
+          <DataGrid x:Name="GridClone" MaxHeight="300"><DataGrid.Columns>
+            <DataGridTextColumn Header="Customer" Binding="{Binding Tenant}" Width="1.4*"/><DataGridTextColumn Header="State" Binding="{Binding State}" Width="120"/><DataGridTextColumn Header="Type" Binding="{Binding Type}" Width="1.6*"/>
+            <DataGridTextColumn Header="Resource" Binding="{Binding Name}" Width="2*"/><DataGridTextColumn Header="Risk" Binding="{Binding Risk}" Width="70"/><DataGridTextColumn Header="Detail" Binding="{Binding Detail}" Width="3*"/></DataGrid.Columns></DataGrid>
+        </StackPanel></Border>
+        <Border Style="{StaticResource Card}"><StackPanel>
+          <TextBlock Text="3  Backups (exact copy of a customer's own configuration)" Style="{StaticResource H2}"/>
+          <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+            <Button x:Name="BtnBackupSel" Content="Back up selected now" Style="{StaticResource Primary}"/><Button x:Name="BtnBackupAll" Content="Back up all customers"/>
+            <Button x:Name="BtnBackupCompare" Content="Compare latest backup with live"/><Button x:Name="BtnBackupOpen" Content="Open backups folder"/>
+          </StackPanel>
+          <TextBlock Style="{StaticResource MutedText}" Margin="0,0,0,6" Text="To restore: Compare latest backup with live, select the rows to bring back in the results table above, and Apply. Restored Conditional Access policies come back report-only. Backups contain tenant configuration - keep this PC encrypted."/>
+          <DataGrid x:Name="GridBackups" MaxHeight="170"><DataGrid.Columns>
+            <DataGridTextColumn Header="Backup (first selected customer)" Binding="{Binding Created}" Width="2*"/><DataGridTextColumn Header="Resources" Binding="{Binding Resources}" Width="90"/><DataGridTextColumn Header="Size KB" Binding="{Binding SizeKB}" Width="80"/><DataGridTextColumn Header="Types" Binding="{Binding Types}" Width="4*"/></DataGrid.Columns></DataGrid>
+        </StackPanel></Border>
       </StackPanel></ScrollViewer>
 
       <!-- SETTINGS -->

@@ -45,13 +45,13 @@ function Invoke-AsoGraph {
     <# GET (default) with automatic paging. -Uri may be relative ('/users') or absolute. #>
     param(
         [Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)][string]$Uri,
-        [string]$Method = 'GET', $Body, [switch]$Beta, [switch]$NoPaging, [switch]$Eventual, [int]$MaxItems = 0
+        [string]$Method = 'GET', $Body, [switch]$Beta, [switch]$NoPaging, [switch]$Eventual, [int]$MaxItems = 0, [switch]$Write
     )
     if ($Uri -notmatch '^https?://') { $Uri = 'https://graph.microsoft.com/' + $(if ($Beta) { 'beta' } else { 'v1.0' }) + '/' + $Uri.TrimStart('/') }
     $items = New-Object System.Collections.Generic.List[object]
     $next = $Uri
     while ($next) {
-        $h = @{ Authorization = "Bearer $(Get-AsoToken -Tenant $Tenant -Resource graph)" }
+        $h = @{ Authorization = "Bearer $(Get-AsoToken -Tenant $Tenant -Resource $(if ($Write) { 'graphwrite' } else { 'graph' }))" }
         if ($Eventual) { $h['ConsistencyLevel'] = 'eventual' }
         $r = Invoke-AsoHttp -Method $Method -Uri $next -Headers $h -Body $Body
         if ($null -eq $r) { break }

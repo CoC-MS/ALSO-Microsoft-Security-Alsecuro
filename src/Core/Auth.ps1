@@ -6,7 +6,13 @@
 $script:AsoClients = @{
     Graph = '14d82eec-204b-4c2f-b7e8-296a70dab67e'   # Microsoft Graph Command Line Tools
     Arm   = '1950a258-227b-4e31-a9cf-717495945fc2'   # Azure PowerShell
+    GraphWrite = '14d82eec-204b-4c2f-b7e8-296a70dab67e'   # same public client, separate session with WRITE scopes (clone / restore only)
 }
+# Write scopes are requested ONLY when the operator explicitly enables changes for a tenant.
+$script:AsoWriteScopes = @(
+    'Policy.Read.All', 'Policy.ReadWrite.ConditionalAccess', 'Policy.ReadWrite.Authorization', 'Policy.ReadWrite.AuthenticationMethod', 'Policy.ReadWrite.ConsentRequest',
+    'Application.Read.All', 'DeviceManagementConfiguration.ReadWrite.All', 'DeviceManagementApps.ReadWrite.All'
+)
 
 # Read-only scopes used by the assessments (least privilege). Stage-1 enforcement uses its own elevated sign-in.
 $script:AsoGraphScopes = @(
@@ -16,7 +22,8 @@ $script:AsoGraphScopes = @(
     'PrivilegedEligibilitySchedule.Read.AzureADGroup', 'PrivilegedAssignmentSchedule.Read.AzureADGroup',
     'AuditLog.Read.All', 'Reports.Read.All', 'UserAuthenticationMethod.Read.All',
     'Policy.Read.All', 'Sites.Read.All', 'Device.Read.All',
-    'DeviceManagementManagedDevices.Read.All', 'DeviceManagementConfiguration.Read.All'
+    'DeviceManagementManagedDevices.Read.All', 'DeviceManagementConfiguration.Read.All', 'DeviceManagementApps.Read.All',
+    'SecurityAlert.Read.All', 'SecurityIncident.Read.All'
 )
 $script:AsoPartnerScopes = @('DelegatedAdminRelationship.Read.All', 'Organization.Read.All')
 
@@ -144,6 +151,20 @@ function Connect-AsoPartner {
     $added.ToArray()
 }
 
+function Connect-AsoTenantWrite {
+    <# Separate sign-in with write scopes for ONE tenant (needed to apply a golden config or restore a backup). #>
+    param([Parameter(Mandatory)][string]$TenantId)
+    $state = Get-AsoAuthState
+    $scopes = $script:AsoWriteScopes | ForEach-Object { "https://graph.microsoft.com/$_" }
+    $tok = Invoke-AsoBrowserSignIn -ClientId $script:AsoClients.GraphWrite -Scopes $scopes -Authority $TenantId
+    $id = ConvertFrom-AsoJwt $tok.id_token
+    $tid = $TenantId.ToLowerInvariant()
+    $state.Sessions["GraphWrite|$tid"] = @{ RefreshToken = $tok.refresh_token; Account = [string]$id.preferred_username; HomeTenantId = [string]$id.tid }
+    $state.Tokens["GraphWrite|$tid|graphwrite"] = @{ AccessToken = $tok.access_token; Expires = (Get-Date).AddSeconds([int]$tok.expires_in - 120) }
+    Write-AsoLog "WRITE sign-in for tenant $tid as $($id.preferred_username)" 'WARN'
+    $id.preferred_username
+}
+
 function Connect-AsoAzure {
     # Azure Resource Manager sign-in for a tenant (Azure roles / Azure baseline). Separate consent (Azure management API).
     param([Parameter(Mandatory)][string]$TenantId)
@@ -157,7 +178,7 @@ function Connect-AsoAzure {
 }
 
 function Test-AsoSignedIn {
-    param($Tenant, [ValidateSet('Graph', 'Arm')][string]$Client = 'Graph')
+    param($Tenant, [ValidateSet('Graph', 'Arm', 'GraphWrite')][string]$Client = 'Graph')
     if ($script:AsoHttpHandler) { return $true }
     $s = Get-AsoAuthState
     $tid = ([string]$Tenant.TenantId).ToLowerInvariant()
@@ -165,11 +186,11 @@ function Test-AsoSignedIn {
 }
 
 function Get-AsoToken {
-    param([Parameter(Mandatory)]$Tenant, [ValidateSet('graph', 'arm')][string]$Resource = 'graph')
+    param([Parameter(Mandatory)]$Tenant, [ValidateSet('graph', 'arm', 'graphwrite')][string]$Resource = 'graph')
     if ($script:AsoHttpHandler) { return 'demo-token' }   # demo / test transport: no real sign-in
     $state = Get-AsoAuthState
     $tid = ([string]$Tenant.TenantId).ToLowerInvariant()
-    $client = if ($Resource -eq 'arm') { 'Arm' } else { 'Graph' }
+    $client = switch ($Resource) { 'arm' { 'Arm' } 'graphwrite' { 'GraphWrite' } default { 'Graph' } }
     $cacheKey = "$client|$tid|$Resource"
     $c = $state.Tokens[$cacheKey]
     if ($c -and $c.Expires -gt (Get-Date)) { return $c.AccessToken }
@@ -177,7 +198,7 @@ function Get-AsoToken {
     $sess = $state.Sessions["$client|$tid"]
     $sessKey = "$client|$tid"
     if (-not $sess -and $Tenant.Via -and $client -eq 'Graph') { $sessKey = "Graph|$(([string]$Tenant.Via).ToLowerInvariant())"; $sess = $state.Sessions[$sessKey] }
-    if (-not $sess) { throw "NotSignedIn: no active $client sign-in for '$($Tenant.DisplayName)'. Use Sign in." }
+    if (-not $sess) { throw $(if ($client -eq 'GraphWrite') { "NotSignedIn: changes are not enabled for '$($Tenant.DisplayName)'. Use 'Enable changes' first." } else { "NotSignedIn: no active $client sign-in for '$($Tenant.DisplayName)'. Use Sign in." }) }
 
     $scope = if ($Resource -eq 'arm') { 'https://management.azure.com/.default' } else { 'https://graph.microsoft.com/.default' }
     $ProgressPreference = 'SilentlyContinue'

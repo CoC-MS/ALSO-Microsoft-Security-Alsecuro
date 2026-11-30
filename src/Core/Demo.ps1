@@ -2,6 +2,7 @@
 # Used by tests/Test-Offline.ps1 and by "Load demo customers" in the GUI (safe for sales demos: no real data).
 
 $script:AsoDemoSeed = 1
+$script:AsoDemoWrites = @()
 $script:AsoDemoRng = $null
 
 function Get-AsoDemoTenants {
@@ -64,10 +65,75 @@ function Get-AsoDemoData {
     $d
 }
 
+
+function New-DemoGuid([string]$Seed) { $h = [Security.Cryptography.MD5]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($Seed)); (New-Object Guid (,$h)).ToString() }
+
+function New-AsoDemoCa($d) {
+            $mk = { param($name, $state, $users, $apps, $grant, $extra) $p = @{ id = (New-DemoGuid $name); displayName = $name; state = $state; createdDateTime = (New-DemoDate 90); modifiedDateTime = (New-DemoDate $(if ($state -eq 'enabled') { 20 } else { 80 }))
+                    conditions = @{ users = $users; applications = $apps; clientAppTypes = @('all') }; grantControls = $grant; sessionControls = $null }; foreach ($k in $extra.Keys) { $p.conditions[$k] = $extra[$k] }; $p }
+            $bg = @($d.users[0].id, $d.users[1].id)
+            $pol = @()
+            $pol += & $mk 'CA001 Require MFA all users' $(if (Get-DemoBad 0.9) { 'enabledForReportingButNotEnforced' } else { 'enabled' }) @{ includeUsers = @('All'); excludeUsers = @($bg + $(if (Get-DemoBad) { @($d.users[2].id, $d.users[3].id, $d.users[4].id, $d.users[5].id) } else { @() })); excludeGroups = @($(if (Get-DemoBad) { $d.groupId, [guid]::NewGuid().ToString(), [guid]::NewGuid().ToString() })) } @{ includeApplications = @('All') } @{ operator = 'OR'; builtInControls = @('mfa') } @{}
+            $pol += & $mk 'CA002 Admins phishing-resistant' 'enabled' @{ includeRoles = @('62e90394-69f5-4237-9190-012177145e10', 'e8611ab8-c189-46e8-94e1-60213ab1f814', '194ae4cb-b126-40b2-bd5b-6091b380977d', 'f28a1f50-f6e7-4571-818b-6a12f2af6b6c', '29232cdf-9323-42fd-ade2-1d097af3e4de', 'b1be1c3e-b65d-4f19-8427-f6fa0d97feb9'); excludeUsers = $bg } @{ includeApplications = @('All') } @{ operator = 'OR'; authenticationStrength = @{ displayName = 'Phishing-resistant MFA' } } @{}
+            if (-not (Get-DemoBad 0.8)) { $pol += & $mk 'CA003 Block legacy auth' 'enabled' @{ includeUsers = @('All'); excludeUsers = $bg } @{ includeApplications = @('All') } @{ operator = 'OR'; builtInControls = @('block') } @{ clientAppTypes = @('exchangeActiveSync', 'other') } }
+            if (-not (Get-DemoBad 0.6)) { $pol += & $mk 'CA004 Security info registration' 'enabled' @{ includeUsers = @('All'); excludeUsers = $bg } @{ includeUserActions = @('urn:user:registersecurityinfo') } @{ operator = 'OR'; builtInControls = @('mfa') } @{} }
+            if (-not (Get-DemoBad 0.7)) { $pol += & $mk 'CA005 Sign-in risk' 'enabled' @{ includeUsers = @('All'); excludeUsers = $bg } @{ includeApplications = @('All') } @{ operator = 'OR'; builtInControls = @('mfa') } @{ signInRiskLevels = @('medium', 'high') } }
+            if (-not (Get-DemoBad 0.5)) { $pol += & $mk 'CA006 Compliant device' 'enabled' @{ includeUsers = @('All'); excludeUsers = $bg } @{ includeApplications = @('All') } @{ operator = 'OR'; builtInControls = @('compliantDevice') } @{} }
+            $pol += & $mk 'TEMP Vendor access' 'disabled' @{ includeUsers = @('All'); excludeUsers = @() } @{ includeApplications = @('All') } @{ operator = 'OR'; builtInControls = @('block') } @{}
+    $pol += & $mk 'CA007 Block untrusted locations' 'enabledForReportingButNotEnforced' @{ includeUsers = @('All'); excludeUsers = $bg } @{ includeApplications = @('All') } @{ operator = 'OR'; builtInControls = @('block') } @{ locations = @{ includeLocations = @('All'); excludeLocations = @((New-DemoGuid 'HQ')) } }
+    ,$pol
+}
+
+function Get-AsoDemoConfig {
+    $tid = [string]$script:AsoCurrentTenantId
+    if ($script:AsoDemoCfg -and $script:AsoDemoCfgFor -eq $tid) { return $script:AsoDemoCfg }
+    $q = $script:AsoDemoQuality; $d = Get-AsoDemoData
+    $rng = New-Object System.Random([math]::Abs(('cfg' + $tid).GetHashCode()))
+    $save = $script:AsoDemoRng; $script:AsoDemoRng = $rng
+    try {
+        $keep = { param($w) ($rng.NextDouble() -ge ((1 - $q) * $w)) }
+        $cfg = @{}
+        $cfg.ca = New-Object System.Collections.ArrayList; foreach ($p in (New-AsoDemoCa $d)) { [void]$cfg.ca.Add($p) }
+        $cfg.locations = New-Object System.Collections.ArrayList
+        [void]$cfg.locations.Add(@{ '@odata.type' = '#microsoft.graph.ipNamedLocation'; id = (New-DemoGuid 'HQ'); displayName = 'HQ'; isTrusted = $true; ipRanges = @(@{ '@odata.type' = '#microsoft.graph.iPv4CidrRange'; cidrAddress = '203.0.113.0/24' }); createdDateTime = (New-DemoDate 100); modifiedDateTime = (New-DemoDate 10) })
+        if (& $keep 0.5) { [void]$cfg.locations.Add(@{ '@odata.type' = '#microsoft.graph.countryNamedLocation'; id = (New-DemoGuid 'Blocked countries'); displayName = 'Blocked countries'; countriesAndRegions = @('KP', 'IR'); includeUnknownCountriesAndRegions = $false }) }
+        $bad = -not (& $keep 1.0)
+        $cfg.authz = @{ id = 'authorizationPolicy'; allowInvitesFrom = $(if ($bad) { 'everyone' } else { 'adminsAndGuestInviters' }); allowedToUseSSPR = $true; allowEmailVerifiedUsersToJoinOrganization = $false; blockMsolPowerShell = (-not $bad)
+            guestUserRoleId = $(if ($bad) { 'a0b1b346-4d3e-4e8b-98f8-753987be4970' } else { '10dae51f-b6af-4016-8d66-8c2a99b929b3' }); defaultUserRolePermissions = @{ allowedToCreateApps = $bad; allowedToCreateSecurityGroups = $bad; allowedToCreateTenants = $false; allowedToReadOtherUsers = $true } }
+        $cfg.sms = $(if ($bad) { 'enabled' } else { 'disabled' })
+        $cfg.consent = @{ id = 'adminConsentRequestPolicy'; isEnabled = (& $keep 1.0); notifyReviewers = $true; remindersEnabled = $true; requestDurationInDays = 30; reviewers = @() }
+        $cfg.compliance = New-Object System.Collections.ArrayList
+        if (& $keep 0.6) { [void]$cfg.compliance.Add(@{ '@odata.type' = '#microsoft.graph.windows10CompliancePolicy'; id = (New-DemoGuid 'Win - Baseline'); displayName = 'Win - Baseline'; passwordRequired = $true; bitLockerEnabled = (& $keep 1.0); osMinimumVersion = '10.0.19045'; createdDateTime = (New-DemoDate 90) }) }
+        if (& $keep 0.6) { [void]$cfg.compliance.Add(@{ '@odata.type' = '#microsoft.graph.iosCompliancePolicy'; id = (New-DemoGuid 'iOS - Baseline'); displayName = 'iOS - Baseline'; passcodeRequired = $true; osMinimumVersion = '17.0' }) }
+        $cfg.catalog = New-Object System.Collections.ArrayList
+        if (& $keep 0.6) { [void]$cfg.catalog.Add(@{ id = (New-DemoGuid 'Win - Defender baseline'); name = 'Win - Defender baseline'; platforms = 'windows10'; technologies = 'mdm'; description = ''; settingCount = 1; createdDateTime = (New-DemoDate 60) }) }
+        $cfg.catSettings = @(@{ id = '0'; settingInstance = @{ '@odata.type' = '#microsoft.graph.deviceManagementConfigurationChoiceSettingInstance'; settingDefinitionId = 'device_vendor_msft_policy_config_defender_allowrealtimemonitoring'; choiceSettingValue = @{ value = 'device_vendor_msft_policy_config_defender_allowrealtimemonitoring_1'; children = @() } } })
+        $script:AsoDemoCfg = $cfg; $script:AsoDemoCfgFor = $tid
+    } finally { $script:AsoDemoRng = $save }
+    $script:AsoDemoCfg
+}
+
 function Invoke-AsoDemoHandler {
     param([string]$Method, [string]$Uri, $Body)
     $d = Get-AsoDemoData; $q = $script:AsoDemoQuality; $path = ($Uri -replace '^https://(graph|management)\.[a-z.]+/(v1\.0/|beta/)?', '/')
     $out = $null
+    if ($Method -ne 'GET' -and $path -notmatch '\$batch|getByIds') {
+        $cfg = Get-AsoDemoConfig; $script:AsoDemoWrites += "$Method $path"
+        $lists = @{ '/identity/conditionalAccess/policies' = $cfg.ca; '/identity/conditionalAccess/namedLocations' = $cfg.locations; '/deviceManagement/deviceCompliancePolicies' = $cfg.compliance; '/deviceManagement/configurationPolicies' = $cfg.catalog }
+        $base = ($path -replace '/[0-9a-fA-F\-]{36}$', '')
+        $bodyH = $Body | ConvertTo-Json -Depth 30 | ConvertFrom-Json -AsHashtable
+        if ($Method -eq 'POST' -and $lists.ContainsKey($base)) { $bodyH['id'] = [guid]::NewGuid().ToString(); [void]$lists[$base].Add($bodyH); return ConvertTo-DemoObj @{ id = $bodyH['id'] } }
+        if ($Method -eq 'DELETE' -and $lists.ContainsKey($base)) { $id = $path.Split('/')[-1]; $hit = @($lists[$base] | Where-Object { $_.id -eq $id }); foreach ($h in $hit) { $lists[$base].Remove($h) }; return $null }
+        if ($Method -in 'PATCH', 'PUT') {
+            $id = $path.Split('/')[-1]
+            $target = $null
+            if ($lists.ContainsKey($base)) { $target = @($lists[$base] | Where-Object { $_.id -eq $id }) | Select-Object -First 1 }
+            elseif ($path -like '*authorizationPolicy') { $target = $cfg.authz } elseif ($path -like '*adminConsentRequestPolicy') { $target = $cfg.consent }
+            if ($target) { foreach ($k in $bodyH.Keys) { $target[$k] = $bodyH[$k] } }
+            if ($path -like '*configurations/Sms' -and $bodyH.state) { $cfg.sms = $bodyH.state }
+        }
+        return $null
+    }
     switch -Regex ($path) {
         '/\$batch' {
             $resp = @(foreach ($r in @($Body.requests)) {
@@ -104,7 +170,7 @@ function Invoke-AsoDemoHandler {
                         methodsRegistered = $m; defaultMfaMethod = $(if ($m.Count) { $m[0] } else { 'none' }); lastUpdatedDateTime = (New-DemoDate 30) } }) }
             foreach ($row in $out.value) { if (@($d.admins | ForEach-Object { $_.id }) -contains $row.id) { $row.isAdmin = $true } }
         }
-        '/policies/authenticationMethodsPolicy' { $out = @{ authenticationMethodConfigurations = @(@{ id = 'Fido2'; state = 'enabled'; includeTargets = @(@{ id = 'all_users' }); excludeTargets = @() }, @{ id = 'Sms'; state = 'enabled'; includeTargets = @(@{ id = 'all_users' }); excludeTargets = @() }, @{ id = 'MicrosoftAuthenticator'; state = 'enabled'; includeTargets = @(@{ id = 'all_users' }); excludeTargets = @() }) } }
+        '/policies/authenticationMethodsPolicy' { $out = @{ authenticationMethodConfigurations = @(@{ id = 'Fido2'; state = 'enabled'; includeTargets = @(@{ id = 'all_users' }); excludeTargets = @() }, @{ id = 'Sms'; state = (Get-AsoDemoConfig).sms; includeTargets = @(@{ id = 'all_users' }); excludeTargets = @() }, @{ id = 'MicrosoftAuthenticator'; state = 'enabled'; includeTargets = @(@{ id = 'all_users' }); excludeTargets = @() }) } }
         '^/users\?' {
             $u = $d.users; if ($path -notmatch 'signInActivity') { $u = @($u | ForEach-Object { $c = $_.Clone(); $c.Remove('signInActivity'); $c }) }
             $out = @{ value = $u }
@@ -125,27 +191,27 @@ function Invoke-AsoDemoHandler {
         }
         '^/devices\?' { $out = @{ value = @(0..49 | ForEach-Object { $bad = Get-DemoBad 1.2; @{ id = [guid]::NewGuid().ToString(); deviceId = "aad-$_"; displayName = "DEV-$_"; operatingSystem = 'Windows'; operatingSystemVersion = '10.0'; trustType = 'AzureAd'; isCompliant = -not $bad; isManaged = ($_ -lt 40); accountEnabled = $true
                         approximateLastSignInDateTime = (New-DemoDate $(if ($bad -and $_ % 2 -eq 0) { 200 } else { Get-DemoRand 20 })); registrationDateTime = (New-DemoDate 300) } }) } }
-        '/conditionalAccess/policies' {
-            $mk = { param($name, $state, $users, $apps, $grant, $extra) $p = @{ id = [guid]::NewGuid().ToString(); displayName = $name; state = $state; createdDateTime = (New-DemoDate 90); modifiedDateTime = (New-DemoDate $(if ($state -eq 'enabled') { 20 } else { 80 }))
-                    conditions = @{ users = $users; applications = $apps; clientAppTypes = @('all') }; grantControls = $grant; sessionControls = $null }; foreach ($k in $extra.Keys) { $p.conditions[$k] = $extra[$k] }; $p }
-            $bg = @($d.users[0].id, $d.users[1].id)
-            $pol = @()
-            $pol += & $mk 'CA001 Require MFA all users' $(if (Get-DemoBad 0.9) { 'enabledForReportingButNotEnforced' } else { 'enabled' }) @{ includeUsers = @('All'); excludeUsers = @($bg + $(if (Get-DemoBad) { @($d.users[2].id, $d.users[3].id, $d.users[4].id, $d.users[5].id) } else { @() })); excludeGroups = @($(if (Get-DemoBad) { $d.groupId, [guid]::NewGuid().ToString(), [guid]::NewGuid().ToString() })) } @{ includeApplications = @('All') } @{ operator = 'OR'; builtInControls = @('mfa') } @{}
-            $pol += & $mk 'CA002 Admins phishing-resistant' 'enabled' @{ includeRoles = @('62e90394-69f5-4237-9190-012177145e10', 'e8611ab8-c189-46e8-94e1-60213ab1f814', '194ae4cb-b126-40b2-bd5b-6091b380977d', 'f28a1f50-f6e7-4571-818b-6a12f2af6b6c', '29232cdf-9323-42fd-ade2-1d097af3e4de', 'b1be1c3e-b65d-4f19-8427-f6fa0d97feb9'); excludeUsers = $bg } @{ includeApplications = @('All') } @{ operator = 'OR'; authenticationStrength = @{ displayName = 'Phishing-resistant MFA' } } @{}
-            if (-not (Get-DemoBad 0.8)) { $pol += & $mk 'CA003 Block legacy auth' 'enabled' @{ includeUsers = @('All'); excludeUsers = $bg } @{ includeApplications = @('All') } @{ operator = 'OR'; builtInControls = @('block') } @{ clientAppTypes = @('exchangeActiveSync', 'other') } }
-            if (-not (Get-DemoBad 0.6)) { $pol += & $mk 'CA004 Security info registration' 'enabled' @{ includeUsers = @('All'); excludeUsers = $bg } @{ includeUserActions = @('urn:user:registersecurityinfo') } @{ operator = 'OR'; builtInControls = @('mfa') } @{} }
-            if (-not (Get-DemoBad 0.7)) { $pol += & $mk 'CA005 Sign-in risk' 'enabled' @{ includeUsers = @('All'); excludeUsers = $bg } @{ includeApplications = @('All') } @{ operator = 'OR'; builtInControls = @('mfa') } @{ signInRiskLevels = @('medium', 'high') } }
-            if (-not (Get-DemoBad 0.5)) { $pol += & $mk 'CA006 Compliant device' 'enabled' @{ includeUsers = @('All'); excludeUsers = $bg } @{ includeApplications = @('All') } @{ operator = 'OR'; builtInControls = @('compliantDevice') } @{} }
-            $pol += & $mk 'TEMP Vendor access' 'disabled' @{ includeUsers = @('All'); excludeUsers = @() } @{ includeApplications = @('All') } @{ operator = 'OR'; builtInControls = @('block') } @{}
-            $out = @{ value = $pol }
-        }
-        '/conditionalAccess/namedLocations' { $out = @{ value = @(@{ id = 'loc1'; displayName = 'HQ'; isTrusted = $true }) } }
+        '/conditionalAccess/policies' { $out = @{ value = @((Get-AsoDemoConfig).ca) } }
+        '/conditionalAccess/namedLocations' { $out = @{ value = @((Get-AsoDemoConfig).locations) } }
         '/directoryObjects/getByIds' { $ids = @($Body.ids); $out = @{ value = @($ids | ForEach-Object { $id = $_; $u = $d.users | Where-Object { $_.id -eq $id } | Select-Object -First 1; if ($u) { @{ '@odata.type' = '#microsoft.graph.user'; id = $u.id; displayName = $u.displayName; userPrincipalName = $u.userPrincipalName; userType = $u.userType; accountEnabled = $u.accountEnabled } } else { @{ '@odata.type' = '#microsoft.graph.group'; id = $id; displayName = 'Exclusion group' } } }) } }
         '^/subscriptions\?' { $out = @{ value = @(@{ subscriptionId = 'sub-1'; displayName = 'Prod'; state = 'Enabled' }) } }
         'roleDefinitions\?api' { $out = @{ value = @(@{ id = '/x/roleDefinitions/owner-id'; properties = @{ roleName = 'Owner' } }, @{ id = '/x/roleDefinitions/reader-id'; properties = @{ roleName = 'Reader' } }) } }
         'providers/Microsoft.Authorization/roleAssignments\?' { $out = @{ value = @(@{ properties = @{ principalId = $d.users[0].id; roleDefinitionId = '/x/roleDefinitions/owner-id'; scope = '/subscriptions/sub-1'; principalType = 'User' } }, @{ properties = @{ principalId = $d.users[8].id; roleDefinitionId = '/x/roleDefinitions/reader-id'; scope = '/subscriptions/sub-1/resourceGroups/rg1'; principalType = 'User' } }) } }
         'roleEligibilityScheduleInstances' { $out = @{ value = @(@{ properties = @{ principalId = $d.users[1].id; roleDefinitionId = '/x/roleDefinitions/owner-id'; scope = '/subscriptions/sub-1' } }) } }
         'roleAssignmentScheduleInstances' { $out = @{ value = @() } }
+        '/policies/authorizationPolicy' { $out = (Get-AsoDemoConfig).authz }
+        '/policies/adminConsentRequestPolicy' { $out = (Get-AsoDemoConfig).consent }
+        '/deviceManagement/deviceCompliancePolicies' { $out = @{ value = @((Get-AsoDemoConfig).compliance) } }
+        '/deviceManagement/configurationPolicies/[^/]+/settings' { $out = @{ value = @((Get-AsoDemoConfig).catSettings) } }
+        '/deviceManagement/configurationPolicies(\?|$)' { $out = @{ value = @((Get-AsoDemoConfig).catalog) } }
+        '/deviceManagement/deviceConfigurations|/deviceAppManagement/' { $out = @{ value = @() } }
+        '/security/alerts_v2' {
+            $sev = 'informational', 'low', 'medium', 'high'; $titles = 'Suspicious sign-in from anonymous IP', 'Malware detected on endpoint', 'Mass download of SharePoint files', 'Impossible travel activity', 'Inbox rule forwarding to external address', 'Password spray attack', 'Suspicious OAuth app consent', 'Ransomware behavior detected'
+            $out = @{ value = @(0..([int](4 + 14 * (1 - $q)))) | ForEach-Object { $i = $_; @{ id = "da$i$($q)"; title = $titles[$i % 8]; severity = $sev[[math]::Min(3, 1 + ($i % 4))]; status = @('new', 'inProgress', 'resolved')[$i % 3]; classification = $(if ($i % 3 -eq 2) { 'truePositive' } else { $null })
+                    serviceSource = @('microsoftDefenderForEndpoint', 'microsoftDefenderForOffice365', 'microsoftDefenderForIdentity', 'microsoftDefenderForCloudApps', 'azureAdIdentityProtection')[$i % 5]; category = 'InitialAccess'; incidentId = "$([int]($i / 2) + 1)"
+                    createdDateTime = (New-DemoDate (1 + $i * 2)); lastUpdateDateTime = (New-DemoDate $i); assignedTo = $(if ($i % 4 -eq 0) { 'soc@msp.example' } else { $null }); alertWebUrl = "https://security.microsoft.com/alerts/da$i"; mitreTechniques = @('T1078') } } }
+        }
+        '/security/incidents' { $out = @{ value = @(1..([int](2 + 6 * (1 - $q)))) | ForEach-Object { @{ id = "$_"; displayName = "Incident $_ - multi-stage"; severity = @('low', 'medium', 'high')[$_ % 3]; status = @('active', 'inProgress', 'resolved')[$_ % 3]; classification = 'unknown'; assignedTo = $null; createdDateTime = (New-DemoDate (2 * $_)); lastUpdateDateTime = (New-DemoDate $_); incidentWebUrl = "https://security.microsoft.com/incidents/$_" } } } }
         '/organization' { $out = @{ value = @(@{ id = $script:AsoCurrentTenantId; displayName = 'Demo' }) } }
         default { throw "Demo handler: no fixture for $Method $path" }
     }

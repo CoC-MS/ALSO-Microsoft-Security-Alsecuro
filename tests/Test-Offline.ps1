@@ -19,6 +19,29 @@ foreach ($c in Get-AsoCustomers) {
         Write-Host ('{0,-26} {1,-18} {2,-9} KPIs={3} Findings={4} Rows={5}{6}' -f $c.DisplayName, $x.Id, $x.Status, $x.Kpis.Count, $x.Findings.Count, $rc, $note)
     }
 }
+# ---- clone / backup engine ----
+$tenants = @(Get-AsoCustomers); $golden = $tenants | Where-Object DisplayName -like 'Northwind*'; $target = $tenants | Where-Object DisplayName -like 'Contoso*'
+Set-AsoDemoTenant $golden; $script:AsoCurrentTenantId = $golden.TenantId
+$doc = Export-AsoTenantSnapshot -Tenant $golden -Mode Portable -Name 'Golden test'
+Write-Host ("Golden snapshot: {0} resources, errors={1}, needsMapping={2}" -f $doc.resources.Count, $doc.errors.Count, @($doc.resources | Where-Object needsMapping).Count)
+Set-AsoDemoTenant $target; $script:AsoCurrentTenantId = $target.TenantId
+$rows = Test-AsoTenantAgainstSnapshot -Tenant $target -Snapshot $doc
+Write-Host ('Before apply: ' + ((($rows | Group-Object State | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ' ')))
+if (-not ($rows | Where-Object State -in 'Missing', 'Drifted')) { Write-Host 'No drift found - test data problem' -ForegroundColor Red; $fail++ }
+$plan = Invoke-AsoCloneApply -Tenant $target -Rows $rows -Snapshot $doc -WhatIf
+Write-Host ("WhatIf plan items: {0} (writes so far: {1})" -f $plan.Count, @($script:AsoDemoWrites).Count)
+$applied = Invoke-AsoCloneApply -Tenant $target -Rows $rows -Snapshot $doc -ExcludeGroupIds @('00000000-0000-0000-0000-00000000b6b6')
+Write-Host ('Applied: ' + ((($applied | Group-Object Outcome | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ' ')))
+$rows2 = Test-AsoTenantAgainstSnapshot -Tenant $target -Snapshot $doc
+Write-Host ('After apply:  ' + ((($rows2 | Group-Object State | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ' ')))
+$rp = Get-AsoRestorePoints $target | Select-Object -First 1
+if (-not $rp) { Write-Host 'No restore point written' -ForegroundColor Red; $fail++ }
+$undo = Undo-AsoCloneApply -Tenant $target -RestorePointFile $rp.File
+Write-Host ('Undo: ' + ((($undo | Group-Object Outcome | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ' ')))
+$rows3 = Test-AsoTenantAgainstSnapshot -Tenant $target -Snapshot $doc
+Write-Host ('After undo:   ' + ((($rows3 | Group-Object State | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ' ')))
+[void](Save-AsoCloneStateResult -Tenant $target -Rows $rows -Kind Golden -Name $doc.name)
+foreach ($c in $tenants) { Set-AsoDemoTenant $c; $script:AsoCurrentTenantId = $c.TenantId; $b = New-AsoTenantBackup -Tenant $c -Keep 3; $cmp = Compare-AsoBackupWithLive -Tenant $c; Write-Host ("Backup {0}: {1} resources; vs live: {2}" -f $c.DisplayName, $b.Resources, ((($cmp | Group-Object State | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ' ')) ) }
 $dash = Export-AsoDashboard
 Write-Host "Dashboard: $dash ($([int]((Get-Item $dash).Length/1KB)) KB)"
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

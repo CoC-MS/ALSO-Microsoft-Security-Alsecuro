@@ -8,6 +8,10 @@ $script:AsoBrandSub = 'by ALSO Group'
 $script:AsoDashColumns = @(
     @{ A = 'SecureByDefault'; K = 'compliancePct'; H = 'Stage 1 baseline' }
     @{ A = 'SecureByDefault'; K = 'drift'; H = 'Stage 1 drift' }
+    @{ A = 'SecurityAlerts'; K = 'openHighCritical'; H = 'High alerts' }
+    @{ A = 'SecurityAlerts'; K = 'open'; H = 'Open alerts' }
+    @{ A = 'GoldenDrift'; K = 'drifted'; H = 'Drift vs golden' }
+    @{ A = 'Backups'; K = 'backupAgeDays'; H = 'Backup age (d)' }
     @{ A = 'ConditionalAccess'; K = 'coverage'; H = 'CA coverage' }
     @{ A = 'ConditionalAccess'; K = 'excessiveExclusions'; H = 'CA exclusions' }
     @{ A = 'ConditionalAccess'; K = 'drift'; H = 'CA drift' }

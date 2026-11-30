@@ -1,0 +1,376 @@
+# Tenant configuration as code (DSC-style): snapshot a tenant -> compare (Test) -> apply (Set) -> undo, plus versioned backups / restore.
+#
+#  * Document = declarative list of resources { name, type, properties }. Same shape for "golden" (portable) and "backup" (same-tenant) snapshots.
+#  * golden / portable mode: tenant-specific references (users, groups, locations) are removed or tokenised so the config can be applied to ANOTHER tenant.
+#  * backup mode: references are kept so the SAME tenant can be restored exactly.
+#  * Apply never deletes. New Conditional Access policies are created REPORT-ONLY. Intune policies are created UNASSIGNED. Every apply writes a restore point.
+#  * Applying needs a separate write sign-in (Connect-AsoTenantWrite); assessments stay read-only.
+
+$script:AsoCloneSchema = 'alsecuro.tenant-config/1'
+
+function Get-AsoCloneTypes {
+    @(
+        @{ Id = 'NamedLocation'; Title = 'Named locations'; Kind = 'collection'; List = '/identity/conditionalAccess/namedLocations'; Key = 'displayName'; Create = '/identity/conditionalAccess/namedLocations'; Update = 'PATCH'; Order = 1; Risk = 'Low' }
+        @{ Id = 'AuthorizationPolicy'; Title = 'Tenant user & guest settings'; Kind = 'singleton'; List = '/policies/authorizationPolicy'; Update = 'PATCH'; Order = 2; Risk = 'Medium'
+            Keep = 'allowInvitesFrom', 'allowedToSignUpEmailBasedSubscriptions', 'allowedToUseSSPR', 'allowEmailVerifiedUsersToJoinOrganization', 'blockMsolPowerShell', 'guestUserRoleId', 'defaultUserRolePermissions' }
+        @{ Id = 'AuthMethodConfig'; Title = 'Authentication methods policy'; Kind = 'collection'; List = '/policies/authenticationMethodsPolicy'; ListProp = 'authenticationMethodConfigurations'; Key = 'id'; Update = 'PATCH'; UpdatePath = '/policies/authenticationMethodsPolicy/authenticationMethodConfigurations'; NoCreate = $true; Order = 3; Risk = 'Medium'
+            Drop = 'includeTargets', 'excludeTargets' }
+        @{ Id = 'AdminConsentRequestPolicy'; Title = 'Admin consent workflow'; Kind = 'singleton'; List = '/policies/adminConsentRequestPolicy'; Update = 'PUT'; Order = 4; Risk = 'Low'; Keep = 'isEnabled', 'notifyReviewers', 'remindersEnabled', 'requestDurationInDays' }
+        @{ Id = 'IntuneCompliancePolicy'; Title = 'Intune compliance policies'; Kind = 'collection'; List = '/deviceManagement/deviceCompliancePolicies'; Key = 'displayName'; Create = '/deviceManagement/deviceCompliancePolicies'; Update = 'PATCH'; Order = 5; Risk = 'Medium' }
+        @{ Id = 'IntuneSettingsCatalog'; Title = 'Intune settings catalog policies'; Kind = 'collection'; List = '/deviceManagement/configurationPolicies'; Key = 'name'; Create = '/deviceManagement/configurationPolicies'; Update = 'PUT'; Settings = $true; Order = 6; Risk = 'Medium' }
+        @{ Id = 'IntuneDeviceConfiguration'; Title = 'Intune device configuration profiles'; Kind = 'collection'; List = '/deviceManagement/deviceConfigurations'; Key = 'displayName'; Create = '/deviceManagement/deviceConfigurations'; Update = 'PATCH'; Order = 7; Risk = 'Medium' }
+        @{ Id = 'AppProtectionIos'; Title = 'Intune app protection (iOS)'; Kind = 'collection'; List = '/deviceAppManagement/iosManagedAppProtections'; Key = 'displayName'; Create = '/deviceAppManagement/iosManagedAppProtections'; Update = 'PATCH'; Order = 8; Risk = 'Medium' }
+        @{ Id = 'AppProtectionAndroid'; Title = 'Intune app protection (Android)'; Kind = 'collection'; List = '/deviceAppManagement/androidManagedAppProtections'; Key = 'displayName'; Create = '/deviceAppManagement/androidManagedAppProtections'; Update = 'PATCH'; Order = 9; Risk = 'Medium' }
+        @{ Id = 'ConditionalAccessPolicy'; Title = 'Conditional Access policies'; Kind = 'collection'; List = '/identity/conditionalAccess/policies'; Key = 'displayName'; Create = '/identity/conditionalAccess/policies'; Update = 'PATCH'; Order = 10; Risk = 'High' }
+    ) | ForEach-Object { [pscustomobject]$_ }
+}
+function Get-AsoCloneType([string]$Id) { Get-AsoCloneTypes | Where-Object { $_.Id -eq $Id } | Select-Object -First 1 }
+
+# ---------- normalisation ----------
+function ConvertTo-AsoCleanBody {
+    param($Node, [bool]$Top = $true)
+    $dropTop = 'id', 'createdDateTime', 'lastModifiedDateTime', 'modifiedDateTime', 'version', 'isAssigned', 'deployedAppCount', 'settingCount', 'assignments', 'apps', 'creationSource',
+    'deviceStatuses', 'userStatuses', 'deviceStatusOverview', 'userStatusOverview', 'deviceStatusSummary', 'userStatusSummary', 'deviceSettingStateSummaries', 'scheduledActionsForRule@odata.context', 'supportsScopeTags'
+    if ($null -eq $Node) { return $null }
+    if ($Node -is [string] -or $Node -is [ValueType]) { return $Node }
+    if ($Node -is [System.Collections.IEnumerable] -and $Node -isnot [System.Collections.IDictionary]) { return , @(foreach ($i in $Node) { ConvertTo-AsoCleanBody $i $false }) }
+    $h = [ordered]@{}
+    foreach ($p in $Node.PSObject.Properties) {
+        $k = [string]$p.Name; $v = $p.Value
+        if ($k -like '*@odata.*' -and $k -ne '@odata.type') { continue }
+        if ($k -like '#microsoft.graph.*') { continue }
+        if ($Top -and $k -in $dropTop) { continue }
+        if (-not $Top -and $k -eq 'id' -and "$v" -match '^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$') { continue }
+        if ($null -eq $v) { continue }
+        $h[$k] = ConvertTo-AsoCleanBody $v $false
+    }
+    $h
+}
+
+function ConvertTo-AsoFlatMap($Node, [string]$Path = '', [hashtable]$Map = $null) {
+    if ($null -eq $Map) { $Map = @{} }
+    if ($null -eq $Node) { return $Map }
+    if ($Node -is [string] -or $Node -is [ValueType]) { $Map[$Path] = [string]$Node; return $Map }
+    if ($Node -is [System.Collections.IEnumerable] -and $Node -isnot [System.Collections.IDictionary]) {
+        $items = @($Node)
+        if ($items.Count -eq 0) { $Map[$Path] = '[]'; return $Map }
+        if ($items | Where-Object { $_ -isnot [string] -and $_ -isnot [ValueType] }) { $i = 0; foreach ($x in $items) { [void](ConvertTo-AsoFlatMap $x "$Path[$i]" $Map); $i++ } }
+        else { $Map[$Path] = (@($items | ForEach-Object { [string]$_ } | Sort-Object) -join ',') }
+        return $Map
+    }
+    $props = if ($Node -is [System.Collections.IDictionary]) { $Node.Keys | ForEach-Object { [pscustomobject]@{ Name = $_; Value = $Node[$_] } } } else { $Node.PSObject.Properties }
+    foreach ($p in $props) { [void](ConvertTo-AsoFlatMap $p.Value $(if ($Path) { "$Path.$($p.Name)" } else { [string]$p.Name }) $Map) }
+    $Map
+}
+
+# ---------- Conditional Access portability ----------
+function ConvertTo-AsoPortableCa {
+    <# Removes tenant-specific user/group ids, tokenises named locations by display name. Returns @{ Body; NeedsMapping; Notes } #>
+    param($Policy, [hashtable]$LocationNames)
+    $b = ConvertTo-AsoCleanBody $Policy
+    $notes = New-Object System.Collections.Generic.List[string]
+    $u = $b['conditions']['users']
+    if ($u) {
+        $iu = @($u['includeUsers'] | Where-Object { $_ -in 'All', 'None', 'GuestsOrExternalUsers' })
+        if (@($u['includeUsers']).Count -ne $iu.Count) { $notes.Add('Specific included users removed (tenant-specific).') }
+        if (@($u['includeGroups']).Count) { $notes.Add("$(@($u['includeGroups']).Count) included group(s) removed (tenant-specific).") }
+        if (@($u['excludeUsers'] | Where-Object { $_ -notin 'GuestsOrExternalUsers' }).Count -or @($u['excludeGroups']).Count) { $notes.Add('Excluded users/groups removed - add your break-glass group before enforcing.') }
+        $u['includeUsers'] = @($iu); $u['includeGroups'] = @()
+        $u['excludeUsers'] = @($u['excludeUsers'] | Where-Object { $_ -eq 'GuestsOrExternalUsers' }); $u['excludeGroups'] = @()
+    }
+    $loc = $b['conditions']['locations']
+    if ($loc) {
+        foreach ($k in 'includeLocations', 'excludeLocations') {
+            $loc[$k] = @(@($loc[$k]) | ForEach-Object { if ($_ -in 'All', 'AllTrusted') { $_ } elseif ($LocationNames -and $LocationNames.ContainsKey([string]$_)) { '@name:' + $LocationNames[[string]$_] } else { '@name:' + $_ } })
+        }
+    }
+    $hasInclude = $u -and (@($u['includeUsers']).Count -or @($u['includeRoles']).Count -or $u['includeGuestsOrExternalUsers'])
+    $needs = -not $hasInclude
+    if ($needs) { $notes.Add('Policy targeted specific users/groups only: needs manual mapping, not applied automatically.') }
+    @{ Body = $b; NeedsMapping = $needs; Notes = @($notes) }
+}
+
+# ---------- export ----------
+function Get-AsoCloneResources {
+    <# Reads one type from a tenant. Returns raw objects (id included). #>
+    param($Tenant, $Type)
+    if ($Type.Kind -eq 'singleton') { $r = Invoke-AsoGraph -Tenant $Tenant -Uri $Type.List; return @($r) }
+    $uri = $Type.List
+    if ($Type.ListProp) { $r = Invoke-AsoGraph -Tenant $Tenant -Uri $uri; return @($r.$($Type.ListProp)) }
+    $items = @(Invoke-AsoGraph -Tenant $Tenant -Uri $uri)
+    if ($Type.Settings) { foreach ($i in $items) { $i | Add-Member -NotePropertyName settings -NotePropertyValue @(Invoke-AsoGraph -Tenant $Tenant -Uri "$($Type.List)/$($i.id)/settings") -Force } }
+    $items
+}
+
+function Export-AsoTenantSnapshot {
+    <#
+      Mode 'Portable' = golden config for other tenants. Mode 'Backup' = exact same-tenant restore point (keeps references).
+      Types: ids from Get-AsoCloneTypes (default all). Returns the document (not yet saved).
+    #>
+    param([Parameter(Mandatory)]$Tenant, [string[]]$Types, [ValidateSet('Portable', 'Backup')][string]$Mode = 'Portable', [string]$Name, [scriptblock]$OnProgress)
+    $defs = Get-AsoCloneTypes | Where-Object { (-not $Types) -or ($Types -contains $_.Id) } | Sort-Object Order
+    $res = New-Object System.Collections.Generic.List[object]; $errors = New-Object System.Collections.Generic.List[string]
+    $locNames = @{}
+    foreach ($d in $defs) {
+        if ($OnProgress) { & $OnProgress "Reading $($d.Title)..." }
+        try { $items = @(Get-AsoCloneResources -Tenant $Tenant -Type $d) }
+        catch { $sc = Get-AsoStatusCode $_; $errors.Add("$($d.Title): $($_.Exception.Message)"); if ($sc -in 400, 403, 404) { Write-AsoLog "Snapshot: $($d.Title) not readable ($sc)" 'WARN' }; continue }
+        if ($d.Id -eq 'NamedLocation') { foreach ($l in $items) { $locNames[[string]$l.id] = [string]$l.displayName } }
+        foreach ($it in $items) {
+            if (-not $it) { continue }
+            $notes = @(); $needs = $false
+            if ($d.Id -eq 'ConditionalAccessPolicy' -and $Mode -eq 'Portable') { $t = ConvertTo-AsoPortableCa -Policy $it -LocationNames $locNames; $props = $t.Body; $notes = $t.Notes; $needs = $t.NeedsMapping }
+            elseif ($d.Keep) { $props = [ordered]@{}; foreach ($k in $d.Keep) { if ($null -ne $it.$k) { $props[$k] = ConvertTo-AsoCleanBody $it.$k $false } } }
+            else { $props = ConvertTo-AsoCleanBody $it; if ($d.Drop -and $Mode -eq 'Portable') { foreach ($k in $d.Drop) { $props.Remove($k) } } }
+            $key = if ($d.Kind -eq 'singleton') { $d.Id } else { [string]$it.$($d.Key) }
+            $item = [ordered]@{ name = "$($d.Id)/$key"; type = "ALSO.Tenant/$($d.Id)"; key = $key; properties = $props; needsMapping = $needs; notes = $notes }
+            if ($Mode -eq 'Backup') { $item.sourceId = [string]$it.id }
+            $res.Add([pscustomobject]$item)
+        }
+    }
+    [pscustomobject][ordered]@{
+        schema = $script:AsoCloneSchema; mode = $Mode; name = $(if ($Name) { $Name } else { "$($Tenant.DisplayName) $(Get-Date -Format 'yyyy-MM-dd HH:mm')" })
+        source = [pscustomobject]@{ tenantId = $Tenant.TenantId; tenantName = $Tenant.DisplayName; domain = $Tenant.DefaultDomain }
+        createdUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); createdBy = [string]$Tenant.SignedInAs
+        types = @($defs | ForEach-Object { $_.Id }); errors = @($errors); resources = $res.ToArray()
+    }
+}
+
+# ---------- storage ----------
+function Get-AsoGoldenDir { Get-AsoSubDir 'golden' }
+function Get-AsoBackupDir($Tenant) { $d = Join-Path (Get-AsoTenantDir $Tenant.TenantId) 'backups'; if (-not (Test-Path $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }; $d }
+
+function Save-AsoGoldenSnapshot($Doc) {
+    $f = Join-Path (Get-AsoGoldenDir) ((ConvertTo-AsoSlug $Doc.name) + '.json')
+    Save-AsoJson -Object $Doc -Path $f -Depth 30; $f
+}
+function Get-AsoGoldenSnapshots {
+    Get-ChildItem (Get-AsoGoldenDir) -Filter *.json -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | ForEach-Object {
+        $d = Read-AsoJson $_.FullName
+        if ($d -and $d.schema -eq $script:AsoCloneSchema) { [pscustomobject]@{ Name = $d.name; Source = $d.source.tenantName; Created = ([datetime]$d.createdUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm'); Resources = @($d.resources).Count; Mode = $d.mode; File = $_.FullName } }
+    }
+}
+function Import-AsoSnapshotFile([string]$Path) {
+    $d = Read-AsoJson $Path
+    if (-not $d -or $d.schema -ne $script:AsoCloneSchema) { throw 'Not an ALSecuro tenant-config document.' }
+    if ($d.mode -ne 'Portable') { throw 'Only portable (golden) snapshots can be imported; backups are tied to their tenant.' }
+    $dest = Join-Path (Get-AsoGoldenDir) ((ConvertTo-AsoSlug $d.name) + '.json'); Copy-Item $Path $dest -Force; $dest
+}
+
+# ---------- test (compare) ----------
+function Test-AsoTenantAgainstSnapshot {
+    <# DSC "Test": desired = snapshot document. Returns one row per resource: InDesiredState | Missing | Drifted | NeedsMapping | Unreadable #>
+    param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)]$Snapshot, [scriptblock]$OnProgress)
+    $out = New-Object System.Collections.Generic.List[object]
+    $locNames = @{}; $cache = @{}
+    $typeIds = @($Snapshot.resources | ForEach-Object { ([string]$_.type).Split('/')[-1] } | Select-Object -Unique)
+    foreach ($d in (Get-AsoCloneTypes | Where-Object { $typeIds -contains $_.Id } | Sort-Object Order)) {
+        if ($OnProgress) { & $OnProgress "Comparing $($d.Title) in $($Tenant.DisplayName)..." }
+        try { $cache[$d.Id] = @(Get-AsoCloneResources -Tenant $Tenant -Type $d) }
+        catch { foreach ($r in @($Snapshot.resources | Where-Object { $_.type -eq "ALSO.Tenant/$($d.Id)" })) { $out.Add([pscustomobject]@{ Tenant = $Tenant.DisplayName; TenantId = $Tenant.TenantId; Type = $d.Id; Name = $r.key; State = 'Unreadable'; Detail = $_.Exception.Message; Diff = @(); Risk = $d.Risk; Resource = $r; CurrentId = '' }) }; continue }
+        if ($d.Id -eq 'NamedLocation') { foreach ($l in $cache[$d.Id]) { $locNames[[string]$l.id] = [string]$l.displayName } }
+    }
+    foreach ($r in @($Snapshot.resources)) {
+        $d = Get-AsoCloneType (([string]$r.type).Split('/')[-1]); if (-not $d -or -not $cache.ContainsKey($d.Id)) { continue }
+        $row = [ordered]@{ Tenant = $Tenant.DisplayName; TenantId = $Tenant.TenantId; Type = $d.Id; Name = [string]$r.key; State = ''; Detail = ''; Diff = @(); Risk = $d.Risk; Resource = $r; CurrentId = '' }
+        if ($r.needsMapping -and $Snapshot.mode -eq 'Portable') { $row.State = 'NeedsMapping'; $row.Detail = (@($r.notes) -join ' '); $out.Add([pscustomobject]$row); continue }
+        $current = if ($d.Kind -eq 'singleton') { @($cache[$d.Id])[0] } else { @($cache[$d.Id] | Where-Object { [string]$_.$($d.Key) -eq [string]$r.key }) | Select-Object -First 1 }
+        if (-not $current) { $row.State = 'Missing'; $row.Detail = $(if ($d.NoCreate) { 'Not present and cannot be created' } else { 'Will be created' }); $out.Add([pscustomobject]$row); continue }
+        $row.CurrentId = [string]$current.id
+        # normalise current to the same shape as the snapshot
+        if ($d.Id -eq 'ConditionalAccessPolicy' -and $Snapshot.mode -eq 'Portable') { $cur = (ConvertTo-AsoPortableCa -Policy $current -LocationNames $locNames).Body }
+        elseif ($d.Keep) { $cur = [ordered]@{}; foreach ($k in $d.Keep) { if ($null -ne $current.$k) { $cur[$k] = ConvertTo-AsoCleanBody $current.$k $false } } }
+        else { $cur = ConvertTo-AsoCleanBody $current; if ($d.Drop -and $Snapshot.mode -eq 'Portable') { foreach ($k in $d.Drop) { $cur.Remove($k) } } }
+        $want = ConvertTo-AsoFlatMap $r.properties; $have = ConvertTo-AsoFlatMap $cur
+        $diff = New-Object System.Collections.Generic.List[object]
+        foreach ($k in ($want.Keys | Sort-Object)) {
+            if ($d.Id -eq 'ConditionalAccessPolicy' -and $k -eq 'state') { continue }
+            if ($d.Id -eq 'ConditionalAccessPolicy' -and $Snapshot.mode -eq 'Backup' -and $k -like 'conditions.users.*') { }
+            $h = if ($have.ContainsKey($k)) { $have[$k] } else { '(not set)' }
+            if ($h -ne $want[$k]) { $diff.Add([pscustomobject]@{ Property = $k; Desired = $want[$k]; Current = $h }) }
+        }
+        if ($diff.Count) { $row.State = 'Drifted'; $row.Diff = $diff.ToArray(); $row.Detail = "$($diff.Count) difference(s): " + ((@($diff | Select-Object -First 3 | ForEach-Object { $_.Property }) -join ', ')) }
+        else { $row.State = 'InDesiredState' }
+        $out.Add([pscustomobject]$row)
+    }
+    $out.ToArray()
+}
+
+function Save-AsoCloneStateResult {
+    # Dashboard result 'GoldenDrift' (vs golden) or 'Backups' (vs last backup).
+    param($Tenant, $Rows, [string]$Kind, [string]$Name)
+    $id = if ($Kind -eq 'Golden') { 'GoldenDrift' } else { 'Backups' }
+    $res = New-AsoResult -Id $id -Title $(if ($Kind -eq 'Golden') { "Configuration vs golden: $Name" } else { 'Configuration backups' }) -Tenant $Tenant
+    $g = { param($s) @($Rows | Where-Object State -eq $s).Count }
+    $res.Kpis.Add((New-AsoKpi 'inSync' 'In desired state' (& $g 'InDesiredState') 'ok'))
+    $res.Kpis.Add((New-AsoKpi 'missing' $(if ($Kind -eq 'Golden') { 'Missing vs golden' } else { 'Deleted since backup' }) (& $g 'Missing') $(if (& $g 'Missing') { 'bad' } else { 'ok' })))
+    $res.Kpis.Add((New-AsoKpi 'drifted' $(if ($Kind -eq 'Golden') { 'Drifted vs golden' } else { 'Changed since backup' }) (& $g 'Drifted') $(if (& $g 'Drifted') { 'warn' } else { 'ok' })))
+    $res.Kpis.Add((New-AsoKpi 'needsMapping' 'Need manual mapping' (& $g 'NeedsMapping') 'info'))
+    $bk = @(Get-ChildItem (Get-AsoBackupDir $Tenant) -Filter 'backup-*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)
+    if ($Kind -ne 'Golden') {
+        $age = if ($bk.Count) { [int]((Get-Date) - $bk[0].LastWriteTime).TotalDays } else { $null }
+        $res.Kpis.Add((New-AsoKpi 'backupAgeDays' 'Days since last backup' $age $(if ($null -eq $age -or $age -gt 14) { 'bad' } elseif ($age -gt 7) { 'warn' } else { 'ok' })))
+        $res.Kpis.Add((New-AsoKpi 'backups' 'Backups stored' $bk.Count 'info'))
+    }
+    foreach ($grp in ($Rows | Where-Object { $_.State -in 'Missing', 'Drifted' } | Group-Object Type)) {
+        $sev = if ($grp.Name -eq 'ConditionalAccessPolicy') { 'High' } else { 'Medium' }
+        $res.Findings.Add((New-AsoFinding -Severity $sev -Title "$(if ($Kind -eq 'Golden') { 'Drift from golden' } else { 'Changed since backup' }): $($grp.Name)" -Detail ((@($grp.Group | Select-Object -First 5 -ExpandProperty Name)) -join ', ') -Count $grp.Count -Recommendation 'Review in Clone & Backup; apply the golden config or restore from backup.'))
+    }
+    $res.Tables.Add((New-AsoTable 'state' 'Resources' @((New-AsoCol State 'State' badge), (New-AsoCol Type 'Type'), (New-AsoCol Name 'Resource'), (New-AsoCol Risk 'Risk'), (New-AsoCol Detail 'Detail')) `
+            @($Rows | Sort-Object @{e = { switch ($_.State) { 'Drifted' { 0 } 'Missing' { 1 } 'NeedsMapping' { 2 } 'Unreadable' { 3 } default { 4 } } } }, Type, Name | Select-Object State, Type, Name, Risk, Detail)))
+    $diffs = @($Rows | Where-Object { $_.Diff.Count } | ForEach-Object { $r = $_; $_.Diff | ForEach-Object { [pscustomobject]@{ Type = $r.Type; Resource = $r.Name; Property = $_.Property; Desired = $_.Desired; Current = $_.Current } } })
+    $res.Tables.Add((New-AsoTable 'diff' 'Property differences' @((New-AsoCol Type 'Type'), (New-AsoCol Resource 'Resource'), (New-AsoCol Property 'Property'), (New-AsoCol Desired 'Desired'), (New-AsoCol Current 'Current')) $diffs))
+    Save-AsoResult $res; $res
+}
+
+# ---------- apply (Set) ----------
+function Resolve-AsoCaLocationTokens {
+    param($Body, [hashtable]$TargetLocIds)
+    $miss = @()
+    $loc = $Body['conditions']['locations']
+    if ($loc) { foreach ($k in 'includeLocations', 'excludeLocations') { $loc[$k] = @(@($loc[$k]) | ForEach-Object { if ("$_" -like '@name:*') { $n = "$_".Substring(6); if ($TargetLocIds.ContainsKey($n)) { $TargetLocIds[$n] } else { $miss += $n; $null } } else { $_ } } | Where-Object { $_ }) } }
+    $miss
+}
+
+function Merge-AsoCaTenantRefs {
+    # When UPDATING a CA policy, keep the target's own user/group references (the golden config has none of them).
+    param($Body, $Current)
+    $cu = $Current.conditions.users; $bu = $Body['conditions']['users']
+    if ($cu -and $bu) {
+        foreach ($k in 'includeUsers', 'excludeUsers', 'includeGroups', 'excludeGroups') {
+            $keep = @($cu.$k | Where-Object { $_ -and $_ -notin 'All', 'None', 'GuestsOrExternalUsers' })
+            $bu[$k] = @(@($bu[$k]) + $keep | Select-Object -Unique)
+        }
+    }
+}
+
+function Invoke-AsoCloneApply {
+    <#
+      DSC "Set" for the selected Test rows (Missing / Drifted). Never deletes. Writes a restore point BEFORE finishing (also on error).
+      -RestoreOriginalState : (backup restore) create CA policies in their original state instead of report-only.
+    #>
+    param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)]$Rows, [Parameter(Mandatory)]$Snapshot, [string[]]$ExcludeGroupIds, [switch]$RestoreOriginalState, [switch]$WhatIf, [scriptblock]$OnProgress)
+    $ts = (Get-Date).ToString('yyyyMMdd-HHmmss')
+    $rp = [ordered]@{ schema = 'alsecuro.restore-point/1'; tenantId = $Tenant.TenantId; tenantName = $Tenant.DisplayName; createdUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); snapshot = $Snapshot.name; whatIf = [bool]$WhatIf; created = @(); updated = @() }
+    $results = New-Object System.Collections.Generic.List[object]
+    $targetLoc = @{}
+    try { foreach ($l in @(Invoke-AsoGraph -Tenant $Tenant -Uri '/identity/conditionalAccess/namedLocations')) { $targetLoc[[string]$l.displayName] = [string]$l.id } } catch { }
+    $todo = @($Rows | Where-Object { $_.State -in 'Missing', 'Drifted' } | Sort-Object @{e = { (Get-AsoCloneType $_.Type).Order } })
+    try {
+        foreach ($row in $todo) {
+            $d = Get-AsoCloneType $row.Type
+            if ($OnProgress) { & $OnProgress "$(if ($WhatIf) { 'Planning' } else { 'Applying' }) $($d.Id): $($row.Name)" }
+            $r = [ordered]@{ Type = $d.Id; Name = $row.Name; Action = ''; Outcome = ''; Detail = '' }
+            try {
+                $body = $row.Resource.properties | ConvertTo-Json -Depth 30 | ConvertFrom-Json -AsHashtable
+                if ($d.Id -eq 'ConditionalAccessPolicy') {
+                    if ($Snapshot.mode -eq 'Portable') { $miss = Resolve-AsoCaLocationTokens -Body $body -TargetLocIds $targetLoc; if ($miss) { throw "Named location(s) not found in target: $($miss -join ', ')" } }
+                }
+                if ($row.State -eq 'Missing') {
+                    if ($d.NoCreate) { throw 'Cannot be created (exists by default).' }
+                    if ($d.Id -eq 'ConditionalAccessPolicy') {
+                        if (-not $RestoreOriginalState) { $body['state'] = 'enabledForReportingButNotEnforced' }
+                        if ($ExcludeGroupIds) { $body['conditions']['users']['excludeGroups'] = @(@($body['conditions']['users']['excludeGroups']) + $ExcludeGroupIds | Select-Object -Unique) }
+                    }
+                    $r.Action = "POST $($d.Create)"
+                    if ($WhatIf) { $r.Outcome = 'WhatIf'; $r.Detail = 'Would create' }
+                    else {
+                        $new = Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri $d.Create -Body $body -Write
+                        $rp.created += [ordered]@{ type = $d.Id; name = $row.Name; id = [string]$new.id; uri = $d.Create }
+                        if ($d.Id -eq 'NamedLocation') { $targetLoc[[string]$row.Name] = [string]$new.id }
+                        $r.Outcome = 'Created'; $r.Detail = $(if ($d.Id -eq 'ConditionalAccessPolicy' -and -not $RestoreOriginalState) { 'Created in REPORT-ONLY mode' } elseif ($d.Id -like 'Intune*' -or $d.Id -like 'AppProtection*') { 'Created without assignments' } else { 'Created' })
+                    }
+                } else {
+                    $cur = if ($d.Kind -eq 'singleton') { Invoke-AsoGraph -Tenant $Tenant -Uri $d.List } else { Invoke-AsoGraph -Tenant $Tenant -Uri "$($d.List)/$($row.CurrentId)" }
+                    if ($d.Id -eq 'ConditionalAccessPolicy') { $body.Remove('state'); if ($Snapshot.mode -eq 'Portable') { Merge-AsoCaTenantRefs -Body $body -Current $cur } }
+                    $path = if ($d.UpdatePath) { "$($d.UpdatePath)/$($row.CurrentId)" } elseif ($d.Kind -eq 'singleton') { $d.List } else { "$($d.List)/$($row.CurrentId)" }
+                    if ($d.Id -eq 'AuthMethodConfig' -and -not $body.Contains('@odata.type') -and $cur.'@odata.type') { $body['@odata.type'] = $cur.'@odata.type' }
+                    $r.Action = "$($d.Update) $path"
+                    if ($WhatIf) { $r.Outcome = 'WhatIf'; $r.Detail = "Would update $($row.Diff.Count) propert$(if ($row.Diff.Count -eq 1) { 'y' } else { 'ies' })" }
+                    else {
+                        $prior = ConvertTo-AsoCleanBody $cur
+                        if ($d.Settings -and $null -eq $prior['settings']) { $prior['settings'] = ConvertTo-AsoCleanBody @(Invoke-AsoGraph -Tenant $Tenant -Uri "$($d.List)/$($row.CurrentId)/settings") $false }
+                        $rp.updated += [ordered]@{ type = $d.Id; name = $row.Name; id = $row.CurrentId; method = $d.Update; path = $path; prior = $prior }
+                        [void](Invoke-AsoGraph -Tenant $Tenant -Method $d.Update -Uri $path -Body $body -Write)
+                        $r.Outcome = 'Updated'; $r.Detail = "Updated $($row.Diff.Count) propert$(if ($row.Diff.Count -eq 1) { 'y' } else { 'ies' })"
+                    }
+                }
+            } catch { $r.Outcome = 'Failed'; $r.Detail = $_.Exception.Message; Write-AsoLog "Clone apply $($d.Id)/$($row.Name) failed: $($_.Exception.Message)" 'ERROR' }
+            $results.Add([pscustomobject]$r)
+        }
+    } finally {
+        if (-not $WhatIf -and ($rp.created.Count -or $rp.updated.Count)) {
+            $rpFile = Join-Path (Get-AsoBackupDir $Tenant) "restorepoint-$ts.json"
+            Save-AsoJson -Object $rp -Path $rpFile -Depth 40; Write-AsoLog "Restore point saved: $rpFile"
+            $results | Add-Member -NotePropertyName RestorePoint -NotePropertyValue $rpFile -Force -ErrorAction SilentlyContinue
+        }
+    }
+    $results.ToArray()
+}
+
+function Get-AsoRestorePoints($Tenant) {
+    Get-ChildItem (Get-AsoBackupDir $Tenant) -Filter 'restorepoint-*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | ForEach-Object {
+        $d = Read-AsoJson $_.FullName; [pscustomobject]@{ File = $_.FullName; Created = ([datetime]$d.createdUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm'); Snapshot = $d.snapshot; Created_n = @($d.created).Count; Updated_n = @($d.updated).Count }
+    }
+}
+
+function Undo-AsoCloneApply {
+    <# Reverts a restore point: deletes what the apply created, writes back the prior state of what it updated. #>
+    param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)][string]$RestorePointFile, [switch]$WhatIf)
+    $rp = Read-AsoJson $RestorePointFile
+    if (-not $rp -or $rp.schema -ne 'alsecuro.restore-point/1') { throw 'Not a restore point file.' }
+    if ($rp.tenantId -ne $Tenant.TenantId) { throw 'This restore point belongs to a different tenant.' }
+    $out = New-Object System.Collections.Generic.List[object]
+    foreach ($u in @($rp.updated)) {
+        $o = [ordered]@{ Action = 'Revert'; Type = $u.type; Name = $u.name; Outcome = ''; Detail = '' }
+        try {
+            if ($WhatIf) { $o.Outcome = 'WhatIf' } else {
+                $body = $u.prior | ConvertTo-Json -Depth 40 | ConvertFrom-Json -AsHashtable
+                [void](Invoke-AsoGraph -Tenant $Tenant -Method $u.method -Uri $u.path -Body $body -Write); $o.Outcome = 'Reverted'
+            }
+        } catch { $o.Outcome = 'Failed'; $o.Detail = $_.Exception.Message }
+        $out.Add([pscustomobject]$o)
+    }
+    foreach ($c in @($rp.created)) {
+        $o = [ordered]@{ Action = 'Delete created'; Type = $c.type; Name = $c.name; Outcome = ''; Detail = '' }
+        try {
+            if ($WhatIf) { $o.Outcome = 'WhatIf' } else {
+                try { [void](Invoke-AsoGraph -Tenant $Tenant -Method DELETE -Uri "$($c.uri)/$($c.id)" -Write); $o.Outcome = 'Deleted' }
+                catch { if ((Get-AsoStatusCode $_) -eq 404) { $o.Outcome = 'AlreadyGone' } else { throw } }
+            }
+        } catch { $o.Outcome = 'Failed'; $o.Detail = $_.Exception.Message }
+        $out.Add([pscustomobject]$o)
+    }
+    $out.ToArray()
+}
+
+# ---------- backups ----------
+function Get-AsoBackups {
+    param([Parameter(Mandatory)]$Tenant)
+    Get-ChildItem (Get-AsoBackupDir $Tenant) -Filter 'backup-*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | ForEach-Object {
+        $d = Read-AsoJson $_.FullName
+        [pscustomobject]@{ File = $_.FullName; Created = ([datetime]$d.createdUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm'); Resources = @($d.resources).Count; SizeKB = [int]($_.Length / 1KB); Types = (@($d.types) -join ', ') }
+    }
+}
+
+function New-AsoTenantBackup {
+    <# Exact (non-portable) snapshot of the tenant configuration. Read-only against the tenant. Keeps the newest -Keep backups. #>
+    param([Parameter(Mandatory)]$Tenant, [string[]]$Types, [int]$Keep = 30, [scriptblock]$OnProgress)
+    $doc = Export-AsoTenantSnapshot -Tenant $Tenant -Types $Types -Mode Backup -Name "Backup $($Tenant.DisplayName)" -OnProgress $OnProgress
+    $f = Join-Path (Get-AsoBackupDir $Tenant) ("backup-{0}.json" -f (Get-Date).ToString('yyyyMMdd-HHmmss'))
+    Save-AsoJson -Object $doc -Path $f -Depth 40
+    $all = @(Get-ChildItem (Get-AsoBackupDir $Tenant) -Filter 'backup-*.json' | Sort-Object LastWriteTime -Descending)
+    if ($all.Count -gt $Keep) { $all | Select-Object -Skip $Keep | Remove-Item -Force }
+    Write-AsoLog "Backup saved for $($Tenant.DisplayName): $($doc.resources.Count) resources"
+    [pscustomobject]@{ File = $f; Resources = @($doc.resources).Count; Errors = @($doc.errors) }
+}
+
+function Compare-AsoBackupWithLive {
+    param([Parameter(Mandatory)]$Tenant, [string]$BackupFile, [scriptblock]$OnProgress)
+    if (-not $BackupFile) { $BackupFile = (Get-AsoBackups -Tenant $Tenant | Select-Object -First 1).File }
+    if (-not $BackupFile) { throw 'No backup exists for this customer yet.' }
+    $snap = Read-AsoJson $BackupFile
+    $rows = Test-AsoTenantAgainstSnapshot -Tenant $Tenant -Snapshot $snap -OnProgress $OnProgress
+    [void](Save-AsoCloneStateResult -Tenant $Tenant -Rows $rows -Kind 'Backup' -Name 'last backup')
+    ,@($rows)
+}
