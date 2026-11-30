@@ -1,0 +1,132 @@
+# Microsoft Graph / ARM REST client: paging, $batch, retry/throttle handling, CSV usage reports.
+# All traffic goes through Invoke-AsoHttp so tests / demo mode can swap the transport ($script:AsoHttpHandler).
+
+$script:AsoHttpHandler = $null
+function Set-AsoHttpHandler([scriptblock]$Handler) { $script:AsoHttpHandler = $Handler }
+
+function Invoke-AsoHttp {
+    param([string]$Method = 'GET', [string]$Uri, [hashtable]$Headers = @{}, $Body, [int]$MaxRetries = 5, [switch]$Raw)
+    if ($script:AsoHttpHandler) { return & $script:AsoHttpHandler $Method $Uri $Body }
+    $ProgressPreference = 'SilentlyContinue'
+    $attempt = 0
+    while ($true) {
+        $attempt++
+        try {
+            $p = @{ Method = $Method; Uri = $Uri; Headers = $Headers; UseBasicParsing = $true; ErrorAction = 'Stop' }
+            if ($null -ne $Body) { $p.Body = if ($Body -is [string]) { $Body } else { $Body | ConvertTo-Json -Depth 20 -Compress }; $p.ContentType = 'application/json' }
+            $resp = Invoke-WebRequest @p
+            if ($Raw) { return $resp }
+            if (-not $resp.Content) { return $null }
+            $txt = if ($resp.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($resp.Content) } else { [string]$resp.Content }
+            return ($txt | ConvertFrom-Json)
+        }
+        catch {
+            $status = 0; $retryAfter = 0
+            try { $status = [int]$_.Exception.Response.StatusCode } catch { }
+            try { $ra = $_.Exception.Response.Headers | Where-Object { $_.Key -eq 'Retry-After' } | Select-Object -First 1; if ($ra) { $retryAfter = [int]($ra.Value | Select-Object -First 1) } } catch { }
+            if ($status -in 429, 500, 502, 503, 504 -and $attempt -le $MaxRetries) {
+                $delay = if ($retryAfter -gt 0) { $retryAfter } else { [math]::Min(30, [math]::Pow(2, $attempt)) }
+                Write-AsoLog "HTTP $status on $Method $Uri - retry $attempt in ${delay}s" 'DEBUG'
+                Start-Sleep -Seconds $delay
+                continue
+            }
+            $detail = ''
+            try { $detail = $_.ErrorDetails.Message } catch { }
+            $e = New-Object System.Exception("HTTP $status $Method $(($Uri -split '\?')[0]) $detail".Trim(), $_.Exception)
+            $e.Data['StatusCode'] = $status
+            throw $e
+        }
+    }
+}
+
+function Get-AsoStatusCode($Err) { try { [int]$Err.Exception.Data['StatusCode'] } catch { 0 } }
+
+function Invoke-AsoGraph {
+    <# GET (default) with automatic paging. -Uri may be relative ('/users') or absolute. #>
+    param(
+        [Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)][string]$Uri,
+        [string]$Method = 'GET', $Body, [switch]$Beta, [switch]$NoPaging, [switch]$Eventual, [int]$MaxItems = 0
+    )
+    if ($Uri -notmatch '^https?://') { $Uri = 'https://graph.microsoft.com/' + $(if ($Beta) { 'beta' } else { 'v1.0' }) + '/' + $Uri.TrimStart('/') }
+    $items = New-Object System.Collections.Generic.List[object]
+    $next = $Uri
+    while ($next) {
+        $h = @{ Authorization = "Bearer $(Get-AsoToken -Tenant $Tenant -Resource graph)" }
+        if ($Eventual) { $h['ConsistencyLevel'] = 'eventual' }
+        $r = Invoke-AsoHttp -Method $Method -Uri $next -Headers $h -Body $Body
+        if ($null -eq $r) { break }
+        if ($r.PSObject.Properties['value'] -and $Method -eq 'GET') {
+            foreach ($i in @($r.value)) { $items.Add($i) }
+            $next = if ($NoPaging) { $null } else { [string]$r.'@odata.nextLink' }
+            if ($MaxItems -gt 0 -and $items.Count -ge $MaxItems) { break }
+        } else { return $r }
+    }
+    $items.ToArray()
+}
+
+function Invoke-AsoGraphBatch {
+    <# Requests: array of @{ id; url } (relative, e.g. '/servicePrincipals/{id}/owners'). Returns hashtable id -> body (or $null on error). #>
+    param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)][object[]]$Requests, [switch]$Beta, [switch]$Eventual)
+    $out = @{}
+    $base = 'https://graph.microsoft.com/' + $(if ($Beta) { 'beta' } else { 'v1.0' })
+    for ($i = 0; $i -lt $Requests.Count; $i += 20) {
+        $chunk = @($Requests[$i..([math]::Min($i + 19, $Requests.Count - 1))])
+        $payload = @{ requests = @($chunk | ForEach-Object {
+                    $r = @{ id = [string]$_.id; method = 'GET'; url = [string]$_.url }
+                    if ($Eventual) { $r.headers = @{ ConsistencyLevel = 'eventual' } }
+                    $r }) }
+        $h = @{ Authorization = "Bearer $(Get-AsoToken -Tenant $Tenant -Resource graph)" }
+        $resp = Invoke-AsoHttp -Method POST -Uri "$base/`$batch" -Headers $h -Body $payload
+        foreach ($rr in @($resp.responses)) {
+            $out[[string]$rr.id] = if ([int]$rr.status -ge 200 -and [int]$rr.status -lt 300) { $rr.body } else { $null }
+        }
+    }
+    $out
+}
+
+function Get-AsoGraphCsvReport {
+    # Graph usage reports (e.g. getSharePointSiteUsageDetail) return CSV via redirect.
+    param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)][string]$Path)
+    $uri = 'https://graph.microsoft.com/v1.0/' + $Path.TrimStart('/')
+    if ($script:AsoHttpHandler) { return @(& $script:AsoHttpHandler 'GET' $uri $null) }
+    $h = @{ Authorization = "Bearer $(Get-AsoToken -Tenant $Tenant -Resource graph)" }
+    $resp = Invoke-AsoHttp -Method GET -Uri $uri -Headers $h -Raw
+    $txt = if ($resp.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($resp.Content) } else { [string]$resp.Content }
+    $txt = $txt.TrimStart([char]0xFEFF)
+    @($txt | ConvertFrom-Csv)
+}
+
+function Invoke-AsoArm {
+    param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$ApiVersion, [string]$Filter)
+    $uri = if ($Path -match '^https?://') { $Path } else { 'https://management.azure.com' + $Path }
+    if ($uri -notmatch 'api-version=') { $uri += $(if ($uri.Contains('?')) { '&' } else { '?' }) + "api-version=$ApiVersion" }
+    if ($Filter) { $uri += '&$filter=' + [uri]::EscapeDataString($Filter) }
+    $items = New-Object System.Collections.Generic.List[object]
+    $next = $uri
+    while ($next) {
+        $h = @{ Authorization = "Bearer $(Get-AsoToken -Tenant $Tenant -Resource arm)" }
+        $r = Invoke-AsoHttp -Method GET -Uri $next -Headers $h
+        if ($null -eq $r) { break }
+        foreach ($i in @($r.value)) { $items.Add($i) }
+        $next = [string]$r.nextLink
+    }
+    $items.ToArray()
+}
+
+function Get-AsoDirectoryObjectNames {
+    # Resolve principal ids -> {id, displayName, type, upn}. Uses directoryObjects/getByIds in chunks of 1000.
+    param([Parameter(Mandatory)]$Tenant, [string[]]$Ids)
+    $map = @{}
+    $ids = @($Ids | Where-Object { $_ } | Select-Object -Unique)
+    for ($i = 0; $i -lt $ids.Count; $i += 500) {
+        $chunk = @($ids[$i..([math]::Min($i + 499, $ids.Count - 1))])
+        try {
+            $r = Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri '/directoryObjects/getByIds?$select=id,displayName,userPrincipalName,userType,accountEnabled,appId' -Body @{ ids = $chunk }
+            foreach ($o in @($r.value)) {
+                $type = ([string]$o.'@odata.type') -replace '#microsoft.graph.', ''
+                $map[[string]$o.id] = [pscustomobject]@{ Id = $o.id; Name = $o.displayName; Upn = $o.userPrincipalName; Type = $type; UserType = $o.userType; Enabled = $o.accountEnabled }
+            }
+        } catch { Write-AsoLog "getByIds failed: $($_.Exception.Message)" 'WARN' }
+    }
+    $map
+}

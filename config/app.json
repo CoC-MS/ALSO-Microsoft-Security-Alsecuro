@@ -1,0 +1,44 @@
+{
+  "productName": "ALSO Secure by Default - MSP Console",
+  "thresholds": {
+    "inactiveUserDays": 90,
+    "inactiveGuestDays": 90,
+    "inactiveAdminDays": 45,
+    "pendingGuestInviteDays": 30,
+    "inactiveDeviceDays": 90,
+    "inactiveSiteDays": 90,
+    "inactiveGroupDays": 180,
+    "secretMaxLifetimeDays": 365,
+    "certMaxLifetimeDays": 730,
+    "credentialExpiringSoonDays": 30,
+    "caMaxExcludedUsers": 3,
+    "caMaxExcludedGroups": 2,
+    "caMaxExcludedGroupMembers": 25,
+    "caStalePolicyDays": 30,
+    "maxGlobalAdmins": 5,
+    "minGlobalAdmins": 2
+  },
+  "policySources": [
+    {
+      "name": "ALSO Secure by Default (Stage 1)",
+      "id": "sbd",
+      "type": "script",
+      "repo": "CoC-MS/ALSO-Microsoft-Security-SecureByDefault",
+      "branch": "main",
+      "entry": "scripts/Invoke-SecureByDefault.ps1",
+      "enabled": true
+    },
+    {
+      "name": "ALSO Microsoft Security Fundamentals and Copilot Readiness (policy packages)",
+      "id": "fundamentals",
+      "type": "policies",
+      "repo": "CoC-MS/ALSO-Microsoft-Security-Fundamentals-and-Copilot-Readiness",
+      "branch": "main",
+      "enabled": true
+    }
+  ],
+  "zeroTrust": {
+    "module": "ZeroTrustAssessment",
+    "days": 30
+  }
+}

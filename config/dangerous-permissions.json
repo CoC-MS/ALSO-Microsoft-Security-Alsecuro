@@ -1,0 +1,35 @@
+{
+  "_comment": "Permission names considered dangerous. 'application' = app roles (no signed-in user), 'delegated' = OAuth2 scopes. Edit to tune; severity: Critical|High|Medium.",
+  "application": {
+    "Critical": [
+      "RoleManagement.ReadWrite.Directory", "AppRoleAssignment.ReadWrite.All", "Application.ReadWrite.All", "Directory.ReadWrite.All",
+      "Sites.FullControl.All", "full_access_as_app", "Exchange.ManageAsApp", "Policy.ReadWrite.ConditionalAccess", "PrivilegedAccess.ReadWrite.AzureAD",
+      "PrivilegedAccess.ReadWrite.AzureADGroup", "UserAuthenticationMethod.ReadWrite.All", "DeviceManagementConfiguration.ReadWrite.All",
+      "DeviceManagementRBAC.ReadWrite.All", "Domain.ReadWrite.All", "Organization.ReadWrite.All", "Policy.ReadWrite.PermissionGrant",
+      "RoleManagementPolicy.ReadWrite.Directory", "DelegatedPermissionGrant.ReadWrite.All", "ServicePrincipalEndpoint.ReadWrite.All"
+    ],
+    "High": [
+      "Mail.ReadWrite", "Mail.Send", "MailboxSettings.ReadWrite", "Files.ReadWrite.All", "Sites.ReadWrite.All", "Sites.Manage.All",
+      "User.ReadWrite.All", "Group.ReadWrite.All", "GroupMember.ReadWrite.All", "Member.ReadWrite.All", "Calendars.ReadWrite", "Contacts.ReadWrite",
+      "DeviceManagementManagedDevices.ReadWrite.All", "DeviceManagementManagedDevices.PrivilegedOperations.All", "DeviceManagementApps.ReadWrite.All",
+      "User.DeleteRestore.All", "User.ManageIdentities.All", "User.EnableDisableAccount.All", "Chat.ReadWrite.All", "ChannelMessage.Read.All",
+      "Team.Create", "TeamMember.ReadWrite.All", "AuditLog.Read.All", "Policy.Read.All", "SecurityEvents.ReadWrite.All", "IdentityRiskyUser.ReadWrite.All",
+      "EduRoster.ReadWrite.All", "Mail.Read", "Files.Read.All", "Sites.Read.All", "User.Read.All", "Directory.Read.All", "Application.Read.All"
+    ],
+    "Medium": [ "Group.Read.All", "Calendars.Read", "Contacts.Read", "Chat.Read.All", "Device.Read.All", "Reports.Read.All" ]
+  },
+  "delegated": {
+    "Critical": [
+      "RoleManagement.ReadWrite.Directory", "AppRoleAssignment.ReadWrite.All", "Application.ReadWrite.All", "Directory.ReadWrite.All",
+      "Directory.AccessAsUser.All", "Policy.ReadWrite.ConditionalAccess", "PrivilegedAccess.ReadWrite.AzureAD", "user_impersonation",
+      "DelegatedPermissionGrant.ReadWrite.All", "UserAuthenticationMethod.ReadWrite.All"
+    ],
+    "High": [
+      "Mail.ReadWrite", "Mail.Send", "Mail.ReadWrite.All", "Files.ReadWrite.All", "Sites.ReadWrite.All", "Sites.FullControl.All", "User.ReadWrite.All",
+      "Group.ReadWrite.All", "EWS.AccessAsUser.All", "MailboxSettings.ReadWrite", "Calendars.ReadWrite.All", "Chat.ReadWrite", "full_access_as_user",
+      "DeviceManagementConfiguration.ReadWrite.All", "DeviceManagementManagedDevices.ReadWrite.All"
+    ],
+    "Medium": [ "Mail.Read", "Files.Read.All", "Sites.Read.All", "User.Read.All", "Directory.Read.All", "Contacts.Read", "Calendars.Read" ]
+  },
+  "wildcardPatterns": { "High": [ "*.ReadWrite.All", "*.FullControl.All", "*.Manage.All" ] }
+}

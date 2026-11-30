@@ -1,0 +1,129 @@
+# Common helpers: paths, logging, JSON, HTML escaping, status model.
+Set-StrictMode -Off
+
+$script:AsoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+
+function Get-AsoRoot { $script:AsoRoot }
+
+function Get-AsoDataDir {
+    # Per-user data directory. Customer data NEVER leaves this folder unless an operator exports it.
+    $base = if ($env:ASO_DATA_DIR) { $env:ASO_DATA_DIR }
+            elseif ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'ALSO-SecureByDefault' }
+            else { Join-Path $HOME '.also-securebydefault' }
+    if (-not (Test-Path $base)) { New-Item -ItemType Directory -Path $base -Force | Out-Null }
+    $base
+}
+
+function Get-AsoSubDir([string]$Name) {
+    $p = Join-Path (Get-AsoDataDir) $Name
+    if (-not (Test-Path $p)) { New-Item -ItemType Directory -Path $p -Force | Out-Null }
+    $p
+}
+
+function Write-AsoLog {
+    param([string]$Message, [ValidateSet('INFO', 'WARN', 'ERROR', 'DEBUG')][string]$Level = 'INFO')
+    $line = '{0} [{1}] {2}' -f (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'), $Level, $Message
+    try {
+        $f = Join-Path (Get-AsoSubDir 'logs') ('aso-{0}.log' -f (Get-Date).ToString('yyyyMMdd'))
+        Add-Content -Path $f -Value $line -Encoding UTF8
+    } catch { }
+    if ($script:AsoUiLog) { try { [void]$script:AsoUiLog.Enqueue($line) } catch { } }
+    if ($env:ASO_CONSOLE_LOG -eq '1') { Write-Host $line }
+}
+
+function Save-AsoJson {
+    param([Parameter(Mandatory)]$Object, [Parameter(Mandatory)][string]$Path, [int]$Depth = 12)
+    $dir = Split-Path -Parent $Path
+    if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $json = $Object | ConvertTo-Json -Depth $Depth
+    $tmp = "$Path.tmp"
+    [IO.File]::WriteAllText($tmp, $json, (New-Object Text.UTF8Encoding($false)))
+    Move-Item -Path $tmp -Destination $Path -Force
+}
+
+function Read-AsoJson {
+    param([Parameter(Mandatory)][string]$Path)
+    if (-not (Test-Path $Path)) { return $null }
+    try { Get-Content -Path $Path -Raw -Encoding UTF8 | ConvertFrom-Json } catch { Write-AsoLog "Cannot read $Path : $($_.Exception.Message)" 'WARN'; $null }
+}
+
+function ConvertTo-AsoHtml([object]$Text) {
+    # Tenant data (display names etc.) is attacker-controlled: ALWAYS escape before putting it in HTML.
+    if ($null -eq $Text) { return '' }
+    [System.Net.WebUtility]::HtmlEncode([string]$Text)
+}
+
+function ConvertTo-AsoSafeJsonForHtml([object]$Object, [int]$Depth = 12) {
+    # JSON that is safe inside <script type="application/json">: neutralise </script>, <!-- and line separators.
+    $j = $Object | ConvertTo-Json -Depth $Depth -Compress
+    if (-not $j) { $j = 'null' }
+    $j.Replace('<', '<').Replace('>', '>').Replace('&', '&').Replace([string][char]0x2028, ' ').Replace([string][char]0x2029, ' ')
+}
+
+function ConvertTo-AsoSlug([string]$Text) {
+    $s = ($Text -replace '[^a-zA-Z0-9\-_\.]', '_').Trim('_')
+    if (-not $s) { 'tenant' } else { $s }
+}
+
+function Get-AsoAgeDays($Date) {
+    if (-not $Date) { return $null }
+    try { [int]((Get-Date).ToUniversalTime() - ([datetime]$Date).ToUniversalTime()).TotalDays } catch { $null }
+}
+
+function Get-AsoConfig {
+    $cfg = Read-AsoJson (Join-Path (Get-AsoRoot) 'config\app.json')
+    if (-not $cfg) { $cfg = Read-AsoJson (Join-Path (Get-AsoRoot) 'config/app.json') }
+    # operator overrides live in the data dir so the repo copy stays pristine
+    $ov = Read-AsoJson (Join-Path (Get-AsoDataDir) 'app.override.json')
+    if ($ov -and $cfg) {
+        foreach ($p in $ov.PSObject.Properties) { $cfg | Add-Member -NotePropertyName $p.Name -NotePropertyValue $p.Value -Force }
+    }
+    $cfg
+}
+
+function New-AsoKpi {
+    # Severity: ok | info | warn | bad  -> drives dashboard colour
+    param([string]$Key, [string]$Label, $Value, [ValidateSet('ok', 'info', 'warn', 'bad')][string]$Severity = 'info', [string]$Unit = '')
+    [pscustomobject]@{ Key = $Key; Label = $Label; Value = $Value; Severity = $Severity; Unit = $Unit }
+}
+
+function New-AsoFinding {
+    param([ValidateSet('Critical', 'High', 'Medium', 'Low', 'Info')][string]$Severity, [string]$Title, [string]$Detail = '', [int]$Count = 0, [string]$Recommendation = '')
+    [pscustomobject]@{ Severity = $Severity; Title = $Title; Detail = $Detail; Count = $Count; Recommendation = $Recommendation }
+}
+
+function New-AsoTable {
+    # Columns: array of @{ key='..'; label='..'; type='text|date|number|badge|list' }
+    param([string]$Id, [string]$Title, [object[]]$Columns, [object[]]$Rows, [string]$Description = '')
+    [pscustomobject]@{ Id = $Id; Title = $Title; Description = $Description; Columns = @($Columns); Rows = @($Rows) }
+}
+
+function New-AsoResult {
+    param([string]$Id, [string]$Title, $Tenant)
+    [pscustomobject]@{
+        Id = $Id; Title = $Title
+        TenantId = [string]$Tenant.TenantId; TenantName = [string]$Tenant.DisplayName
+        GeneratedUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+        Status = 'Completed'
+        Kpis = New-Object System.Collections.Generic.List[object]
+        Findings = New-Object System.Collections.Generic.List[object]
+        Tables = New-Object System.Collections.Generic.List[object]
+        Notes = New-Object System.Collections.Generic.List[string]
+    }
+}
+
+function New-AsoCol([string]$Key, [string]$Label, [ValidateSet('text', 'date', 'number', 'badge', 'list')][string]$Type = 'text') {
+    [pscustomobject]@{ key = $Key; label = $Label; type = $Type }
+}
+
+function Add-AsoSafe {
+    # Run one assessment section; a failing section must not kill the whole assessment.
+    param($Result, [string]$Section, [scriptblock]$Body)
+    try { & $Body }
+    catch {
+        $msg = $_.Exception.Message
+        Write-AsoLog "Section '$Section' failed for $($Result.TenantName): $msg" 'WARN'
+        $Result.Notes.Add("Section '$Section' could not be completed: $msg")
+        if ($Result.Status -eq 'Completed') { $Result.Status = 'Partial' }
+    }
+}

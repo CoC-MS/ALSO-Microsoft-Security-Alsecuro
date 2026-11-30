@@ -1,0 +1,238 @@
+# Offline HTML reporting: multi-customer dashboard + per-customer detail reports.
+# Self-contained files (no network, no external scripts). Tenant data is embedded as inert JSON and rendered with textContent only.
+# Light theme is the default; dark theme is a toggle (remembered in the browser, or passed from the app via #theme=dark).
+
+$script:AsoBrand = 'ALSecuro'
+$script:AsoBrandSub = 'by ALSO Group'
+
+$script:AsoDashColumns = @(
+    @{ A = 'SecureByDefault'; K = 'compliancePct'; H = 'Stage 1 baseline' }
+    @{ A = 'SecureByDefault'; K = 'drift'; H = 'Stage 1 drift' }
+    @{ A = 'ConditionalAccess'; K = 'coverage'; H = 'CA coverage' }
+    @{ A = 'ConditionalAccess'; K = 'excessiveExclusions'; H = 'CA exclusions' }
+    @{ A = 'ConditionalAccess'; K = 'drift'; H = 'CA drift' }
+    @{ A = 'EnterpriseApps'; K = 'riskCritical'; H = 'Critical apps' }
+    @{ A = 'EnterpriseApps'; K = 'expiredCreds'; H = 'Expired creds' }
+    @{ A = 'EnterpriseApps'; K = 'noOwner'; H = 'Apps w/o owner' }
+    @{ A = 'Roles'; K = 'gaActive'; H = 'Global admins' }
+    @{ A = 'Roles'; K = 'permanentPriv'; H = 'Permanent priv.' }
+    @{ A = 'AuthMethods'; K = 'mfaPct'; H = 'MFA %' }
+    @{ A = 'AuthMethods'; K = 'adminNoMfa'; H = 'Admins no MFA' }
+    @{ A = 'InactiveUsers'; K = 'inactiveInternal'; H = 'Inactive users' }
+    @{ A = 'InactiveUsers'; K = 'inactiveGuests'; H = 'Inactive guests' }
+    @{ A = 'SitesGroups'; K = 'm365NoOwner'; H = 'Groups w/o owner' }
+    @{ A = 'SitesGroups'; K = 'inactiveSites'; H = 'Inactive sites' }
+    @{ A = 'Devices'; K = 'nonCompliant'; H = 'Non-compliant' }
+    @{ A = 'Devices'; K = 'inactiveIntune'; H = 'Inactive devices' }
+    @{ A = 'AzureBaseline'; K = 'nonCompliant'; H = 'Azure findings' }
+    @{ A = 'ZeroTrust'; K = 'passPct'; H = 'Zero Trust %' }
+)
+
+function Get-AsoLogoDataUri {
+    if (-not $script:AsoLogoUri) {
+        $f = Join-Path (Get-AsoRoot) 'assets/also-logo.png'
+        $script:AsoLogoUri = if (Test-Path $f) { 'data:image/png;base64,' + [Convert]::ToBase64String([IO.File]::ReadAllBytes($f)) } else { '' }
+    }
+    $script:AsoLogoUri
+}
+
+function Get-AsoHtmlCss {
+@'
+:root{--bg:#f5f7fa;--panel:#fff;--panel2:#eef2f7;--text:#172033;--muted:#5b6678;--line:#dbe1e8;--accent:#00677f;--violet:#00677f;--orange:#ff7a1a;--hero:linear-gradient(135deg,#e4f6fa 0%,#f3eeff 55%,#fff1e6 100%);--accent-ink:#fff;--ok:#12805c;--okbg:#dff5ec;--warn:#9a6700;--warnbg:#fff1cc;--bad:#b42318;--badbg:#fde3e0;--info:#33527f;--infobg:#e6eefb;--shadow:0 2px 4px rgba(16,42,67,.04),0 10px 28px rgba(16,42,67,.08)}
+[data-theme=dark]{--bg:#0f172a;--panel:#162033;--panel2:#1e2b44;--text:#e8edf7;--muted:#9aa9c6;--line:#2a3757;--accent:#3cc3df;--violet:#3cc3df;--hero:linear-gradient(135deg,#12303d,#162033);--accent-ink:#06142e;--ok:#4ade9f;--okbg:#10382d;--warn:#fbc34a;--warnbg:#3c2f0c;--bad:#ff8a80;--badbg:#431a18;--info:#9db9e8;--infobg:#1c2c4d;--shadow:0 1px 2px rgba(0,0,0,.4),0 4px 14px rgba(0,0,0,.35)}
+*{box-sizing:border-box}html,body{margin:0}body{font-family:"Segoe UI",system-ui,-apple-system,Roboto,Arial,sans-serif;background:var(--bg);color:var(--text);font-size:14px;line-height:1.45}
+a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+body:before{content:'';display:block;height:5px;background:linear-gradient(90deg,#6fd36f,#00677f 22%,#7c4dff 45%,#ff7a1a 68%,#f5d90a 84%,#2d7bff)}
+header.top{display:flex;align-items:center;gap:16px;padding:12px 28px;backdrop-filter:blur(14px);background:var(--panel);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+.brand{display:flex;align-items:center;gap:10px}.brand img{height:30px;display:block;background:#fff;border-radius:9px;padding:3px 7px}.brand b{font-size:22px;letter-spacing:.2px;color:var(--accent)}.brand span{color:var(--muted);font-size:12px}
+.spacer{flex:1}.btn{border:1px solid var(--line);background:var(--panel2);color:var(--text);padding:7px 16px;border-radius:999px;cursor:pointer;font:inherit}.btn:hover{border-color:var(--accent)}.eyebrow{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--accent);font-weight:700}.hero{background:var(--hero);border:1px solid var(--line);border-radius:26px;padding:22px 24px;margin-bottom:20px;box-shadow:var(--shadow)}.hero h1{font-size:28px}.tile.first{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}.tile.first .l{color:var(--accent-ink);opacity:.85}
+.btn.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+main{padding:24px 28px;max-width:1700px;margin:0 auto}h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:26px 0 10px}.sub{color:var(--muted);margin-bottom:18px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:12px}
+.tile{background:var(--panel);border:1px solid var(--line);border-left:5px solid var(--violet);border-radius:16px;padding:14px 16px;box-shadow:var(--shadow)}
+.tile .v{font-size:28px;font-weight:700}.tile .l{color:var(--muted);font-size:12px}.tile.ok{border-left-color:var(--ok)}.tile.warn{border-left-color:var(--warn)}.tile.bad{border-left-color:var(--bad)}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:18px;box-shadow:var(--shadow);overflow:hidden}
+table{border-collapse:collapse;width:100%}th,td{padding:8px 10px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
+th{background:var(--panel2);font-weight:600;font-size:12px;color:var(--muted);white-space:nowrap;cursor:pointer;position:sticky;top:0}tr:hover td{background:var(--panel2)}
+.scroll{max-height:640px;overflow:auto}.num{text-align:right;font-variant-numeric:tabular-nums}
+.badge{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:600;background:var(--infobg);color:var(--info);white-space:nowrap}
+.b-ok{background:var(--okbg);color:var(--ok)}.b-warn{background:var(--warnbg);color:var(--warn)}.b-bad{background:var(--badbg);color:var(--bad)}
+.cell{display:inline-block;min-width:38px;text-align:center;padding:3px 8px;border-radius:8px;font-weight:600;background:var(--panel2);color:var(--muted)}
+.c-ok{background:var(--okbg);color:var(--ok)}.c-warn{background:var(--warnbg);color:var(--warn)}.c-bad{background:var(--badbg);color:var(--bad)}.c-info{background:var(--infobg);color:var(--info)}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0 12px}.tab{padding:7px 14px;border-radius:8px;border:1px solid var(--line);background:var(--panel);cursor:pointer}.tab.on{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+.bar{display:flex;gap:10px;align-items:center;padding:10px;border-bottom:1px solid var(--line);flex-wrap:wrap}.bar input{flex:1;min-width:200px;padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:inherit}
+.find{display:flex;gap:12px;padding:10px 14px;border-bottom:1px solid var(--line);align-items:flex-start}.find:last-child{border-bottom:0}.find .t{font-weight:600}.find .d{color:var(--muted);font-size:13px}
+.score{display:inline-block;width:46px;height:46px;border-radius:50%;line-height:46px;text-align:center;font-weight:700;border:4px solid var(--info)}.score.ok{border-color:var(--ok)}.score.warn{border-color:var(--warn)}.score.bad{border-color:var(--bad)}
+.note{background:var(--infobg);color:var(--info);border-radius:8px;padding:8px 12px;margin:6px 0;font-size:13px}.muted{color:var(--muted)}.more{padding:10px;text-align:center}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:16px}
+'@
+}
+
+function Get-AsoHtmlThemeJs {
+@'
+function asoTheme(){var t='light';try{var m=/theme=(dark|light)/.exec(location.hash);if(m){t=m[1];}else{var s=localStorage.getItem('aso-theme');if(s){t=s;}}}catch(e){}
+document.documentElement.setAttribute('data-theme',t);return t;}
+function asoToggle(){var t=document.documentElement.getAttribute('data-theme')==='dark'?'light':'dark';document.documentElement.setAttribute('data-theme',t);try{localStorage.setItem('aso-theme',t);}catch(e){}
+var b=document.getElementById('themeBtn');if(b){b.textContent=t==='dark'?'Light mode':'Dark mode';}}
+asoTheme();
+function el(tag,cls,text){var e=document.createElement(tag);if(cls){e.className=cls;}if(text!==undefined&&text!==null){e.textContent=String(text);}return e;}
+function badgeClass(v){v=String(v||'').toLowerCase();
+if(/^(critical|high|bad|expired|gap|non-compliant|noncompliant|expired|weak|none|no mfa)/.test(v)){return 'badge b-bad';}
+if(/^(medium|warn|partial|expiring|long-lived|stale|inactive|report-only|single owner|no owner|weak|not in intune|not encrypted)/.test(v)){return 'badge b-warn';}
+if(/^(low|ok|covered|on|compliant|phishing|standard|admin)/.test(v)){return 'badge b-ok';}return 'badge';}
+'@
+}
+
+function Get-AsoHtmlShell {
+    param([string]$Title, [string]$Crumb, [string]$BodyHtml, [string]$DataJson, [string]$Script)
+    $css = Get-AsoHtmlCss; $theme = Get-AsoHtmlThemeJs
+    $t = ConvertTo-AsoHtml $Title; $c = $Crumb
+    @"
+<!DOCTYPE html><html lang="en" data-theme="light"><head><meta charset="utf-8"><meta http-equiv="X-UA-Compatible" content="IE=edge">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;">
+<title>$t - $($script:AsoBrand)</title><style>$css</style></head><body>
+<header class="top"><div class="brand"><img alt="ALSO" src="$(Get-AsoLogoDataUri)"><b>$($script:AsoBrand)</b><span>$($script:AsoBrandSub)</span></div><div>$c</div><div class="spacer"></div>
+<button class="btn" id="themeBtn" onclick="asoToggle()">Dark mode</button></header>
+<main>$BodyHtml</main>
+<script type="application/json" id="data">$DataJson</script>
+<script>$theme
+(function(){var b=document.getElementById('themeBtn');if(b){b.textContent=document.documentElement.getAttribute('data-theme')==='dark'?'Light mode':'Dark mode';}})();
+var DATA=JSON.parse(document.getElementById('data').textContent);
+$Script
+</script></body></html>
+"@
+}
+
+function Get-AsoHealthScore($Findings) {
+    $w = @{ Critical = 8; High = 3; Medium = 1; Low = 0.25; Info = 0 }
+    $pen = 0.0; foreach ($f in $Findings) { $pen += $w[[string]$f.Severity] }
+    [int][math]::Max(0, [math]::Round(100 - $pen))
+}
+
+function Export-AsoDetailReport {
+    param([Parameter(Mandatory)]$Result, [Parameter(Mandatory)][string]$Path, [string]$BackHref = 'index.html')
+    $json = ConvertTo-AsoSafeJsonForHtml $Result 14
+    $title = "$($Result.Title) - $($Result.TenantName)"
+    $body = @'
+<h1 id="h"></h1><div class="sub" id="sub"></div><div class="tiles" id="kpis"></div><div id="notes"></div>
+<h2>Findings</h2><div class="card" id="findings"></div>
+<h2>Details</h2><div class="tabs" id="tabs"></div><div class="card"><div class="bar"><input id="q" placeholder="Search..."><button class="btn" id="csv">Export CSV</button><span class="muted" id="cnt"></span></div><div class="scroll"><table id="tbl"></table></div><div class="more" id="more"></div></div>
+'@
+    $js = @'
+var R=DATA,cur=0,sortKey=null,sortDir=1,limit=500;
+document.getElementById('h').textContent=R.Title;document.getElementById('sub').textContent=R.TenantName+' | generated '+R.GeneratedUtc+' | status: '+R.Status;
+var k=document.getElementById('kpis');(R.Kpis||[]).forEach(function(x){var t=el('div','tile '+x.Severity);t.appendChild(el('div','v',(x.Value===null||x.Value===undefined?'n/a':x.Value)+(x.Unit||'')));t.appendChild(el('div','l',x.Label));k.appendChild(t);});
+(R.Notes||[]).forEach(function(n){document.getElementById('notes').appendChild(el('div','note',n));});
+var F=document.getElementById('findings');var order={Critical:0,High:1,Medium:2,Low:3,Info:4};
+var fs=(R.Findings||[]).slice().sort(function(a,b){return order[a.Severity]-order[b.Severity];});
+if(!fs.length){F.appendChild(el('div','find','No findings. 🎉'));}
+fs.forEach(function(f){var r=el('div','find');r.appendChild(el('span',badgeClass(f.Severity),f.Severity));var d=el('div');d.appendChild(el('div','t',f.Title+(f.Count?' ('+f.Count+')':'')));if(f.Detail){d.appendChild(el('div','d',f.Detail));}if(f.Recommendation){d.appendChild(el('div','d','Recommendation: '+f.Recommendation));}r.appendChild(d);F.appendChild(r);});
+var T=R.Tables||[];var tabs=document.getElementById('tabs');
+T.forEach(function(t,i){var b=el('div','tab',t.Title+' ('+(t.Rows||[]).length+')');b.onclick=function(){cur=i;sortKey=null;limit=500;document.getElementById('q').value='';draw();};tabs.appendChild(b);});
+function rows(){var t=T[cur];var q=document.getElementById('q').value.toLowerCase();var r=(t.Rows||[]).filter(function(x){if(!q){return true;}for(var i=0;i<t.Columns.length;i++){var v=x[t.Columns[i].key];if(v!==null&&v!==undefined&&String(v).toLowerCase().indexOf(q)>=0){return true;}}return false;});
+if(sortKey){r=r.slice().sort(function(a,b){var x=a[sortKey],y=b[sortKey];if(x===null||x===undefined||x===''){return 1;}if(y===null||y===undefined||y===''){return -1;}if(typeof x==='number'&&typeof y==='number'){return (x-y)*sortDir;}return String(x).localeCompare(String(y))*sortDir;});}return r;}
+function draw(){var t=T[cur];var tb=document.getElementById('tbl');while(tb.firstChild){tb.removeChild(tb.firstChild);}
+var tabsEl=tabs.childNodes;for(var i=0;i<tabsEl.length;i++){tabsEl[i].className=i===cur?'tab on':'tab';}
+if(!t){return;}var th=el('thead');var hr=el('tr');t.Columns.forEach(function(c){var h=el('th',c.type==='number'?'num':'',c.label+(sortKey===c.key?(sortDir>0?' ▲':' ▼'):''));h.onclick=function(){if(sortKey===c.key){sortDir=-sortDir;}else{sortKey=c.key;sortDir=1;}draw();};hr.appendChild(h);});th.appendChild(hr);tb.appendChild(th);
+var all=rows();var body=el('tbody');all.slice(0,limit).forEach(function(r){var tr=el('tr');t.Columns.forEach(function(c){var v=r[c.key];var td=el('td',c.type==='number'?'num':'');if(v===null||v===undefined||v===''){td.textContent='';}else if(c.type==='badge'){String(v).split(', ').forEach(function(p){td.appendChild(el('span',badgeClass(p),p));td.appendChild(document.createTextNode(' '));});}else if(v===true){td.textContent='Yes';}else if(v===false){td.textContent='No';}else{td.textContent=String(v);}tr.appendChild(td);});body.appendChild(tr);});tb.appendChild(body);
+document.getElementById('cnt').textContent=all.length+' row(s)';var m=document.getElementById('more');while(m.firstChild){m.removeChild(m.firstChild);}
+if(all.length>limit){var b=el('button','btn','Show more ('+(all.length-limit)+' hidden)');b.onclick=function(){limit+=1000;draw();};m.appendChild(b);}}
+document.getElementById('q').oninput=function(){limit=500;draw();};
+document.getElementById('csv').onclick=function(){var t=T[cur];if(!t){return;}function esc(v){v=(v===null||v===undefined)?'':String(v);if(/^[=+\-@\t\r]/.test(v)){v="'"+v;}return '"'+v.replace(/"/g,'""')+'"';}
+var lines=[t.Columns.map(function(c){return esc(c.label);}).join(',')];rows().forEach(function(r){lines.push(t.Columns.map(function(c){return esc(r[c.key]);}).join(','));});
+var csv='﻿'+lines.join('\r\n');var name=(R.TenantName+'-'+t.Id).replace(/[^a-z0-9\-_]/gi,'_')+'.csv';
+if(window.navigator&&window.navigator.msSaveBlob){window.navigator.msSaveBlob(new Blob([csv],{type:'text/csv'}),name);return;}
+var a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.download=name;document.body.appendChild(a);a.click();document.body.removeChild(a);};
+draw();
+'@
+    $crumb = "<a href=""$BackHref"">&larr; Customer overview</a>"
+    $html = Get-AsoHtmlShell -Title $title -Crumb $crumb -BodyHtml $body -DataJson $json -Script $js
+    Export-Utf8NoBomFile -Path $Path -Content $html
+}
+
+function Export-AsoCustomerOverview {
+    param([Parameter(Mandatory)]$Customer, [Parameter(Mandatory)][object[]]$Results, [Parameter(Mandatory)][string]$Path)
+    $data = [pscustomobject]@{
+        Customer = [pscustomobject]@{ Name = $Customer.DisplayName; Domain = $Customer.DefaultDomain; TenantId = $Customer.TenantId }
+        Assessments = @($Results | ForEach-Object { [pscustomobject]@{ Id = $_.Id; Title = $_.Title; Status = $_.Status; Generated = $_.GeneratedUtc; Kpis = $_.Kpis; Findings = $_.Findings; Href = "$(ConvertTo-AsoSlug $_.Id).html" } })
+    }
+    $body = '<h1 id="h"></h1><div class="sub" id="sub"></div><h2>Assessments</h2><div class="grid2" id="grid"></div><h2>All findings</h2><div class="card" id="all"></div>'
+    $js = @'
+document.getElementById('h').textContent=DATA.Customer.Name;document.getElementById('sub').textContent=DATA.Customer.Domain+' | '+DATA.Customer.TenantId;
+var g=document.getElementById('grid');var all=[];var order={Critical:0,High:1,Medium:2,Low:3,Info:4};
+DATA.Assessments.forEach(function(a){var c=el('div','card');var p=el('div');p.style.padding='14px';var h=el('h2','',a.Title);h.style.margin='0 0 8px';p.appendChild(h);p.appendChild(el('div','muted',a.Status+' | '+a.Generated));
+var t=el('div','tiles');t.style.margin='12px 0';(a.Kpis||[]).slice(0,4).forEach(function(x){var d=el('div','tile '+x.Severity);d.appendChild(el('div','v',(x.Value===null?'n/a':x.Value)+(x.Unit||'')));d.appendChild(el('div','l',x.Label));t.appendChild(d);});p.appendChild(t);
+var l=el('a','',"Open detailed report →");l.href=a.Href;p.appendChild(l);c.appendChild(p);g.appendChild(c);
+(a.Findings||[]).forEach(function(f){all.push({a:a.Title,f:f});});});
+all.sort(function(x,y){return order[x.f.Severity]-order[y.f.Severity];});var A=document.getElementById('all');
+if(!all.length){A.appendChild(el('div','find','No findings.'));}
+all.forEach(function(x){var r=el('div','find');r.appendChild(el('span',badgeClass(x.f.Severity),x.f.Severity));var d=el('div');d.appendChild(el('div','t',x.f.Title+(x.f.Count?' ('+x.f.Count+')':'')));d.appendChild(el('div','d',x.a+(x.f.Detail?' - '+x.f.Detail:'')));if(x.f.Recommendation){d.appendChild(el('div','d','Recommendation: '+x.f.Recommendation));}r.appendChild(d);A.appendChild(r);});
+'@
+    $html = Get-AsoHtmlShell -Title $Customer.DisplayName -Crumb '<a href="../../dashboard.html">&larr; Dashboard</a>' -BodyHtml $body -DataJson (ConvertTo-AsoSafeJsonForHtml $data 12) -Script $js
+    Export-Utf8NoBomFile -Path $Path -Content $html
+}
+
+function Export-AsoDashboard {
+    <# Writes reports/dashboard.html + reports/tenants/<id>/*.html from stored results. Returns the dashboard path. #>
+    param([string]$OutDir = (Get-AsoSubDir 'reports'))
+    $customers = @(Get-AsoCustomers)
+    $catalog = Get-AsoAssessmentCatalog
+    $rows = New-Object System.Collections.Generic.List[object]
+    $findAll = New-Object System.Collections.Generic.List[object]
+    foreach ($c in $customers) {
+        $tdir = Join-Path (Join-Path $OutDir 'tenants') $c.TenantId
+        $results = @(Get-AsoAllResultIds | ForEach-Object { Get-AsoResult $c.TenantId $_ } | Where-Object { $_ })
+        $cells = @{}; $allF = New-Object System.Collections.Generic.List[object]; $latest = ''
+        foreach ($r in $results) {
+            foreach ($k in @($r.Kpis)) { $cells["$($r.Id)|$($k.Key)"] = @{ v = $k.Value; s = $k.Severity; u = $k.Unit } }
+            foreach ($f in @($r.Findings)) { $allF.Add($f); $findAll.Add([pscustomobject]@{ Customer = $c.DisplayName; Area = $r.Title; Severity = $f.Severity; Title = $f.Title; Count = $f.Count; Href = "tenants/$($c.TenantId)/$(ConvertTo-AsoSlug $r.Id).html" }) }
+            $gen = ([datetime]$r.GeneratedUtc).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); if ($gen -gt $latest) { $latest = $gen }
+            Export-AsoDetailReport -Result $r -Path (Join-Path $tdir "$(ConvertTo-AsoSlug $r.Id).html") -BackHref 'index.html'
+        }
+        if ($results.Count) { Export-AsoCustomerOverview -Customer $c -Results $results -Path (Join-Path $tdir 'index.html') }
+        $sev = @{ Critical = 0; High = 0; Medium = 0; Low = 0 }; foreach ($f in $allF) { if ($sev.ContainsKey([string]$f.Severity)) { $sev[[string]$f.Severity]++ } }
+        $rows.Add([pscustomobject]@{
+                Id = $c.TenantId; Name = $c.DisplayName; Domain = $c.DefaultDomain; Source = $c.Source; Tags = @($c.Tags); Assessed = [bool]$results.Count; Latest = $latest
+                Score = if ($results.Count) { Get-AsoHealthScore $allF } else { $null }; Critical = $sev.Critical; High = $sev.High; Medium = $sev.Medium; Low = $sev.Low
+                Cells = $cells; Href = $(if ($results.Count) { "tenants/$($c.TenantId)/index.html" } else { '' })
+            })
+    }
+    $cols = @($script:AsoDashColumns | ForEach-Object { [pscustomobject]@{ A = $_.A; K = $_.K; H = $_.H; Href = (ConvertTo-AsoSlug $_.A) + '.html' } })
+    $data = [pscustomobject]@{ Generated = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm') + ' UTC'; Customers = $rows.ToArray(); Columns = $cols; Findings = @($findAll | Sort-Object @{e = { switch ($_.Severity) { 'Critical' { 0 } 'High' { 1 } 'Medium' { 2 } default { 3 } } } } | Select-Object -First 200) }
+    $body = @'
+<div class="hero"><div class="eyebrow">Multi-customer overview</div><h1>Security posture across your customers</h1><div class="sub" id="sub"></div>
+<div class="tiles" id="tiles"></div></div>
+<h2>Customers</h2><div class="card"><div class="bar"><input id="q" placeholder="Filter customers..."><span class="muted">Click a customer for its reports, or a cell for the detailed report of that area.</span></div><div class="scroll"><table id="tbl"></table></div></div>
+<h2>Top findings across customers</h2><div class="card" id="top"></div>
+'@
+    $js = @'
+document.getElementById('sub').textContent='Updated '+DATA.Generated+' | '+DATA.Customers.length+' customer(s)';
+var C=DATA.Customers,assessed=C.filter(function(c){return c.Assessed;});
+function sum(k){var s=0;C.forEach(function(c){s+=c[k]||0;});return s;}
+var avg=assessed.length?Math.round(assessed.reduce(function(a,c){return a+c.Score;},0)/assessed.length):null;
+var tl=[['Customers',C.length,'info'],['Assessed',assessed.length,'info'],['Average health score',avg===null?'n/a':avg,avg===null?'info':(avg>=80?'ok':(avg>=60?'warn':'bad'))],['Critical findings',sum('Critical'),sum('Critical')?'bad':'ok'],['High findings',sum('High'),sum('High')?'bad':'ok'],['Medium findings',sum('Medium'),sum('Medium')?'warn':'ok']];
+var T=document.getElementById('tiles');tl.forEach(function(x){var t=el('div','tile '+x[2]+(x[0]==='Customers'?' first':''));t.appendChild(el('div','v',x[1]));t.appendChild(el('div','l',x[0]));T.appendChild(t);});
+var sortKey='Score',dir=1;
+function cellClass(c){return c?'cell c-'+(c.s||'info'):'cell';}
+function draw(){var tb=document.getElementById('tbl');while(tb.firstChild){tb.removeChild(tb.firstChild);}var q=document.getElementById('q').value.toLowerCase();
+var th=el('thead');var hr=el('tr');var heads=[['Customer','Name'],['Score','Score'],['Crit','Critical'],['High','High']];heads.forEach(function(h){var x=el('th','',h[0]);x.onclick=function(){if(sortKey===h[1]){dir=-dir;}else{sortKey=h[1];dir=1;}draw();};hr.appendChild(x);});
+DATA.Columns.forEach(function(c){hr.appendChild(el('th','',c.H));});th.appendChild(hr);tb.appendChild(th);
+var list=C.filter(function(c){return !q||(c.Name+' '+c.Domain+' '+c.Tags.join(' ')).toLowerCase().indexOf(q)>=0;}).sort(function(a,b){var x=a[sortKey],y=b[sortKey];if(x===null){return 1;}if(y===null){return -1;}if(typeof x==='number'){return (x-y)*dir;}return String(x).localeCompare(String(y))*dir;});
+var body=el('tbody');list.forEach(function(c){var tr=el('tr');var td=el('td');if(c.Href){var a=el('a','',c.Name);a.href=c.Href;td.appendChild(a);}else{td.textContent=c.Name;}td.appendChild(el('div','muted',c.Domain+(c.Source==='GDAP'?' | GDAP':'')));tr.appendChild(td);
+var sc=el('td');if(c.Score===null){sc.appendChild(el('span','muted','not assessed'));}else{sc.appendChild(el('span','score '+(c.Score>=80?'ok':(c.Score>=60?'warn':'bad')),c.Score));}tr.appendChild(sc);
+tr.appendChild(el('td','num',c.Critical));tr.appendChild(el('td','num',c.High));
+DATA.Columns.forEach(function(col){var d=el('td','num');var cell=c.Cells[col.A+'|'+col.K];var s=el('span',cellClass(cell),cell&&cell.v!==null&&cell.v!==undefined?(cell.v+(cell.u||'')):'-');if(cell&&c.Href){var a=el('a');a.href='tenants/'+c.Id+'/'+col.Href;a.appendChild(s);d.appendChild(a);}else{d.appendChild(s);}tr.appendChild(d);});body.appendChild(tr);});tb.appendChild(body);}
+document.getElementById('q').oninput=draw;draw();
+var topEl=document.getElementById('top');if(!DATA.Findings.length){topEl.appendChild(el('div','find','No findings recorded yet. Run an assessment.'));}
+DATA.Findings.slice(0,40).forEach(function(f){var r=el('div','find');r.appendChild(el('span',badgeClass(f.Severity),f.Severity));var d=el('div');var a=el('a','t',f.Title+(f.Count?' ('+f.Count+')':''));a.href=f.Href;d.appendChild(a);d.appendChild(el('div','d',f.Customer+' | '+f.Area));r.appendChild(d);topEl.appendChild(r);});
+'@
+    $path = Join-Path $OutDir 'dashboard.html'
+    Export-Utf8NoBomFile -Path $path -Content (Get-AsoHtmlShell -Title 'Dashboard' -Crumb '' -BodyHtml $body -DataJson (ConvertTo-AsoSafeJsonForHtml $data 10) -Script $js)
+    $path
+}
+
+function Export-Utf8NoBomFile([string]$Path, [string]$Content) {
+    $dir = Split-Path -Parent $Path
+    if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    [IO.File]::WriteAllText($Path, $Content, (New-Object Text.UTF8Encoding($true)))
+}

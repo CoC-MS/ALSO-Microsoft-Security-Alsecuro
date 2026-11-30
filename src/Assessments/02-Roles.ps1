@@ -1,0 +1,177 @@
+# Entra directory roles (active + eligible, direct and via groups / PIM for Groups) and Azure RBAC roles (active + eligible).
+
+function Get-AsoPrincipalKind($Principal) {
+    $t = ([string]$Principal.'@odata.type') -replace '#microsoft.graph.', ''
+    switch -Wildcard ($t) {
+        'user' { if ($Principal.userType -eq 'Guest') { 'Guest' } else { 'User' } }
+        'group' { 'Group' }
+        'servicePrincipal' { 'ServicePrincipal' }
+        default { if ($t) { $t } else { 'Unknown' } }
+    }
+}
+
+function Invoke-AsoRolesAssessment {
+    param([Parameter(Mandatory)]$Tenant, $Config)
+    $t = $Config.thresholds
+    $res = New-AsoResult -Id 'Roles' -Title 'Administrator roles (Entra ID, PIM groups and Azure)' -Tenant $Tenant
+    $caBase = Read-AsoJson (Join-Path (Get-AsoRoot) 'config/ca-baseline.json')
+    $privTemplates = @($caBase.privilegedRoleTemplateIds)
+    $rows = New-Object System.Collections.Generic.List[object]
+    $ctx = @{ defs = @(); active = @(); eligible = @(); instances = @(); pimOk = $true }
+
+    Add-AsoSafe $res 'Role definitions' { $ctx.defs = @(Invoke-AsoGraph -Tenant $Tenant -Uri '/roleManagement/directory/roleDefinitions?$select=id,displayName,templateId,isPrivileged') }
+    $defById = @{}; foreach ($d in $ctx.defs) { $defById[[string]$d.id] = $d }
+    Add-AsoSafe $res 'Active role assignments' { $ctx.active = @(Invoke-AsoGraph -Tenant $Tenant -Uri '/roleManagement/directory/roleAssignments?$expand=principal') }
+    try { $ctx.eligible = @(Invoke-AsoGraph -Tenant $Tenant -Uri '/roleManagement/directory/roleEligibilityScheduleInstances?$expand=principal') }
+    catch { $ctx.pimOk = $false; $res.Notes.Add('Eligible (PIM) role assignments could not be read - tenant may lack Entra ID P2 / Governance, or the PIM read permission was not consented.') }
+    try { $ctx.instances = @(Invoke-AsoGraph -Tenant $Tenant -Uri '/roleManagement/directory/roleAssignmentScheduleInstances') } catch { }
+
+    $instKey = @{}
+    foreach ($i in $ctx.instances) { $instKey["$($i.principalId)|$($i.roleDefinitionId)|$($i.directoryScopeId)"] = $i }
+
+    $groupPrincipals = @{}   # groupId -> list of role names
+    $addEntra = {
+        param($Assignment, [string]$State, $Instance)
+        $def = $defById[[string]$Assignment.roleDefinitionId]
+        $roleName = if ($def) { $def.displayName } else { [string]$Assignment.roleDefinitionId }
+        $isPriv = [bool]($def -and ($def.isPrivileged -or ($privTemplates -contains [string]$def.templateId)))
+        $p = $Assignment.principal; $kind = Get-AsoPrincipalKind $p
+        $dur = 'Permanent'; $state2 = $State
+        if ($State -eq 'Active') {
+            $inst = if ($Instance) { $Instance } else { $instKey["$($Assignment.principalId)|$($Assignment.roleDefinitionId)|$($Assignment.directoryScopeId)"] }
+            if ($inst) {
+                if ($inst.assignmentType -eq 'Activated') { $state2 = 'Active (PIM-activated)'; $dur = if ($inst.endDateTime) { "Until $(([datetime]$inst.endDateTime).ToString('yyyy-MM-dd HH:mm'))" } else { 'Activated' } }
+                elseif ($inst.endDateTime) { $dur = "Until $(([datetime]$inst.endDateTime).ToString('yyyy-MM-dd'))"; $state2 = 'Active (time-bound)' }
+                else { $state2 = 'Active (permanent)' }
+            } else { $state2 = 'Active' }
+        } else {
+            $dur = if ($Assignment.endDateTime) { "Until $(([datetime]$Assignment.endDateTime).ToString('yyyy-MM-dd'))" } else { 'Permanent eligibility' }
+        }
+        if ($kind -eq 'Group') { if (-not $groupPrincipals.ContainsKey([string]$Assignment.principalId)) { $groupPrincipals[[string]$Assignment.principalId] = New-Object System.Collections.Generic.List[object] }; $groupPrincipals[[string]$Assignment.principalId].Add(@{ Role = $roleName; State = $State; Priv = $isPriv; Scope = [string]$Assignment.directoryScopeId }) }
+        $rows.Add([pscustomobject]@{
+                Platform = 'Entra ID'; Role = $roleName; Privileged = $isPriv; Principal = [string]$p.displayName; Type = $kind; Upn = [string]$p.userPrincipalName
+                State = $state2; Duration = $dur; Via = 'Direct'; Scope = $(if ($Assignment.directoryScopeId -eq '/') { 'Tenant' } else { [string]$Assignment.directoryScopeId })
+                Enabled = $(if ($null -ne $p.accountEnabled) { [bool]$p.accountEnabled } else { $null }); PrincipalId = [string]$Assignment.principalId
+            })
+    }
+    foreach ($a in $ctx.active) { & $addEntra $a 'Active' $null }
+    foreach ($e in $ctx.eligible) { & $addEntra $e 'Eligible' $null }
+
+    # --- roles assigned to groups: expand members + PIM for Groups ---
+    Add-AsoSafe $res 'Group-assigned roles' {
+        $gids = @($groupPrincipals.Keys)
+        if ($gids.Count -gt 0) {
+            $nameMap = @{}; foreach ($r in $rows) { if ($r.Type -eq 'Group') { $nameMap[$r.PrincipalId] = $r.Principal } }
+            $mem = Invoke-AsoGraphBatch -Tenant $Tenant -Requests @($gids | ForEach-Object { @{ id = "m$_"; url = "/groups/$_/transitiveMembers/microsoft.graph.user?`$select=id,displayName,userPrincipalName,userType,accountEnabled&`$top=100" } })
+            foreach ($gid in $gids) {
+                $body = $mem["m$gid"]
+                foreach ($u in @($body.value)) {
+                    foreach ($ga in $groupPrincipals[$gid]) {
+                        $rows.Add([pscustomobject]@{ Platform = 'Entra ID'; Role = $ga.Role; Privileged = $ga.Priv; Principal = [string]$u.displayName; Type = $(if ($u.userType -eq 'Guest') { 'Guest' } else { 'User' }); Upn = [string]$u.userPrincipalName
+                                State = "$($ga.State) (via group)"; Duration = 'Group membership'; Via = "Group: $($nameMap[$gid])"; Scope = $(if ($ga.Scope -eq '/') { 'Tenant' } else { $ga.Scope }); Enabled = [bool]$u.accountEnabled; PrincipalId = [string]$u.id })
+                    }
+                }
+            }
+            # PIM for Groups: eligible / active members & owners of those role-assignable groups
+            foreach ($kind in @(@{ P = 'eligibilityScheduleInstances'; S = 'Eligible' }, @{ P = 'assignmentScheduleInstances'; S = 'Active' })) {
+                $reqs = @($gids | ForEach-Object { @{ id = "p$_"; url = "/identityGovernance/privilegedAccess/group/$($kind.P)?`$filter=groupId eq '$_'&`$expand=principal" } })
+                try { $pb = Invoke-AsoGraphBatch -Tenant $Tenant -Requests $reqs } catch { $pb = @{}; continue }
+                foreach ($gid in $gids) {
+                    foreach ($i in @($pb["p$gid"].value)) {
+                        foreach ($ga in $groupPrincipals[$gid]) {
+                            $pk = Get-AsoPrincipalKind $i.principal
+                            $rows.Add([pscustomobject]@{ Platform = 'Entra ID'; Role = $ga.Role; Privileged = $ga.Priv; Principal = [string]$i.principal.displayName; Type = $pk; Upn = [string]$i.principal.userPrincipalName
+                                    State = "$($kind.S) in PIM group ($($i.accessId))"; Duration = $(if ($i.endDateTime) { "Until $(([datetime]$i.endDateTime).ToString('yyyy-MM-dd'))" } else { 'Permanent' }); Via = "PIM group: $($nameMap[$gid])"
+                                    Scope = $(if ($ga.Scope -eq '/') { 'Tenant' } else { $ga.Scope }); Enabled = $(if ($null -ne $i.principal.accountEnabled) { [bool]$i.principal.accountEnabled } else { $null }); PrincipalId = [string]$i.principalId })
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    # --- Azure RBAC ---
+    $azRows = New-Object System.Collections.Generic.List[object]
+    if (-not (Test-AsoSignedIn -Tenant $Tenant -Client Arm)) {
+        $res.Notes.Add('Azure roles were not collected: no Azure sign-in for this tenant yet (use "Azure sign-in" in the customer menu).')
+        if ($res.Status -eq 'Completed') { $res.Status = 'Partial' }
+    } else {
+        Add-AsoSafe $res 'Azure roles' {
+            $subs = @(Invoke-AsoArm -Tenant $Tenant -Path '/subscriptions' -ApiVersion '2022-12-01' | Where-Object { $_.state -eq 'Enabled' })
+            if ($Tenant.AzureSubscriptionIds -and @($Tenant.AzureSubscriptionIds).Count) { $subs = @($subs | Where-Object { @($Tenant.AzureSubscriptionIds) -contains $_.subscriptionId }) }
+            $defNames = @{}
+            $raw = New-Object System.Collections.Generic.List[object]
+            foreach ($s in $subs) {
+                $base = "/subscriptions/$($s.subscriptionId)/providers/Microsoft.Authorization"
+                if ($defNames.Count -eq 0) { foreach ($d in @(Invoke-AsoArm -Tenant $Tenant -Path "$base/roleDefinitions" -ApiVersion '2022-04-01')) { $defNames[[string]$d.id.Split('/')[-1]] = $d.properties.roleName } }
+                foreach ($kind in @(@{ P = 'roleAssignments'; V = '2022-04-01'; S = 'Active' }, @{ P = 'roleEligibilityScheduleInstances'; V = '2020-10-01'; S = 'Eligible' }, @{ P = 'roleAssignmentScheduleInstances'; V = '2020-10-01'; S = 'ActiveSchedule' })) {
+                    try { foreach ($a in @(Invoke-AsoArm -Tenant $Tenant -Path "$base/$($kind.P)" -ApiVersion $kind.V)) { $raw.Add(@{ Sub = $s; A = $a; S = $kind.S }) } }
+                    catch { if ($kind.S -eq 'Eligible') { $res.Notes.Add("Azure PIM eligibility not readable for '$($s.displayName)'.") } }
+                }
+            }
+            $ids = @($raw | ForEach-Object { [string]$_.A.properties.principalId })
+            $names = Get-AsoDirectoryObjectNames -Tenant $Tenant -Ids $ids
+            $pimActivated = @{}
+            foreach ($r in $raw) { if ($r.S -eq 'ActiveSchedule' -and $r.A.properties.assignmentType -eq 'Activated') { $pimActivated["$($r.A.properties.principalId)|$($r.A.properties.roleDefinitionId)|$($r.A.properties.scope)"] = $true } }
+            $seen = @{}
+            foreach ($r in $raw) {
+                if ($r.S -eq 'ActiveSchedule') { continue }
+                $p = $r.A.properties; $rid = [string]$p.roleDefinitionId.Split('/')[-1]
+                $roleName = if ($defNames[$rid]) { $defNames[$rid] } else { $rid }
+                $pn = $names[[string]$p.principalId]
+                $scope = [string]$p.scope
+                $level = if ($scope -match '/providers/Microsoft.Management/managementGroups') { 'Management group' } elseif ($scope -match '/providers/') { 'Resource' } elseif ($scope -match '/resourceGroups/') { 'Resource group' } else { 'Subscription' }
+                $state = $r.S
+                if ($state -eq 'Active' -and $pimActivated["$($p.principalId)|$($p.roleDefinitionId)|$scope"]) { $state = 'Active (PIM-activated)' }
+                elseif ($state -eq 'Active') { $state = 'Active (permanent)' }
+                $key = "$($r.Sub.subscriptionId)|$state|$($p.principalId)|$rid|$scope"; if ($seen[$key]) { continue }; $seen[$key] = $true
+                $azRows.Add([pscustomobject]@{
+                        Platform = 'Azure'; Subscription = [string]$r.Sub.displayName; Role = $roleName; Principal = $(if ($pn) { $pn.Name } else { [string]$p.principalId }); Type = $(if ($pn) { $pn.Type } else { [string]$p.principalType })
+                        Upn = $(if ($pn) { [string]$pn.Upn } else { '' }); State = $state; ScopeLevel = $level; Scope = $scope; Privileged = [bool]($roleName -in 'Owner', 'Contributor', 'User Access Administrator', 'Role Based Access Control Administrator')
+                        PrincipalId = [string]$p.principalId
+                    })
+            }
+        }
+    }
+
+    # --- KPIs ---
+    $entraActive = @($rows | Where-Object { $_.State -like 'Active*' -and $_.Via -eq 'Direct' })
+    $ga = @($rows | Where-Object { $_.Role -eq 'Global Administrator' -and $_.Type -in 'User', 'Guest' } | Select-Object -ExpandProperty PrincipalId -Unique)
+    $gaActive = @($rows | Where-Object { $_.Role -eq 'Global Administrator' -and $_.State -like 'Active*' -and $_.Type -in 'User', 'Guest' } | Select-Object -ExpandProperty PrincipalId -Unique)
+    $permPriv = @($rows | Where-Object { $_.Privileged -and $_.State -in 'Active (permanent)', 'Active' -and $_.Via -eq 'Direct' -and $_.Type -in 'User', 'Guest' })
+    $guestRoles = @($rows | Where-Object { $_.Type -eq 'Guest' -and $_.Privileged })
+    $spRoles = @($rows | Where-Object { $_.Type -eq 'ServicePrincipal' -and $_.Privileged })
+    $disabled = @($rows | Where-Object { $_.Enabled -eq $false -and $_.Privileged })
+    $viaGroups = @($rows | Where-Object { $_.Via -ne 'Direct' })
+    $eligible = @($rows | Where-Object { $_.State -like 'Eligible*' })
+    $azOwnerPerm = @($azRows | Where-Object { $_.Role -in 'Owner', 'User Access Administrator' -and $_.State -eq 'Active (permanent)' -and $_.Type -in 'User', 'Guest' })
+
+    $res.Kpis.Add((New-AsoKpi 'gaActive' 'Global Administrators (active)' $gaActive.Count $(if ($gaActive.Count -gt [int]$t.maxGlobalAdmins -or $gaActive.Count -lt [int]$t.minGlobalAdmins) { 'bad' } else { 'ok' })))
+    $res.Kpis.Add((New-AsoKpi 'entraActive' 'Entra active assignments' $entraActive.Count 'info'))
+    $res.Kpis.Add((New-AsoKpi 'entraEligible' 'Entra eligible assignments' $eligible.Count 'info'))
+    $res.Kpis.Add((New-AsoKpi 'permanentPriv' 'Permanent privileged (no PIM)' $permPriv.Count $(if ($permPriv.Count -gt 2) { 'bad' } elseif ($permPriv.Count) { 'warn' } else { 'ok' })))
+    $res.Kpis.Add((New-AsoKpi 'guestPriv' 'Guests in privileged roles' $guestRoles.Count $(if ($guestRoles.Count) { 'bad' } else { 'ok' })))
+    $res.Kpis.Add((New-AsoKpi 'spPriv' 'Service principals in privileged roles' $spRoles.Count $(if ($spRoles.Count) { 'warn' } else { 'ok' })))
+    $res.Kpis.Add((New-AsoKpi 'viaGroups' 'Role assignments via groups / PIM groups' $viaGroups.Count 'info'))
+    $res.Kpis.Add((New-AsoKpi 'azureActive' 'Azure active role assignments' @($azRows | Where-Object { $_.State -like 'Active*' }).Count 'info'))
+    $res.Kpis.Add((New-AsoKpi 'azureEligible' 'Azure eligible role assignments' @($azRows | Where-Object { $_.State -eq 'Eligible' }).Count 'info'))
+    $res.Kpis.Add((New-AsoKpi 'azureStandingOwner' 'Azure standing Owner / UAA (users)' $azOwnerPerm.Count $(if ($azOwnerPerm.Count -gt 2) { 'bad' } elseif ($azOwnerPerm.Count) { 'warn' } else { 'ok' })))
+
+    if ($gaActive.Count -gt [int]$t.maxGlobalAdmins) { $res.Findings.Add((New-AsoFinding -Severity High -Title "Too many Global Administrators ($($gaActive.Count))" -Count $gaActive.Count -Recommendation "Reduce to at most $($t.maxGlobalAdmins); use least-privileged roles and PIM.")) }
+    if ($gaActive.Count -lt [int]$t.minGlobalAdmins) { $res.Findings.Add((New-AsoFinding -Severity High -Title "Fewer than $($t.minGlobalAdmins) Global Administrators" -Count $gaActive.Count -Recommendation 'Ensure redundancy and emergency access accounts.')) }
+    if ($permPriv.Count) { $res.Findings.Add((New-AsoFinding -Severity High -Title 'Privileged roles assigned permanently (not eligible via PIM)' -Count $permPriv.Count -Recommendation 'Convert to eligible assignments with approval / MFA on activation.')) }
+    if ($guestRoles.Count) { $res.Findings.Add((New-AsoFinding -Severity Critical -Title 'Guest accounts hold privileged roles' -Count $guestRoles.Count -Recommendation 'Remove guest admins or replace with managed internal admin accounts.')) }
+    if ($disabled.Count) { $res.Findings.Add((New-AsoFinding -Severity Medium -Title 'Disabled accounts still hold privileged roles' -Count $disabled.Count -Recommendation 'Remove role assignments from disabled accounts.')) }
+    if ($spRoles.Count) { $res.Findings.Add((New-AsoFinding -Severity Medium -Title 'Service principals hold privileged Entra roles' -Count $spRoles.Count -Recommendation 'Validate each workload identity needs the role; prefer scoped Graph application permissions.')) }
+    if ($azOwnerPerm.Count -gt 2) { $res.Findings.Add((New-AsoFinding -Severity High -Title 'Standing Owner / User Access Administrator on Azure' -Count $azOwnerPerm.Count -Recommendation 'Use PIM eligible assignments for Azure roles.')) }
+
+    $res.Tables.Add((New-AsoTable 'entra' 'Entra ID roles (active, eligible, via groups)' @(
+                (New-AsoCol Role 'Role'), (New-AsoCol Privileged 'Privileged'), (New-AsoCol Principal 'Principal'), (New-AsoCol Type 'Type' badge), (New-AsoCol Upn 'UPN'), (New-AsoCol State 'State'), (New-AsoCol Duration 'Duration'),
+                (New-AsoCol Via 'Assigned via'), (New-AsoCol Scope 'Scope'), (New-AsoCol Enabled 'Account enabled')
+            ) @($rows | Sort-Object @{e = { -not $_.Privileged } }, Role, Principal)))
+    $res.Tables.Add((New-AsoTable 'azure' 'Azure roles (active and eligible)' @(
+                (New-AsoCol Subscription 'Subscription'), (New-AsoCol Role 'Role'), (New-AsoCol Privileged 'Privileged'), (New-AsoCol Principal 'Principal'), (New-AsoCol Type 'Type' badge), (New-AsoCol Upn 'UPN'),
+                (New-AsoCol State 'State'), (New-AsoCol ScopeLevel 'Scope level'), (New-AsoCol Scope 'Scope')
+            ) @($azRows | Sort-Object Subscription, @{e = { -not $_.Privileged } }, Role)))
+    $res
+}
