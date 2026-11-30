@@ -15,13 +15,21 @@ tenants across many customers. It runs on the operator's computer only: a small 
 
 On start (and every 60 minutes while open) ALSecuro checks the configured CoC-MS repositories for new commits and downloads only what changed: Conditional Access, Windows, Windows Server, Linux, macOS, iOS/iPadOS, Android and AI-Security packages, plus the Secure by Default script (a bundled copy is the offline fallback). The **licensing guides are read live from each repo's README**, so if you change a licensing table or publish a new policy, the next sync picks it up; the status bar shows what changed ("2 repos updated, 3 new, 5 changed files"). Sources are listed in `config/app.json` (`policySources`, optional commit pinning). Offline? The cached copy is used.
 
+## Detect, Defend, Remediate
+
+- **Detect** - read-only assessments across all customers: security assessment (engine + ALSO baseline), tenant-wide settings, apps and permissions, admin roles, MFA methods, inactive users, devices, licences, Defender alerts, Conditional Access gaps.
+- **Defend** - put the ALSO baseline in place: Secure by Default for new tenants and the right policy package per licence.
+- **Remediate** - turn findings into fixes, clone a golden tenant, back up and restore. Dry run first, undo always.
+
+*Run assessment* on the Customers page runs the read-only assessments and (ticked by default) the bundled engine and the Secure by Default checks in a console per customer for the Microsoft sign-in; results import automatically and are merged into the security assessment.
+
 ## What it does
 
 | Area | Source | What you get |
 |---|---|---|
 | **Stage 1 - Secure new tenants** | [CoC-MS/ALSO-Microsoft-Security-SecureByDefault](https://github.com/CoC-MS/ALSO-Microsoft-Security-SecureByDefault) (auto-updated, bundled fallback) | Part of the assessment run (optional tick): Discover per customer, result imported automatically. Also guided Enforce, re-apply to drifted steps, Wipe. One console per customer, run one after the other. |
 | **Assessments (native)** | Microsoft Graph, read-only | Enterprise apps, admin roles & PIM, authentication methods, inactive users, sites & groups, devices, Conditional Access (details below). |
-| **Zero Trust** | [microsoft/zerotrustassessment](https://github.com/microsoft/zerotrustassessment) - bundled in `vendor/zerotrust` | Runs Microsoft's official module per customer **from the bundled folder: nothing is installed or downloaded at run time**, files are verified against `bundle.json` (SHA256) before every run, telemetry off. Pass rate and failed tests land on the dashboard. |
+| **Security assessment** | Combines (1) the bundled open-source assessment engine ([microsoft/zerotrustassessment](https://github.com/microsoft/zerotrustassessment), MIT, in `vendor/zerotrust`), (2) your Secure by Default checks **where the engine has no equivalent**, and (3) the native tenant-wide settings report. One score, overlaps counted once (`config/assessment-map.json`). It runs as part of every tenant assessment. | The engine runs **from the bundled folder: nothing is installed or downloaded at run time**, files are verified against `bundle.json` (SHA256) before every run, vendor telemetry off. |
 | **Azure** | Your custom 47-control audit, remediation and rollback (`vendor/azure`) | Audit, interactive remediation with snapshots, rollback. Results imported. |
 | **Defender alerts** | Graph security API (`alerts_v2`, incidents), read-only | One **Alerts** page across all customers (severity, status, owner, age, link to the Defender portal), nav badge with open high-severity count, optional 15-minute auto-refresh while the app is open, KPIs on the dashboard. |
 | **Clone & Backup** | Microsoft Graph (separate write sign-in) | DSC-style *configuration as code*: snapshot a golden tenant, **compare** any customer against it, **apply** the difference with dry run, restore point and **undo**; versioned **backups** with compare-with-live and restore. |
@@ -39,7 +47,8 @@ On start (and every 60 minutes while open) ALSecuro checks the configured CoC-MS
 6. **Devices** - non-compliant, inactive, unencrypted, jailbroken, stale Entra objects, registered but not in Intune.
 7. **Conditional Access** - inventory, **exclusion analysis** (too many users/groups/guests/trusted locations/apps, principals excluded from many policies), **coverage gap analysis** against a baseline checklist (`config/ca-baseline.json`), and **drift** since the previous run.
 
-8. **Defender alerts** - alerts and incidents of the last 30 days (needs Defender XDR licensing), open / high / unassigned / oldest open, links to the Defender portal.
+8. **Tenant-wide settings** - user, guest and external-collaboration settings, app consent, admin consent workflow, security defaults vs Conditional Access, device registration MFA and LAPS, SharePoint/OneDrive sharing, groups, password policy, technical contacts, emergency access accounts - checked against `config/tenant-baseline.json` and reported as Compliant / Drift / Info with portal links; drifts map to fixes.
+9. **Defender alerts** - alerts and incidents of the last 30 days (needs Defender XDR licensing), open / high / unassigned / oldest open, links to the Defender portal.
 
 Thresholds (inactivity days, credential lifetime, exclusion limits, ...) live in `config/app.json`.
 
@@ -76,13 +85,13 @@ src/Assessments  the 8 native assessments (incl. Defender alerts)
 src/Packages     licence detection, package engine, fixes from findings
 src/Clone        snapshot / compare / apply / undo / backup engine
 src/Reports      dashboard + detail HTML (light default, dark toggle, ALSO branding)
-src/Integrations Stage 1, Azure, Zero Trust, GitHub policy sources
+src/Integrations Stage 1, Azure, security assessment engine, GitHub policy sources
 src/Server       local web host (loopback, hardened) + JSON API
 src/Web          the UI (index.html, app.css, app.js - plain JavaScript, no external resources)
 tools            Build-ZeroTrustBundle.ps1
 vendor/azure     ALSO Azure audit / remediation / rollback scripts
 vendor/sbd       bundled copy of Secure by Default (offline fallback; auto-updated)
-vendor/zerotrust Microsoft Zero Trust Assessment + dependencies (built once, hash-verified)
+vendor/zerotrust bundled assessment engine (credit below) + dependencies, built once, hash-verified
 config           thresholds, dangerous permissions, CA baseline
 tests            Test-Offline.ps1 (assessments, clone, backup, dashboard against a fake Graph)
                  Test-Packages.ps1 (licence guides, package conversion, deploy/undo using the real repo content)
@@ -94,4 +103,8 @@ tests            Test-Offline.ps1 (assessments, clone, backup, dashboard against
 - GDAP sign-in uses the *Microsoft Graph Command Line Tools* public client; the partner needs GDAP roles that cover the read scopes. Sign-in activity needs Entra ID P1/P2; PIM data needs P2/Governance; Intune data needs Intune - sections degrade gracefully with a note.
 - Site/group activity uses Graph usage reports; if "conceal names" is on, owner names are hashed (the report warns).
 - Verified in a Linux container against a fake Graph (`tests/Test-Offline.ps1`, `tests/Test-Packages.ps1` with your real package content) and by driving the browser UI end to end (all pages, assessments, licence detection, package compare/dry-run, fix plan) with Playwright. **Not verified against live tenants or on Windows** - treat first use as a smoke test.
-- **Zero Trust bundle:** the module needs PowerShell 7.6+ and five pinned dependencies (PSFramework, Microsoft.Graph.Authentication, Microsoft.Graph.Beta.Teams, Az.Accounts, ExchangeOnlineManagement). They can only be fetched from the PowerShell Gallery, which the build environment of this repo could not reach, so `vendor/zerotrust` is produced by `tools/Build-ZeroTrustBundle.ps1` (Settings/Zero Trust page button, or the *Build Zero Trust bundle* GitHub Action, which commits it). After that everything runs offline from the folder.
+- **Assessment engine bundle:** the module needs PowerShell 7.6+ and five pinned dependencies (PSFramework, Microsoft.Graph.Authentication, Microsoft.Graph.Beta.Teams, Az.Accounts, ExchangeOnlineManagement). They can only be fetched from the PowerShell Gallery, which the build environment of this repo could not reach, so `vendor/zerotrust` is produced by `tools/Build-ZeroTrustBundle.ps1` (Settings/Zero Trust page button, or the *Build Zero Trust bundle* GitHub Action, which commits it). After that everything runs offline from the folder.
+
+## Credits and licences
+
+The bundled assessment engine is Microsoft's open-source *Zero Trust Assessment* PowerShell module (MIT licence, https://github.com/microsoft/zerotrustassessment); it is presented in this tool simply as the security assessment engine. The Stage 1 script and policy packages are from the CoC-MS ALSO repositories (see `vendor/sbd/LICENSE`).

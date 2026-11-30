@@ -449,13 +449,133 @@
       ]
     },
     {
-      "id": "zt",
-      "area": "ZeroTrust",
-      "title": ".",
+      "id": "ts-users",
+      "area": "TenantSettings",
+      "keys": [
+        "TS-USERS-APPS",
+        "TS-USERS-GROUPS",
+        "TS-TENANT-CREATE",
+        "TS-GUEST-ROLE",
+        "TS-INVITES",
+        "TS-EMAIL-JOIN",
+        "TS-MSOL"
+      ],
+      "actions": [
+        {
+          "kind": "sbd",
+          "steps": [
+            "UserSettings"
+          ],
+          "label": "Apply user and external collaboration settings (Stage 1: UserSettings)"
+        }
+      ]
+    },
+    {
+      "id": "ts-consent",
+      "area": "TenantSettings",
+      "keys": [
+        "TS-CONSENT",
+        "TS-CONSENT-WF",
+        "TS-CONSENT-REV"
+      ],
+      "actions": [
+        {
+          "kind": "sbd",
+          "steps": [
+            "Consent"
+          ],
+          "label": "Restrict user consent and set up the admin consent workflow (Stage 1: Consent)"
+        }
+      ]
+    },
+    {
+      "id": "ts-secdef",
+      "area": "TenantSettings",
+      "keys": [
+        "TS-SECDEF"
+      ],
+      "actions": [
+        {
+          "kind": "package",
+          "family": "ConditionalAccess",
+          "filter": "CA000|CA200|CA002",
+          "label": "Deploy baseline MFA / legacy-block Conditional Access policies"
+        },
+        {
+          "kind": "sbd",
+          "steps": [
+            "SecurityDefaults"
+          ],
+          "label": "Review security defaults (Stage 1: SecurityDefaults)"
+        }
+      ]
+    },
+    {
+      "id": "ts-device",
+      "area": "TenantSettings",
+      "keys": [
+        "TS-DEVMFA",
+        "TS-LAPS"
+      ],
+      "actions": [
+        {
+          "kind": "sbd",
+          "steps": [
+            "IntuneEnrollment",
+            "Laps"
+          ],
+          "label": "Configure device registration MFA and LAPS (Stage 1)"
+        }
+      ]
+    },
+    {
+      "id": "ts-spo",
+      "area": "TenantSettings",
+      "keys": [
+        "TS-SPO-SHARING",
+        "TS-SPO-RESHARE",
+        "TS-SPO-LEGACY",
+        "TS-SPO-INVITEMATCH"
+      ],
+      "actions": [
+        {
+          "kind": "sbd",
+          "steps": [
+            "SharePoint"
+          ],
+          "label": "Apply SharePoint sharing baseline (Stage 1: SharePoint)"
+        }
+      ]
+    },
+    {
+      "id": "ts-bg",
+      "area": "TenantSettings",
+      "keys": [
+        "TS-BG"
+      ],
+      "actions": [
+        {
+          "kind": "sbd",
+          "steps": [
+            "BreakGlass"
+          ],
+          "label": "Create emergency access accounts (Stage 1: BreakGlass)"
+        }
+      ]
+    },
+    {
+      "id": "ts-manual",
+      "area": "TenantSettings",
+      "keys": [
+        "TS-PWEXP",
+        "TS-BANNED",
+        "TS-TECHCONTACT",
+        "TS-GUESTOWN"
+      ],
       "actions": [
         {
           "kind": "manual",
-          "label": "Open the Microsoft Zero Trust report for per-test remediation guidance."
+          "label": "Change in the portal (see the Portal link in the Tenant settings report)."
         }
       ]
     }

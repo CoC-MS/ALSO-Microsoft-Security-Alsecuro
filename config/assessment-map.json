@@ -1,0 +1,51 @@
+{
+  "_comment": "How Secure by Default checks relate to the assessment engine and the native tenant-settings report. 'microsoft' = regex over engine test titles: if any engine test matches, the ALSO check is flagged 'also covered' (counted once). 'native' = covered by the native Tenant settings assessment. No entry = ALSO addition (engine has no equivalent).",
+  "sbdSteps": {
+    "SecurityDefaults": {
+      "native": "Tenant settings"
+    },
+    "UserSettings": {
+      "native": "Tenant settings"
+    },
+    "Consent": {
+      "native": "Tenant settings",
+      "microsoft": "consent"
+    },
+    "SharePoint": {
+      "native": "Tenant settings"
+    },
+    "BreakGlass": {
+      "microsoft": "emergency access"
+    },
+    "ConditionalAccess": {
+      "microsoft": "conditional access"
+    },
+    "PrivilegedAccess": {
+      "microsoft": "privileged|global administrator|PIM"
+    },
+    "Fido2": {
+      "microsoft": "passkey|phishing-resistant|fido"
+    },
+    "AuthMethods": {
+      "microsoft": "authentication method|mfa"
+    },
+    "IntuneEnrollment": {
+      "microsoft": "enrol"
+    },
+    "Laps": {
+      "microsoft": "LAPS"
+    },
+    "IntunePolicies": {
+      "microsoft": "compliance polic|app protection|bitlocker"
+    },
+    "MdoPresets": {
+      "microsoft": "safe links|safe attachments|anti-?phish|preset"
+    },
+    "Purview": {
+      "microsoft": "sensitivity label|purview|DLP|retention"
+    },
+    "DefenderEndpoint": {
+      "microsoft": "onboarded|defender for endpoint"
+    }
+  }
+}

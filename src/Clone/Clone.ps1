@@ -327,7 +327,7 @@ function Invoke-AsoCloneApply {
                         $r.Outcome = 'Created'; $r.Detail = $(if ($d.Id -eq 'ConditionalAccessPolicy' -and $isPackage) { "Created, state: $PackageCaState (review, pilot, then enable)" } elseif ($d.Id -eq 'ConditionalAccessPolicy' -and -not $RestoreOriginalState) { 'Created in REPORT-ONLY mode' } elseif ($d.Id -like 'Intune*' -or $d.Id -like 'AppProtection*') { 'Created without assignments' } else { 'Created' })
                     }
                 } else {
-                    $cur = if ($d.Kind -eq 'singleton') { Invoke-AsoGraph -Tenant $Tenant -Uri $d.List -Beta:([bool]$d.Beta) } else { Invoke-AsoGraph -Tenant $Tenant -Uri "$($d.List)/$($row.CurrentId)" -Beta:([bool]$d.Beta) }
+                    $cur = if ($d.Kind -eq 'singleton') { Invoke-AsoGraph -Tenant $Tenant -Uri $d.List -Beta:([bool]$d.Beta) } elseif ($d.UpdatePath) { Invoke-AsoGraph -Tenant $Tenant -Uri "$($d.UpdatePath)/$($row.CurrentId)" -Beta:([bool]$d.Beta) } else { Invoke-AsoGraph -Tenant $Tenant -Uri "$($d.List)/$($row.CurrentId)" -Beta:([bool]$d.Beta) }
                     if ($d.Id -eq 'ConditionalAccessPolicy') { $body.Remove('state'); if ($Snapshot.mode -eq 'Portable') { Merge-AsoCaTenantRefs -Body $body -Current $cur } }
                     $path = if ($d.UpdatePath) { "$($d.UpdatePath)/$($row.CurrentId)" } elseif ($d.Kind -eq 'singleton') { $d.List } else { "$($d.List)/$($row.CurrentId)" }
                     if ($d.Id -eq 'AuthMethodConfig' -and -not $body.Contains('@odata.type') -and $cur.'@odata.type') { $body['@odata.type'] = $cur.'@odata.type' }

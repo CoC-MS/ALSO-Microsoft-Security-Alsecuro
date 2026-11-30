@@ -9,6 +9,7 @@ function Get-AsoAssessmentCatalog {
         [pscustomobject]@{ Id = 'SitesGroups'; Title = 'Sites & groups'; Fn = 'Invoke-AsoSitesGroupsAssessment'; Icon = 'Sites' }
         [pscustomobject]@{ Id = 'Devices'; Title = 'Devices'; Fn = 'Invoke-AsoDevicesAssessment'; Icon = 'Devices' }
         [pscustomobject]@{ Id = 'ConditionalAccess'; Title = 'Conditional Access'; Fn = 'Invoke-AsoConditionalAccessAssessment'; Icon = 'CA' }
+        [pscustomobject]@{ Id = 'TenantSettings'; Title = 'Tenant-wide settings'; Fn = 'Invoke-AsoTenantSettingsAssessment'; Icon = 'Settings' }
         [pscustomobject]@{ Id = 'Licensing'; Title = 'Licensing and recommended packages'; Fn = 'Invoke-AsoLicensingAssessment'; Icon = 'Lic' }
         [pscustomobject]@{ Id = 'SecurityAlerts'; Title = 'Defender alerts'; Fn = 'Invoke-AsoSecurityAlertsAssessment'; Icon = 'Alerts' }
     )
@@ -16,7 +17,7 @@ function Get-AsoAssessmentCatalog {
 
 function Get-AsoAllResultIds {
     # Assessments run by the app + results imported from the external tools (Stage 1, Azure, Zero Trust).
-    @((Get-AsoAssessmentCatalog | ForEach-Object { $_.Id }) + 'SecureByDefault', 'AzureBaseline', 'ZeroTrust', 'GoldenDrift', 'Backups')
+    @((Get-AsoAssessmentCatalog | ForEach-Object { $_.Id }) + 'SecureByDefault', 'AzureBaseline', 'ZeroTrust', 'SecurityAssessment', 'GoldenDrift', 'Backups')
 }
 
 function Get-AsoModuleFiles {
@@ -47,6 +48,7 @@ function Invoke-AsoTenantAssessment {
         Save-AsoResult $r
         $out.Add($r)
     }
+    try { if (Get-Command Update-AsoSecurityAssessment -ErrorAction SilentlyContinue) { [void](Update-AsoSecurityAssessment -Tenant $Tenant) } } catch { }
     $out.ToArray()
 }
 

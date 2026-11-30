@@ -1,5 +1,5 @@
-name: Build Zero Trust bundle
-# Creates / refreshes vendor/zerotrust (Microsoft ZeroTrustAssessment + pinned dependencies + integrity manifest) and commits it,
+name: Build assessment engine bundle
+# Creates / refreshes vendor/zerotrust (the bundled assessment engine: Microsoft ZeroTrustAssessment + pinned dependencies + integrity manifest) and commits it,
 # so the tool works offline with nothing to install. Run manually, or monthly to pick up new Microsoft releases.
 on:
   workflow_dispatch:
@@ -12,7 +12,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install latest stable PowerShell (Zero Trust needs 7.6+)
+      - name: Install latest stable PowerShell (the engine needs 7.6+)
         shell: powershell
         run: |
           iex "& { $(irm https://aka.ms/install-powershell.ps1) } -UseMSI -Quiet"
@@ -28,4 +28,4 @@ jobs:
           git config user.name  "alsecuro-bot"
           git config user.email "alsecuro-bot@users.noreply.github.com"
           git add -A vendor/zerotrust
-          if (git status --porcelain vendor/zerotrust) { git commit -m "Update Zero Trust bundle"; git push } else { "No changes" }
+          if (git status --porcelain vendor/zerotrust) { git commit -m "Update assessment engine bundle"; git push } else { "No changes" }

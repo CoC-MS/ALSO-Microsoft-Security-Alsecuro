@@ -6,8 +6,9 @@ $script:AsoBrand = 'ALSecuro'
 $script:AsoBrandSub = 'by ALSO Group'
 
 $script:AsoDashColumns = @(
-    @{ A = 'SecureByDefault'; K = 'compliancePct'; H = 'Stage 1 baseline' }
-    @{ A = 'SecureByDefault'; K = 'drift'; H = 'Stage 1 drift' }
+    @{ A = 'SecurityAssessment'; K = 'overallPct'; H = 'Security score' }
+    @{ A = 'TenantSettings'; K = 'drift'; H = 'Tenant setting drift' }
+    @{ A = 'SecureByDefault'; K = 'drift'; H = 'ALSO baseline drift' }
     @{ A = 'Licensing'; K = 'plan'; H = 'Licence plan' }
     @{ A = 'SecurityAlerts'; K = 'openHighCritical'; H = 'High alerts' }
     @{ A = 'SecurityAlerts'; K = 'open'; H = 'Open alerts' }
@@ -30,7 +31,6 @@ $script:AsoDashColumns = @(
     @{ A = 'Devices'; K = 'nonCompliant'; H = 'Non-compliant' }
     @{ A = 'Devices'; K = 'inactiveIntune'; H = 'Inactive devices' }
     @{ A = 'AzureBaseline'; K = 'nonCompliant'; H = 'Azure findings' }
-    @{ A = 'ZeroTrust'; K = 'passPct'; H = 'Zero Trust %' }
 )
 
 function Get-AsoLogoDataUri {
@@ -50,7 +50,7 @@ a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
 html.embed header.top,html.embed body:before{display:none}html.embed main{padding-top:10px}
 body:before{content:'';display:block;height:5px;background:linear-gradient(90deg,#6fd36f,#00677f 22%,#7c4dff 45%,#ff7a1a 68%,#f5d90a 84%,#2d7bff)}
 header.top{display:flex;align-items:center;gap:16px;padding:12px 28px;backdrop-filter:blur(14px);background:var(--panel);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
-.brand{display:flex;align-items:center;gap:10px}.brand img{height:30px;display:block;background:#fff;border-radius:9px;padding:3px 7px}.brand b{font-size:22px;letter-spacing:.2px;color:var(--accent)}.brand span{color:var(--muted);font-size:12px}
+.brand{display:flex;align-items:baseline;gap:10px}.brand b.wm{font-size:26px;font-weight:800;letter-spacing:-.5px;color:var(--text)}.wm i{font-style:normal;-webkit-background-clip:text;background-clip:text;color:transparent}.wm .wA{background-image:linear-gradient(150deg,#7bd96f 10%,#00677f 90%)}.wm .wL{background-image:linear-gradient(160deg,#7c4dff 5%,#ff7a1a 95%)}.wm .wS{background-image:linear-gradient(165deg,#f5d90a 5%,#2d7bff 95%)}.wm .wO{background-image:linear-gradient(150deg,#111827 5%,#9aa3b2 95%)}[data-theme=dark] .wm .wO{background-image:linear-gradient(150deg,#fff 5%,#6b7280 95%)}.brand span{color:var(--muted);font-size:12px}
 .spacer{flex:1}.btn{border:1px solid var(--line);background:var(--panel2);color:var(--text);padding:7px 16px;border-radius:999px;cursor:pointer;font:inherit}.btn:hover{border-color:var(--accent)}.eyebrow{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--accent);font-weight:700}.hero{background:var(--hero);border:1px solid var(--line);border-radius:26px;padding:22px 24px;margin-bottom:20px;box-shadow:var(--shadow)}.hero h1{font-size:28px}.tile.first{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}.tile.first .l{color:var(--accent-ink);opacity:.85}
 .btn.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
 main{padding:24px 28px;max-width:1700px;margin:0 auto}h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:26px 0 10px}.sub{color:var(--muted);margin-bottom:18px}
@@ -98,7 +98,7 @@ function Get-AsoHtmlShell {
 <!DOCTYPE html><html lang="en" data-theme="light"><head><meta charset="utf-8"><meta http-equiv="X-UA-Compatible" content="IE=edge">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;">
 <title>$t - $($script:AsoBrand)</title><style>$css</style></head><body>
-<header class="top"><div class="brand"><img alt="ALSO" src="$(Get-AsoLogoDataUri)"><b>$($script:AsoBrand)</b><span>$($script:AsoBrandSub)</span></div><div>$c</div><div class="spacer"></div>
+<header class="top"><div class="brand"><b class="wm"><i class="wA">A</i><i class="wL">L</i><i class="wS">S</i>ecur<i class="wO">o</i></b><span>$($script:AsoBrandSub)</span></div><div>$c</div><div class="spacer"></div>
 <button class="btn" id="themeBtn" onclick="asoToggle()">Dark mode</button></header>
 <main>$BodyHtml</main>
 <script type="application/json" id="data">$DataJson</script>

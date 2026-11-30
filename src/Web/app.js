@@ -1,7 +1,7 @@
 (function () {
 'use strict';
 var S = { state: null, selected: {}, page: 'home', seen: {}, first: true, cache: {}, timer: null, autoAlerts: null, logPos: 0 };
-var PAGES = [['home', 'Home', 1], ['customers', 'Customers', 1], ['dashboard', 'Dashboard', 2], ['packages', 'Packages & Fixes', 3], ['alerts', 'Alerts', 2], ['stage1', 'Stage 1', 3], ['clone', 'Clone & Backup', 3], ['azure', 'Azure', 3], ['zt', 'Zero Trust', 3], ['settings', 'Settings', 1]];
+var PAGES = [['home', 'Home'], ['customers', 'Customers'], ['dashboard', 'Dashboard'], ['assessment', 'Security Assessment'], ['alerts', 'Alerts'], ['packages', 'Packages & Fixes'], ['stage1', 'Stage 1'], ['clone', 'Clone & Backup'], ['azure', 'Azure'], ['settings', 'Settings']];
 
 /* ---------- helpers ---------- */
 function $(s, r) { return (r || document).querySelector(s); }
@@ -142,9 +142,8 @@ function poll() {
 var view = {};
 function show(p) {
   if (!PAGES.some(function (x) { return x[0] === p; })) { p = 'home'; }
-  S.page = p; var meta = PAGES.filter(function (x) { return x[0] === p; })[0];
+  S.page = p; 
   Array.prototype.forEach.call(document.querySelectorAll('#nav a'), function (a) { a.classList.toggle('on', a.getAttribute('data-p') === p); });
-  Array.prototype.forEach.call(document.querySelectorAll('.stepper .step'), function (s) { s.classList.toggle('on', Number(s.getAttribute('data-s')) <= meta[2]); });
   var main = $('#main'); main.textContent = ''; view = {}; S.cache.custSig = null; (pageBuilders[p] || pageBuilders.home)(main); refreshPage();
   if (S.autoAlerts) { clearInterval(S.autoAlerts); S.autoAlerts = null; }
 }
@@ -161,21 +160,24 @@ var pageBuilders = {
       el('div', { class: 'toolbar' }, [btn('Sign in to a customer', 'primary', function () { act('signin'); }), btn('Sign in as partner (GDAP)', '', function () { act('partner'); }), btn('Try with demo data', '', function () { act('demo').then(function () { location.hash = '#customers'; }); })]),
       el('div', { class: 'tiles', id: 'hometiles' })]);
     m.appendChild(hero);
-    m.appendChild(el('div', { class: 'eyebrow', style: 'text-align:center;margin-top:20px', text: 'HOW IT WORKS' }));
-    m.appendChild(el('h1', { style: 'text-align:center;font-size:26px;margin-bottom:14px', text: 'From a new tenant to a proven baseline' }));
-    var g = el('div', { class: 'grid4' }); [['1  Connect', 'Add customers by signing in, or import every GDAP customer in one go.'], ['2  Secure new tenants', 'Stage 1 runs ALSO Secure by Default: tenant settings, break-glass, Conditional Access, Intune and Purview baselines.'], ['3  Assess', 'Apps and permissions, admin roles, MFA methods, inactive users, sites, devices, licences, Defender alerts and Conditional Access gaps.'], ['4  Remediate', 'Deploy the right policy package per licence, fix findings, clone a golden tenant, back up and restore - dry run and undo included.']].forEach(function (x) { g.appendChild(card([el('h3', { text: x[0] }), el('p', { class: 'muted', text: x[1] })])); });
-    m.appendChild(g);
+    var pillars = el('div', { class: 'grid3' });
+    [['Detect', 'See the real state of every customer tenant: security assessment, tenant-wide settings, apps and permissions, admin roles, MFA methods, inactive users, devices, licences, Defender alerts and Conditional Access gaps.', 'Run assessment', '#customers'],
+     ['Defend', 'Put the ALSO baseline in place: Secure by Default for new tenants and the right policy package for each licence (Conditional Access, Windows, macOS, iOS, Android, AI security, servers).', 'Deploy baselines', '#packages'],
+     ['Remediate', 'Turn findings into fixes: guided Stage 1 steps, package deployments, a golden tenant to clone, backups and restore. Always dry-run first, always with undo.', 'Fix findings', '#packages']].forEach(function (x) {
+      pillars.appendChild(el('div', { class: 'card pillar' }, [el('h2', { text: x[0] }), el('p', { class: 'muted', text: x[1] }), el('a', { class: 'btn primary', href: x[3], text: x[2] })]));
+    });
+    m.appendChild(pillars);
   },
   customers: function (m) {
-    m.appendChild(heading('STEP 1', 'Customers', 'Select the customers the other pages should work on, then run assessments. Sign-in tokens stay in memory only.'));
+    m.appendChild(heading('CUSTOMERS', 'Customers', 'Select the customers the other pages should work on, then run assessments. Sign-in tokens stay in memory only.'));
     m.appendChild(el('div', { class: 'toolbar' }, [btn('+ Sign in to a customer', 'primary', function () { act('signin'); }), btn('Partner sign-in (GDAP import)', '', function () { act('partner'); }), btn('Azure sign-in (selected)', '', function () { var s = needSel(); if (s.length) { act('azuresignin', { tenantIds: s }); } }), btn('Load demo customers', '', function () { act('demo'); }), btn('Remove selected', 'danger', function () { var s = needSel(); if (s.length) { act('remove', { tenantIds: s }); } }), btn('Sign out everywhere', '', function () { act('signout'); })]));
     view.tbl = makeTable({ key: 'tenantId', select: 'multi', columns: CUSTCOLS, empty: 'No customers yet. Sign in to a customer, import your GDAP customers, or load the demo customers.', onChange: function (ids) { S.selected = {}; ids.forEach(function (i) { S.selected[i] = true; }); updateChrome(); } });
     m.appendChild(view.tbl.el);
     var checks = el('div', { class: 'checks' }); view.ac = {};
     ((S.state && S.state.assessments) || []).forEach(function (a) { var c = check(a.title, true); view.ac[a.id] = c.input; checks.appendChild(c.el); });
-    var sbd = check('Also run the Stage 1 (Secure by Default) baseline check - opens a guided console per customer, result imported automatically', false); view.sbd = sbd.input;
-    function run(all) { var ids = Object.keys(view.ac).filter(function (k) { return view.ac[k].checked; }); act('assess', { tenantIds: all ? [] : needSel(), all: all, ids: ids, sbd: view.sbd.checked }); }
-    m.appendChild(el('div', { style: 'height:16px' })); m.appendChild(card([el('h2', { text: 'Run assessments (read-only)' }), checks, el('div', { class: 'checks' }, [sbd.el]), el('div', { class: 'toolbar' }, [btn('Assess selected customers', 'primary', function () { run(false); }), btn('Assess all customers', '', function () { run(true); }), btn('Open dashboard', '', function () { location.hash = '#dashboard'; })])]));
+    var zt = check('Security assessment engine (bundled, runs in a console per customer)', true), sbd = check('ALSO Secure by Default checks (a console per customer; results are merged into the security assessment)', true); view.sbd = sbd.input; view.zt = zt.input;
+    function run(all) { var ids = Object.keys(view.ac).filter(function (k) { return view.ac[k].checked; }); act('assess', { tenantIds: all ? [] : needSel(), all: all, ids: ids, sbd: view.sbd.checked, zt: view.zt.checked }); }
+    m.appendChild(el('div', { style: 'height:16px' })); m.appendChild(card([el('h2', { text: 'Run assessments (read-only)' }), checks, el('div', { class: 'checks' }, [zt.el, sbd.el]), el('p', { class: 'muted', text: 'The two console checks need a Microsoft sign-in per customer; results import automatically and are combined with the read-only assessments above.' }), el('div', { class: 'toolbar' }, [btn('Assess selected customers', 'primary', function () { run(false); }), btn('Assess all customers', '', function () { run(true); }), btn('Open dashboard', '', function () { location.hash = '#dashboard'; })])]));
   },
   dashboard: function (m) {
     m.appendChild(el('div', { class: 'toolbar' }, [btn('Refresh dashboard', 'primary', function () { api('POST', 'dashboard', {}).then(function () { var f = $('#dashframe'); if (f) { f.src = '/reports/dashboard.html#embed=1&theme=' + document.documentElement.getAttribute('data-theme') + '&_=' + Date.now(); } }); }), btn('Open in new tab', '', function () { window.open('/reports/dashboard.html#theme=' + document.documentElement.getAttribute('data-theme'), '_blank', 'noopener'); }), btn('Open reports folder', '', function () { api('POST', 'openfolder', { what: 'reports' }); })]));
@@ -232,10 +234,12 @@ var pageBuilders = {
     function az(w) { var s = needSel(); if (s.length) { act('azure', { tenantIds: s, what: w, subs: subs.value, whatIf: dry.input.checked }); } }
     m.appendChild(card([subs, el('div', { style: 'height:10px' }), el('div', { class: 'toolbar' }, [btn('1  Audit', 'primary', function () { az('Audit'); }), btn('Import latest audit to dashboard', '', function () { var s = needSel(); if (s.length) { act('import', { tenantIds: s, kind: 'azure' }); } }), btn('2  Remediate (interactive)', '', function () { az('Remediate'); }), btn('Rollback', 'danger', function () { az('Rollback'); }), dry.el]), view.az]));
   },
-  zt: function (m) {
-    m.appendChild(heading('ZERO TRUST', 'Microsoft Zero Trust Assessment', 'Microsoft’s official assessment (identity, devices, network, data, infrastructure, SecOps) runs per customer from a bundled copy inside this tool - nothing is installed or downloaded at run time - and its pass rate and failed tests land on the dashboard. Telemetry to Microsoft is turned off.'));
-    view.zst = card([el('p', { class: 'muted', text: 'Checking bundle...' })]); m.appendChild(view.zst);
-    m.appendChild(card([el('div', { class: 'toolbar' }, [btn('1  Run for selected customers', 'primary', function () { var s = needSel(); if (s.length) { act('zt/run', { tenantIds: s }); } }), btn('Import results to dashboard', '', function () { var s = needSel(); if (s.length) { act('import', { tenantIds: s, kind: 'zt' }); } }), btn('Open Microsoft report', '', function () { var s = needSel(); if (s.length) { window.open('/ztreport/' + encodeURIComponent(s[0]), '_blank', 'noopener'); } })])]));
+  assessment: function (m) {
+    m.appendChild(heading('DETECT', 'Security assessment', 'Runs automatically with every tenant assessment and combines three sources into one result: an open-source assessment engine bundled inside this tool (identity, devices, network, data, infrastructure, SecOps - nothing is installed or downloaded at run time, vendor telemetry off), the ALSO Secure by Default checks where the engine has no equivalent, and the tenant-wide settings report.'));
+    view.zst = card([el('p', { class: 'muted', text: 'Checking engine bundle...' })]); m.appendChild(view.zst);
+    view.sa = makeTable({ key: 'tenantId', max: 360, columns: [{ k: 'name', l: 'Customer' }, { k: 'overallPct', l: 'Security score %', num: true }, { k: 'engine', l: 'Engine tests failed (high risk)', num: true }, { k: 'also', l: 'ALSO additions with drift', num: true }, { k: 'settings', l: 'Tenant settings with drift', num: true }, { k: 'when', l: 'Last run' }], empty: 'No combined security assessment yet. Run an assessment on the Customers page.' });
+    m.appendChild(view.sa.el);
+    m.appendChild(card([el('div', { class: 'toolbar' }, [btn('Run engine + Stage 1 checks for selected', 'primary', function () { var s = needSel(); if (s.length) { act('zt/run', { tenantIds: s }); } }), btn('Import results', '', function () { var s = needSel(); if (s.length) { act('import', { tenantIds: s, kind: 'zt' }); } }), btn('Open full engine report', '', function () { var s = needSel(); if (s.length) { window.open('/ztreport/' + encodeURIComponent(s[0]), '_blank', 'noopener'); } })])]));
   },
   settings: function (m) {
     m.appendChild(heading('SETTINGS', 'Settings and activity'));
@@ -270,12 +274,13 @@ var pageRefresh = {
     var s = selIds(); if (s.length) { api('GET', 'backups?tenant=' + encodeURIComponent(s[0])).then(function (r) { if (view.bk) { view.bk.set(r.backups || []); } }); } else if (view.bk) { view.bk.set([]); }
   },
   azure: function () { api('GET', 'azure/ready').then(function (r) { if (view.az) { view.az.textContent = r.ready ? 'Remediation and rollback scripts are ready.' : 'Audit is ready. Remediation/rollback also need these files in vendor\\azure (part of your original script package): ' + (r.missing || []).join(', '); } }); },
-  zt: function () {
+  assessment: function () {
+    api('GET', 'secassess').then(function (r) { if (view.sa) { view.sa.set(r.rows || []); } });
     api('GET', 'zt/status').then(function (r) {
       if (!view.zst) { return; } var s = r.status; view.zst.textContent = '';
-      view.zst.appendChild(el('h2', { text: s.Ready ? 'Bundle ready' : 'Bundle needed' })); view.zst.appendChild(note(s.Message, s.Ready ? '' : 'warn'));
-      if (!s.Ready) { view.zst.appendChild(el('div', { class: 'toolbar' }, [btn('Build Zero Trust bundle (one time, needs internet)', 'primary', function () { act('zt/build'); }), el('span', { class: 'muted', text: 'Or run the "Build Zero Trust bundle" GitHub Action and pull the result.' })])); }
-      else { view.zst.appendChild(el('div', { class: 'kv' }, [el('b', { text: 'Module version' }), el('span', { text: s.Version }), el('b', { text: 'Built' }), el('span', { text: s.BuiltUtc }), el('b', { text: 'Needs PowerShell' }), el('span', { text: s.RequiredPwsh })])); view.zst.appendChild(el('div', { class: 'toolbar', style: 'margin-top:10px' }, [btn('Rebuild / update bundle', '', function () { act('zt/build'); })])); }
+      view.zst.appendChild(el('h2', { text: s.Ready ? 'Assessment engine ready' : 'Assessment engine bundle needed' })); view.zst.appendChild(note(s.Message, s.Ready ? '' : 'warn'));
+      if (!s.Ready) { view.zst.appendChild(el('div', { class: 'toolbar' }, [btn('Build the engine bundle (one time, needs internet)', 'primary', function () { act('zt/build'); }), el('span', { class: 'muted', text: 'Or run the "Build assessment engine bundle" GitHub Action and pull the result.' })])); }
+      else { view.zst.appendChild(el('div', { class: 'kv' }, [el('b', { text: 'Engine version' }), el('span', { text: s.Version }), el('b', { text: 'Built' }), el('span', { text: s.BuiltUtc }), el('b', { text: 'Needs PowerShell' }), el('span', { text: s.RequiredPwsh })])); view.zst.appendChild(el('div', { class: 'toolbar', style: 'margin-top:10px' }, [btn('Rebuild / update bundle', '', function () { act('zt/build'); })])); }
     });
   },
   settings: function () {

@@ -53,5 +53,6 @@ function Import-AsoSbdReport {
     $order = @{ Drift = 0; Error = 1; Manual = 2; Fixed = 3; Skipped = 4; Info = 5; Compliant = 6 }
     $res.Tables.Add((New-AsoTable 'all' 'All Stage 1 checks' $cols @($items | Sort-Object @{e = { $order[[string]$_.Status] } }, Step | Select-Object Step, Status, Setting, Current, Expected, Group, Link)))
     Save-AsoResult $res
+    [void](Update-AsoSecurityAssessment -Tenant $Tenant)
     $res
 }

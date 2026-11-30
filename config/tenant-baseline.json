@@ -1,0 +1,29 @@
+{
+  "_comment": "Expected tenant-wide settings (ALSO baseline, aligned with Secure by Default reference-state.json). severity drives the finding; fix = Secure by Default step that can correct it. Edit to match your policy.",
+  "guestRoles": {
+    "10dae51f-b6af-4016-8d66-8c2a99b929b3": "Restricted guest access (most restrictive)",
+    "2af84b1e-32c8-42b7-82bc-daa82404023b": "Limited guest access (default)",
+    "a0b1b346-4d3e-4e8b-98f8-753987be4970": "Same access as members (least restrictive)"
+  },
+  "expected": {
+    "usersCanRegisterApps": false,
+    "usersCanCreateSecurityGroups": false,
+    "restrictTenantCreation": true,
+    "guestUserRoleId": "10dae51f-b6af-4016-8d66-8c2a99b929b3",
+    "allowInvitesFrom": ["adminsAndGuestInviters", "none"],
+    "blockMsolPowerShell": true,
+    "allowEmailVerifiedUsersToJoinOrganization": false,
+    "userConsentPolicy": "ManagePermissionGrantsForSelf.microsoft-user-default-low",
+    "adminConsentWorkflow": true,
+    "deviceMfa": "required",
+    "localAdminPassword": true,
+    "sharingCapability": ["externalUserSharingOnly", "existingExternalUserSharingOnly", "disabled"],
+    "resharingByExternalUsers": false,
+    "legacyAuthProtocols": false,
+    "requireAcceptingUserToMatchInvitedUser": true,
+    "guestsCanOwnGroups": false,
+    "passwordValidityDays": 2147483647,
+    "emergencyAccountPrefix": "svr_ea_",
+    "minEmergencyAccounts": 2
+  }
+}

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Builds the self-contained Zero Trust Assessment bundle in vendor/zerotrust (module + every dependency + integrity manifest).
+    Builds the self-contained assessment engine bundle (Microsoft's open-source Zero Trust Assessment module + dependencies) in vendor/zerotrust (module + every dependency + integrity manifest).
 .DESCRIPTION
     Run once (needs internet and PowerShell 7.6+). Afterwards ALSecuro runs Zero Trust fully from the folder: no Install-Module,
     no downloads at run time, files verified against bundle.json before every run.

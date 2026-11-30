@@ -8,12 +8,14 @@ function Get-AsoRemediationPlan {
     param([Parameter(Mandatory)]$Tenant)
     $rules = Get-AsoRemediationRules; $out = New-Object System.Collections.Generic.List[object]
     foreach ($id in Get-AsoAllResultIds) {
+        if ($id -eq 'SecurityAssessment') { continue }   # copies of findings that already live in their source results
         $r = Get-AsoResult $Tenant.TenantId $id; if (-not $r) { continue }
         foreach ($f in @($r.Findings)) {
             if ($f.Severity -eq 'Info' -and $id -notin 'SecureByDefault') { continue }
             foreach ($rule in ($rules | Where-Object { $_.area -eq $id })) {
                 $hit = $false; $m = $null
                 if ($rule.key) { $hit = ([string]$f.Key -eq [string]$rule.key) }
+                elseif ($rule.keys) { $hit = (@($rule.keys) -contains [string]$f.Key) }
                 elseif ($rule.title) { $m = [regex]::Match([string]$f.Title, [string]$rule.title); $hit = $m.Success }
                 if (-not $hit) { continue }
                 foreach ($a in @($rule.actions)) {

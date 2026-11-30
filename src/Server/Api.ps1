@@ -160,7 +160,8 @@ function Invoke-AsoApi {
         'POST azure' { return Api-Azure $Body }
         'GET zt/status' { return @{ ok = $true; status = (Get-AsoZtBundleStatus) } }
         'POST zt/run' { return Api-ZeroTrust $Body }
-        'POST zt/build' { Start-AsoZtBundleBuild | Out-Null; return @{ ok = $true; message = 'Bundle build started in a console window (needs internet once).' } }
+        'GET secassess' { return Api-SecAssess }
+        'POST zt/build' { Start-AsoZtBundleBuild | Out-Null; return @{ ok = $true; message = 'Engine bundle build started in a console window (needs internet once).' } }
         # --- clone / backup ---
         'GET golden' { return @{ ok = $true; items = @(Get-AsoGoldenSnapshots | ForEach-Object { [pscustomobject]@{ id = [IO.Path]::GetFileName($_.File); name = $_.Name; source = $_.Source; created = $_.Created; resources = $_.Resources } }); types = @(Get-AsoCloneTypes | ForEach-Object { [pscustomobject]@{ id = $_.Id; title = $_.Title } }) } }
         'POST golden/create' { return Api-GoldenCreate $Body }
@@ -208,19 +209,28 @@ function Api-Assess($Body) {
     $ids = @($Body.ids | Where-Object { $_ }); if (-not $ids.Count) { return New-AsoErr 'Tick at least one assessment.' }
     $need = Test-AsoNeedSignIn $targets; if ($need.Count) { return New-AsoErr ("These customers need a sign-in first: " + ($need -join ', ')) }
     $script:Progress.value = 0
-    $script:PendingSbd = if ($Body.sbd) { @($targets | Where-Object { $_.Source -ne 'Demo' }) } else { @() }
-    [void](Add-AsoWebJob -Name 'Assessment' -Arguments @{ Tenants = @($targets); Ids = @($ids) } -Script {
+    $script:PendingConsole = @{ sbd = [bool]$Body.sbd; zt = [bool]$Body.zt; tenants = @($targets | Where-Object { $_.Source -ne 'Demo' }) }
+    [void](Add-AsoWebJob -Name 'Assessment' -Arguments @{ Tenants = @($targets); Ids = @($ids); Extra = [bool]($Body.sbd -or $Body.zt) } -Script {
             $cfg = Get-AsoConfig; $n = @($AsoArgs.Tenants).Count; $i = 0
             foreach ($t in @($AsoArgs.Tenants)) {
                 $i++
                 if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
                 Send-AsoMessage ("PROGRESS|{0}|Assessing {1} ({2}/{3})" -f [int](100 * ($i - 1) / $n), $t.DisplayName, $i, $n)
                 try { [void](Invoke-AsoTenantAssessment -Tenant $t -Assessments @($AsoArgs.Ids) -Config $cfg) } catch { Write-AsoLog "Assessment failed for $($t.DisplayName): $($_.Exception.Message)" 'ERROR' }
+                if ($t.Source -eq 'Demo' -and $AsoArgs.Extra) { try { New-AsoDemoSecurityReports -Tenant $t } catch { Write-AsoLog "Demo reports: $($_.Exception.Message)" 'WARN' } }
             }
             Stop-AsoDemo; Send-AsoMessage 'PROGRESS|100|Assessment finished.'; [void](Export-AsoDashboard)
         } -OnDone { param($s)
-            foreach ($c in @($script:PendingSbd)) { $t = $c; $sb = { Start-AsoSbdRun -Tenant $t -Mode Discover }.GetNewClosure(); $ex = { [void](Import-AsoSbdReport -Tenant $t) }.GetNewClosure(); Add-AsoConsoleTask "Stage 1 baseline check - $($t.DisplayName)" $sb $ex }
-            $script:PendingSbd = @(); if ($s.Failed) { '' } else { 'Assessment finished. Open the Dashboard.' } })
+            $pc = $script:PendingConsole; $script:PendingConsole = $null; $notes = @(); $n = 0
+            if ($pc -and -not $s.Failed) {
+                $ztReady = $true; if ($pc.zt -and @($pc.tenants).Count) { $ztReady = (Get-AsoZtBundleStatus).Ready; if (-not $ztReady) { $notes += 'Assessment engine bundle not built yet - engine checks skipped (see Security Assessment page).' } }
+                foreach ($c in @($pc.tenants)) {
+                    $t = $c
+                    if ($pc.zt -and $ztReady) { $sb = { Start-AsoZeroTrustRun -Tenant $t }.GetNewClosure(); $ex = { [void](Import-AsoZeroTrustReport -Tenant $t) }.GetNewClosure(); Add-AsoConsoleTask "Security assessment engine - $($t.DisplayName)" $sb $ex; $n++ }
+                    if ($pc.sbd) { $sb2 = { Start-AsoSbdRun -Tenant $t -Mode Discover }.GetNewClosure(); $ex2 = { [void](Import-AsoSbdReport -Tenant $t) }.GetNewClosure(); Add-AsoConsoleTask "ALSO Secure by Default checks - $($t.DisplayName)" $sb2 $ex2; $n++ }
+                }
+            }
+            if ($s.Failed) { '' } else { (@('Assessment finished.') + $(if ($n) { "$n console check(s) queued (sign in there; results import automatically)." }) + $notes) -join ' ' } })
     @{ ok = $true }
 }
 
@@ -304,9 +314,28 @@ function Api-Azure($Body) {
 
 function Api-ZeroTrust($Body) {
     $t = @(Get-AsoTenantsFromBody $Body); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
-    $st = Get-AsoZtBundleStatus; if (-not $st.Ready) { return New-AsoErr $st.Message }
-    foreach ($c in $t) { $tt = $c; $sb = { Start-AsoZeroTrustRun -Tenant $tt }.GetNewClosure(); $ex = { [void](Import-AsoZeroTrustReport -Tenant $tt) }.GetNewClosure(); Add-AsoConsoleTask "Zero Trust - $($tt.DisplayName)" $sb $ex }
-    @{ ok = $true; message = "$($t.Count) console(s) queued; results import automatically when each run ends." }
+    $demo = @($t | Where-Object { $_.Source -eq 'Demo' }); $real = @($t | Where-Object { $_.Source -ne 'Demo' })
+    foreach ($d in $demo) { Set-AsoDemoTenant $d; try { New-AsoDemoSecurityReports -Tenant $d } catch { Write-AsoLog "Demo reports: $($_.Exception.Message)" 'WARN' } }
+    $notes = @(); $n = 0
+    if ($real.Count) {
+        $st = Get-AsoZtBundleStatus
+        foreach ($c in $real) {
+            $tt = $c
+            if ($st.Ready) { $sb = { Start-AsoZeroTrustRun -Tenant $tt }.GetNewClosure(); $ex = { [void](Import-AsoZeroTrustReport -Tenant $tt) }.GetNewClosure(); Add-AsoConsoleTask "Security assessment engine - $($tt.DisplayName)" $sb $ex; $n++ }
+            $sb2 = { Start-AsoSbdRun -Tenant $tt -Mode Discover }.GetNewClosure(); $ex2 = { [void](Import-AsoSbdReport -Tenant $tt) }.GetNewClosure(); Add-AsoConsoleTask "ALSO Secure by Default checks - $($tt.DisplayName)" $sb2 $ex2; $n++
+        }
+        if (-not $st.Ready) { $notes += "Engine skipped: $($st.Message)" }
+    }
+    @{ ok = $true; message = ((@("$n console check(s) queued; results import automatically when each ends.") + $(if ($demo.Count) { "Demo customers updated." }) + $notes) -join ' ') }
+}
+
+function Api-SecAssess {
+    $rows = foreach ($c in Get-AsoCustomers) {
+        $r = Get-AsoResult $c.TenantId 'SecurityAssessment'; if (-not $r) { continue }
+        $k = @{}; foreach ($x in @($r.Kpis)) { $k[$x.Key] = $x.Value }
+        [pscustomobject]@{ tenantId = $c.TenantId; name = $c.DisplayName; overallPct = $k['overallPct']; engine = $k['engineHigh']; also = $k['alsoDrift']; settings = $k['settingsDrift']; when = ([datetime]$r.GeneratedUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm') }
+    }
+    @{ ok = $true; rows = @($rows) }
 }
 
 function Api-GoldenCreate($Body) {

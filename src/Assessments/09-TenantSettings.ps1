@@ -1,0 +1,112 @@
+# Tenant-wide settings: read from Graph (read-only), compared with config/tenant-baseline.json, reported as Compliant / Drift / Info.
+
+function Invoke-AsoTenantSettingsAssessment {
+    param([Parameter(Mandatory)]$Tenant, $Config)
+    $res = New-AsoResult -Id 'TenantSettings' -Title 'Tenant-wide settings' -Tenant $Tenant
+    $base = Read-AsoJson (Join-Path (Get-AsoRoot) 'config/tenant-baseline.json'); $x = $base.expected
+    $ctx = @{ authz = $null; sd = $null; consent = $null; dev = $null; xt = $null; org = $null; spo = $null; gs = @(); doms = @(); ca = @(); ea = @() }
+    $unavailable = New-Object System.Collections.Generic.List[string]
+    $get = { param($key, $uri, [switch]$Beta, [switch]$List)
+        try { $ctx[$key] = if ($List) { @(Invoke-AsoGraph -Tenant $Tenant -Uri $uri -Beta:$Beta) } else { Invoke-AsoGraph -Tenant $Tenant -Uri $uri -Beta:$Beta } }
+        catch { $sc = Get-AsoStatusCode $_; if ($sc -in 400, 401, 403, 404) { $unavailable.Add("$key ($sc)") } else { $unavailable.Add("$key ($($_.Exception.Message))") } }
+    }
+    & $get 'authz' '/policies/authorizationPolicy'
+    & $get 'sd' '/policies/identitySecurityDefaultsEnforcementPolicy'
+    & $get 'consent' '/policies/adminConsentRequestPolicy'
+    & $get 'dev' '/policies/deviceRegistrationPolicy'
+    & $get 'xt' '/policies/crossTenantAccessPolicy/default'
+    & $get 'org' '/organization' -List
+    & $get 'spo' '/admin/sharepoint/settings'
+    & $get 'gs' '/groupSettings' -List
+    & $get 'doms' '/domains' -List
+    & $get 'ca' '/identity/conditionalAccess/policies' -List
+    & $get 'ea' "/users?`$filter=startswith(userPrincipalName,'$($x.emergencyAccountPrefix)')&`$select=id,userPrincipalName,accountEnabled" -List
+
+    $rows = New-Object System.Collections.Generic.List[object]
+    $add = { param($Area, $Setting, $Current, $Expected, [string]$Status, [string]$Sev, [string]$Key, [string]$Why, [string]$Link)
+        $rows.Add([pscustomobject]@{ Area = $Area; Setting = $Setting; Current = [string]$Current; Expected = [string]$Expected; Status = $Status; Severity = $(if ($Status -eq 'Drift') { $Sev } else { '' }); Key = $Key; Why = $Why; Link = $Link }) }
+    $cmp = { param($Area, $Setting, $Current, $Want, $Sev, $Key, $Why, $Link, $Fmt)
+        if ($null -eq $Current) { & $add $Area $Setting 'unavailable' ($Want -join ' / ') 'Unavailable' '' $Key $Why $Link; return }
+        $ok = if ($Want -is [array]) { $Want -contains $Current } else { [string]$Current -eq [string]$Want }
+        $show = if ($Fmt) { & $Fmt $Current } else { $Current }
+        & $add $Area $Setting $show $(if ($Want -is [array]) { $Want -join ' or ' } else { $Want }) $(if ($ok) { 'Compliant' } else { 'Drift' }) $Sev $Key $Why $Link
+    }
+    $ent = 'https://entra.microsoft.com/#view/Microsoft_AAD_UsersAndTenants/UserManagementMenuBlade/~/UserSettings'
+    $a = $ctx.authz
+    if ($a) {
+        $d = $a.defaultUserRolePermissions
+        & $cmp 'Users' 'Users can register applications' $d.allowedToCreateApps $x.usersCanRegisterApps 'Medium' 'TS-USERS-APPS' 'Lets any user create app registrations (a common path for consent phishing and shadow IT).' $ent
+        & $cmp 'Users' 'Users can create security groups' $d.allowedToCreateSecurityGroups $x.usersCanCreateSecurityGroups 'Low' 'TS-USERS-GROUPS' 'Uncontrolled group creation makes access governance harder.' $ent
+        & $cmp 'Users' 'Users can create tenants' $d.allowedToCreateTenants $(-not $x.restrictTenantCreation) 'Medium' 'TS-TENANT-CREATE' 'Restrict tenant creation to admins.' $ent
+        $gr = @{}; foreach ($p in $base.guestRoles.PSObject.Properties) { $gr[$p.Name] = $p.Value }
+        & $cmp 'External collaboration' 'Guest user access restrictions' $a.guestUserRoleId $x.guestUserRoleId 'High' 'TS-GUEST-ROLE' 'Guests should only see their own profile and memberships.' 'https://entra.microsoft.com/#view/Microsoft_AAD_IAM/AllowlistPolicyBlade' { param($v) if ($gr.ContainsKey([string]$v)) { $gr[[string]$v] } else { $v } }
+        & $cmp 'External collaboration' 'Who can invite guests' $a.allowInvitesFrom @($x.allowInvitesFrom) 'Medium' 'TS-INVITES' 'Limit guest invitations to admins and the Guest Inviter role.' 'https://entra.microsoft.com/#view/Microsoft_AAD_IAM/AllowlistPolicyBlade'
+        & $cmp 'Users' 'Email-verified users can join the organisation' $a.allowEmailVerifiedUsersToJoinOrganization $x.allowEmailVerifiedUsersToJoinOrganization 'Medium' 'TS-EMAIL-JOIN' 'Prevents self-service joining via email verification.' $ent
+        & $cmp 'Users' 'Legacy MSOnline PowerShell blocked' $a.blockMsolPowerShell $x.blockMsolPowerShell 'Low' 'TS-MSOL' 'The MSOnline module is deprecated and bypasses newer controls.' $ent
+        $ids = @($a.permissionGrantPolicyIdsAssignedToDefaultUserRole)
+        $cur = if ($ids -contains 'ManagePermissionGrantsForSelf.microsoft-user-default-legacy') { 'Users can consent to any app (legacy)' } elseif ($ids -contains $x.userConsentPolicy) { $x.userConsentPolicy } elseif ($ids.Count -eq 0) { 'Users cannot consent to apps' } else { $ids -join ', ' }
+        $okConsent = ($ids -contains $x.userConsentPolicy) -or ($ids.Count -eq 0)
+        & $add 'Applications' 'User consent to apps' $cur "$($x.userConsentPolicy) (or none)" $(if ($okConsent) { 'Compliant' } else { 'Drift' }) 'High' 'TS-CONSENT' 'Unrestricted user consent allows illicit consent grants.' 'https://entra.microsoft.com/#view/Microsoft_AAD_IAM/ConsentPoliciesMenuBlade/~/UserSettings'
+        & $add 'Users' 'Self-service password reset allowed for users' $a.allowedToUseSSPR 'true' 'Info' '' 'TS-SSPR' 'Informational: SSPR scope is configured separately in Entra.' ''
+    }
+    $c = $ctx.consent
+    if ($c) { & $cmp 'Applications' 'Admin consent request workflow' $c.isEnabled $x.adminConsentWorkflow 'Medium' 'TS-CONSENT-WF' 'Without a workflow, users cannot request consent and admins get ad-hoc requests.' 'https://entra.microsoft.com/#view/Microsoft_AAD_IAM/ConsentPoliciesMenuBlade/~/AdminConsentSettings'
+        & $add 'Applications' 'Admin consent reviewers configured' @($c.reviewers).Count '>= 1' $(if (@($c.reviewers).Count -ge 1 -or -not $c.isEnabled) { if ($c.isEnabled) { 'Compliant' } else { 'Info' } } else { 'Drift' }) 'Medium' 'TS-CONSENT-REV' 'A workflow with no reviewers goes nowhere.' '' }
+    $sd = $ctx.sd
+    if ($sd) {
+        $caOn = @($ctx.ca | Where-Object state -eq 'enabled').Count
+        $okSd = ([bool]$sd.isEnabled) -or ($caOn -ge 1)
+        & $add 'Baseline protection' 'Security defaults or Conditional Access' "Security defaults: $(if ($sd.isEnabled) { 'on' } else { 'off' }); enforced CA policies: $caOn" 'Security defaults on, or at least one enforced Conditional Access policy' $(if ($okSd) { 'Compliant' } else { 'Drift' }) 'High' 'TS-SECDEF' 'A tenant with neither has no baseline MFA protection.' 'https://entra.microsoft.com/#view/Microsoft_AAD_IAM/EntraPoliciesMenuBlade/~/SecurityDefaults'
+    }
+    $dv = $ctx.dev
+    if ($dv) {
+        & $cmp 'Devices' 'MFA required to register / join devices' $dv.multiFactorAuthConfiguration $x.deviceMfa 'Medium' 'TS-DEVMFA' 'Protects device registration from stolen-password abuse.' 'https://entra.microsoft.com/#view/Microsoft_AAD_Devices/DevicesMenuBlade/~/DeviceSettings'
+        if ($dv.localAdminPassword) { & $cmp 'Devices' 'Windows LAPS enabled for the tenant' $dv.localAdminPassword.isEnabled $x.localAdminPassword 'Medium' 'TS-LAPS' 'Unique, rotated local admin passwords.' 'https://entra.microsoft.com/#view/Microsoft_AAD_Devices/DevicesMenuBlade/~/DeviceSettings' }
+        & $add 'Devices' 'Maximum devices per user' $dv.userDeviceQuota 'Info' 'Info' '' 'TS-QUOTA' '' ''
+    }
+    $xt = $ctx.xt
+    if ($xt) {
+        & $add 'External collaboration' 'Inbound B2B collaboration (default)' ([string]$xt.b2bCollaborationInbound.usersAndGroups.accessType) 'Info' 'Info' '' 'TS-XT-IN' 'Default cross-tenant inbound B2B access.' 'https://entra.microsoft.com/#view/Microsoft_AAD_IAM/CompanyRelationshipsMenuBlade/~/CrossTenantAccessSettings'
+        & $add 'External collaboration' 'Accept MFA from other tenants' ([string]$xt.inboundTrust.isMfaAccepted) 'Info' 'Info' '' 'TS-XT-MFA' 'Trust of external MFA claims.' ''
+    }
+    $o = @($ctx.org) | Select-Object -First 1
+    if ($o) {
+        & $add 'Organisation' 'Tenant' "$($o.displayName) ($($o.tenantType))" 'Info' 'Info' '' 'TS-ORG' '' ''
+        & $add 'Organisation' 'Directory synchronisation' $(if ($o.onPremisesSyncEnabled) { 'Hybrid (synced from AD)' } else { 'Cloud only' }) 'Info' 'Info' '' 'TS-SYNC' '' ''
+        $tn = @($o.technicalNotificationMails | Where-Object { $_ }).Count
+        & $add 'Organisation' 'Technical contact configured' $(if ($tn) { "$tn address(es)" } else { 'none' }) '>= 1' $(if ($tn) { 'Compliant' } else { 'Drift' }) 'Low' 'TS-TECHCONTACT' 'Microsoft sends service and security notices here.' 'https://admin.microsoft.com/Adminportal/Home#/Settings/Services/:/Settings/L1/Organization'
+    }
+    $pwNever = @($ctx.doms | Where-Object { $_.isVerified -and $_.passwordValidityPeriodInDays -ne $x.passwordValidityDays -and $null -ne $_.passwordValidityPeriodInDays })
+    if ($ctx.doms.Count) { & $add 'Passwords' 'Password expiry (verified domains)' $(if ($pwNever.Count) { "$($pwNever.Count) domain(s) expire passwords" } else { 'never expire' }) 'never expire (with MFA)' $(if ($pwNever.Count) { 'Drift' } else { 'Compliant' }) 'Low' 'TS-PWEXP' 'Forced rotation weakens passwords; rely on MFA and breach detection (NIST 800-63B).' 'https://admin.microsoft.com/Adminportal/Home#/Settings/Security' ; & $add 'Organisation' 'Verified domains' @($ctx.doms | Where-Object isVerified).Count 'Info' 'Info' '' 'TS-DOMAINS' '' '' }
+    $uni = $ctx.gs | Where-Object { $_.displayName -eq 'Group.Unified' } | Select-Object -First 1
+    if ($uni) { $gv = @{}; foreach ($v in @($uni.values)) { $gv[$v.name] = $v.value }
+        if ($gv.ContainsKey('AllowGuestsToBeGroupOwner')) { & $cmp 'Groups' 'Guests can own Microsoft 365 groups' ([System.Convert]::ToBoolean($gv['AllowGuestsToBeGroupOwner'])) $x.guestsCanOwnGroups 'Medium' 'TS-GUESTOWN' 'Guest-owned groups are ungovernable.' 'https://entra.microsoft.com/#view/Microsoft_AAD_IAM/GroupsManagementMenuBlade/~/General' }
+        if ($gv.ContainsKey('EnableGroupCreation')) { & $add 'Groups' 'All users can create Microsoft 365 groups' $gv['EnableGroupCreation'] 'Info' 'Info' '' 'TS-GROUPCREATE' 'Informational.' '' } }
+    $pw = $ctx.gs | Where-Object { $_.displayName -eq 'Password Rule Settings' } | Select-Object -First 1
+    if ($pw) { $pv = @{}; foreach ($v in @($pw.values)) { $pv[$v.name] = $v.value }; & $add 'Passwords' 'Custom banned password list' $(if ($pv['EnableBannedPasswordCheck'] -eq 'True') { 'enabled' } else { 'disabled' }) 'enabled' $(if ($pv['EnableBannedPasswordCheck'] -eq 'True') { 'Compliant' } else { 'Drift' }) 'Low' 'TS-BANNED' 'Block company-specific weak passwords.' 'https://entra.microsoft.com/#view/Microsoft_AAD_ConditionalAccess/ConditionalAccessBlade/~/PasswordProtection' }
+    else { & $add 'Passwords' 'Password protection (custom banned list)' 'not configured (Microsoft global list only)' 'configured' 'Drift' 'Low' 'TS-BANNED' 'Add a tenant banned-password list.' 'https://entra.microsoft.com/#view/Microsoft_AAD_ConditionalAccess/ConditionalAccessBlade/~/PasswordProtection' }
+    $sp = $ctx.spo
+    if ($sp) {
+        $spl = 'https://admin.microsoft.com/sharepoint?page=sharing&modern=true'
+        & $cmp 'SharePoint and OneDrive' 'External sharing level' ([string]$sp.sharingCapability) @($x.sharingCapability) 'Medium' 'TS-SPO-SHARING' 'Anyone links expose content without authentication.' $spl
+        & $cmp 'SharePoint and OneDrive' 'External users can reshare' $sp.isResharingByExternalUsersEnabled $x.resharingByExternalUsers 'Medium' 'TS-SPO-RESHARE' 'Guests re-sharing content defeats owner control.' $spl
+        & $cmp 'SharePoint and OneDrive' 'Legacy authentication protocols allowed' $sp.isLegacyAuthProtocolsEnabled $x.legacyAuthProtocols 'High' 'TS-SPO-LEGACY' 'Legacy auth cannot be protected by MFA.' $spl
+        & $cmp 'SharePoint and OneDrive' 'Guest must sign in with the invited account' $sp.isRequireAcceptingUserToMatchInvitedUserEnabled $x.requireAcceptingUserToMatchInvitedUser 'Medium' 'TS-SPO-INVITEMATCH' 'Stops invitation links being redeemed by other accounts.' $spl
+        & $add 'SharePoint and OneDrive' 'Sharing domain restriction' ([string]$sp.sharingDomainRestrictionMode) 'Info' 'Info' '' 'TS-SPO-DOMAINS' '' $spl
+    }
+    $ea = @($ctx.ea | Where-Object { $_.accountEnabled -ne $false })
+    & $add 'Emergency access' "Emergency access accounts ($($x.emergencyAccountPrefix)*)" "$($ea.Count) found" ">= $($x.minEmergencyAccounts)" $(if ($ea.Count -ge [int]$x.minEmergencyAccounts) { 'Compliant' } else { 'Drift' }) 'Medium' 'TS-BG' 'Break-glass accounts prevent lock-out. (Detected by the ALSO naming convention; other naming schemes need a manual check.)' 'https://entra.microsoft.com/#view/Microsoft_AAD_UsersAndTenants/UserManagementMenuBlade/~/AllUsers'
+
+    $scored = @($rows | Where-Object Status -in 'Compliant', 'Drift'); $drift = @($rows | Where-Object Status -eq 'Drift'); $hi = @($drift | Where-Object Severity -eq 'High')
+    $pct = if ($scored.Count) { [math]::Round(100.0 * ($scored.Count - $drift.Count) / $scored.Count, 0) } else { $null }
+    $res.Kpis.Add((New-AsoKpi 'compliancePct' 'Settings compliant' $pct $(if ($null -eq $pct) { 'info' } elseif ($pct -ge 90) { 'ok' } elseif ($pct -ge 70) { 'warn' } else { 'bad' }) '%'))
+    $res.Kpis.Add((New-AsoKpi 'drift' 'Settings that drift from baseline' $drift.Count $(if ($drift.Count) { 'warn' } else { 'ok' })))
+    $res.Kpis.Add((New-AsoKpi 'highDrift' 'High-risk drifts' $hi.Count $(if ($hi.Count) { 'bad' } else { 'ok' })))
+    $res.Kpis.Add((New-AsoKpi 'checked' 'Settings checked' $rows.Count 'info'))
+    foreach ($r in $drift) { $res.Findings.Add((New-AsoFinding -Severity $r.Severity -Title "Tenant setting: $($r.Setting)" -Detail "Current: $($r.Current) | Expected: $($r.Expected). $($r.Why)" -Count 1 -Key $r.Key -Recommendation 'Fix with Stage 1 (guided) or change it in the portal link.')) }
+    if ($unavailable.Count) { $res.Notes.Add("Some settings could not be read (permissions or licence): $($unavailable -join '; '). Sign in again to consent to new read permissions."); if ($res.Status -eq 'Completed') { $res.Status = 'Partial' } }
+    $order = @{ Drift = 0; Unavailable = 1; Compliant = 2; Info = 3 }
+    $res.Tables.Add((New-AsoTable 'settings' 'Tenant-wide settings' @((New-AsoCol Area 'Area'), (New-AsoCol Setting 'Setting'), (New-AsoCol Status 'Status' badge), (New-AsoCol Severity 'Severity' badge), (New-AsoCol Current 'Current'), (New-AsoCol Expected 'Expected'), (New-AsoCol Why 'Why it matters'), (New-AsoCol Link 'Portal')) `
+            @($rows | Sort-Object @{e = { $order[$_.Status] } }, Area, Setting | Select-Object Area, Setting, Status, Severity, Current, Expected, Why, Link)))
+    $res
+}
