@@ -60,8 +60,8 @@ function Start-AsoJob {
     #>
     param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][scriptblock]$Script, [hashtable]$Arguments = @{}, $Queue)
     $iss = [initialsessionstate]::CreateDefault()
-    try { $iss.ExecutionPolicy = [Microsoft.PowerShell.ExecutionPolicy]::Bypass } catch { }
-    $rs = [runspacefactory]::CreateRunspace($iss); $rs.ApartmentState = 'MTA'; $rs.Open()
+    if ($IsWindows) { try { $iss.ExecutionPolicy = [Microsoft.PowerShell.ExecutionPolicy]::Bypass } catch { } }   # execution policy exists on Windows only
+    $rs = [runspacefactory]::CreateRunspace($iss); if ($IsWindows) { $rs.ApartmentState = 'MTA' }; $rs.Open()
     $rs.SessionStateProxy.SetVariable('AsoRootPath', (Get-AsoRoot))
     $rs.SessionStateProxy.SetVariable('AsoAuthStateShared', (Get-AsoAuthState))
     $rs.SessionStateProxy.SetVariable('AsoJobQueue', $Queue)

@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ALSecuro by ALSO Group</title>
+<link rel="icon" href="/assets/also-logo.png">
+<link rel="stylesheet" href="/app.css">
+<script src="/theme-init.js"></script>
+</head>
+<body>
+<div class="brandbar"></div>
+<div id="progressline"><div id="progressfill"></div></div>
+<header class="top">
+  <a class="brand" href="#home"><img src="/assets/also-logo.png" alt="ALSO"><span class="sep"></span><b>ALSecuro</b><span class="by">by ALSO Group</span><span class="pill">Public Preview</span></a>
+  <nav id="nav"></nav>
+  <div class="spacer"></div>
+  <button class="chip" id="selchip" title="Selected customers (click to change)">0 customers selected</button>
+  <button class="btn ghost" id="themebtn">Dark mode</button>
+</header>
+<div class="stepper" id="stepper">
+  <div class="step" data-s="1"><i>1</i><span>Connect customers</span></div><div class="line"></div>
+  <div class="step" data-s="2"><i>2</i><span>Assess and report</span></div><div class="line"></div>
+  <div class="step" data-s="3"><i>3</i><span>Remediate and roll out</span></div>
+</div>
+<main id="main"></main>
+<div id="jobtray"></div>
+<div id="toasts"></div>
+<div id="modal" class="modal hidden"><div class="modalbox"><h3 id="mtitle"></h3><p id="mtext"></p><div class="mactions"><button class="btn ghost" id="mcancel">Cancel</button><button class="btn primary" id="mok">Continue</button></div></div></div>
+<footer class="foot"><span id="syncstatus">Policies: checking...</span><span>ALSecuro by ALSO Group - runs locally on this computer</span></footer>
+<script src="/app.js"></script>
+</body>
+</html>

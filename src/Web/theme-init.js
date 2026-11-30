@@ -1,0 +1,1 @@
+(function () { var t = 'light'; try { var s = localStorage.getItem('aso-theme'); if (s === 'dark' || s === 'light') { t = s; } } catch (e) { } document.documentElement.setAttribute('data-theme', t); })();

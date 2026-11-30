@@ -47,6 +47,7 @@ function Get-AsoHtmlCss {
 [data-theme=dark]{--bg:#0f172a;--panel:#162033;--panel2:#1e2b44;--text:#e8edf7;--muted:#9aa9c6;--line:#2a3757;--accent:#3cc3df;--violet:#3cc3df;--hero:linear-gradient(135deg,#12303d,#162033);--accent-ink:#06142e;--ok:#4ade9f;--okbg:#10382d;--warn:#fbc34a;--warnbg:#3c2f0c;--bad:#ff8a80;--badbg:#431a18;--info:#9db9e8;--infobg:#1c2c4d;--shadow:0 1px 2px rgba(0,0,0,.4),0 4px 14px rgba(0,0,0,.35)}
 *{box-sizing:border-box}html,body{margin:0}body{font-family:"Segoe UI",system-ui,-apple-system,Roboto,Arial,sans-serif;background:var(--bg);color:var(--text);font-size:14px;line-height:1.45}
 a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+html.embed header.top,html.embed body:before{display:none}html.embed main{padding-top:10px}
 body:before{content:'';display:block;height:5px;background:linear-gradient(90deg,#6fd36f,#00677f 22%,#7c4dff 45%,#ff7a1a 68%,#f5d90a 84%,#2d7bff)}
 header.top{display:flex;align-items:center;gap:16px;padding:12px 28px;backdrop-filter:blur(14px);background:var(--panel);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
 .brand{display:flex;align-items:center;gap:10px}.brand img{height:30px;display:block;background:#fff;border-radius:9px;padding:3px 7px}.brand b{font-size:22px;letter-spacing:.2px;color:var(--accent)}.brand span{color:var(--muted);font-size:12px}
@@ -79,6 +80,7 @@ function asoTheme(){var t='light';try{var m=/theme=(dark|light)/.exec(location.h
 document.documentElement.setAttribute('data-theme',t);return t;}
 function asoToggle(){var t=document.documentElement.getAttribute('data-theme')==='dark'?'light':'dark';document.documentElement.setAttribute('data-theme',t);try{localStorage.setItem('aso-theme',t);}catch(e){}
 var b=document.getElementById('themeBtn');if(b){b.textContent=t==='dark'?'Light mode':'Dark mode';}}
+if(/embed=1/.test(location.hash)){document.documentElement.className='embed';}
 asoTheme();
 function el(tag,cls,text){var e=document.createElement(tag);if(cls){e.className=cls;}if(text!==undefined&&text!==null){e.textContent=String(text);}return e;}
 function badgeClass(v){v=String(v||'').toLowerCase();

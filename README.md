@@ -1,14 +1,14 @@
 # ALSecuro by ALSO Group
 
-A **local desktop application** (Windows, PowerShell 7 + WPF) for MSPs to roll out, assess and re-secure Microsoft 365 / Entra / Azure
-tenants across many customers - from one window. No web server, no cloud service: data stays on the operator's computer.
+A **local console** (PowerShell 7 + your browser) for MSPs to roll out, assess and re-secure Microsoft 365 / Entra / Azure
+tenants across many customers. It runs on the operator's computer only: a small server bound to `127.0.0.1` (random port, per-session secret) serves the UI to your own browser. No cloud service, nothing reachable from other machines.
 
 ## Start
 
 > **Windows security prompt on `Start.cmd`:** files downloaded from the internet are blocked by Windows. Right-click the downloaded ZIP > Properties > **Unblock** *before* extracting, or run once in PowerShell: `Get-ChildItem -Recurse <folder> | Unblock-File`. The app itself runs the PowerShell scripts with a process-level execution-policy bypass.
 
 1. Install PowerShell 7 once: `winget install --id Microsoft.PowerShell`
-2. Double-click **`Start.cmd`** (or run `./Start-ALSecuro.ps1`). The window opens in light mode (toggle dark mode top-right).
+2. Double-click **`Start.cmd`** (or run `./Start-ALSecuro.ps1`). Your default browser opens ALSecuro (light mode by default, dark mode toggle top-right). Use *Settings > Quit ALSecuro* to stop it.
 3. **Sign in to a customer**, or **Sign in as partner (GDAP)** to import every GDAP customer, or **Try with demo data**.
 
 ## Always current: policies and licensing guides sync from your GitHub repos
@@ -21,7 +21,7 @@ On start (and every 60 minutes while open) ALSecuro checks the configured CoC-MS
 |---|---|---|
 | **Stage 1 - Secure new tenants** | [CoC-MS/ALSO-Microsoft-Security-SecureByDefault](https://github.com/CoC-MS/ALSO-Microsoft-Security-SecureByDefault) (auto-updated, bundled fallback) | Part of the assessment run (optional tick): Discover per customer, result imported automatically. Also guided Enforce, re-apply to drifted steps, Wipe. One console per customer, run one after the other. |
 | **Assessments (native)** | Microsoft Graph, read-only | Enterprise apps, admin roles & PIM, authentication methods, inactive users, sites & groups, devices, Conditional Access (details below). |
-| **Zero Trust** | [microsoft/zerotrustassessment](https://github.com/microsoft/zerotrustassessment) | Runs Microsoft's official module per customer (installed on demand) and imports pass rate / failed tests. |
+| **Zero Trust** | [microsoft/zerotrustassessment](https://github.com/microsoft/zerotrustassessment) - bundled in `vendor/zerotrust` | Runs Microsoft's official module per customer **from the bundled folder: nothing is installed or downloaded at run time**, files are verified against `bundle.json` (SHA256) before every run, telemetry off. Pass rate and failed tests land on the dashboard. |
 | **Azure** | Your custom 47-control audit, remediation and rollback (`vendor/azure`) | Audit, interactive remediation with snapshots, rollback. Results imported. |
 | **Defender alerts** | Graph security API (`alerts_v2`, incidents), read-only | One **Alerts** page across all customers (severity, status, owner, age, link to the Defender portal), nav badge with open high-severity count, optional 15-minute auto-refresh while the app is open, KPIs on the dashboard. |
 | **Clone & Backup** | Microsoft Graph (separate write sign-in) | DSC-style *configuration as code*: snapshot a golden tenant, **compare** any customer against it, **apply** the difference with dry run, restore point and **undo**; versioned **backups** with compare-with-live and restore. |
@@ -58,9 +58,11 @@ Covered areas: Conditional Access policies and named locations, tenant user/gues
 
 ## Security design
 
-- Local only: no listener except a **one-shot `localhost` redirect** during browser sign-in (PKCE, state-checked, closed immediately).
+- **UI server is loopback-only**: bound to `127.0.0.1` on a random port; opened with a one-time 256-bit link that sets an `HttpOnly; SameSite=Strict` session cookie (the secret never stays in the address bar). Every request is checked for the secret, the exact `Host` (DNS-rebinding defence), `Origin` and a custom header on writes; no CORS; strict CSP and security headers; reports are served from a path-traversal-guarded folder; the server shuts itself down after 30 idle minutes.
+- Destructive actions (apply, undo, enforce, wipe, remove, remediation) need an explicit confirmation that the **server** enforces, not only the UI.
+- Microsoft sign-in itself uses a **one-shot `localhost` redirect** (PKCE, state-checked, closed immediately).
 - Tokens are **in memory only**; never written to disk. Assessments request **read-only** Graph scopes.
-- Customer data is stored under `%LOCALAPPDATA%\ALSO-SecureByDefault` (customer list, JSON results, reports, logs). Protect the profile (BitLocker); use *Remove selected* to delete a customer's data.
+- Customer data is stored under `%LOCALAPPDATA%\ALSO-SecureByDefault` (customer list, JSON results, reports, logs). `Start.cmd` also turns off PowerShell's own telemetry. Protect the profile (BitLocker); use *Remove selected* to delete a customer's data.
 - Tenant-controlled strings (names etc.) are never inserted as HTML: reports embed inert JSON and render with `textContent`.
 - Changes are never unattended: Stage 1 Enforce, Azure remediation and rollback open **guided consoles that ask per change**, behind an extra confirmation. The GUI does not expose `-Force`.
 - Policy sources are downloaded from GitHub as zip, optionally **pinned to a commit** (`commit` in `config/app.json`). Private repos: set `ASO_GITHUB_TOKEN` in the environment (not stored).
@@ -75,8 +77,12 @@ src/Packages     licence detection, package engine, fixes from findings
 src/Clone        snapshot / compare / apply / undo / backup engine
 src/Reports      dashboard + detail HTML (light default, dark toggle, ALSO branding)
 src/Integrations Stage 1, Azure, Zero Trust, GitHub policy sources
-src/Gui          WPF window (MainWindow.xaml + Gui.ps1)
+src/Server       local web host (loopback, hardened) + JSON API
+src/Web          the UI (index.html, app.css, app.js - plain JavaScript, no external resources)
+tools            Build-ZeroTrustBundle.ps1
 vendor/azure     ALSO Azure audit / remediation / rollback scripts
+vendor/sbd       bundled copy of Secure by Default (offline fallback; auto-updated)
+vendor/zerotrust Microsoft Zero Trust Assessment + dependencies (built once, hash-verified)
 config           thresholds, dangerous permissions, CA baseline
 tests            Test-Offline.ps1 (assessments, clone, backup, dashboard against a fake Graph)
                  Test-Packages.ps1 (licence guides, package conversion, deploy/undo using the real repo content)
@@ -87,5 +93,5 @@ tests            Test-Offline.ps1 (assessments, clone, backup, dashboard against
 - **Azure remediation & rollback need extra files.** The uploaded `Invoke-AzureSecurityRemediation.ps1` / `Rollback.ps1` dot-source `lib\*.ps1`, `handlers\RemediationHandlers.ps1` and `config\remediation.json`, which were not in the upload. Copy them into `vendor/azure/` (the Azure tab shows what is missing). The **audit** works now (the Standalone bundle is self-contained).
 - GDAP sign-in uses the *Microsoft Graph Command Line Tools* public client; the partner needs GDAP roles that cover the read scopes. Sign-in activity needs Entra ID P1/P2; PIM data needs P2/Governance; Intune data needs Intune - sections degrade gracefully with a note.
 - Site/group activity uses Graph usage reports; if "conceal names" is on, owner names are hashed (the report warns).
-- Verified in a Linux container: all assessments + dashboard against a fake Graph (`tests/Test-Offline.ps1`) and the report UI in a headless browser. **The WPF window itself could not be run there** (Windows only) - first launch on Windows should be treated as a smoke test.
-- The dashboard is shown in the embedded browser control (IE11 engine, forced via registry for the pwsh process); "Open in browser" opens it in the default browser.
+- Verified in a Linux container against a fake Graph (`tests/Test-Offline.ps1`, `tests/Test-Packages.ps1` with your real package content) and by driving the browser UI end to end (all pages, assessments, licence detection, package compare/dry-run, fix plan) with Playwright. **Not verified against live tenants or on Windows** - treat first use as a smoke test.
+- **Zero Trust bundle:** the module needs PowerShell 7.6+ and five pinned dependencies (PSFramework, Microsoft.Graph.Authentication, Microsoft.Graph.Beta.Teams, Az.Accounts, ExchangeOnlineManagement). They can only be fetched from the PowerShell Gallery, which the build environment of this repo could not reach, so `vendor/zerotrust` is produced by `tools/Build-ZeroTrustBundle.ps1` (Settings/Zero Trust page button, or the *Build Zero Trust bundle* GitHub Action, which commits it). After that everything runs offline from the folder.

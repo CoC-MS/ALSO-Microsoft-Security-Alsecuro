@@ -33,7 +33,7 @@ function Update-AsoPolicySource {
     $commit = ''
     try { $commit = (Invoke-RestMethod -Uri "https://api.github.com/repos/$($Source.repo)/commits/$branch" -Headers $headers -TimeoutSec 30).sha } catch { Write-AsoLog "Commit lookup failed for $($Source.repo): $($_.Exception.Message)" 'WARN' }
     $stamp = Join-Path $dest '.commit'
-    if ($commit -and (Test-Path $stamp) -and ((Get-Content $stamp -Raw).Trim() -eq $commit) -and (Test-Path (Join-Path $dest 'content'))) {
+    if ($commit -and (Test-Path $stamp) -and ([IO.File]::ReadAllText($stamp).Trim() -eq $commit) -and (Test-Path (Join-Path $dest 'content'))) {
         Set-Content -Path (Join-Path $dest '.checked') -Value (Get-Date).ToUniversalTime().ToString('o') -Encoding ASCII
         return [pscustomobject]@{ Path = (Join-Path $dest 'content'); Commit = $commit; Updated = $false; Added = 0; Changed = 0; Removed = 0 }
     }
@@ -66,8 +66,8 @@ function Update-AsoPolicySource {
 function Get-AsoPolicySourceStatus {
     foreach ($s in Get-AsoPolicySources) {
         $dest = Get-AsoSourceDir $s; $stamp = Join-Path $dest '.commit'
-        [pscustomobject]@{ Id = $s.id; Name = $s.name; Repo = $s.repo; Type = $s.type; Present = (Test-Path (Join-Path $dest 'content')); Commit = $(if (Test-Path $stamp) { (Get-Content $stamp -Raw).Trim().Substring(0, 7) } else { '' })
-            Cached = $(if (Test-Path $stamp) { (Get-Item $stamp).LastWriteTime.ToString('yyyy-MM-dd HH:mm') } else { 'never' }) }
+        [pscustomobject]@{ Id = $s.id; Name = $s.name; Repo = $s.repo; Type = $s.type; Present = (Test-Path (Join-Path $dest 'content')); Commit = $(if (Test-Path $stamp) { $c = [IO.File]::ReadAllText($stamp).Trim(); $c.Substring(0, [math]::Min(7, $c.Length)) } else { '' })
+            Cached = $(if (Test-Path $stamp) { [IO.File]::GetLastWriteTime($stamp).ToString('yyyy-MM-dd HH:mm') } else { 'never' }) }
     }
 }
 
@@ -89,7 +89,7 @@ function Invoke-AsoAutoSync {
     $sum = [pscustomobject]@{ Checked = 0; Updated = 0; Added = 0; Changed = 0; Failed = 0; Messages = New-Object System.Collections.Generic.List[string] }
     foreach ($s in Get-AsoPolicySources) {
         $chk = Join-Path (Get-AsoSourceDir $s) '.checked'
-        if (-not $Force -and (Test-Path $chk) -and ((Get-Date) - (Get-Item $chk).LastWriteTime).TotalMinutes -lt $min -and (Get-AsoSourceContent $s)) { continue }
+        if (-not $Force -and (Test-Path $chk) -and ((Get-Date) - [IO.File]::GetLastWriteTime($chk)).TotalMinutes -lt $min -and (Get-AsoSourceContent $s)) { continue }
         if ($OnProgress) { & $OnProgress "Checking $($s.name) for updates..." }
         try {
             $r = Update-AsoPolicySource -Source $s; $sum.Checked++

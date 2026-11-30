@@ -1,19 +1,63 @@
 # Microsoft Zero Trust Assessment (microsoft/zerotrustassessment) - orchestrated per customer, results imported to the dashboard.
 # We run the official module (always current, MIT licensed) instead of copying its ~380 tests.
 
+function Get-AsoZtRoot { Join-Path (Get-AsoRoot) 'vendor/zerotrust' }
+
+function Get-AsoZtBundleStatus {
+    <#
+      Zero Trust runs ONLY from the bundled folder vendor/zerotrust (module + all dependencies, hash-verified). Nothing is installed from the internet at run time.
+      Ready = bundle present, integrity intact, PowerShell version sufficient.
+    #>
+    $root = Get-AsoZtRoot
+    $manifestPath = Join-Path $root 'bundle.json'; $psd1 = Join-Path $root 'ZeroTrustAssessment/ZeroTrustAssessment.psd1'
+    $res = [ordered]@{ Ready = $false; Message = ''; Version = ''; BuiltUtc = ''; RequiredPwsh = ''; Files = 0 }
+    if (-not (Test-Path $manifestPath) -or -not (Test-Path $psd1)) {
+        $res.Message = 'The Zero Trust bundle is not in vendor/zerotrust yet. It is created once by the "Build Zero Trust bundle" button (needs internet once) or by the included GitHub Action, then it works fully offline from the folder.'
+        return [pscustomobject]$res
+    }
+    $m = Read-AsoJson $manifestPath; $res.Version = [string]$m.moduleVersion; $res.BuiltUtc = [string]$m.builtUtc; $res.Files = @($m.files.PSObject.Properties).Count
+    try { $req = (Import-PowerShellDataFile $psd1).PowerShellVersion; $res.RequiredPwsh = [string]$req } catch { }
+    if ($res.RequiredPwsh -and $PSVersionTable.PSVersion -lt [version]$res.RequiredPwsh) {
+        $res.Message = "Zero Trust needs PowerShell $($res.RequiredPwsh) or newer (this is $($PSVersionTable.PSVersion)). Install it with: winget install --id Microsoft.PowerShell"; return [pscustomobject]$res
+    }
+    if ($script:ZtVerifiedStamp -ne $m.builtUtc) {
+        $bad = @()
+        foreach ($f in $m.files.PSObject.Properties) {
+            $p = Join-Path $root ([string]$f.Name)
+            if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { $bad += "$($f.Name) (missing)"; continue }
+            if ((Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash -ne [string]$f.Value) { $bad += $f.Name }
+            if ($bad.Count -ge 3) { break }
+        }
+        if ($bad.Count) { $res.Message = "Integrity check failed - the Zero Trust bundle was modified: $($bad -join ', '). Rebuild it."; return [pscustomobject]$res }
+        $script:ZtVerifiedStamp = $m.builtUtc
+    }
+    $res.Ready = $true; $res.Message = "Bundled Zero Trust Assessment $($res.Version), integrity verified ($($res.Files) files)."
+    [pscustomobject]$res
+}
+
 function Start-AsoZeroTrustRun {
     param([Parameter(Mandatory)]$Tenant)
+    $st = Get-AsoZtBundleStatus; if (-not $st.Ready) { throw $st.Message }
     $cfg = Get-AsoConfig
-    $mod = if ($cfg.zeroTrust.module) { [string]$cfg.zeroTrust.module } else { 'ZeroTrustAssessment' }
     $days = if ($cfg.zeroTrust.days) { [int]$cfg.zeroTrust.days } else { 30 }
+    $root = Get-AsoZtRoot
     $out = Join-Path (Get-AsoTenantDir $Tenant.TenantId) 'zerotrust'; New-Item -ItemType Directory -Path $out -Force | Out-Null
+    $appdata = Join-Path $root 'appdata'
+    # APPDATA is redirected (for this console only) so the module finds its dependencies in the bundle and never downloads anything.
     $cmd = @"
-if (-not (Get-Module -ListAvailable -Name $mod)) { Write-Host 'Installing $mod (current user)...'; Install-Module $mod -Scope CurrentUser -Force -AllowClobber }
-Import-Module $mod
+`$env:APPDATA = $(ConvertTo-AsoPsLiteral $appdata)
+`$env:PSModulePath = (Join-Path `$env:APPDATA 'ZeroTrustAssessment\Modules') + [IO.Path]::PathSeparator + `$env:PSModulePath
+Import-Module $(ConvertTo-AsoPsLiteral (Join-Path $root 'ZeroTrustAssessment/ZeroTrustAssessment.psd1')) -Force
 Connect-ZtAssessment -TenantId $(ConvertTo-AsoPsLiteral $Tenant.TenantId)
-Invoke-ZtAssessment -Path $(ConvertTo-AsoPsLiteral $out) -Days $days
+Invoke-ZtAssessment -Path $(ConvertTo-AsoPsLiteral $out) -Days $days -DisableTelemetry
 "@
     Start-AsoConsole -Title "ALSecuro - Zero Trust Assessment - $($Tenant.DisplayName)" -Command ($cmd -replace "`r?`n", '; ') -WorkingDirectory $out
+}
+
+function Start-AsoZtBundleBuild {
+    $script = Join-Path (Get-AsoRoot) 'tools/Build-ZeroTrustBundle.ps1'
+    if (-not (Test-Path $script)) { throw 'tools/Build-ZeroTrustBundle.ps1 is missing.' }
+    Start-AsoConsole -Title 'ALSecuro - build Zero Trust bundle' -Command "& $(ConvertTo-AsoPsLiteral $script)" -WorkingDirectory (Get-AsoRoot)
 }
 
 function Get-AsoZeroTrustReportHtml($Tenant) {
