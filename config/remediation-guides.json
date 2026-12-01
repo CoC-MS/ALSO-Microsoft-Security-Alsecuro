@@ -1,5 +1,5 @@
 {
-  "_comment": "Manual remediation steps shown when a finding cannot be fixed automatically (modelled on the Secure by Default script's Manual items).",
+  "_comment": "Manual remediation steps shown when a finding cannot be fixed automatically (step-by-step manual guidance).",
   "guides": {
     "break-glass": {
       "title": "Create emergency access (break-glass) accounts",
@@ -462,6 +462,20 @@
         "Findings that cannot be auto-remediated list their own remediation hint in the Azure report."
       ],
       "links": []
+    },
+    "email-auth": {
+      "title": "Publish SPF, DKIM and DMARC for the domain",
+      "steps": [
+        "SPF: add one TXT record at the domain root: v=spf1 include:spf.protection.outlook.com -all (merge any other legitimate senders into the same record).",
+        "DKIM: Microsoft Defender portal > Email & collaboration > Policies & rules > Threat policies > Email authentication settings > DKIM: select the domain and Enable (publish the two CNAME records selector1/selector2 shown).",
+        "DMARC: add a TXT record at _dmarc.<domain>: v=DMARC1; p=quarantine; rua=mailto:dmarc@<domain>. Start with p=none for a few weeks if senders are unknown, then move to quarantine and reject."
+      ],
+      "links": [
+        {
+          "text": "Microsoft Learn: email authentication",
+          "url": "https://learn.microsoft.com/defender-office-365/email-authentication-about"
+        }
+      ]
     }
   }
 }

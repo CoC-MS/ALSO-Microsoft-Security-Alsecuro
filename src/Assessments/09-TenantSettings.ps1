@@ -1,10 +1,21 @@
 # Tenant-wide settings: read from Graph (read-only), compared with config/tenant-baseline.json, reported as Compliant / Drift / Info.
 
+function Get-AsoDnsRecords([string]$Name, [string]$Type) {
+    # Public DNS lookup (only the domain name leaves the machine). Returns $null if lookups are unavailable.
+    if ($script:AsoHttpHandler -and (Get-Command Get-AsoDemoDns -ErrorAction SilentlyContinue)) { return Get-AsoDemoDns $Name $Type }
+    if (-not (Get-Command Resolve-DnsName -ErrorAction SilentlyContinue)) { return $null }
+    try {
+        $r = @(Resolve-DnsName -Name $Name -Type $Type -DnsOnly -QuickTimeout -ErrorAction Stop)
+        if ($Type -eq 'TXT') { return @($r | Where-Object { $_.Type -eq 'TXT' } | ForEach-Object { ($_.Strings -join '') }) }
+        return @($r | Where-Object { $_.Type -eq $Type } | ForEach-Object { if ($_.NameHost) { [string]$_.NameHost } else { [string]$_.Name } })
+    } catch { return @() }
+}
+
 function Invoke-AsoTenantSettingsAssessment {
     param([Parameter(Mandatory)]$Tenant, $Config)
     $res = New-AsoResult -Id 'TenantSettings' -Title 'Tenant-wide settings' -Tenant $Tenant
     $base = Read-AsoJson (Join-Path (Get-AsoRoot) 'config/tenant-baseline.json'); $x = $base.expected
-    $ctx = @{ authz = $null; sd = $null; consent = $null; dev = $null; xt = $null; org = $null; spo = $null; gs = @(); doms = @(); ca = @(); ea = @() }
+    $ctx = @{ amp = $null; mdm = @(); authz = $null; sd = $null; consent = $null; dev = $null; xt = $null; org = $null; spo = $null; gs = @(); doms = @(); ca = @(); ea = @() }
     $unavailable = New-Object System.Collections.Generic.List[string]
     $get = { param($key, $uri, [switch]$Beta, [switch]$List)
         try { $ctx[$key] = if ($List) { @(Invoke-AsoGraph -Tenant $Tenant -Uri $uri -Beta:$Beta) } else { Invoke-AsoGraph -Tenant $Tenant -Uri $uri -Beta:$Beta } }
@@ -20,6 +31,8 @@ function Invoke-AsoTenantSettingsAssessment {
     & $get 'gs' '/groupSettings' -List
     & $get 'doms' '/domains' -List
     & $get 'ca' '/identity/conditionalAccess/policies' -List
+    & $get 'amp' '/policies/authenticationMethodsPolicy'
+    & $get 'mdm' '/policies/mobileDeviceManagementPolicies' -List
     & $get 'ea' "/users?`$filter=startswith(userPrincipalName,'$($x.emergencyAccountPrefix)')&`$select=id,userPrincipalName,accountEnabled" -List
 
     $rows = New-Object System.Collections.Generic.List[object]
@@ -94,6 +107,33 @@ function Invoke-AsoTenantSettingsAssessment {
         & $cmp 'SharePoint and OneDrive' 'Guest must sign in with the invited account' $sp.isRequireAcceptingUserToMatchInvitedUserEnabled $x.requireAcceptingUserToMatchInvitedUser 'Medium' 'TS-SPO-INVITEMATCH' 'Stops invitation links being redeemed by other accounts.' $spl
         & $add 'SharePoint and OneDrive' 'Sharing domain restriction' ([string]$sp.sharingDomainRestrictionMode) 'Info' 'Info' '' 'TS-SPO-DOMAINS' '' $spl
     }
+    # --- sign-in methods (tenant authentication methods policy) ---
+    $amp = $ctx.amp
+    if ($amp) {
+        $cfgs = @{}; foreach ($m in @($amp.authenticationMethodConfigurations)) { $cfgs[[string]$m.id] = [string]$m.state }
+        $amLink = 'https://entra.microsoft.com/#view/Microsoft_AAD_IAM/AuthenticationMethodsMenuBlade/~/AdminAuthMethods'
+        if ($cfgs.ContainsKey('Fido2')) { & $cmp 'Sign-in methods' 'Passkeys (FIDO2) enabled' $cfgs['Fido2'] 'enabled' 'Medium' 'TS-FIDO2' 'Phishing-resistant sign-in for admins and high-risk users.' $amLink }
+        if ($cfgs.ContainsKey('MicrosoftAuthenticator')) { & $cmp 'Sign-in methods' 'Microsoft Authenticator enabled' $cfgs['MicrosoftAuthenticator'] 'enabled' 'Medium' 'TS-AUTHENTICATOR' 'The recommended MFA method.' $amLink }
+        if ($cfgs.ContainsKey('Sms')) { & $cmp 'Sign-in methods' 'SMS sign-in disabled' $cfgs['Sms'] 'disabled' 'Low' 'TS-SMS' 'SMS is phishable and SIM-swappable.' $amLink }
+        if ($cfgs.ContainsKey('Voice')) { & $cmp 'Sign-in methods' 'Voice call disabled' $cfgs['Voice'] 'disabled' 'Low' 'TS-VOICE' 'Voice calls are phishable.' $amLink }
+    }
+    # --- Intune automatic enrollment scope ---
+    $intune = @($ctx.mdm | Where-Object { $_.id -eq '0000000a-0000-0000-c000-000000000000' -or $_.displayName -match 'Intune' }) | Select-Object -First 1
+    if ($intune) { & $cmp 'Devices' 'Intune automatic enrollment (MDM user scope)' ([string]$intune.appliesTo) 'all' 'Medium' 'TS-MDM' 'Without automatic enrollment, devices stay unmanaged.' 'https://intune.microsoft.com/#view/Microsoft_Intune_Enrollment/EnrollmentMenu/~/windows' }
+    # --- email authentication (SPF / DMARC / DKIM) for verified custom domains: public DNS lookups only ---
+    $dnsOk = $true
+    foreach ($dm in @($ctx.doms | Where-Object { $_.isVerified -and $_.id -notlike '*.onmicrosoft.com' } | Select-Object -First 10)) {
+        $name = [string]$dm.id; $txt = Get-AsoDnsRecords $name 'TXT'; if ($null -eq $txt) { $dnsOk = $false; break }
+        $spf = @($txt | Where-Object { $_ -match '^v=spf1' }) | Select-Object -First 1
+        $spfOk = [bool]($spf -and $spf -match '[-~]all\s*$' -and $spf -match 'protection\.outlook\.com')
+        & $add 'Email authentication' "SPF ($name)" $(if ($spf) { $spf } else { 'no SPF record' }) 'v=spf1 include:spf.protection.outlook.com -all' $(if ($spfOk) { 'Compliant' } else { 'Drift' }) 'Medium' 'TS-SPF' 'SPF tells receivers which servers may send for the domain.' ''
+        $dmarc = @(Get-AsoDnsRecords "_dmarc.$name" 'TXT' | Where-Object { $_ -match '^v=DMARC1' }) | Select-Object -First 1
+        $pol = if ($dmarc -match 'p=(\w+)') { $Matches[1] } else { '' }
+        & $add 'Email authentication' "DMARC ($name)" $(if ($dmarc) { "policy p=$pol" } else { 'no DMARC record' }) 'p=quarantine or p=reject' $(if ($pol -in 'quarantine', 'reject') { 'Compliant' } else { 'Drift' }) 'Medium' 'TS-DMARC' 'DMARC stops spoofed mail from your domain.' ''
+        $k1 = Get-AsoDnsRecords "selector1._domainkey.$name" 'CNAME'; $k2 = Get-AsoDnsRecords "selector2._domainkey.$name" 'CNAME'
+        & $add 'Email authentication' "DKIM ($name)" $(if ($k1 -and $k2) { 'selector1 + selector2 published' } else { 'selectors missing' }) 'selector1 + selector2 CNAMEs' $(if ($k1 -and $k2) { 'Compliant' } else { 'Drift' }) 'Medium' 'TS-DKIM' 'DKIM signs outgoing mail.' ''
+    }
+    if (-not $dnsOk) { & $add 'Email authentication' 'SPF / DMARC / DKIM' 'DNS lookups are not available on this computer' 'Info' 'Info' '' 'TS-DNS' '' '' }
     $ea = @($ctx.ea | Where-Object { $_.accountEnabled -ne $false })
     & $add 'Emergency access' "Emergency access accounts ($($x.emergencyAccountPrefix)*)" "$($ea.Count) found" ">= $($x.minEmergencyAccounts)" $(if ($ea.Count -ge [int]$x.minEmergencyAccounts) { 'Compliant' } else { 'Drift' }) 'Medium' 'TS-BG' 'Break-glass accounts prevent lock-out. (Detected by the ALSO naming convention; other naming schemes need a manual check.)' 'https://entra.microsoft.com/#view/Microsoft_AAD_UsersAndTenants/UserManagementMenuBlade/~/AllUsers'
 
@@ -105,7 +145,7 @@ function Invoke-AsoTenantSettingsAssessment {
     $res.Kpis.Add((New-AsoKpi 'checked' 'Settings checked' $rows.Count 'info'))
     $res.Kpis.Add((New-AsoKpi 'scored' 'Scored settings' $scored.Count 'info'))
     $res.Kpis.Add((New-AsoKpi 'compliantCount' 'Compliant settings' ($scored.Count - $drift.Count) 'info'))
-    foreach ($r in $drift) { $res.Findings.Add((New-AsoFinding -Severity $r.Severity -Title "Tenant setting: $($r.Setting)" -Detail "Current: $($r.Current) | Expected: $($r.Expected). $($r.Why)" -Count 1 -Key $r.Key -Recommendation 'Fix with Stage 1 (guided) or change it in the portal link.')) }
+    foreach ($r in $drift) { $res.Findings.Add((New-AsoFinding -Severity $r.Severity -Title "Tenant setting: $($r.Setting)" -Detail "Current: $($r.Current) | Expected: $($r.Expected). $($r.Why)" -Count 1 -Key $r.Key -Recommendation 'See the fix plan (Packages & Fixes) or use the portal link.')) }
     if ($unavailable.Count) { $res.Notes.Add("Some settings could not be read (permissions or licence): $($unavailable -join '; '). Sign in again to consent to new read permissions."); if ($res.Status -eq 'Completed') { $res.Status = 'Partial' } }
     $order = @{ Drift = 0; Unavailable = 1; Compliant = 2; Info = 3 }
     $res.Tables.Add((New-AsoTable 'settings' 'Tenant-wide settings' @((New-AsoCol Area 'Area'), (New-AsoCol Setting 'Setting'), (New-AsoCol Status 'Status' badge), (New-AsoCol Severity 'Severity' badge), (New-AsoCol Current 'Current'), (New-AsoCol Expected 'Expected'), (New-AsoCol Why 'Why it matters'), (New-AsoCol Link 'Portal')) `

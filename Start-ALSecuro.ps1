@@ -15,7 +15,14 @@ try {
     foreach ($f in (Get-AsoModuleFiles -Root $PSScriptRoot)) { . $f }
     . (Join-Path $PSScriptRoot 'src/Server/Api.ps1')
     . (Join-Path $PSScriptRoot 'src/Server/Server.ps1')
-    Start-AsoWebApp -NoBrowser:$NoBrowser -Port $Port
+    $mutexName = 'Local\ALSecuro-' + ([Environment]::UserName -replace '[^A-Za-z0-9]', '')
+    $created = $false; $mutex = New-Object Threading.Mutex($true, $mutexName, [ref]$created)
+    if (-not $created) {
+        $msg = 'ALSecuro is already running for your Windows account. Switch to its browser tab (or stop it with Settings > Quit) and try again.'
+        if ($IsWindows) { Add-Type -AssemblyName System.Windows.Forms; [void][Windows.Forms.MessageBox]::Show($msg, 'ALSecuro by ALSO Group', 'OK', 'Information') } else { Write-Host $msg }
+        exit 0
+    }
+    try { Start-AsoWebApp -NoBrowser:$NoBrowser -Port $Port } finally { try { $mutex.ReleaseMutex() } catch { } }
 }
 catch {
     try { Write-AsoLog "Fatal: $($_.Exception.Message)`n$($_.ScriptStackTrace)" 'ERROR' } catch { }

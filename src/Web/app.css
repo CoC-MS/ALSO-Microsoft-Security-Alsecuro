@@ -39,3 +39,12 @@ header.top{padding:10px 26px}
 
 .page-fill{flex:1;display:flex;flex-direction:column;min-height:0}.page-fill .card.flush{flex:1;display:flex;flex-direction:column;min-height:0}.page-fill .card.flush .tw{flex:1;max-height:none}
 .pre{white-space:pre-line}
+/* dashboard / security additions */
+.btn.sm{padding:2px 12px;margin:0 0 0 10px;font-size:12px}
+.tiles.wide .tile{max-width:none;flex:1 1 200px}.tile.ok .v{color:var(--ok)}.tile.warn .v{color:var(--warn)}.tile.bad{border-color:var(--bad)}.tile.bad .v{color:var(--bad)}
+.hotc{display:inline-block;min-width:28px;text-align:center;padding:2px 8px;border-radius:999px;background:var(--badbg);color:var(--bad);font-weight:700}.hoth{display:inline-block;min-width:28px;text-align:center;padding:2px 8px;border-radius:999px;background:var(--warnbg);color:var(--warn);font-weight:700}.zero{color:var(--muted)}
+.dashhead{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-end;gap:10px}
+.kvt{width:100%;border-collapse:collapse}.kvt th{text-align:left;padding:8px 12px 8px 0;white-space:nowrap;vertical-align:top}.kvt td{padding:8px 12px 8px 0;vertical-align:top}.kvt tr{border-top:1px solid var(--line)}
+details{margin:8px 0}summary{cursor:pointer;font-weight:600;padding:6px 0}.pre{white-space:pre-wrap;word-break:break-all;font-family:ui-monospace,Consolas,monospace;font-size:12px}
+.foot a{color:inherit;margin-left:14px}
+h3{margin:14px 0 4px}

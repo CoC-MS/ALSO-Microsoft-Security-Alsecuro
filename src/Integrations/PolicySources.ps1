@@ -7,7 +7,21 @@ function Test-AsoRepoName([string]$Repo, [string]$Branch) {
     ($Repo -match '^[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+$') -and ($Branch -match '^[A-Za-z0-9_.\-/]+$') -and ($Branch -notmatch '\.\.')
 }
 
-function Get-AsoSourceContent($Source) { $p = Join-Path (Get-AsoSourceDir $Source) 'content'; if (Test-Path $p) { $p } else { $null } }
+function Initialize-AsoPolicySeed($Source) {
+    # First start / offline: copy the bundled snapshot (vendor/policies/<id>) into the data folder. Later GitHub syncs replace it one-way.
+    $seed = Join-Path (Get-AsoRoot) "vendor/policies/$($Source.id)"; $dest = Get-AsoSourceDir $Source
+    if (-not (Test-Path (Join-Path $seed 'content'))) { return $false }
+    New-Item -ItemType Directory -Path $dest -Force | Out-Null
+    Copy-Item (Join-Path $seed 'content') (Join-Path $dest 'content') -Recurse -Force
+    if (Test-Path (Join-Path $seed '.commit')) { Copy-Item (Join-Path $seed '.commit') (Join-Path $dest '.commit') -Force }
+    Write-AsoLog "Policy source '$($Source.name)' initialised from the bundled snapshot"
+    $true
+}
+function Get-AsoSourceContent($Source) {
+    $p = Join-Path (Get-AsoSourceDir $Source) 'content'
+    if (-not (Test-Path $p)) { [void](Initialize-AsoPolicySeed $Source) }
+    if (Test-Path $p) { $p } else { $null }
+}
 
 function Get-AsoFileManifest([string]$Root) {
     # relative path -> sha256 (used to tell the operator which policies are new / changed after an update)
@@ -80,7 +94,7 @@ function Get-AsoPolicyFileCounts($Source) {
 
 function Invoke-AsoAutoSync {
     <#
-      Keeps every configured GitHub source current (policy packages, licensing guides in the READMEs, Stage 1 script).
+      Keeps every configured GitHub source current (policy packages and the licensing guides in the READMEs. One-way: GitHub to this computer, never back).
       Cheap: one commit lookup per repo, download only when the branch moved. Throttled (minMinutesBetweenChecks) unless -Force.
       Returns a summary object; never throws for a single failing repo (offline use keeps the cached copy).
     #>

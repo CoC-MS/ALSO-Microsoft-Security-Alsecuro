@@ -1,5 +1,5 @@
 {
-  "productName": "ALSO Secure by Default - MSP Console",
+  "productName": "ALSecuro by ALSO Group",
   "thresholds": {
     "inactiveUserDays": 90,
     "inactiveGuestDays": 90,
@@ -20,16 +20,6 @@
     "minGlobalAdmins": 2
   },
   "policySources": [
-    {
-      "id": "sbd",
-      "name": "ALSO Secure by Default (Stage 1)",
-      "repo": "CoC-MS/ALSO-Microsoft-Security-SecureByDefault",
-      "branch": "main",
-      "type": "script",
-      "enabled": true,
-      "entry": "scripts/Invoke-SecureByDefault.ps1",
-      "fallback": "vendor/sbd"
-    },
     {
       "id": "ca",
       "name": "Conditional Access",
@@ -104,7 +94,7 @@
     },
     {
       "id": "purview",
-      "name": "Purview (deployed by Stage 1)",
+      "name": "Purview (reference)",
       "repo": "CoC-MS/ALSO-Microsoft-Security-Purview",
       "branch": "main",
       "type": "reference",
@@ -121,18 +111,20 @@
       "family": "AttackPrevention"
     }
   ],
-  "zeroTrust": {
-    "module": "ZeroTrustAssessment",
-    "days": 30
-  },
   "autoSync": {
     "enabled": true,
     "checkOnStart": true,
     "intervalMinutes": 60,
     "minMinutesBetweenChecks": 30
   },
-  "features": {
-    "engine": false,
-    "stage1": false
+  "deepScan": {
+    "enabled": true,
+    "autoPrepare": true,
+    "days": 30
+  },
+  "refresh": {
+    "assessmentHours": 6,
+    "alertsSeconds": 90,
+    "signInCheckMinutes": 60
   }
 }

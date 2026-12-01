@@ -799,6 +799,72 @@
       "keys": [
         "TS-GUESTOWN"
       ]
+    },
+    {
+      "id": "ts-fido2",
+      "area": "TenantSettings",
+      "keys": [
+        "TS-FIDO2"
+      ],
+      "actions": [
+        {
+          "kind": "package",
+          "family": "ConditionalAccess",
+          "filter": "CA105",
+          "label": "Deploy phishing-resistant MFA for admins (CA105)"
+        },
+        {
+          "kind": "manual",
+          "guide": "passkeys",
+          "label": "Roll out phishing-resistant authentication for admins"
+        }
+      ]
+    },
+    {
+      "id": "ts-am",
+      "area": "TenantSettings",
+      "keys": [
+        "TS-AUTHENTICATOR",
+        "TS-SMS",
+        "TS-VOICE"
+      ],
+      "actions": [
+        {
+          "kind": "manual",
+          "guide": "auth-methods-policy",
+          "label": "Retire SMS / voice sign-in methods"
+        }
+      ]
+    },
+    {
+      "id": "ts-mdm",
+      "area": "TenantSettings",
+      "keys": [
+        "TS-MDM"
+      ],
+      "actions": [
+        {
+          "kind": "manual",
+          "guide": "intune-enrollment",
+          "label": "Set up Intune automatic enrollment"
+        }
+      ]
+    },
+    {
+      "id": "ts-email",
+      "area": "TenantSettings",
+      "keys": [
+        "TS-SPF",
+        "TS-DMARC",
+        "TS-DKIM"
+      ],
+      "actions": [
+        {
+          "kind": "manual",
+          "guide": "email-auth",
+          "label": "Publish SPF, DKIM and DMARC for the domain"
+        }
+      ]
     }
   ]
 }

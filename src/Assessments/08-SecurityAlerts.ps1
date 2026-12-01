@@ -1,50 +1,79 @@
 # Microsoft Defender XDR alerts + incidents (Graph security API, read-only) for cross-customer monitoring.
+# A full pull runs with each assessment; Update-AsoAlertsIncremental then keeps it current by fetching only what changed (every ~90 s).
 
-function Invoke-AsoSecurityAlertsAssessment {
-    param([Parameter(Mandatory)]$Tenant, $Config)
-    $t = $Config.thresholds
-    $days = if ($t.alertLookbackDays) { [int]$t.alertLookbackDays } else { 30 }
+function Get-AsoAlertsRawPath($Tenant) { Join-Path (Get-AsoTenantDir $Tenant.TenantId) 'alerts-raw.json' }
+
+function ConvertTo-AsoAlertRaw($a) {
+    [pscustomobject]@{ id = [string]$a.id; title = [string]$a.title; severity = [string]$a.severity; status = [string]$a.status; serviceSource = [string]$a.serviceSource; category = [string]$a.category
+        createdDateTime = [string]$a.createdDateTime; lastUpdateDateTime = [string]$a.lastUpdateDateTime; assignedTo = [string]$a.assignedTo; classification = [string]$a.classification; incidentId = [string]$a.incidentId; alertWebUrl = [string]$a.alertWebUrl }
+}
+
+function New-AsoAlertsResult {
+    param($Tenant, [object[]]$Alerts, [object[]]$Incidents, [int]$Days, [string[]]$Notes)
     $res = New-AsoResult -Id 'SecurityAlerts' -Title 'Defender alerts and incidents' -Tenant $Tenant
-    $ctx = @{ alerts = @(); incidents = @() }
-    $since = (Get-Date).ToUniversalTime().AddDays(-$days).ToString('yyyy-MM-ddTHH:mm:ssZ')
-    Add-AsoSafe $res 'Alerts' {
-        try { $ctx.alerts = @(Invoke-AsoGraph -Tenant $Tenant -Uri "/security/alerts_v2?`$filter=createdDateTime ge $since&`$top=500" -MaxItems 2000) }
-        catch { if ((Get-AsoStatusCode $_) -in 401, 403) { $res.Notes.Add('Alerts not available: needs Microsoft Defender XDR / Microsoft 365 E5-class licensing and the SecurityAlert.Read.All permission (sign in again to consent).') } else { throw } }
-    }
-    Add-AsoSafe $res 'Incidents' {
-        try { $ctx.incidents = @(Invoke-AsoGraph -Tenant $Tenant -Uri "/security/incidents?`$filter=createdDateTime ge $since&`$top=50" -MaxItems 500) }
-        catch { if ((Get-AsoStatusCode $_) -notin 401, 403) { throw } }
-    }
-    $now = (Get-Date).ToUniversalTime()
+    $now = (Get-Date).ToUniversalTime(); $cut = $now.AddDays(-$Days)
     $rank = @{ high = 0; medium = 1; low = 2; informational = 3; unknown = 4 }
-    $rows = @($ctx.alerts | ForEach-Object {
-            $created = if ($_.createdDateTime) { ([datetime]$_.createdDateTime).ToUniversalTime() } else { $null }
-            $open = [string]$_.status -ne 'resolved'
+    $rows = @($Alerts | Where-Object { $_.createdDateTime -and ([datetime]$_.createdDateTime).ToUniversalTime() -ge $cut } | ForEach-Object {
+            $created = ([datetime]$_.createdDateTime).ToUniversalTime(); $open = [string]$_.status -ne 'resolved'
             [pscustomobject]@{
-                Severity = [string]$_.severity; Status = [string]$_.status; Title = [string]$_.title; Source = [string]$_.serviceSource; Category = [string]$_.category
-                Created = if ($created) { $created.ToString('yyyy-MM-dd HH:mm') } else { '' }; AgeHours = if ($created) { [int]($now - $created).TotalHours } else { $null }
+                Id = [string]$_.id; Severity = [string]$_.severity; Status = [string]$_.status; Title = [string]$_.title; Source = [string]$_.serviceSource; Category = [string]$_.category
+                Created = $created.ToString('yyyy-MM-dd HH:mm'); AgeHours = [int]($now - $created).TotalHours
                 Updated = if ($_.lastUpdateDateTime) { ([datetime]$_.lastUpdateDateTime).ToString('yyyy-MM-dd HH:mm') } else { '' }
-                AssignedTo = [string]$_.assignedTo; Classification = [string]$_.classification; IncidentId = [string]$_.incidentId; Open = $open; Link = [string]$_.alertWebUrl
-            } })
-    $open = @($rows | Where-Object Open)
-    $hc = @($open | Where-Object { $_.Severity -in 'high', 'critical' })
-    $new24 = @($rows | Where-Object { $null -ne $_.AgeHours -and $_.AgeHours -le 24 })
-    $unassigned = @($open | Where-Object { -not $_.AssignedTo -and $_.Severity -in 'high', 'medium' })
-    $oldest = ($open | Where-Object { $null -ne $_.AgeHours } | Sort-Object AgeHours -Descending | Select-Object -First 1).AgeHours
+                AssignedTo = [string]$_.assignedTo; Classification = [string]$_.classification; IncidentId = [string]$_.incidentId; Open = $open; Link = [string]$_.alertWebUrl } })
+    $open = @($rows | Where-Object Open); $hc = @($open | Where-Object { $_.Severity -in 'high', 'critical' })
+    $new24 = @($rows | Where-Object { $_.AgeHours -le 24 }); $unassigned = @($open | Where-Object { -not $_.AssignedTo -and $_.Severity -in 'high', 'medium' })
+    $oldest = ($open | Sort-Object AgeHours -Descending | Select-Object -First 1).AgeHours
     $res.Kpis.Add((New-AsoKpi 'open' 'Open alerts' $open.Count $(if ($open.Count -gt 10) { 'bad' } elseif ($open.Count) { 'warn' } else { 'ok' })))
     $res.Kpis.Add((New-AsoKpi 'openHighCritical' 'Open high severity alerts' $hc.Count $(if ($hc.Count) { 'bad' } else { 'ok' })))
     $res.Kpis.Add((New-AsoKpi 'new24h' 'New in last 24 h' $new24.Count 'info'))
     $res.Kpis.Add((New-AsoKpi 'unassigned' 'Unassigned (medium and high)' $unassigned.Count $(if ($unassigned.Count) { 'warn' } else { 'ok' })))
     $res.Kpis.Add((New-AsoKpi 'oldestOpenHours' 'Oldest open alert (hours)' $oldest 'info'))
-    $res.Kpis.Add((New-AsoKpi 'incidentsActive' 'Active incidents' @($ctx.incidents | Where-Object { $_.status -ne 'resolved' }).Count 'info'))
-    if ($hc.Count) { $res.Findings.Add((New-AsoFinding -Severity High -Title 'Open high-severity Defender alerts' -Detail ((@($hc | Select-Object -First 4 -ExpandProperty Title)) -join '; ') -Count $hc.Count -Recommendation 'Triage in the Microsoft Defender portal (links in the report).')) }
+    $res.Kpis.Add((New-AsoKpi 'incidentsActive' 'Active incidents' @($Incidents | Where-Object { $_.status -ne 'resolved' }).Count 'info'))
+    if ($hc.Count) { $res.Findings.Add((New-AsoFinding -Severity Critical -Title 'Open high-severity Defender alerts' -Detail ((@($hc | Select-Object -First 4 -ExpandProperty Title)) -join '; ') -Count $hc.Count -Recommendation 'Triage in the Microsoft Defender portal (links in the alerts list).')) }
     if ($unassigned.Count) { $res.Findings.Add((New-AsoFinding -Severity Medium -Title 'Medium/high alerts nobody owns' -Count $unassigned.Count -Recommendation 'Assign alerts to an analyst.')) }
-    $res.Notes.Add("Alerts created in the last $days days.")
+    foreach ($n in $Notes) { if ($n) { $res.Notes.Add($n) } }
+    $res.Notes.Add("Alerts created in the last $Days days. Refreshed incrementally about every 90 seconds while ALSecuro is open.")
     $res.Tables.Add((New-AsoTable 'alerts' 'Alerts' @((New-AsoCol Severity 'Severity' badge), (New-AsoCol Status 'Status' badge), (New-AsoCol Title 'Alert'), (New-AsoCol Source 'Source'), (New-AsoCol Category 'Category'), (New-AsoCol Created 'Created' date), (New-AsoCol AgeHours 'Age (h)' number),
                 (New-AsoCol AssignedTo 'Assigned to'), (New-AsoCol Classification 'Classification'), (New-AsoCol IncidentId 'Incident'), (New-AsoCol Link 'Defender portal link')) `
             @($rows | Sort-Object @{e = { -[int]$_.Open } }, @{e = { $rank[$_.Severity] } }, @{e = { $_.AgeHours } })))
     $res.Tables.Add((New-AsoTable 'incidents' 'Incidents' @((New-AsoCol Severity 'Severity' badge), (New-AsoCol Status 'Status' badge), (New-AsoCol Name 'Incident'), (New-AsoCol Classification 'Classification'), (New-AsoCol AssignedTo 'Assigned to'), (New-AsoCol Created 'Created' date), (New-AsoCol Updated 'Updated' date), (New-AsoCol Link 'Defender portal link')) `
-            @($ctx.incidents | ForEach-Object { [pscustomobject]@{ Severity = [string]$_.severity; Status = [string]$_.status; Name = [string]$_.displayName; Classification = [string]$_.classification; AssignedTo = [string]$_.assignedTo
+            @($Incidents | ForEach-Object { [pscustomobject]@{ Severity = [string]$_.severity; Status = [string]$_.status; Name = [string]$_.displayName; Classification = [string]$_.classification; AssignedTo = [string]$_.assignedTo
                         Created = if ($_.createdDateTime) { ([datetime]$_.createdDateTime).ToString('yyyy-MM-dd HH:mm') } else { '' }; Updated = if ($_.lastUpdateDateTime) { ([datetime]$_.lastUpdateDateTime).ToString('yyyy-MM-dd HH:mm') } else { '' }; Link = [string]$_.incidentWebUrl } } | Sort-Object Created -Descending)))
     $res
+}
+
+function Invoke-AsoSecurityAlertsAssessment {
+    param([Parameter(Mandatory)]$Tenant, $Config)
+    $t = $Config.thresholds; $days = if ($t.alertLookbackDays) { [int]$t.alertLookbackDays } else { 30 }
+    $notes = @(); $alerts = @(); $inc = @()
+    $since = (Get-Date).ToUniversalTime().AddDays(-$days).ToString('yyyy-MM-ddTHH:mm:ssZ')
+    try { $alerts = @(Invoke-AsoGraph -Tenant $Tenant -Uri "/security/alerts_v2?`$filter=createdDateTime ge $since&`$top=500" -MaxItems 2000) }
+    catch { if ((Get-AsoStatusCode $_) -in 401, 403) { $notes += 'Alerts not available: needs Microsoft Defender XDR / Microsoft 365 E5-class licensing and the SecurityAlert.Read.All permission (re-authenticate to consent).' } else { throw } }
+    try { $inc = @(Invoke-AsoGraph -Tenant $Tenant -Uri "/security/incidents?`$filter=createdDateTime ge $since&`$top=50" -MaxItems 500) } catch { if ((Get-AsoStatusCode $_) -notin 401, 403) { throw } }
+    Save-AsoJson -Object @($alerts | ForEach-Object { ConvertTo-AsoAlertRaw $_ }) -Path (Get-AsoAlertsRawPath $Tenant) -Depth 4
+    New-AsoAlertsResult -Tenant $Tenant -Alerts @($alerts | ForEach-Object { ConvertTo-AsoAlertRaw $_ }) -Incidents $inc -Days $days -Notes $notes
+}
+
+function Update-AsoAlertsIncremental {
+    <# Fast refresh: fetch only alerts changed since the last poll, merge, rebuild the result. Returns @{ New = rows of NEW open high-severity alerts }. #>
+    param([Parameter(Mandatory)]$Tenant, $Config)
+    if (-not $Config) { $Config = Get-AsoConfig }
+    $days = if ($Config.thresholds.alertLookbackDays) { [int]$Config.thresholds.alertLookbackDays } else { 30 }
+    $rawPath = Get-AsoAlertsRawPath $Tenant; $prev = Get-AsoResult $Tenant.TenantId 'SecurityAlerts'
+    if (-not (Test-Path $rawPath) -or -not $prev) { $r = Invoke-AsoSecurityAlertsAssessment -Tenant $Tenant -Config $Config; Save-AsoResult $r; return [pscustomobject]@{ New = @() } }
+    $existing = @(Read-AsoJson $rawPath); $known = @{}; foreach ($a in $existing) { $known[[string]$a.id] = $a }
+    $since = ([datetime]$prev.GeneratedUtc).ToUniversalTime().AddMinutes(-10).ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $changed = @(Invoke-AsoGraph -Tenant $Tenant -Uri "/security/alerts_v2?`$filter=lastUpdateDateTime ge $since&`$top=200" -MaxItems 1000)
+    $new = New-Object System.Collections.Generic.List[object]
+    foreach ($c in $changed) {
+        $raw = ConvertTo-AsoAlertRaw $c
+        if (-not $known.ContainsKey($raw.id) -and $raw.status -ne 'resolved' -and $raw.severity -in 'high', 'critical') { $new.Add([pscustomobject]@{ Tenant = $Tenant.DisplayName; TenantId = $Tenant.TenantId; Id = $raw.id; Title = $raw.title; Severity = $raw.severity; Link = $raw.alertWebUrl; Created = $raw.createdDateTime }) }
+        $known[$raw.id] = $raw
+    }
+    $all = @($known.Values)
+    $inc = @(); try { $inc = @(Invoke-AsoGraph -Tenant $Tenant -Uri '/security/incidents?$top=50' -MaxItems 200) } catch { }
+    Save-AsoJson -Object $all -Path $rawPath -Depth 4
+    $res = New-AsoAlertsResult -Tenant $Tenant -Alerts $all -Incidents $inc -Days $days -Notes @()
+    Save-AsoResult $res
+    [pscustomobject]@{ New = $new.ToArray() }
 }

@@ -18,7 +18,7 @@ $script:AsoDashColumns = @(
     @{ A = 'ConditionalAccess'; K = 'drift'; H = 'CA drift' }
     @{ A = 'EnterpriseApps'; K = 'riskCritical'; H = 'Critical apps' }
     @{ A = 'EnterpriseApps'; K = 'expiredCreds'; H = 'Expired creds' }
-    @{ A = 'EnterpriseApps'; K = 'noOwner'; H = 'Apps w/o owner' }
+    @{ A = 'EnterpriseApps'; K = 'appsWithOwner'; H = 'Apps with owners' }
     @{ A = 'Roles'; K = 'gaActive'; H = 'Global admins' }
     @{ A = 'Roles'; K = 'permanentPriv'; H = 'Permanent priv.' }
     @{ A = 'AuthMethods'; K = 'mfaPct'; H = 'MFA %' }

@@ -31,6 +31,7 @@ function New-AsoAuthState {
     [hashtable]::Synchronized(@{
             Sessions = [hashtable]::Synchronized(@{})   # "<client>|<tenantKey>" -> @{ RefreshToken; Account; HomeTenantId }
             Tokens   = [hashtable]::Synchronized(@{})   # "<client>|<tenantId>|<resource>" -> @{ AccessToken; Expires }
+            NeedsReauth = [hashtable]::Synchronized(@{}) # session key -> reason (refresh token rejected / expired)
         })
 }
 function Set-AsoAuthState($State) { $script:AsoAuthState = $State }
@@ -53,6 +54,7 @@ function Invoke-AsoBrowserSignIn {
         [Parameter(Mandatory)][string[]]$Scopes,        # fully-qualified, e.g. https://graph.microsoft.com/User.Read.All
         [string]$Authority = 'organizations',           # tenant id / domain / organizations
         [string]$LoginHint = '',
+        [string]$Prompt = 'select_account',
         [int]$TimeoutSeconds = 300
     )
     $b64 = { param([byte[]]$b) [Convert]::ToBase64String($b).TrimEnd('=').Replace('+', '-').Replace('/', '_') }
@@ -65,7 +67,8 @@ function Invoke-AsoBrowserSignIn {
     $redirect = "http://localhost:$port/"
     $scope = (@($Scopes) + 'offline_access' + 'openid' + 'profile') -join ' '
     $q = "client_id=$ClientId&response_type=code&response_mode=query&redirect_uri=$([uri]::EscapeDataString($redirect))" +
-        "&scope=$([uri]::EscapeDataString($scope))&state=$state&code_challenge=$challenge&code_challenge_method=S256&prompt=select_account"
+        "&scope=$([uri]::EscapeDataString($scope))&state=$state&code_challenge=$challenge&code_challenge_method=S256"
+    if ($Prompt) { $q += "&prompt=$Prompt" }
     if ($LoginHint) { $q += "&login_hint=$([uri]::EscapeDataString($LoginHint))" }
     $authUrl = "https://login.microsoftonline.com/$Authority/oauth2/v2.0/authorize?$q"
 
@@ -84,8 +87,8 @@ function Invoke-AsoBrowserSignIn {
             $qs = $ctx.Request.QueryString
             $ok = [bool]$qs['code']
             $isAuth = $ok -or $qs['error']
-            $html = if (-not $isAuth) { '' } elseif ($ok) { '<h2>ALSO Secure by Default</h2><p>Sign-in complete. You can close this tab and return to the application.</p>' } else { '<h2>ALSO Secure by Default</h2><p>Sign-in failed. Return to the application for details.</p>' }
-            $bytes = [Text.Encoding]::UTF8.GetBytes("<html><head><title>ALSO Secure by Default</title></head><body style='font-family:Segoe UI;margin:3em'>$html</body></html>")
+            $html = if (-not $isAuth) { '' } elseif ($ok) { '<h2>ALSecuro</h2><p>Sign-in complete. You can close this tab and return to the application.</p>' } else { '<h2>ALSecuro</h2><p>Sign-in failed. Return to the application for details.</p>' }
+            $bytes = [Text.Encoding]::UTF8.GetBytes("<html><head><title>ALSecuro</title></head><body style='font-family:Segoe UI;margin:3em'>$html</body></html>")
             $ctx.Response.StatusCode = if ($isAuth) { 200 } else { 404 }
             $ctx.Response.ContentType = 'text/html; charset=utf-8'
             $ctx.Response.OutputStream.Write($bytes, 0, $bytes.Length); $ctx.Response.Close()
@@ -116,6 +119,7 @@ function Connect-AsoTenant {
     $tid = $id.tid.ToLowerInvariant()
     $state.Sessions["Graph|$tid"] = @{ RefreshToken = $tok.refresh_token; Account = [string]$id.preferred_username; HomeTenantId = $tid }
     $state.Tokens["Graph|$tid|graph"] = @{ AccessToken = $tok.access_token; Expires = (Get-Date).AddSeconds([int]$tok.expires_in - 120) }
+    $state.NeedsReauth.Remove("Graph|$tid"); Save-AsoTokenCache
     $org = (Invoke-RestMethod -Uri 'https://graph.microsoft.com/v1.0/organization?$select=id,displayName,verifiedDomains' -Headers @{ Authorization = "Bearer $($tok.access_token)" }).value | Select-Object -First 1
     $dom = ($org.verifiedDomains | Where-Object { $_.isInitial } | Select-Object -First 1).name
     $c = Set-AsoCustomer -TenantId $tid -DisplayName $org.displayName -DefaultDomain $dom -Source Direct -SignedInAs ([string]$id.preferred_username)
@@ -136,6 +140,7 @@ function Connect-AsoPartner {
     $ptid = $id.tid.ToLowerInvariant()
     $state.Sessions["Graph|$ptid"] = @{ RefreshToken = $tok.refresh_token; Account = [string]$id.preferred_username; HomeTenantId = $ptid }
     $state.Tokens["Graph|$ptid|graph"] = @{ AccessToken = $tok.access_token; Expires = (Get-Date).AddSeconds([int]$tok.expires_in - 120) }
+    $state.NeedsReauth.Remove("Graph|$ptid"); Save-AsoTokenCache
     $h = @{ Authorization = "Bearer $($tok.access_token)" }
     $uri = 'https://graph.microsoft.com/v1.0/tenantRelationships/delegatedAdminCustomers'
     $added = New-Object System.Collections.Generic.List[object]
@@ -167,9 +172,10 @@ function Connect-AsoTenantWrite {
 
 function Connect-AsoAzure {
     # Azure Resource Manager sign-in for a tenant (Azure roles / Azure baseline). Separate consent (Azure management API).
-    param([Parameter(Mandatory)][string]$TenantId)
+    param([Parameter(Mandatory)][string]$TenantId, [string]$LoginHint = '')
     $state = Get-AsoAuthState
-    $tok = Invoke-AsoBrowserSignIn -ClientId $script:AsoClients.Arm -Scopes @('https://management.azure.com/user_impersonation') -Authority $TenantId
+    # With a login hint the browser signs in silently when you already have a Microsoft session (no extra click).
+    $tok = Invoke-AsoBrowserSignIn -ClientId $script:AsoClients.Arm -Scopes @('https://management.azure.com/user_impersonation') -Authority $TenantId -LoginHint $LoginHint -Prompt $(if ($LoginHint) { '' } else { 'select_account' })
     $id = ConvertFrom-AsoJwt $tok.id_token
     $state.Sessions["Arm|$($TenantId.ToLowerInvariant())"] = @{ RefreshToken = $tok.refresh_token; Account = [string]$id.preferred_username; HomeTenantId = [string]$id.tid }
     $state.Tokens["Arm|$($TenantId.ToLowerInvariant())|arm"] = @{ AccessToken = $tok.access_token; Expires = (Get-Date).AddSeconds([int]$tok.expires_in - 120) }
@@ -180,9 +186,10 @@ function Connect-AsoAzure {
 function Test-AsoSignedIn {
     param($Tenant, [ValidateSet('Graph', 'Arm', 'GraphWrite')][string]$Client = 'Graph')
     if ($script:AsoHttpHandler) { return $true }
+    if ($Client -eq 'Graph') { return ((Get-AsoSessionState $Tenant) -eq 'signed-in') }
     $s = Get-AsoAuthState
     $tid = ([string]$Tenant.TenantId).ToLowerInvariant()
-    $s.Sessions.ContainsKey("$Client|$tid") -or ($Tenant.Via -and $Client -eq 'Graph' -and $s.Sessions.ContainsKey("Graph|$(([string]$Tenant.Via).ToLowerInvariant())"))
+    $s.Sessions.ContainsKey("$Client|$tid")
 }
 
 function Get-AsoToken {
@@ -202,11 +209,70 @@ function Get-AsoToken {
 
     $scope = if ($Resource -eq 'arm') { 'https://management.azure.com/.default' } else { 'https://graph.microsoft.com/.default' }
     $ProgressPreference = 'SilentlyContinue'
-    $r = Invoke-RestMethod -Method Post -Uri "https://login.microsoftonline.com/$tid/oauth2/v2.0/token" -Body @{
-        client_id = $script:AsoClients[$client]; grant_type = 'refresh_token'; refresh_token = $sess.RefreshToken; scope = "$scope offline_access" }
-    if ($r.refresh_token) { $sess.RefreshToken = $r.refresh_token }
+    try {
+        $r = Invoke-RestMethod -Method Post -Uri "https://login.microsoftonline.com/$tid/oauth2/v2.0/token" -Body @{
+            client_id = $script:AsoClients[$client]; grant_type = 'refresh_token'; refresh_token = $sess.RefreshToken; scope = "$scope offline_access" }
+    } catch {
+        $detail = ''; try { $detail = [string]$_.ErrorDetails.Message } catch { }
+        if ($detail -match 'invalid_grant|interaction_required|consent_required|AADSTS(50173|700082|50076|50079|65001|70043|50078)') {
+            $state.NeedsReauth[$sessKey] = $(if ($detail.Length -gt 200) { $detail.Substring(0, 200) } else { $detail })
+            Write-AsoLog "Sign-in for '$($Tenant.DisplayName)' needs to be renewed ($sessKey)" 'WARN'
+            throw "NeedsReauth: the sign-in for '$($Tenant.DisplayName)' has expired or was revoked. Use Re-authenticate."
+        }
+        throw
+    }
+    if ($r.refresh_token -and $r.refresh_token -ne $sess.RefreshToken) { $sess.RefreshToken = $r.refresh_token; if ($client -eq 'Graph') { Save-AsoTokenCache } }
+    $state.NeedsReauth.Remove($sessKey)
     $state.Tokens[$cacheKey] = @{ AccessToken = $r.access_token; Expires = (Get-Date).AddSeconds([int]$r.expires_in - 120) }
     $r.access_token
 }
 
-function Disconnect-AsoAll { $s = Get-AsoAuthState; $s.Sessions.Clear(); $s.Tokens.Clear(); Write-AsoLog 'All sessions cleared' }
+function Disconnect-AsoAll { $s = Get-AsoAuthState; $s.Sessions.Clear(); $s.Tokens.Clear(); $s.NeedsReauth.Clear(); Clear-AsoTokenCache; Write-AsoLog 'All sessions cleared (including remembered sign-ins)' }
+
+
+# ---------- remembered sign-ins (encrypted with Windows DPAPI, this Windows user only) ----------
+# Only READ-ONLY Microsoft Graph sessions are remembered. Write-access and Azure sessions are never stored.
+function Get-AsoTokenCachePath { Join-Path (Get-AsoSubDir 'tokens') 'graph-sessions.dpapi' }
+
+function Save-AsoTokenCache {
+    if (-not $IsWindows) { return }
+    if (-not (Get-AsoLocalSetting 'rememberSignIns' $true)) { return }
+    try {
+        $st = Get-AsoAuthState; $o = [ordered]@{}
+        foreach ($k in @($st.Sessions.Keys)) { if ($k -like 'Graph|*') { $o[$k] = $st.Sessions[$k] } }
+        $json = $o | ConvertTo-Json -Depth 4 -Compress
+        $enc = ConvertFrom-SecureString (ConvertTo-SecureString $json -AsPlainText -Force)   # DPAPI, CurrentUser scope
+        $f = Get-AsoTokenCachePath; $dir = Split-Path $f
+        if (-not (Test-Path (Join-Path $dir '.protected'))) { Protect-AsoFolder $dir; Set-Content (Join-Path $dir '.protected') 'x' -Encoding ASCII }
+        [IO.File]::WriteAllText($f, $enc, [Text.Encoding]::ASCII)
+    } catch { Write-AsoLog "Could not save remembered sign-ins: $($_.Exception.Message)" 'WARN' }
+}
+
+function Restore-AsoTokenCache {
+    if (-not $IsWindows) { return 0 }
+    $f = Get-AsoTokenCachePath; if (-not (Test-Path $f)) { return 0 }
+    if (-not (Get-AsoLocalSetting 'rememberSignIns' $true)) { return 0 }
+    try {
+        $sec = ConvertTo-SecureString ([IO.File]::ReadAllText($f).Trim())
+        $json = ConvertFrom-SecureString $sec -AsPlainText; $o = $json | ConvertFrom-Json; $st = Get-AsoAuthState; $n = 0
+        foreach ($p in $o.PSObject.Properties) { $st.Sessions[$p.Name] = @{ RefreshToken = [string]$p.Value.RefreshToken; Account = [string]$p.Value.Account; HomeTenantId = [string]$p.Value.HomeTenantId }; $n++ }
+        Write-AsoLog "Restored $n remembered sign-in(s)"; $n
+    } catch { Write-AsoLog "Remembered sign-ins could not be read (different Windows user or corrupted): $($_.Exception.Message)" 'WARN'; 0 }
+}
+
+function Clear-AsoTokenCache { $f = Get-AsoTokenCachePath; if (Test-Path $f) { Remove-Item $f -Force -ErrorAction SilentlyContinue } }
+
+function Get-AsoSessionState {
+    <# 'signed-in' | 'reauth' | 'none' | 'partner-reauth' | 'partner-none' for a customer #>
+    param($Tenant)
+    $st = Get-AsoAuthState; $tid = ([string]$Tenant.TenantId).ToLowerInvariant()
+    $key = "Graph|$tid"
+    if ($st.Sessions.ContainsKey($key)) { if ($st.NeedsReauth.ContainsKey($key)) { return 'reauth' } else { return 'signed-in' } }
+    if ($Tenant.Via) {
+        $pk = "Graph|$(([string]$Tenant.Via).ToLowerInvariant())"
+        if ($st.Sessions.ContainsKey($pk)) { if ($st.NeedsReauth.ContainsKey($pk)) { return 'partner-reauth' } else { return 'signed-in' } }
+        return 'partner-none'
+    }
+    if ($st.NeedsReauth.ContainsKey($key)) { return 'reauth' }
+    'none'
+}

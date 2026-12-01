@@ -8,8 +8,10 @@ function Get-AsoRoot { $script:AsoRoot }
 function Get-AsoDataDir {
     # Per-user data directory. Customer data NEVER leaves this folder unless an operator exports it.
     $base = if ($env:ASO_DATA_DIR) { $env:ASO_DATA_DIR }
-            elseif ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'ALSO-SecureByDefault' }
-            else { Join-Path $HOME '.also-securebydefault' }
+            elseif ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'ALSecuro' }
+            else { Join-Path $HOME '.alsecuro' }
+    # one-time migration from the folder name used by earlier builds
+    if (-not $env:ASO_DATA_DIR) { $old = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'ALSO-SecureByDefault' } else { Join-Path $HOME '.also-securebydefault' }; if ((Test-Path $old) -and -not (Test-Path $base)) { try { Move-Item $old $base -Force } catch { } } }
     if (-not (Test-Path $base)) { New-Item -ItemType Directory -Path $base -Force | Out-Null }
     $base
 }
@@ -126,4 +128,35 @@ function Add-AsoSafe {
         $Result.Notes.Add("Section '$Section' could not be completed: $msg")
         if ($Result.Status -eq 'Completed') { $Result.Status = 'Partial' }
     }
+}
+
+
+# ---------- local settings / UI state / data folder protection ----------
+function Get-AsoLocalSetting([string]$Name, $Default = $null) {
+    $o = Read-AsoJson (Join-Path (Get-AsoDataDir) 'local-settings.json')
+    if ($o -and $o.PSObject.Properties[$Name]) { $o.$Name } else { $Default }
+}
+function Set-AsoLocalSetting([string]$Name, $Value) {
+    $f = Join-Path (Get-AsoDataDir) 'local-settings.json'; $h = [ordered]@{}
+    $o = Read-AsoJson $f; if ($o) { foreach ($p in $o.PSObject.Properties) { $h[$p.Name] = $p.Value } }
+    $h[$Name] = $Value; Save-AsoJson -Object $h -Path $f -Depth 4
+}
+function Get-AsoUiState { $o = Read-AsoJson (Join-Path (Get-AsoDataDir) 'ui-state.json'); if ($o) { $o } else { [pscustomobject]@{} } }
+function Set-AsoUiState($Patch) {
+    $f = Join-Path (Get-AsoDataDir) 'ui-state.json'; $h = [ordered]@{}
+    $o = Read-AsoJson $f; if ($o) { foreach ($p in $o.PSObject.Properties) { $h[$p.Name] = $p.Value } }
+    foreach ($k in $Patch.Keys) { $h[[string]$k] = $Patch[$k] }
+    Save-AsoJson -Object $h -Path $f -Depth 6
+}
+
+function Protect-AsoFolder([string]$Path) {
+    # Only the current Windows user (and SYSTEM) can read the data / token folders.
+    try {
+        if ($IsWindows) { & icacls.exe $Path /inheritance:r /grant:r "$($env:USERNAME):(OI)(CI)F" "SYSTEM:(OI)(CI)F" 2>&1 | Out-Null }
+        else { & chmod 700 $Path 2>&1 | Out-Null }
+    } catch { Write-AsoLog "Could not restrict folder permissions on ${Path}: $($_.Exception.Message)" 'WARN' }
+}
+function Initialize-AsoDataSecurity {
+    $d = Get-AsoDataDir
+    if (-not (Test-Path (Join-Path $d '.protected'))) { Protect-AsoFolder $d; try { Set-Content -Path (Join-Path $d '.protected') -Value (Get-Date).ToString('o') -Encoding ASCII } catch { } }
 }

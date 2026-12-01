@@ -100,6 +100,7 @@ function Get-AsoDemoConfig {
         $bad = -not (& $keep 1.0)
         $cfg.authz = @{ id = 'authorizationPolicy'; allowInvitesFrom = $(if ($bad) { 'everyone' } else { 'adminsAndGuestInviters' }); allowedToUseSSPR = $true; allowEmailVerifiedUsersToJoinOrganization = $false; blockMsolPowerShell = (-not $bad)
             permissionGrantPolicyIdsAssignedToDefaultUserRole = @($(if ($bad) { 'ManagePermissionGrantsForSelf.microsoft-user-default-legacy' } else { 'ManagePermissionGrantsForSelf.microsoft-user-default-low' })); guestUserRoleId = $(if ($bad) { 'a0b1b346-4d3e-4e8b-98f8-753987be4970' } else { '10dae51f-b6af-4016-8d66-8c2a99b929b3' }); defaultUserRolePermissions = @{ allowedToCreateApps = $bad; allowedToCreateSecurityGroups = $bad; allowedToCreateTenants = $false; allowedToReadOtherUsers = $true } }
+        $cfg.HasAzure = ($rng.NextDouble() -lt 0.6)
         $cfg.sms = $(if ($bad) { 'enabled' } else { 'disabled' })
         $cfg.consent = @{ id = 'adminConsentRequestPolicy'; isEnabled = (& $keep 1.0); notifyReviewers = $true; remindersEnabled = $true; requestDurationInDays = 30; reviewers = @() }
         $cfg.compliance = New-Object System.Collections.ArrayList
@@ -112,6 +113,14 @@ function Get-AsoDemoConfig {
         $script:AsoDemoCfg = $cfg; $script:AsoDemoCfgFor = $tid
     } finally { $script:AsoDemoRng = $save }
     $script:AsoDemoCfg
+}
+
+function Get-AsoDemoDns([string]$Name, [string]$Type) {
+    $q = $script:AsoDemoQuality
+    if ($Name -like '_dmarc.*') { if ($q -ge 0.9) { return @('v=DMARC1; p=reject; rua=mailto:d@demo') } elseif ($q -ge 0.5) { return @('v=DMARC1; p=none') } else { return @() } }
+    if ($Name -like 'selector*._domainkey.*') { if ($q -ge 0.5) { return @('selector._domainkey.demo.onmicrosoft.com') } else { return @() } }
+    if ($Type -eq 'TXT') { if ($q -ge 0.9) { return @('v=spf1 include:spf.protection.outlook.com -all') } elseif ($q -ge 0.5) { return @('v=spf1 include:spf.protection.outlook.com ~all') } else { return @() } }
+    @()
 }
 
 function Invoke-AsoDemoHandler {
@@ -174,7 +183,7 @@ function Invoke-AsoDemoHandler {
             foreach ($row in $out.value) { if (@($d.admins | ForEach-Object { $_.id }) -contains $row.id) { $row.isAdmin = $true } }
         }
         '/policies/authenticationMethodsPolicy/authenticationMethodConfigurations/([^/]+)' { $cid = $Matches[1]; $st = if ($cid -eq 'Sms') { (Get-AsoDemoConfig).sms } else { 'enabled' }; $out = @{ '@odata.type' = "#microsoft.graph.$($cid.ToLower())AuthenticationMethodConfiguration"; id = $cid; state = $st; includeTargets = @(@{ id = 'all_users' }); excludeTargets = @() } }
-        '/policies/authenticationMethodsPolicy(?!/)' { $out = @{ authenticationMethodConfigurations = @(@{ id = 'Fido2'; state = 'enabled'; includeTargets = @(@{ id = 'all_users' }); excludeTargets = @() }, @{ id = 'Sms'; state = (Get-AsoDemoConfig).sms; includeTargets = @(@{ id = 'all_users' }); excludeTargets = @() }, @{ id = 'MicrosoftAuthenticator'; state = 'enabled'; includeTargets = @(@{ id = 'all_users' }); excludeTargets = @() }) } }
+        '/policies/authenticationMethodsPolicy(?!/)' { $out = @{ authenticationMethodConfigurations = @(@{ id = 'Fido2'; state = $(if ($q -ge 0.5) { 'enabled' } else { 'disabled' }); includeTargets = @(@{ id = 'all_users' }); excludeTargets = @() }, @{ id = 'Sms'; state = (Get-AsoDemoConfig).sms; includeTargets = @(@{ id = 'all_users' }); excludeTargets = @() }, @{ id = 'MicrosoftAuthenticator'; state = 'enabled'; includeTargets = @(@{ id = 'all_users' }); excludeTargets = @() }) } }
         '^/users\?(?!.*startswith)' {
             $u = $d.users; if ($path -notmatch 'signInActivity') { $u = @($u | ForEach-Object { $c = $_.Clone(); $c.Remove('signInActivity'); $c }) }
             $out = @{ value = $u }
@@ -230,7 +239,8 @@ function Invoke-AsoDemoHandler {
         '/policies/crossTenantAccessPolicy/default' { $out = @{ b2bCollaborationInbound = @{ usersAndGroups = @{ accessType = 'allowed' } }; inboundTrust = @{ isMfaAccepted = ($q -ge 0.6) } } }
         '/admin/sharepoint/settings' { $out = @{ sharingCapability = $(if ($q -lt 0.5) { 'externalUserAndGuestSharing' } elseif ($q -lt 0.9) { 'externalUserSharingOnly' } else { 'existingExternalUserSharingOnly' }); isResharingByExternalUsersEnabled = ($q -lt 0.7); isLegacyAuthProtocolsEnabled = ($q -lt 0.5); isRequireAcceptingUserToMatchInvitedUserEnabled = ($q -ge 0.5); sharingDomainRestrictionMode = 'none' } }
         '^/groupSettings' { $v = @(@{ id = 'g1'; displayName = 'Group.Unified'; values = @(@{ name = 'AllowGuestsToBeGroupOwner'; value = $(if ($q -lt 0.7) { 'true' } else { 'false' }) }, @{ name = 'EnableGroupCreation'; value = 'true' }) }); if ($q -ge 0.9) { $v += @{ id = 'g2'; displayName = 'Password Rule Settings'; values = @(@{ name = 'EnableBannedPasswordCheck'; value = 'True' }) } }; $out = @{ value = $v } }
-        '^/domains' { $out = @{ value = @(@{ id = 'demo.onmicrosoft.com'; isVerified = $true; passwordValidityPeriodInDays = $(if ($q -lt 0.7) { 90 } else { 2147483647 }) }) } }
+        '^/domains' { $pw = $(if ($q -lt 0.7) { 90 } else { 2147483647 }); $out = @{ value = @(@{ id = 'demo.onmicrosoft.com'; isVerified = $true; passwordValidityPeriodInDays = $pw }, @{ id = 'demo-corp.example'; isVerified = $true; passwordValidityPeriodInDays = $pw }) } }
+        '/policies/mobileDeviceManagementPolicies' { $out = @{ value = @(@{ id = '0000000a-0000-0000-c000-000000000000'; displayName = 'Microsoft Intune'; appliesTo = $(if ($q -ge 0.7) { 'all' } elseif ($q -ge 0.4) { 'selected' } else { 'none' }) }) } }
         '/organization' { $out = @{ value = @(@{ id = $script:AsoCurrentTenantId; displayName = 'Demo'; tenantType = 'AAD'; onPremisesSyncEnabled = ($q -lt 0.7); technicalNotificationMails = @($(if ($q -ge 0.5) { 'it@demo.example' })) }) } }
         default { throw "Demo handler: no fixture for $Method $path" }
     }

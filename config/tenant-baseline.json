@@ -1,5 +1,5 @@
 {
-  "_comment": "Expected tenant-wide settings (ALSO baseline, aligned with Secure by Default reference-state.json). severity drives the finding; fix = Secure by Default step that can correct it. Edit to match your policy.",
+  "_comment": "Expected tenant-wide settings (ALSO baseline). severity drives the finding. Edit to match your policy.",
   "guestRoles": {
     "10dae51f-b6af-4016-8d66-8c2a99b929b3": "Restricted guest access (most restrictive)",
     "2af84b1e-32c8-42b7-82bc-daa82404023b": "Limited guest access (default)",

@@ -16,8 +16,8 @@ function Get-AsoAssessmentCatalog {
 }
 
 function Get-AsoAllResultIds {
-    # Assessments run by the app + results imported from the external tools (Stage 1, Azure, Zero Trust).
-    @((Get-AsoAssessmentCatalog | ForEach-Object { $_.Id }) + 'SecureByDefault', 'AzureBaseline', 'ZeroTrust', 'SecurityAssessment', 'GoldenDrift', 'Backups')
+    # Assessments run by the app + results imported from the console tools (Azure baseline, deep scan).
+    @((Get-AsoAssessmentCatalog | ForEach-Object { $_.Id }) + 'AzureBaseline', 'ZeroTrust', 'SecurityAssessment', 'GoldenDrift', 'Backups')
 }
 
 function Get-AsoModuleFiles {

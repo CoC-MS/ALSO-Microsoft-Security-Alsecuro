@@ -45,7 +45,7 @@ foreach ($c in (Get-AsoCustomers)) {
 }
 $c = Get-AsoCustomers | Where-Object DisplayName -like 'Contoso*'; Set-AsoDemoTenant $c; $script:AsoCurrentTenantId = $c.TenantId
 $rp = Get-AsoRemediationPlan -Tenant $c
-Write-Host ("Remediation plan for {0}: {1} rows ({2} package, {3} sbd, {4} manual)" -f $c.DisplayName, $rp.Count, @($rp | Where-Object Kind -eq 'package').Count, @($rp | Where-Object Kind -eq 'sbd').Count, @($rp | Where-Object Kind -eq 'manual').Count)
+Write-Host ("Remediation plan for {0}: {1} rows ({2} package, {3} other, {4} manual)" -f $c.DisplayName, $rp.Count, @($rp | Where-Object Kind -eq 'package').Count, 0, @($rp | Where-Object Kind -eq 'manual').Count)
 $rp | Select-Object -First 6 | ForEach-Object { Write-Host ("   [{0}] {1} -> {2}: {3}" -f $_.Severity, $_.Finding, $_.Kind, $_.Action) }
 $pk = @($rp | Where-Object { $_.Kind -eq 'package' -and $_.Family -eq 'ConditionalAccess' })
 if (-not $pk.Count) { Write-Host 'No CA package actions in plan' -ForegroundColor Red; $fail++ }

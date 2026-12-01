@@ -10,6 +10,30 @@ function Get-AsoAzureRemediationReadiness {
     [pscustomobject]@{ Ready = ($missing.Count -eq 0); Missing = $missing }
 }
 
+function Invoke-AsoAzurePrecheck {
+    <#
+      Does this customer have Azure subscriptions? Signs in to Azure Resource Manager (silent when a Microsoft session exists), lists subscriptions and remembers the answer:
+      none -> the Azure baseline is skipped (re-checked after 7 days); some -> the baseline audit is queued.
+    #>
+    param([Parameter(Mandatory)]$Tenant, [switch]$Force, [switch]$NoPrompt)
+    $c = Get-AsoCustomer $Tenant.TenantId
+    if (-not $Force -and $c.AzureCheckedUtc -and [int]$c.AzureSubCount -eq 0 -and ((Get-Date).ToUniversalTime() - ([datetime]$c.AzureCheckedUtc).ToUniversalTime()).TotalDays -lt 7) { return [pscustomobject]@{ Count = 0; Skipped = $true; Error = ''; Ids = @() } }
+    try {
+        if (-not (Test-AsoSignedIn -Tenant $Tenant -Client Arm)) { if ($NoPrompt) { return [pscustomobject]@{ Count = -2; Skipped = $true; Error = ''; Ids = @() } }; [void](Connect-AsoAzure -TenantId $Tenant.TenantId -LoginHint ([string]$c.SignedInAs)) }
+        $subs = @(Invoke-AsoArm -Tenant $Tenant -Path '/subscriptions' -ApiVersion '2022-12-01' | Where-Object { $_.state -eq 'Enabled' })
+        [void](Set-AsoCustomer -TenantId $Tenant.TenantId -AzureCheckedUtc (Get-Date).ToUniversalTime().ToString('o') -AzureSubCount $subs.Count -AzureSubscriptionIds @($subs | ForEach-Object { [string]$_.subscriptionId }))
+        [pscustomobject]@{ Count = $subs.Count; Skipped = $false; Error = ''; Ids = @($subs | ForEach-Object { [string]$_.subscriptionId }) }
+    } catch { [pscustomobject]@{ Count = -1; Skipped = $false; Error = $_.Exception.Message; Ids = @() } }
+}
+
+function Get-AsoAzureEnv {
+    # Child-process environment so the audit console reuses the Azure sign-in (no second prompt). Tokens are short-lived; set only for the launch.
+    param($Tenant)
+    $e = @{}
+    try { $e.ASO_ARM_TOKEN = Get-AsoToken -Tenant $Tenant -Resource arm; $e.ASO_GRAPH_TOKEN = Get-AsoToken -Tenant $Tenant -Resource graph; $e.ASO_ACCOUNT = [string](Get-AsoCustomer $Tenant.TenantId).SignedInAs } catch { }
+    $e
+}
+
 function Start-AsoAzureAudit {
     param([Parameter(Mandatory)]$Tenant, [string[]]$SubscriptionIds)
     $script = Join-Path (Get-AsoAzureDir) 'Invoke-AzureSecurityAudit.Standalone.ps1'
@@ -19,10 +43,15 @@ function Start-AsoAzureAudit {
     $scope = if ($subs.Count) { '-SubscriptionId ' + (($subs | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' } | ForEach-Object { "'$_'" }) -join ',') } else { '-AllSubscriptions' }
     $prev = Get-ChildItem $out -Filter 'AzureSecurityAudit_*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     $waiver = Join-Path $out 'waivers.json'
-    $cmd = "Import-Module Az.Accounts; Connect-AzAccount -Tenant $(ConvertTo-AsoPsLiteral $Tenant.TenantId) | Out-Null; & $(ConvertTo-AsoPsLiteral $script) $scope -OutputPath $(ConvertTo-AsoPsLiteral $out)"
+    $zt = Get-AsoZtRoot; $modPath = Join-Path $zt 'appdata/ZeroTrustAssessment/Modules'
+    $envs = Get-AsoAzureEnv -Tenant $Tenant
+    $useBundle = (Test-Path $modPath)
+    $connect = if ($envs.ASO_ARM_TOKEN) { "Connect-AzAccount -AccessToken `$env:ASO_ARM_TOKEN -GraphAccessToken `$env:ASO_GRAPH_TOKEN -AccountId `$env:ASO_ACCOUNT -Tenant $(ConvertTo-AsoPsLiteral $Tenant.TenantId) | Out-Null; Remove-Item Env:ASO_ARM_TOKEN, Env:ASO_GRAPH_TOKEN -ErrorAction SilentlyContinue" } else { "Connect-AzAccount -Tenant $(ConvertTo-AsoPsLiteral $Tenant.TenantId) | Out-Null" }
+    $pre = if ($useBundle) { "`$env:PSModulePath = $(ConvertTo-AsoPsLiteral $modPath) + [IO.Path]::PathSeparator + `$env:PSModulePath; " } else { '' }
+    $cmd = "${pre}Import-Module Az.Accounts; $connect; & $(ConvertTo-AsoPsLiteral $script) $scope -OutputPath $(ConvertTo-AsoPsLiteral $out)"
     if (Test-Path $waiver) { $cmd += " -WaiverPath $(ConvertTo-AsoPsLiteral $waiver)" }
     if ($prev) { $cmd += " -PreviousReportPath $(ConvertTo-AsoPsLiteral $prev.FullName)" }
-    Start-AsoConsole -Title "ALSecuro - Azure audit - $($Tenant.DisplayName)" -Command $cmd -WorkingDirectory (Get-AsoAzureDir)
+    Start-AsoConsole -Title "ALSecuro - Azure baseline - $($Tenant.DisplayName)" -Command $cmd -WorkingDirectory (Get-AsoAzureDir) -Environment $envs
 }
 
 function Start-AsoAzureRemediation {

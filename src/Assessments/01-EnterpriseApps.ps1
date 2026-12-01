@@ -178,6 +178,7 @@ function Invoke-AsoEnterpriseAppsAssessment {
     $res.Kpis.Add((New-AsoKpi 'apps' 'Third-party / custom enterprise apps' $appRows.Count 'info'))
     $res.Kpis.Add((New-AsoKpi 'riskCritical' 'Apps with critical risk' $critApps.Count $(if ($critApps.Count) { 'bad' } else { 'ok' })))
     $res.Kpis.Add((New-AsoKpi 'dangerousAppPerms' 'Apps with dangerous application permissions' $dangerApp.Count $(if ($dangerApp.Count) { 'bad' } else { 'ok' })))
+    $res.Kpis.Add((New-AsoKpi 'appsWithOwner' 'Apps with an owner' ($appRows.Count - $noOwner.Count) 'info'))
     $res.Kpis.Add((New-AsoKpi 'noOwner' 'Apps without owner' $noOwner.Count $(if ($noOwner.Count) { 'warn' } else { 'ok' })))
     $res.Kpis.Add((New-AsoKpi 'expiredCreds' 'Expired credentials' $expiredC.Count $(if ($expiredC.Count) { 'warn' } else { 'ok' })))
     $res.Kpis.Add((New-AsoKpi 'expiringCreds' "Credentials expiring <= $($t.credentialExpiringSoonDays)d" $soonC.Count $(if ($soonC.Count) { 'warn' } else { 'ok' })))
@@ -206,6 +207,11 @@ function Invoke-AsoEnterpriseAppsAssessment {
                 (New-AsoCol App 'Application'), (New-AsoCol Type 'Type'), (New-AsoCol Name 'Credential name'), (New-AsoCol Status 'Status' badge), (New-AsoCol Start 'Start' date), (New-AsoCol End 'End' date),
                 (New-AsoCol LifetimeDays 'Lifetime (d)' number), (New-AsoCol DaysToExpiry 'Days left' number), (New-AsoCol Source 'Source')
             ) @($credRows | Sort-Object @{e = { switch ($_.Status) { 'Expired' { 0 } 'Expiring soon' { 1 } 'Long-lived' { 2 } default { 3 } } } }, App)))
+    $ownerSummary = @($ownerRows | Group-Object { if ($_.Upn) { $_.Upn } else { $_.Owner } } | ForEach-Object {
+            $f = $_.Group | Select-Object -First 1
+            $names = (@($_.Group | Select-Object -First 8 -ExpandProperty App)) -join ', '; if ($_.Count -gt 8) { $names += ", +$($_.Count - 8) more" }
+            [pscustomobject]@{ Owner = [string]$f.Owner; Upn = [string]$f.Upn; Type = [string]$f.Type; Apps = $_.Count; AppNames = $names } } | Sort-Object Apps -Descending)
+    $res.Tables.Add((New-AsoTable 'ownersummary' 'Who owns which apps' @((New-AsoCol Owner 'Owner'), (New-AsoCol Upn 'UPN'), (New-AsoCol Type 'Type'), (New-AsoCol Apps 'Apps owned' number), (New-AsoCol AppNames 'Applications')) $ownerSummary))
     $res.Tables.Add((New-AsoTable 'owners' 'Application owners' @((New-AsoCol App 'Application'), (New-AsoCol Owner 'Owner'), (New-AsoCol Upn 'UPN'), (New-AsoCol Type 'Type')) @($ownerRows | Sort-Object App)))
     $res
 }

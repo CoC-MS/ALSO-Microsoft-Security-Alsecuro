@@ -97,12 +97,16 @@ function Handle-AsoRequest($Ctx) {
         }
         if ($method -ne 'GET') { Send-AsoText $Ctx 'Not found' 'text/plain' 404; return }
         $webRoot = Join-Path (Get-AsoRoot) 'src/Web'
-        if ($path -eq '/') { Send-AsoFile $Ctx (Join-Path $webRoot 'index.html'); return }
+        if ($path -eq '/') {
+            $html = [IO.File]::ReadAllText((Join-Path $webRoot 'index.html')); $ui = Get-AsoUiState
+            if ($ui.theme -eq 'dark') { $html = $html.Replace('data-theme="light"', 'data-theme="dark"') }
+            Send-AsoText $Ctx $html 'text/html; charset=utf-8'; return
+        }
         if ($path.StartsWith('/reports/')) { $f = Resolve-AsoSafePath (Get-AsoSubDir 'reports') $path.Substring(9); if ($f) { Send-AsoFile $Ctx $f $script:CspReport } else { Send-AsoText $Ctx 'Not found' 'text/plain' 404 }; return }
         if ($path.StartsWith('/ztreport/')) {
             $tid = $path.Substring(10); if ($tid -notmatch '^[0-9a-zA-Z\-]{8,64}$') { Send-AsoText $Ctx 'Not found' 'text/plain' 404; return }
             $c = Get-AsoCustomer $tid; $f = if ($c) { Get-AsoZeroTrustReportHtml $c } else { $null }
-            if ($f) { Send-AsoFile $Ctx $f $script:CspExternal } else { Send-AsoText $Ctx 'No Zero Trust report yet.' 'text/plain' 404 }; return
+            if ($f) { Send-AsoFile $Ctx $f $script:CspExternal } else { Send-AsoText $Ctx 'No deep scan report yet.' 'text/plain' 404 }; return
         }
         $f = Resolve-AsoSafePath $webRoot $path
         if ($f) { Send-AsoFile $Ctx $f } else { $a = Resolve-AsoSafePath (Join-Path (Get-AsoRoot) 'assets') ($path -replace '^/assets/', ''); if ($a -and $path.StartsWith('/assets/')) { Send-AsoFile $Ctx $a } else { Send-AsoText $Ctx 'Not found' 'text/plain' 404 } }

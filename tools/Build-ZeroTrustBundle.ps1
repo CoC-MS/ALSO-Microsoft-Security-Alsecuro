@@ -1,8 +1,8 @@
 <#
 .SYNOPSIS
-    Builds the self-contained assessment engine bundle (Microsoft's open-source Zero Trust Assessment module + dependencies) in vendor/zerotrust (module + every dependency + integrity manifest).
+    Builds the self-contained assessment engine bundle (Microsoft's open-source assessment module + dependencies, plus Az modules for the Azure baseline) in vendor/zerotrust (module + every dependency + integrity manifest).
 .DESCRIPTION
-    Run once (needs internet and PowerShell 7.6+). Afterwards ALSecuro runs Zero Trust fully from the folder: no Install-Module,
+    Run once (needs internet). ALSecuro runs this automatically in the background. Afterwards deep scans run fully from the folder: no Install-Module,
     no downloads at run time, files verified against bundle.json before every run.
     Layout:
       vendor/zerotrust/ZeroTrustAssessment/                         the module (Microsoft, MIT)
@@ -26,10 +26,11 @@ try {
     $psd1 = Join-Path $modDir.FullName 'ZeroTrustAssessment.psd1'
     $manifest = Import-PowerShellDataFile $psd1
     Write-Host "   version $($manifest.ModuleVersion), requires PowerShell $($manifest.PowerShellVersion)"
-    if ($PSVersionTable.PSVersion -lt [version]$manifest.PowerShellVersion) { throw "ZeroTrustAssessment $($manifest.ModuleVersion) needs PowerShell $($manifest.PowerShellVersion); this is $($PSVersionTable.PSVersion)." }
 
     Write-Host '2/5 Resolving dependencies pinned by the module...' -ForegroundColor Cyan
     $deps = @(); foreach ($d in @($manifest.RequiredModules) + @($manifest.PrivateData.XPlatPowerShellRequiredModules)) { if ($d) { $deps += [pscustomobject]@{ Name = $d.ModuleName; Version = $d.RequiredVersion } } }
+    # Az.ResourceGraph is used by the Azure baseline; Save-PSResource also fetches its dependencies.
+    foreach ($extra in 'Az.Accounts', 'Az.ResourceGraph') { if (-not ($deps | Where-Object Name -eq $extra)) { $deps += [pscustomobject]@{ Name = $extra; Version = $null } } }
     $deps = $deps | Sort-Object Name -Unique
     $depDir = Join-Path $tmp 'deps'; New-Item -ItemType Directory -Path $depDir | Out-Null
     foreach ($d in $deps) {
@@ -58,6 +59,6 @@ try {
     [IO.File]::WriteAllText((Join-Path $OutDir 'bundle.json'), ($bundle | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding($false)))
     $mb = [math]::Round(((Get-ChildItem $OutDir -Recurse -File | Measure-Object Length -Sum).Sum) / 1MB, 1)
     Write-Host "5/5 Done: $($files.Count) files, $mb MB in $OutDir" -ForegroundColor Green
-    Write-Host 'Zero Trust now runs entirely from this folder (no installs, no downloads). Commit vendor/zerotrust to share it with the team.' -ForegroundColor Green
+    Write-Host 'Deep scans and the Azure baseline now run entirely from this folder (no installs, no downloads). Commit vendor/zerotrust to share it with the team.' -ForegroundColor Green
 }
 finally { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }

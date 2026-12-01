@@ -1,5 +1,5 @@
 # Findings -> proposed remediation actions (config/remediation-map.json) -> executable plan.
-# Nothing is silent: package deployments go through the same compare / dry-run / restore-point / undo pipeline, Stage 1 steps run in the guided console.
+# Nothing is silent: package deployments go through the same compare / dry-run / restore-point / undo pipeline, manual steps are written out per finding.
 
 function Get-AsoRemediationRules { @((Read-AsoJson (Join-Path (Get-AsoRoot) 'config/remediation-map.json')).rules) }
 
