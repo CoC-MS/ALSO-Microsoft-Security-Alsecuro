@@ -562,9 +562,6 @@ var pageBuilders = {
     var cols = [{ k: 'name', l: 'Customer' }, { k: 'secureScore', l: 'Microsoft Secure Score %', num: true }, { k: 'overallPct', l: 'ALSecuro score %', num: true }, { k: 'settings', l: 'Tenant settings with drift', num: true }, { k: 'azure', l: 'Azure', num: true }, { k: 'engine', l: 'Deep scan failures (high)', num: true }, { k: 'sources', l: 'Covers' }, { k: 'when', l: 'Last run' }];
     view.sa = makeTable({ key: 'tenantId', columns: cols, empty: 'No assessment yet. Click Assess.' });
     m.appendChild(el('h2', { text: 'Results per customer' })); m.appendChild(view.sa.el);
-    m.appendChild(el('h2', { text: 'Enterprise apps with owners - who owns what' }));
-    view.own = makeTable({ key: 'k', max: 420, columns: [{ k: 'tenant', l: 'Customer' }, { k: 'Owner', l: 'Owner' }, { k: 'Upn', l: 'UPN' }, { k: 'Type', l: 'Type' }, { k: 'Apps', l: 'Apps owned', num: true }, { k: 'AppNames', l: 'Applications' }], empty: 'No owner data yet. Run an assessment.' });
-    m.appendChild(view.own.el);
   },
   deepscan: function (m) {
     m.appendChild(heading('DEEP SCAN', 'Deeper scans', 'A much deeper, slower scan of a tenant (hundreds of identity, device and data checks). Run it on selected customers or on all of them. Everything it needs is inside the ALSecuro folder - nothing is installed or downloaded. Its findings are merged into the Assessment score. Assessments never start a deep scan.'));
@@ -655,7 +652,6 @@ var pageRefresh = {
   },
   assessment: function () {
     api('GET', 'secassess').then(function (r) { if (view.sa) { view.sa.set((r.rows || []).map(function (x) { if (x.engine === null || x.engine === undefined) { x.engine = '-'; } return x; })); } });
-    api('GET', 'owners').then(function (r) { if (view.own) { view.own.set((r.rows || []).map(function (x, i) { x.k = i; return x; })); } });
   },
   security: function () {
     api('GET', 'security').then(function (r) {
