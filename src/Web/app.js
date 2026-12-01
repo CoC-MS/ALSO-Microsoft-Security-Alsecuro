@@ -1,7 +1,7 @@
 (function () {
 'use strict';
 var S = { state: null, selected: {}, page: 'home', seen: {}, first: true, cache: {}, timer: null, autoAlerts: null, logPos: 0, ui: {}, uiPatch: {}, uiTimer: null, alertSeq: null };
-var PAGES = [['home', 'Home'], ['dashboard', 'Dashboard'], ['customers', 'Customers'], ['assessment', 'Assessment'], ['reports', 'Reports'], ['alerts', 'Alerts'], ['packages', 'Policies & Fixes'], ['clone', 'Clone & Backup'], ['deepscan', 'Deep scan'], ['settings', 'Settings']];
+var PAGES = [['home', 'Home'], ['dashboard', 'Dashboard'], ['customers', 'Customers'], ['assessment', 'Assessment'], ['reports', 'Reports'], ['alerts', 'Alerts'], ['packages', 'Policies & Fixes'], ['clone', 'Clone & Backup'], ['deepscan', 'Deep scan'], ['security', 'Security'], ['settings', 'Settings']];
 
 /* ---------- helpers ---------- */
 function $(s, r) { return (r || document).querySelector(s); }
@@ -322,9 +322,13 @@ var pageBuilders = {
     function az(w) { var s = needSel(); if (s.length) { act('azure', { tenantIds: s, what: w, subs: subs.value, whatIf: dry.input.checked }); } }
     m.appendChild(card([el('h2', { text: 'Azure subscriptions' }), el('p', { class: 'muted', text: 'Customers with Azure subscriptions are detected automatically during every assessment and get the Azure baseline (47 controls) added to their score. Customers without subscriptions are skipped without any prompt.' }), el('div', { class: 'toolbar' }, [btn('Re-check which customers have Azure', '', function () { act('azure/check', { all: true }); })]), el('details', {}, [el('summary', { text: 'Manual Azure audit, remediation and rollback' }), subs, el('div', { style: 'height:10px' }), el('div', { class: 'toolbar' }, [btn('1  Audit', 'primary', function () { az('Audit'); }), btn('Import latest audit', '', function () { var s = needSel(); if (s.length) { act('import', { tenantIds: s, kind: 'azure' }); } }), btn('2  Remediate (interactive)', '', function () { az('Remediate'); }), btn('Rollback', 'danger', function () { az('Rollback'); }), dry.el]), view.az])]));
   },
-  settings: function (m) {
-    m.appendChild(heading('SETTINGS', 'Security, data and settings', 'ALSecuro runs only on this computer. This page shows exactly what is stored where and what ever leaves the PC.'));
+  security: function (m) {
+    m.appendChild(heading('SECURITY', 'Security and data locations', 'ALSecuro runs only on this computer. This page shows exactly where data and sign-in tokens are stored, what is kept in memory only, and what ever leaves the PC.'));
     view.sec = card([el('p', { class: 'muted', text: 'Loading...' })]); m.appendChild(view.sec);
+  },
+  settings: function (m) {
+    m.appendChild(heading('SETTINGS', 'Settings and activity', 'Policy sync, thresholds and the activity log. Security and data locations have their own page.'));
+    m.appendChild(el('div', { class: 'toolbar' }, [btn('Security and data locations', '', function () { location.hash = '#security'; })]));
     view.set = card([el('p', { class: 'muted', text: 'Loading...' })]); m.appendChild(view.set);
     view.src = makeTable({ key: 'Id', search: false, columns: [{ k: 'Name', l: 'Policy repository (GitHub)' }, { k: 'Repo', l: 'Repository' }, { k: 'Type', l: 'Type' }, { k: 'Commit', l: 'Commit' }, { k: 'Cached', l: 'Cached' }] });
     view.sinfo = el('span', { class: 'muted' });
@@ -392,8 +396,7 @@ var pageRefresh = {
     api('GET', 'secassess').then(function (r) { if (view.sa) { view.sa.set((r.rows || []).map(function (x) { if (x.engine === null || x.engine === undefined) { x.engine = '-'; } return x; })); } });
     api('GET', 'owners').then(function (r) { if (view.own) { view.own.set((r.rows || []).map(function (x, i) { x.k = i; return x; })); } });
   },
-  settings: function () {
-    api('GET', 'sources').then(function (r) { if (view.src) { view.src.set(r.sources || []); view.sinfo.textContent = '  ' + r.text; } });
+  security: function () {
     api('GET', 'security').then(function (r) {
       if (!view.sec || !r || r.ok === false) { return; } var c = view.sec; c.textContent = '';
       c.appendChild(el('h2', { text: 'Where your data and sign-in tokens live' }));
@@ -401,12 +404,15 @@ var pageRefresh = {
       c.appendChild(el('p', { class: 'muted', text: 'The data folder is locked to your Windows account (and SYSTEM). Customer data never leaves this computer except as listed below. Tip: keep the disk encrypted (BitLocker).' }));
       var rem = check('Remember read-only sign-ins on this PC (encrypted, so you do not have to sign in every time)', r.remember); rem.input.disabled = !r.canRemember;
       rem.input.onchange = function () { act('security/remember', { enabled: rem.input.checked }); };
-      c.appendChild(el('div', { class: 'toolbar' }, [rem.el, btn('Forget all sign-ins', 'danger', function () { act('security/forget', {}).then(function () { pageRefresh.settings(); }); }), btn('Open data folder', '', function () { api('POST', 'openfolder', { what: 'data' }); })]));
+      c.appendChild(el('div', { class: 'toolbar' }, [rem.el, btn('Forget all sign-ins', 'danger', function () { act('security/forget', {}).then(function () { pageRefresh.security(); }); }), btn('Open data folder', '', function () { api('POST', 'openfolder', { what: 'data' }); })]));
       c.appendChild(el('h3', { text: 'Only in memory (never written to disk)' })); var ul = el('ul'); r.memoryOnly.forEach(function (x) { ul.appendChild(el('li', { text: x })); }); c.appendChild(ul);
       c.appendChild(el('h3', { text: 'What leaves this computer' })); var ul2 = el('ul'); r.leaves.forEach(function (x) { ul2.appendChild(el('li', { text: x })); }); c.appendChild(ul2);
       c.appendChild(el('p', { class: 'muted', text: r.network }));
       c.appendChild(el('details', {}, [el('summary', { text: 'Permissions requested from Microsoft (read-only unless you enable changes)' }), el('p', { class: 'pre', text: (r.scopes || []).join('\n') })]));
     });
+  },
+  settings: function () {
+    api('GET', 'sources').then(function (r) { if (view.src) { view.src.set(r.sources || []); view.sinfo.textContent = '  ' + r.text; } });
     api('GET', 'settings').then(function (r) {
       if (!view.set) { return; } view.set.textContent = '';
       view.set.appendChild(el('div', { class: 'kv' }, [el('b', { text: 'Data folder' }), el('span', { text: r.dataDir }), el('b', { text: 'PowerShell' }), el('span', { text: r.pwsh })]));

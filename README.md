@@ -36,12 +36,12 @@ Configurable in `config/app.json` → `refresh`:
 
 ## Security
 
-**Where things live** (also shown in the app under *Settings → Where your data and sign-in tokens live*). Data folder: `%LOCALAPPDATA%\ALSecuro\`
+**Where things live** (also shown in the app on the **Security** page). Data folder: `%LOCALAPPDATA%\ALSecuro\`
 
 | What | Location | Notes |
 |---|---|---|
 | Sign-in tokens (access tokens) | memory only | ~1 hour, never written to disk |
-| Remembered sign-ins | `tokens\graph-sessions.dpapi` | **Read-only** Microsoft Graph refresh tokens, encrypted with Windows DPAPI: only your Windows account on this PC can decrypt them. Switch off or **Forget all sign-ins** in Settings. |
+| Remembered sign-ins | `tokens\graph-sessions.dpapi` | **Read-only** Microsoft Graph refresh tokens, encrypted with Windows DPAPI: only your Windows account on this PC can decrypt them. Switch off or **Forget all sign-ins** on the Security page. |
 | Write sign-ins (deployments), Azure sign-ins | memory only | Never stored; you sign in again each session when you want to change something. |
 | Customer list | `store\` | Names, tenant IDs, domains, notes. |
 | Assessment results, backups, restore points | `tenants\<tenant-id>\` | JSON. Sensitive: treat like customer data. |
@@ -72,7 +72,7 @@ The data folder is locked to your Windows account (and SYSTEM). Keep the disk en
 - Read-only by default: sign-ins use read scopes; write scopes are requested separately and only when you click **Enable changes**.
 - Deep-scan components are verified against a SHA-256 manifest before every run and run with telemetry disabled.
 
-**Permissions requested** are listed in Settings. Sign-in uses the public *Microsoft Graph Command Line Tools* client; GDAP partners need roles that cover the read scopes.
+**Permissions requested** are listed on the Security page. Sign-in uses the public *Microsoft Graph Command Line Tools* client; GDAP partners need roles that cover the read scopes.
 
 ## Policy library and sync
 

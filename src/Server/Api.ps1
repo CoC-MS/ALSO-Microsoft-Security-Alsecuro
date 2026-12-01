@@ -322,7 +322,7 @@ function Api-Assess($Body) {
     $need = Test-AsoNeedSignIn $targets
     if ($need.Count) { if ($skip) { $targets = @($targets | Where-Object { $_.DisplayName -notin $need }); if (-not $targets.Count) { return @{ ok = $true } } } else { return New-AsoErr ("These customers need a sign-in first: " + ($need -join ', ')) } }
     if (-not $auto) { $script:Progress.value = 0 }
-    $deepOn = ((Get-AsoConfig).deepScan.enabled -ne $false) -and [bool]$Body.deep
+    $deepOn = $false   # assessments never start deep scans; those only run from the Deep scan page
     $script:PendingConsole = @{ deep = $deepOn; tenants = @($targets | Where-Object { $_.Source -ne 'Demo' }); auto = $auto }
     [void](Add-AsoWebJob -Quiet:$auto -Name $(if ($auto) { 'Assessment (auto-refresh)' } else { 'Assessment' }) -Arguments @{ Tenants = @($targets); Ids = @($ids); Deep = $deepOn; Auto = $auto } -Script {
             $cfg = Get-AsoConfig; $n = @($AsoArgs.Tenants).Count; $i = 0
