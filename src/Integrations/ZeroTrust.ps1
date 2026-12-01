@@ -3,6 +3,16 @@
 
 function Get-AsoZtRoot { Join-Path (Get-AsoRoot) 'vendor/zerotrust' }
 
+function Test-AsoBundleFileHash([string]$Path, [string]$Expected) {
+    # Git on Windows may convert line endings of text files (LF <-> CRLF). Accept a file when its hash matches as stored, or with either line-ending style; any other change fails.
+    if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -eq $Expected) { return $true }
+    $b = [IO.File]::ReadAllBytes($Path); if ($b.Length -gt 20MB) { return $false }
+    $txt = [Text.Encoding]::Latin1.GetString($b); $lf = $txt -replace "`r`n", "`n"; $crlf = $lf -replace "`n", "`r`n"
+    $sha = [Security.Cryptography.SHA256]::Create()
+    foreach ($v in $lf, $crlf) { $h = -join ($sha.ComputeHash([Text.Encoding]::Latin1.GetBytes($v)) | ForEach-Object { $_.ToString('X2') }); if ($h -eq $Expected) { return $true } }
+    $false
+}
+
 function Get-AsoZtBundleStatus {
     <#
       The assessment engine runs ONLY from the bundled folder vendor/zerotrust (module + all dependencies, hash-verified). Nothing is installed from the internet at run time.
@@ -25,7 +35,7 @@ function Get-AsoZtBundleStatus {
         foreach ($f in $m.files.PSObject.Properties) {
             $p = Join-Path $root ([string]$f.Name)
             if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { $bad += "$($f.Name) (missing)"; continue }
-            if ((Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash -ne [string]$f.Value) { $bad += $f.Name }
+            if (-not (Test-AsoBundleFileHash -Path $p -Expected ([string]$f.Value))) { $bad += $f.Name }
             if ($bad.Count -ge 3) { break }
         }
         if ($bad.Count) { $res.Message = "Integrity check failed - the deep-scan components were modified: $($bad -join ', '). Rebuild it."; return [pscustomobject]$res }

@@ -59,13 +59,14 @@ function Invoke-AsoTick {
         catch { $script:QueueText = "Failed to start $($task.Title): $($_.Exception.Message)"; Write-AsoLog "$($task.Title): $($_.Exception.Message)" 'ERROR' }
     } elseif (-not $script:ConsoleProc -and $script:QueueText -like 'Running*') { $script:QueueText = 'Console queue finished. Import the latest reports to see results on the dashboard.' }
     Invoke-AsoScheduler
+    if (((Get-Date) - $script:TokCleanTick).TotalSeconds -ge 60) { $script:TokCleanTick = Get-Date; try { Get-ChildItem (Get-AsoSubDir 'tokens') -Filter 'azrun-*.json' -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt (Get-Date).AddMinutes(-3) } | Remove-Item -Force -ErrorAction SilentlyContinue } catch { } }
     $cfg = Get-AsoConfig; $iv = [int]$cfg.autoSync.intervalMinutes; if ($iv -lt 5) { $iv = 60 }
     if ($cfg.autoSync.enabled -ne $false -and ((Get-Date) - $script:SyncTick).TotalMinutes -ge $iv -and $script:ActiveJobs.Count -eq 0) { [void](Start-AsoSyncJob $false) }
 }
 
 
 # ---------- scheduler: keeps data fresh without the operator asking ----------
-$script:AutoAssessed = @{}; $script:NewCustTick = [datetime]::MinValue; $script:NewAlerts = New-Object System.Collections.Generic.List[object]; $script:AlertSeq = 0; $script:AlertsText = ''
+$script:TokCleanTick = [datetime]::MinValue; $script:AutoAssessed = @{}; $script:NewCustTick = [datetime]::MinValue; $script:NewAlerts = New-Object System.Collections.Generic.List[object]; $script:AlertSeq = 0; $script:AlertsText = ''
 function Get-AsoLiveTenants { @(Get-AsoCustomers | Where-Object { $_.Source -ne 'Demo' -and (Get-AsoSessionState $_) -eq 'signed-in' }) }
 function Test-AsoJobRunning([string]$Name) { @($script:ActiveJobs | Where-Object { $_.Name -eq $Name }).Count -gt 0 }
 

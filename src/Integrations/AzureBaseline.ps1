@@ -26,12 +26,16 @@ function Invoke-AsoAzurePrecheck {
     } catch { [pscustomobject]@{ Count = -1; Skipped = $false; Error = $_.Exception.Message; Ids = @() } }
 }
 
-function Get-AsoAzureEnv {
-    # Child-process environment so the audit console reuses the Azure sign-in (no second prompt). Tokens are short-lived; set only for the launch.
+function Get-AsoAzureTokens {
+    # Short-lived Azure + Graph access tokens for the Azure audit console (so it needs no second sign-in).
     param($Tenant)
-    $e = @{}
-    try { $e.ASO_ARM_TOKEN = Get-AsoToken -Tenant $Tenant -Resource arm; $e.ASO_GRAPH_TOKEN = Get-AsoToken -Tenant $Tenant -Resource graph; $e.ASO_ACCOUNT = [string](Get-AsoCustomer $Tenant.TenantId).SignedInAs } catch { }
-    $e
+    $arm = Get-AsoToken -Tenant $Tenant -Resource arm     # throws a clear error when there is no Azure sign-in
+    $graph = ''; try { $graph = Get-AsoToken -Tenant $Tenant -Resource graph } catch { }
+    $acct = ''
+    try { $c = ConvertFrom-AsoJwt $arm; foreach ($k in 'upn', 'unique_name', 'preferred_username', 'email') { if (-not $acct -and $c.$k) { $acct = [string]$c.$k } } } catch { }
+    if (-not $acct) { $acct = [string](Get-AsoCustomer $Tenant.TenantId).SignedInAs }
+    if (-not $acct) { $acct = 'alsecuro' }
+    @{ arm = $arm; graph = $graph; account = $acct }
 }
 
 function Start-AsoAzureAudit {
@@ -44,14 +48,17 @@ function Start-AsoAzureAudit {
     $prev = Get-ChildItem $out -Filter 'AzureSecurityAudit_*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     $waiver = Join-Path $out 'waivers.json'
     $zt = Get-AsoZtRoot; $modPath = Join-Path $zt 'appdata/ZeroTrustAssessment/Modules'
-    $envs = Get-AsoAzureEnv -Tenant $Tenant
+    $tok = Get-AsoAzureTokens -Tenant $Tenant
+    # The tokens go to the console in a file inside the private ALSecuro data folder; the console deletes it as its first action (the server removes leftovers after 3 minutes).
+    $tokFile = Join-Path (Get-AsoSubDir 'tokens') ('azrun-' + [guid]::NewGuid().ToString('N') + '.json')
+    [IO.File]::WriteAllText($tokFile, ($tok | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding($false)))
     $useBundle = (Test-Path $modPath)
-    $connect = if ($envs.ASO_ARM_TOKEN) { "Connect-AzAccount -AccessToken `$env:ASO_ARM_TOKEN -GraphAccessToken `$env:ASO_GRAPH_TOKEN -AccountId `$env:ASO_ACCOUNT -Tenant $(ConvertTo-AsoPsLiteral $Tenant.TenantId) | Out-Null; Remove-Item Env:ASO_ARM_TOKEN, Env:ASO_GRAPH_TOKEN -ErrorAction SilentlyContinue" } else { "Connect-AzAccount -Tenant $(ConvertTo-AsoPsLiteral $Tenant.TenantId) | Out-Null" }
+    $connect = "`$aso = Get-Content -Raw -LiteralPath $(ConvertTo-AsoPsLiteral $tokFile) | ConvertFrom-Json; Remove-Item -LiteralPath $(ConvertTo-AsoPsLiteral $tokFile) -Force -ErrorAction SilentlyContinue; if (-not `$aso.arm) { throw 'No Azure access token was handed over - start the assessment again.' }; Connect-AzAccount -AccessToken `$aso.arm $(if ($tok.graph) { '-GraphAccessToken $aso.graph ' })-AccountId `$aso.account -Tenant $(ConvertTo-AsoPsLiteral $Tenant.TenantId) -ErrorAction Stop | Out-Null"
     $pre = if ($useBundle) { "`$env:PSModulePath = $(ConvertTo-AsoPsLiteral $modPath) + [IO.Path]::PathSeparator + `$env:PSModulePath; " } else { '' }
     $cmd = "${pre}Import-Module Az.Accounts; $connect; & $(ConvertTo-AsoPsLiteral $script) $scope -OutputPath $(ConvertTo-AsoPsLiteral $out)"
     if (Test-Path $waiver) { $cmd += " -WaiverPath $(ConvertTo-AsoPsLiteral $waiver)" }
     if ($prev) { $cmd += " -PreviousReportPath $(ConvertTo-AsoPsLiteral $prev.FullName)" }
-    Start-AsoConsole -Title "ALSecuro - Azure baseline - $($Tenant.DisplayName)" -Command $cmd -WorkingDirectory (Get-AsoAzureDir) -Environment $envs
+    Start-AsoConsole -Title "ALSecuro - Azure baseline - $($Tenant.DisplayName)" -Command $cmd -WorkingDirectory (Get-AsoAzureDir)
 }
 
 function Start-AsoAzureRemediation {
