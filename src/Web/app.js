@@ -61,24 +61,27 @@ function act(path, body) {
   body = body || {};
   return api('POST', path, body).then(function (r) {
     if (r && r.needsApps) {
-      toast('Setting up the ALSecuro apps in your Microsoft Entra tenant - sign in with an admin of your own tenant in the browser window.');
-      return api('POST', 'apps/register', { confirmed: true }).then(function () {
-        return new Promise(function (resolve) {
-          var t0 = Date.now();
-          (function wait() {
-            Promise.all([api('GET', 'apps'), api('GET', 'state')]).then(function (x) {
-              var st = x[0] && x[0].status, jobs = (x[1] && x[1].jobs) || [];
-              var job = jobs.filter(function (j) { return j.name === 'Register ALSecuro apps'; })[0];
-              if (job && job.state === 'failed') { resolve({ error: job.error || 'unknown error' }); }
-              else if (st && st.Registered && !st.NeedsUpdate && (!job || job.state !== 'running')) { resolve({ ok: true }); }
-              else if (Date.now() - t0 > 420000) { resolve({ error: 'Timed out waiting for the registration.' }); }
-              else { setTimeout(wait, 2000); }
-            });
-          })();
+      return appsChoice().then(function (c) {
+        if (c === 'manual') { return showAppSetup().then(function (ok) { return ok ? act(path, body) : null; }); }
+        if (c !== 'auto') { return null; }
+        toast('Registering the ALSecuro apps - sign in with an admin of your own tenant in the browser window.');
+        return api('POST', 'apps/register', { confirmed: true }).then(function () {
+          return new Promise(function (resolve) {
+            var t0 = Date.now();
+            (function wait() {
+              Promise.all([api('GET', 'apps'), api('GET', 'state')]).then(function (x) {
+                var st = x[0] && x[0].status, jobs = (x[1] && x[1].jobs) || []; var job = jobs.filter(function (j) { return j.name === 'Register ALSecuro apps'; })[0];
+                if (job && job.state === 'failed') { resolve({ error: job.error || 'unknown error' }); }
+                else if (st && st.Registered && !st.NeedsUpdate && (!job || job.state !== 'running')) { resolve({ ok: true }); }
+                else if (Date.now() - t0 > 420000) { resolve({ error: 'Timed out waiting for the registration.' }); }
+                else { setTimeout(wait, 2000); }
+              });
+            })();
+          });
+        }).then(function (res) {
+          if (res.error) { return modal('Registering the ALSecuro apps failed', res.error, { ok: 'Close', noCancel: true }).then(function () { return null; }); }
+          toast('ALSecuro apps registered - continuing.'); return act(path, body);
         });
-      }).then(function (res) {
-        if (res.error) { return modal('Registering the ALSecuro apps failed', res.error, { ok: 'Close', noCancel: true }).then(function () { return null; }); }
-        toast('ALSecuro apps registered - continuing.'); return act(path, body);
       });
     }
     if (r && r.needsAzureWrite) {
@@ -215,6 +218,41 @@ function refreshPage() { var f = pageRefresh[S.page]; if (f) { try { f(); } catc
 function customerRows() { return (S.state && S.state.customers) || []; }
 var ISO_RE = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)$/;
 function fmtLocal(v) { if (typeof v !== 'string' || !ISO_RE.test(v)) { return v; } var d = new Date(v); if (isNaN(d.getTime())) { return v; } var p = function (n) { return (n < 10 ? '0' : '') + n; }; return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()); }
+function appsChoice() {
+  return new Promise(function (resolve) {
+    var ov = el('div', { class: 'modal' }); var box = el('div', { class: 'modalbox wide' }); ov.appendChild(box);
+    function done(v) { ov.remove(); resolve(v); }
+    box.appendChild(el('h3', { text: 'ALSecuro apps are not set up yet' }));
+    box.appendChild(el('p', { text: 'ALSecuro signs in to customers with its own apps, "ALSecuro by ALSO Group Assessment" and "ALSecuro by ALSO Group Enforce/Delete", so customers approve ALSecuro by name. The two apps have to exist once in your Microsoft Entra tenant.' }));
+    box.appendChild(el('p', { class: 'muted', text: 'Recommended: create them yourself in the Entra admin center in a few minutes. ALSecuro gives you the complete permission list to paste; no Microsoft tool is involved. Alternatively ALSecuro can create them automatically, which needs one sign-in with Microsoft’s own Microsoft Graph Command Line Tools app in your tenant.' }));
+    box.appendChild(el('div', { class: 'mactions' }, [btn('Cancel', 'ghost', function () { done('cancel'); }), btn('Create automatically (uses Microsoft’s tool once)', '', function () { done('auto'); }), btn('Show me how (recommended)', 'primary', function () { done('manual'); })]));
+    document.body.appendChild(ov);
+  });
+}
+function showAppSetup() {
+  return api('GET', 'apps/manifest').then(function (r) {
+    return new Promise(function (resolve) {
+      var ov = el('div', { class: 'modal' }); var box = el('div', { class: 'modalbox wide', style: 'max-height:90vh;overflow:auto' }); ov.appendChild(box);
+      function done(v) { ov.remove(); resolve(v); }
+      box.appendChild(el('h3', { text: 'Create the two ALSecuro apps in the Entra admin center' }));
+      var ol = el('ol'); [
+        'Open entra.microsoft.com > Entra ID > App registrations > New registration.',
+        'Name: the exact app name shown below. Supported account types: "Accounts in any organizational directory (Multitenant)". Redirect URI: platform "Public client/native (mobile & desktop)", value http://localhost. Click Register.',
+        'Open the app > Manifest. Replace the properties signInAudience, isFallbackPublicClient, publicClient and requiredResourceAccess with the JSON below (copy it) and Save. This adds every permission ALSecuro needs, including the deep scan and Azure.',
+        'Copy the "Application (client) ID" of the app.',
+        'Do the same for the second app, then paste both IDs at the bottom and click Save.'].forEach(function (t) { ol.appendChild(el('li', { text: t })); }); box.appendChild(ol);
+      [['assessment', r.assessment], ['enforce', r.enforce]].forEach(function (x) {
+        var m = x[1]; box.appendChild(el('h4', { text: m.Name + ' - ' + m.Permissions + ' permissions' }));
+        var ta = el('textarea', { style: 'width:100%;height:110px;font-family:monospace;font-size:11px', readonly: true }); ta.value = m.Json; box.appendChild(ta);
+        box.appendChild(btn('Copy the JSON for ' + (x[0] === 'assessment' ? 'Assessment' : 'Enforce/Delete'), 'sm', function () { ta.select(); try { document.execCommand('copy'); toast('Copied.'); } catch (e) { } }));
+      });
+      var a1 = el('input', { type: 'text', placeholder: 'Application (client) ID of "ALSecuro by ALSO Group Assessment"', style: 'width:100%;margin-top:10px' }); var a2 = el('input', { type: 'text', placeholder: 'Application (client) ID of "ALSecuro by ALSO Group Enforce/Delete"', style: 'width:100%;margin-top:6px' });
+      box.appendChild(a1); box.appendChild(a2);
+      box.appendChild(el('div', { class: 'mactions' }, [btn('Cancel', 'ghost', function () { done(false); }), btn('Save the two IDs', 'primary', function () { api('POST', 'apps/ids', { assessmentAppId: a1.value, enforceAppId: a2.value }).then(function (s) { if (s && s.ok) { toast('ALSecuro apps saved - continuing.'); done(true); } else { toast((s && s.error) || 'Could not save.', true); } }); })]));
+      document.body.appendChild(ov);
+    });
+  });
+}
 function openCustomerPicker() {
   var rows = customerRows(); var ov = el('div', { class: 'modal' }); var box = el('div', { class: 'modalbox wide' }); ov.appendChild(box);
   box.appendChild(el('h3', { text: 'Choose customers' })); var q = el('input', { type: 'text', placeholder: 'Search customers...', style: 'width:100%;margin:6px 0' }); box.appendChild(q);

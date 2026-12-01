@@ -110,3 +110,25 @@ function Get-AsoConsentLinks([string]$TenantId) {
     @(@{ Name = $st.AssessmentName; Url = "https://login.microsoftonline.com/$TenantId/adminconsent?client_id=$($st.AssessmentAppId)&redirect_uri=$([uri]::EscapeDataString('http://localhost'))" },
       @{ Name = $st.EnforceName; Url = "https://login.microsoftonline.com/$TenantId/adminconsent?client_id=$($st.EnforceAppId)&redirect_uri=$([uri]::EscapeDataString('http://localhost'))" })
 }
+
+function Get-AsoAppManifest {
+    # Paste-ready app manifest properties (with the real Microsoft Graph permission IDs) so the apps can be created by hand in the Entra admin center - no Microsoft tool sign-in needed.
+    param([ValidateSet('Assessment', 'Enforce')][string]$Key)
+    $m = Read-AsoJson (Join-Path (Get-AsoRoot) 'config/graph-permissions.json')
+    $names = if ($Key -eq 'Assessment') { @($m.assessment) } else { @($m.enforce) }
+    $graph = @(); $skipped = @()
+    foreach ($n in $names) { $id = [string]$m.graph.$n; if ($id) { $graph += [ordered]@{ id = $id; type = 'Scope' } } else { $skipped += $n } }
+    $o = [ordered]@{
+        signInAudience = 'AzureADMultipleOrgs'; isFallbackPublicClient = $true; publicClient = [ordered]@{ redirectUris = @('http://localhost') }
+        requiredResourceAccess = @([ordered]@{ resourceAppId = $script:AsoGraphAppId; resourceAccess = $graph }, [ordered]@{ resourceAppId = [string]$m.arm.resourceAppId; resourceAccess = @([ordered]@{ id = [string]$m.arm.scopeId; type = 'Scope' }) })
+    }
+    [pscustomobject]@{ Name = ($script:AsoAppDefs | Where-Object { $_.Key -eq $Key }).Name; Json = ($o | ConvertTo-Json -Depth 8); Permissions = $names.Count + 1; Skipped = $skipped }
+}
+
+function Set-AsoAppIds {
+    param([Parameter(Mandatory)][string]$AssessmentAppId, [Parameter(Mandatory)][string]$EnforceAppId)
+    foreach ($x in $AssessmentAppId, $EnforceAppId) { if ($x -notmatch '^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$') { throw "'$x' is not an Application (client) ID (a GUID)." } }
+    Set-AsoLocalSetting 'assessmentAppId' $AssessmentAppId.ToLowerInvariant(); Set-AsoLocalSetting 'enforceAppId' $EnforceAppId.ToLowerInvariant(); Set-AsoLocalSetting 'appsVersion' $script:AsoAppsVersion
+    Save-AsoAppConfig -AssessmentAppId $AssessmentAppId.ToLowerInvariant() -EnforceAppId $EnforceAppId.ToLowerInvariant() -TenantId '' -Version $script:AsoAppsVersion
+    Disconnect-AsoAll
+}
