@@ -41,10 +41,27 @@ function modal(title, text, opts) {
     $('#mok').onclick = function () { done(inp ? inp.value : true); }; $('#mcancel').onclick = function () { done(inp ? null : false); };
   });
 }
+function ensureWrite(ids) {
+  toast('A Microsoft sign-in window opens - sign in with an admin of the customer to allow this change.');
+  return api('POST', 'writesignin', { tenantIds: ids, confirmed: true }).then(function () {
+    return new Promise(function (resolve) {
+      var t0 = Date.now();
+      (function wait() {
+        api('GET', 'state').then(function (s) {
+          S.state = s; var rows = (s.customers || []).filter(function (c) { return ids.indexOf(c.tenantId) >= 0; });
+          if (rows.length && rows.every(function (c) { return c.write; })) { resolve(true); }
+          else if (Date.now() - t0 > 300000) { resolve(false); }
+          else { setTimeout(wait, 1500); }
+        });
+      })();
+    });
+  });
+}
 function act(path, body) {
   body = body || {};
   return api('POST', path, body).then(function (r) {
-    if (r && r.needsConfirm) { return modal('Please confirm', r.message).then(function (ok) { if (!ok) { return null; } body.confirmed = true; return api('POST', path, body).then(handle); }); }
+    if (r && r.needsWrite) { return ensureWrite(r.tenantIds).then(function (ok) { if (!ok) { toast('The sign-in was not completed.', true); return null; } return act(path, body); }); }
+    if (r && r.needsConfirm) { return modal('Please confirm', r.message).then(function (ok) { if (!ok) { return null; } body.confirmed = true; return api('POST', path, body).then(function (r2) { if (r2 && r2.needsWrite) { return ensureWrite(r2.tenantIds).then(function (ok) { return ok ? act(path, body) : null; }); } return handle(r2); }); }); }
     return handle(r);
   });
 }
@@ -171,6 +188,62 @@ function refreshPage() { var f = pageRefresh[S.page]; if (f) { try { f(); } catc
 function customerRows() { return (S.state && S.state.customers) || []; }
 var ISO_RE = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)$/;
 function fmtLocal(v) { if (typeof v !== 'string' || !ISO_RE.test(v)) { return v; } var d = new Date(v); if (isNaN(d.getTime())) { return v; } var p = function (n) { return (n < 10 ? '0' : '') + n; }; return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()); }
+function planCategory(t) {
+  if (t === 'ConditionalAccessPolicy') { return ['1', 'Conditional Access']; }
+  if (/Compliance/.test(t)) { return ['2', 'Device compliance']; }
+  if (/^(IntuneDeviceConfiguration|AdminTemplate|UpdateRing|DriverUpdateProfile)/.test(t)) { return ['3', 'Device configuration and updates']; }
+  if (t === 'IntuneSettingsCatalog') { return ['4', 'Settings catalog (security baselines)']; }
+  if (/^(AppProtection|AppConfig)/.test(t)) { return ['5', 'App protection']; }
+  if (/^(Group|NamedLocation|AuthenticationContext)$/.test(t)) { return ['9', 'Groups and locations (created automatically when a policy needs them)']; }
+  return ['6', 'Scripts, enrollment and other'];
+}
+function planSelectable(r) { return r.state === 'Missing' || (r.state === 'Drifted' && r.type !== 'ConditionalAccessPolicy'); }
+function makePlanView(o) {
+  var st = { rows: [], sel: {}, open: {} }; var wrap = el('div', { class: 'planview' }); var boxes = [];
+  function changed() { if (o.onChange) { o.onChange(); } }
+  function sync() { boxes.forEach(function (b) { var n = b.ids.filter(function (i) { return st.sel[i]; }).length; b.cb.checked = n > 0 && n === b.ids.length; b.cb.indeterminate = n > 0 && n < b.ids.length; }); }
+  function stateBadge(r) { var map = { Missing: ['Not deployed', 'badge b-warn'], InDesiredState: ['Already in tenant', 'badge b-ok'], Drifted: ['Differs from JSON', 'badge b-warn'], Unsupported: ['Manual', 'badge'], Unreadable: ['Could not read', 'badge b-bad'], Skipped: ['Not applicable', 'badge'] }; var x = map[r.state] || [r.state, 'badge']; return el('span', { class: x[1], text: x[0] }); }
+  function groupBy(rows, f) { var m = {}, ord = []; rows.forEach(function (r) { var k = f(r); if (!m[k]) { m[k] = []; ord.push(k); } m[k].push(r); }); return { m: m, ord: ord }; }
+  function selCb(ids, title) { var cb = el('input', { type: 'checkbox', title: title || 'Select' }); cb.onclick = function (e) { e.stopPropagation(); }; cb.onchange = function () { ids.forEach(function (i) { if (cb.checked) { st.sel[i] = true; } else { delete st.sel[i]; } }); sync(); changed(); }; boxes.push({ cb: cb, ids: ids }); return cb; }
+  function draw() {
+    wrap.textContent = ''; boxes = [];
+    if (!st.rows.length) { wrap.appendChild(el('div', { class: 'empty', text: o.empty })); return; }
+    var byT = groupBy(st.rows, function (r) { return r.tenant; });
+    byT.ord.forEach(function (tn) {
+      var trows = byT.m[tn]; var tOpen = st.open['t|' + tn] === undefined ? byT.ord.length === 1 : st.open['t|' + tn];
+      var tdet = el('details', { class: 'ptenant' }); if (tOpen) { tdet.setAttribute('open', ''); } tdet.ontoggle = function () { st.open['t|' + tn] = tdet.open; };
+      var tids = trows.filter(planSelectable).map(function (r) { return r.id; });
+      tdet.appendChild(el('summary', {}, [tids.length ? selCb(tids, 'Select everything missing for this customer') : null, el('b', { text: tn }), el('span', { class: 'muted', text: '  ' + trows.filter(function (r) { return r.state === 'Missing'; }).length + ' not deployed, ' + trows.filter(function (r) { return r.state === 'InDesiredState'; }).length + ' already in tenant' })]));
+      var byF = groupBy(trows, function (r) { return r.family + '|' + r.tier; });
+      byF.ord.forEach(function (fk) {
+        var frows = byF.m[fk]; var first = frows[0]; var skipped = frows.filter(function (r) { return r.state === 'Skipped'; })[0];
+        var miss = frows.filter(function (r) { return r.state === 'Missing'; }).length, have = frows.filter(function (r) { return r.state === 'InDesiredState'; }).length, diff = frows.filter(function (r) { return r.state === 'Drifted'; }).length;
+        var key = 'f|' + tn + '|' + fk; var fdet = el('details', { class: 'psolution' }); if (st.open[key] === true) { fdet.setAttribute('open', ''); } fdet.ontoggle = function () { st.open[key] = fdet.open; };
+        var fids = frows.filter(planSelectable).map(function (r) { return r.id; });
+        var title = (first.familyTitle || first.family) + (first.tier ? ' - ' + first.tier : '');
+        if (skipped) { fdet.appendChild(el('summary', {}, [el('b', { text: title }), el('span', { class: 'muted', text: '  Not applicable: ' + skipped.detail })])); tdet.appendChild(fdet); return; }
+        fdet.appendChild(el('summary', {}, [fids.length ? selCb(fids, 'Select all missing in this solution') : null, el('b', { text: title }), el('span', { class: 'muted', text: '  ' + miss + ' not deployed, ' + have + ' already in tenant' + (diff ? ', ' + diff + ' differ' : '') })]));
+        var byC = groupBy(frows, function (r) { return planCategory(r.type).join('|'); }); byC.ord.sort();
+        byC.ord.forEach(function (ck) {
+          var crows = byC.m[ck]; var cids = crows.filter(planSelectable).map(function (r) { return r.id; }); var ckey = 'c|' + key + ck;
+          var cdet = el('details', { class: 'pcat' }); if (st.open[ckey] === undefined ? ck.charAt(0) !== '9' : st.open[ckey]) { cdet.setAttribute('open', ''); } cdet.ontoggle = function () { st.open[ckey] = cdet.open; };
+          cdet.appendChild(el('summary', {}, [cids.length ? selCb(cids, 'Select all missing in this group') : null, document.createTextNode(ck.split('|')[1] + ' (' + crows.length + ')')]));
+          var tb = el('table', { class: 'ptable' });
+          crows.forEach(function (r) {
+            var tr = el('tr', {}); var td0 = el('td', { class: 'cb' }); if (planSelectable(r)) { var cb = el('input', { type: 'checkbox' }); cb.checked = !!st.sel[r.id]; cb.onchange = function () { if (cb.checked) { st.sel[r.id] = true; } else { delete st.sel[r.id]; } sync(); changed(); }; boxes.push({ cb: cb, ids: [r.id] }); td0.appendChild(cb); }
+            tr.appendChild(td0); tr.appendChild(el('td', { text: r.name })); tr.appendChild(el('td', {}, [stateBadge(r)])); tr.appendChild(el('td', { class: 'muted', text: r.detail || '' })); var tdp = el('td', {}); rowPortalCell(tdp, r); tr.appendChild(tdp); tb.appendChild(tr);
+          });
+          cdet.appendChild(tb); fdet.appendChild(cdet);
+        });
+        tdet.appendChild(fdet);
+      });
+      wrap.appendChild(tdet);
+    });
+    sync();
+  }
+  var api2 = { el: wrap, set: function (rows) { st.rows = rows || []; var ids = {}; st.rows.forEach(function (r) { ids[r.id] = true; }); Object.keys(st.sel).forEach(function (k) { if (!ids[k]) { delete st.sel[k]; } }); draw(); }, selected: function () { return Object.keys(st.sel); }, selectedRows: function () { return st.rows.filter(function (r) { return st.sel[r.id]; }); }, selectWhere: function (fn) { st.sel = {}; st.rows.forEach(function (r) { if (planSelectable(r) && fn(r)) { st.sel[r.id] = true; } }); sync(); draw(); changed(); }, setSelected: function (ids) { st.sel = {}; ids.forEach(function (i) { st.sel[i] = true; }); draw(); changed(); } };
+  draw(); return api2;
+}
 function deployDialog(rows) {
   rows = rows.filter(function (r) { return r.state === 'Missing' || (r.state === 'Drifted' && r.type !== 'ConditionalAccessPolicy'); });
   var nDrift = rows.filter(function (r) { return r.state === 'Drifted'; }).length;
@@ -185,7 +258,7 @@ function deployDialog(rows) {
   Object.keys(by).forEach(function (id) {
     var g = by[id]; var ca = g.rows.filter(function (r) { return r.type === 'ConditionalAccessPolicy'; }).length; var intune = g.rows.filter(function (r) { return /^(Intune|AppProtection|Autopilot|Enrollment|Platform|Health|Driver|Update|Notification|AppConfig)/.test(r.type); }).length; var other = g.rows.length - ca - intune;
     var c = cust[id] || {}; var cell = el('td', {});
-    if (c.write) { cell.appendChild(el('span', { class: 'badge b-ok', text: 'Changes enabled' })); } else { cell.appendChild(el('span', { class: 'badge b-warn', text: 'Changes not enabled' })); cell.appendChild(btn('Enable changes', 'sm', function () { act('writesignin', { tenantIds: [id], confirmed: true }); })); }
+    cell.appendChild(el('span', { class: 'badge ' + (c.write ? 'b-ok' : ''), text: c.write ? 'Sign-in ready' : 'Asks for sign-in when you deploy' }));
     t.appendChild(el('tr', {}, [el('th', { text: g.name }), el('td', { text: g.rows.length + ' policies: ' + ca + ' Conditional Access (off), ' + intune + ' Intune (unassigned)' + (other ? ', ' + other + ' groups / locations' : '') }), cell]));
   });
   box.appendChild(t);
@@ -297,13 +370,13 @@ var pageBuilders = {
       folderIn.value = '';
     };
     impBtn = btn('Choose folder...', '', function () { folderIn.click(); });
-    var impBox = el('div', { style: 'display:none;margin:6px 0 6px 22px' }, [el('p', { class: 'muted', text: 'Download a policy folder (for example a package from the ALSO GitHub repositories, or an IntuneManagement export) and choose it here. It must contain the export sub-folders such as ConditionalAccess, SettingsCatalog, CompliancePolicies, Groups, NamedLocations with JSON files. Groups and named locations that policies need are created automatically.' }), el('div', { class: 'toolbar' }, [impBtn, folderIn]), impInfo]);
+    var impBox = el('div', { style: 'display:none;margin:6px 0 6px 22px' }, [el('p', { class: 'muted', text: 'Download a policy folder (for example a package from the ALSO GitHub repositories, or an exported policy folder) and choose it here. It must contain the export sub-folders such as ConditionalAccess, SettingsCatalog, CompliancePolicies, Groups, NamedLocations with JSON files. Groups and named locations that policies need are created automatically.' }), el('div', { class: 'toolbar' }, [impBtn, folderIn]), impInfo]);
     var libBox = el('div', { style: 'display:none' }, [view.libsum, view.lib.el]);
     function setMode() { libBox.style.display = rMan.checked ? '' : 'none'; impBox.style.display = rImp.checked ? '' : 'none'; saveUi({ pmode: rMan.checked ? 'man' : rImp.checked ? 'imp' : 'rec' }); } rRec.onchange = setMode; rMan.onchange = setMode; rImp.onchange = function () { if (rImp.checked) { cc.input.checked = true; } setMode(); };
     if (S.ui.pmode === 'imp') { rImp.checked = true; rRec.checked = false; impBox.style.display = ''; }
     if (S.ui.pmode === 'man') { rMan.checked = true; rRec.checked = false; libBox.style.display = ''; }
     var cc = check('Also compare policy content (detect settings that differ from the JSON, not only missing policies)', false);
-    var all = check('Include packages for devices the customer does not have', false);
+    var all = { input: { checked: true }, el: null };
     function compare() {
       var s = needSel(); if (!s.length) { return; }
       var body = { tenantIds: s, tierOverride: to.value.trim(), all: all.input.checked };
@@ -313,19 +386,25 @@ var pageBuilders = {
       act('pkg/compare', body);
     }
     m.appendChild(card([el('h2', { text: '1  Compare with ALSO policies' }),
-      el('label', { class: 'radio' }, [rRec, document.createTextNode(' Recommended for each customer’s licence (automatic)')]), el('label', { class: 'radio' }, [rMan, document.createTextNode(' I choose the packages')]), el('label', { class: 'radio' }, [rImp, document.createTextNode(' Import a folder of policy JSON files (IntuneManagement style)')]),
+      el('label', { class: 'radio' }, [rRec, document.createTextNode(' Recommended for each customer’s licence (automatic)')]), el('label', { class: 'radio' }, [rMan, document.createTextNode(' I choose the packages')]), el('label', { class: 'radio' }, [rImp, document.createTextNode(' Import a folder of policy JSON files')]),
       libBox, impBox, view.lic,
-      el('div', { class: 'toolbar' }, [btn('Compare with ALSO policies', 'primary', compare), all.el, cc.el]),
+      el('div', { class: 'toolbar' }, [btn('Compare with ALSO policies', 'primary', compare), cc.el]),
       el('details', {}, [el('summary', { text: 'Licence detection and overrides' }), el('div', { class: 'toolbar' }, [btn('Detect licences', '', function () { var s = needSel(); if (s.length) { act('lic/detect', { tenantIds: s, override: lo.value.trim() }); } }), el('label', {}, [document.createTextNode('Licence override '), lo]), el('label', { style: 'margin-left:12px' }, [document.createTextNode('Tier override '), to])]), view.recs.el])]));
-    view.pkg = makeTable({ key: 'id', select: 'multi', max: 420, columns: [{ k: 'tenant', l: 'Customer' }, { k: 'state', l: 'Status', render: function (td, r) { var map = { Missing: ['Not deployed', 'badge b-warn'], InDesiredState: ['Already in tenant', 'badge b-ok'], Drifted: ['Differs from JSON', 'badge b-warn'], Unsupported: ['Manual', 'badge'], Unreadable: ['Could not read', 'badge b-bad'] }; var x = map[r.state] || [r.state, 'badge']; td.appendChild(el('span', { class: x[1], text: x[0] })); } }, { k: 'family', l: 'Package' }, { k: 'tier', l: 'Tier' }, { k: 'type', l: 'Type' }, { k: 'name', l: 'Policy' }, { k: 'detail', l: 'Detail' }, { k: 'portal', l: 'Portal', render: rowPortalCell }], empty: 'Click "Compare with ALSO policies" to see what is deployed and what is missing.', onChange: function () { updDeploy(); } });
+    view.pkg = makePlanView({ empty: 'Click "Compare with ALSO policies" to see every solution (Conditional Access, Windows, macOS, iOS, Android, servers ...) and what is deployed or missing.', onChange: function () { updDeploy(); } });
     view.psum = el('p', { class: 'muted' });
     var depBtn = btn('Deploy selected...', 'primary', function () { deployDialog(view.pkg.selectedRows()); }); view.depBtn = depBtn;
     function updDeploy() { var n = view.pkg.selectedRows().filter(function (r) { return r.state === 'Missing' || (r.state === 'Drifted' && r.type !== 'ConditionalAccessPolicy'); }).length; depBtn.textContent = n ? 'Deploy ' + n + ' selected...' : 'Deploy selected...'; depBtn.disabled = !n; }
     view.updDeploy = updDeploy;
     m.appendChild(card([el('h2', { text: '2  Review and deploy' }), view.psum,
       el('div', { class: 'toolbar' }, [btn('Select all missing', '', function () { view.pkg.selectWhere(function (r) { return r.state === 'Missing'; }); updDeploy(); }), btn('Select missing + differing', '', function () { view.pkg.selectWhere(function (r) { return r.state === 'Missing' || (r.state === 'Drifted' && r.type !== 'ConditionalAccessPolicy'); }); updDeploy(); }), btn('Select none', '', function () { view.pkg.setSelected([]); updDeploy(); }), depBtn, btn('Undo last deployment', 'danger', function () { var s = needSel(); if (s.length) { act('undo', { tenantIds: s, dry: false }); } })]),
-      view.pkg.el, el('p', { class: 'muted', text: 'Tip: use the search box to narrow the list (for example "Conditional" or a customer), then Select all missing selects only what is visible and missing.' })]));
+      view.pkg.el, el('p', { class: 'muted', text: 'Tick a whole customer, a solution (for example Windows 11) or a group (for example Conditional Access), or single policies. Open sections with the arrow.' })]));
     updDeploy();
+
+    view.tset = makeTable({ key: 'id', select: 'multi', max: 460, columns: [{ k: 'area', l: 'Area' }, { k: 'title', l: 'Setting' }, { k: 'choice', l: 'Set to', render: function (td, r) { var sel = el('select', {}, [el('option', { value: 'recommended', text: r.recommended + ' (recommended)' }), el('option', { value: 'alternative', text: r.alternative })]); sel.value = (view.tchoice[r.id] || 'recommended'); sel.onclick = function (e) { e.stopPropagation(); }; sel.onchange = function () { view.tchoice[r.id] = sel.value; }; td.appendChild(sel); } }, { k: 'state', l: 'Selected customers today' }], empty: 'Loading...' });
+    view.tchoice = {};
+    m.appendChild(card([el('h2', { text: '3  Tenant-wide settings' }), el('p', { class: 'muted', text: 'Tick the settings you want to change, choose the value, and apply them to the customers selected on the Customers page. The previous values are saved, so the change can be undone.' }), view.tset.el,
+      el('div', { class: 'toolbar', style: 'margin-top:8px' }, [btn('Select all', '', function () { view.tset.selectAll(); }), btn('Preview (no changes)', '', function () { tsApply(true); }), btn('Apply to selected customers', 'primary', function () { tsApply(false); }), btn('Undo last change', 'danger', function () { var s = needSel(); if (s.length) { act('undo', { tenantIds: s, dry: false }); } })])]));
+    function tsApply(dry) { var s = needSel(); if (!s.length) { return; } var ids = view.tset.selected(); if (!ids.length) { toast('Tick at least one setting.', true); return; } act('tsettings/apply', { tenantIds: s, dry: dry, settings: ids.map(function (i) { return { id: i, option: view.tchoice[i] || 'recommended' }; }) }); }
     view.applog = makeTable({ key: 'k', search: false, max: 320, columns: [{ k: 'outcome', l: 'Result', t: 'badge' }, { k: 'tenant', l: 'Customer' }, { k: 'type', l: 'Type' }, { k: 'name', l: 'Policy' }, { k: 'detail', l: 'Details / error', pre: true }, { k: 'portal', l: 'Portal', render: rowPortalCell }], empty: 'No deployment run yet in this session.' });
     m.appendChild(card([el('h2', { text: 'Deployment results (what happened, including full error messages)' }), view.applog.el]));
     var bg = uiField('bg', el('input', { type: 'text', placeholder: 'break-glass group id (GUID, optional)' }));
@@ -358,7 +437,7 @@ var pageBuilders = {
     m.appendChild(card([el('h2', { text: '1  Golden configurations' }), types, el('div', { class: 'toolbar' }, [btn('Snapshot selected customer as golden', 'primary', function () { var s = needSel(); if (s.length !== 1) { toast('Select exactly ONE customer.', true); return; } var ty = Object.keys(view.types).filter(function (k) { return view.types[k].checked; }); modal('Name this golden configuration', 'Give the snapshot a name:', { input: true, value: 'Golden - ' + ((customerRows().filter(function (c) { return c.tenantId === s[0]; })[0] || {}).name || ''), ok: 'Create snapshot' }).then(function (n) { if (n) { act('golden/create', { tenantIds: s, name: n, types: ty }); } }); }), btn('Import file', '', function () { file.click(); }), btn('Export file', '', function () { var g = view.golden.selected()[0]; if (!g) { toast('Select a golden configuration.', true); return; } window.location = '/api/golden/export?id=' + encodeURIComponent(g); }), btn('Delete', 'danger', function () { var g = view.golden.selected()[0]; if (g) { act('golden/delete', { id: g }).then(refreshPage); } }), btn('Open folder', '', function () { api('POST', 'openfolder', { what: 'golden' }); }), file]), view.golden.el]));
     var dry = check('Dry run (no changes)', true), bg = el('input', { type: 'text', placeholder: 'break-glass group id (GUID)' }); view.cdry = dry.input;
     view.res = makeTable({ key: 'id', select: 'multi', max: 360, columns: [{ k: 'tenant', l: 'Customer' }, { k: 'state', l: 'State', t: 'badge' }, { k: 'type', l: 'Type' }, { k: 'name', l: 'Resource' }, { k: 'risk', l: 'Risk' }, { k: 'detail', l: 'Detail' }], empty: 'Compare to see differences.' });
-    m.appendChild(card([el('h2', { text: '2  Compare and apply to selected customers' }), el('div', { class: 'toolbar' }, [btn('Enable changes (write sign-in)', '', function () { var s = needSel(); if (s.length) { act('writesignin', { tenantIds: s }); } }), btn('Compare with golden', 'primary', function () { var s = needSel(); var g = view.golden.selected()[0]; if (!s.length) { return; } if (!g) { toast('Select a golden configuration first.', true); return; } act('clone/compare', { tenantIds: s, golden: g }); }), btn('Apply selected results', '', function () { var r = view.res.selected(); if (!r.length) { toast('Select Missing / Drifted rows.', true); return; } act('clone/apply', { rowIds: r, dry: dry.input.checked, bg: bg.value.trim() }); }), btn('Undo last apply', 'danger', function () { var s = needSel(); if (s.length) { act('undo', { tenantIds: s, dry: dry.input.checked }); } }), dry.el, bg]), view.res.el]));
+    m.appendChild(card([el('h2', { text: '2  Compare and apply to selected customers' }), el('div', { class: 'toolbar' }, [btn('Compare with golden', 'primary', function () { var s = needSel(); var g = view.golden.selected()[0]; if (!s.length) { return; } if (!g) { toast('Select a golden configuration first.', true); return; } act('clone/compare', { tenantIds: s, golden: g }); }), btn('Apply selected results', '', function () { var r = view.res.selected(); if (!r.length) { toast('Select Missing / Drifted rows.', true); return; } act('clone/apply', { rowIds: r, dry: dry.input.checked, bg: bg.value.trim() }); }), btn('Undo last apply', 'danger', function () { var s = needSel(); if (s.length) { act('undo', { tenantIds: s, dry: dry.input.checked }); } }), dry.el, bg]), view.res.el]));
     view.bk = makeTable({ key: 'created', max: 200, columns: [{ k: 'created', l: 'Backup (first selected customer)' }, { k: 'resources', l: 'Resources', num: true }, { k: 'sizeKB', l: 'Size KB', num: true }, { k: 'types', l: 'Areas' }], empty: 'No backups for the first selected customer.' });
     m.appendChild(card([el('h2', { text: '3  Backups (exact copy of a customer’s own configuration)' }), el('div', { class: 'toolbar' }, [btn('Back up selected now', 'primary', function () { var s = needSel(); if (s.length) { act('backup', { tenantIds: s }); } }), btn('Back up all customers', '', function () { act('backup', { all: true }); }), btn('Compare latest backup with live', '', function () { var s = needSel(); if (s.length) { act('backup/compare', { tenantIds: s }); } })]), el('p', { class: 'muted', text: 'To restore: Compare latest backup with live, select the rows to bring back in the results table above, and Apply. Restored Conditional Access policies come back report-only. Backups contain tenant configuration - keep this PC encrypted.' }), view.bk.el]));
   },
@@ -430,10 +509,11 @@ var pageRefresh = {
     });
   },
   packages: function () {
+    api('GET', 'tsettings?tenants=' + encodeURIComponent(selIds().join(','))).then(function (r) { if (view.tset) { view.tset.set(r.rows || []); } });
     api('GET', 'applylog').then(function (r) { if (view.applog) { view.applog.set((r.rows || []).map(function (x, i) { x.k = i; return x; })); } });
     api('GET', 'library').then(function (r) { if (view.lib) { view.lib.set(r.rows || []); if (view.libsum) { view.libsum.textContent = r.text || ''; } } });
     var s = selIds(); api('GET', 'recs?tenants=' + encodeURIComponent(s.join(','))).then(function (r) { if (!view.recs) { return; } view.recs.set((r.rows || []).map(function (x, i) { x.k = i; return x; })); });
-    api('GET', 'licinfo?tenants=' + encodeURIComponent(s.join(','))).then(function (r) { if (!view.lic) { return; } view.lic.textContent = (r.rows || []).forEach ? '' : ''; (r.rows || []).forEach(function (x) { var box = el('div', { class: 'note' + (x.ok ? '' : ' warn') }); box.appendChild(el('b', { text: x.tenant + ': ' })); box.appendChild(document.createTextNode(x.ok ? x.plan + (x.addons ? ' + ' + x.addons : '') : (x.plan || 'not detected'))); if (x.evidence) { box.appendChild(el('div', { class: 'muted', text: 'Detected from: ' + x.evidence })); } if (x.skus) { box.appendChild(el('div', { class: 'muted', text: 'Active SKUs: ' + x.skus })); } if (x.notes) { box.appendChild(el('div', { class: 'muted', text: x.notes })); } view.lic.appendChild(box); }); });
+    api('GET', 'licinfo?tenants=' + encodeURIComponent(s.join(','))).then(function (r) { if (!view.lic) { return; } view.lic.textContent = (r.rows || []).forEach ? '' : ''; (r.rows || []).forEach(function (x) { var box = el('div', { class: 'note' + (x.ok ? '' : ' warn') }); box.appendChild(el('b', { text: x.tenant + ': ' })); box.appendChild(document.createTextNode(x.ok ? x.plan + (x.addons ? ' + ' + x.addons : '') : (x.plan || 'not detected'))); if (x.evidence) { box.appendChild(el('div', { class: 'muted', text: 'Detected from: ' + x.evidence })); } if (x.skus) { box.appendChild(el('div', { class: 'muted', text: 'Active SKUs: ' + x.skus })); } view.lic.appendChild(box); }); });
     api('GET', 'pkg').then(function (r) { if (!view.pkg) { return; } view.pkg.set(r.rows || []); if (view.updDeploy) { view.updDeploy(); } var g = function (st) { return (r.rows || []).filter(function (x) { return x.state === st; }).length; }; if (view.psum) view.psum.textContent = 'To deploy (missing): ' + g('Missing') + '  |  Already present: ' + g('InDesiredState') + '  |  Manual (not auto-deployable): ' + g('Unsupported') + '  |  Unreadable: ' + g('Unreadable') + '  -  select rows and Deploy.'; });
   },
   alerts: function () {

@@ -151,13 +151,14 @@ function Get-AsoTenantsFromBody($Body, [switch]$AllIfEmpty) {
     @($ids | ForEach-Object { Get-AsoCustomer ([string]$_) } | Where-Object { $_ })
 }
 function Test-AsoNeedSignIn($Tenants) { @($Tenants | Where-Object { $_.Source -ne 'Demo' -and -not (Test-AsoSignedIn -Tenant $_) } | ForEach-Object { $_.DisplayName }) }
+function New-AsoNeedWrite($Tenants) { $n = @($Tenants | Where-Object { $_.Source -ne 'Demo' -and -not (Test-AsoSignedIn -Tenant $_ -Client GraphWrite) }); if ($n.Count) { @{ ok = $false; needsWrite = $true; tenantIds = @($n | ForEach-Object { $_.TenantId }); names = @($n | ForEach-Object { $_.DisplayName }); error = "Sign in again to allow changes for: $(($n | ForEach-Object { $_.DisplayName }) -join ', ')" } } else { $null } }
 function Test-AsoNeedWrite($Tenants) { @($Tenants | Where-Object { $_.Source -ne 'Demo' -and -not (Test-AsoSignedIn -Tenant $_ -Client GraphWrite) } | ForEach-Object { $_.DisplayName }) }
 function New-AsoErr([string]$Msg) { @{ ok = $false; error = $Msg } }
 function New-AsoNeedConfirm([string]$Msg) { @{ ok = $false; needsConfirm = $true; message = $Msg } }
 
 function Register-AsoRow($Row, [string]$Kind) {
-    $id = [guid]::NewGuid().ToString('N'); $script:RowIndex[$id] = $Row
-    [pscustomobject]@{ id = $id; tenant = $Row.Tenant; tenantId = $Row.TenantId; state = $Row.State; type = $Row.Type; name = $Row.Name; risk = $Row.Risk; detail = $Row.Detail; family = [string]$Row.Family; tier = [string]$Row.Tier; portal = (Get-AsoPortalUrl $Row.TenantId $Row.Type $Row.CurrentId) }
+    $sha = [Security.Cryptography.SHA1]::Create(); $id = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("$($Row.TenantId)|$($Row.Family)|$($Row.Type)|$($Row.Name)|$Kind")) | ForEach-Object { $_.ToString('x2') }); $script:RowIndex[$id] = $Row
+    [pscustomobject]@{ id = $id; tenant = $Row.Tenant; tenantId = $Row.TenantId; state = $Row.State; type = $Row.Type; name = $Row.Name; risk = $Row.Risk; detail = $Row.Detail; family = [string]$Row.Family; familyTitle = $(if ($Row.Family -eq 'Import') { 'Imported folder' } elseif ($Row.Family) { [string](Get-AsoPackageFamily ([string]$Row.Family)).title } else { '' }); tier = [string]$Row.Tier; portal = (Get-AsoPortalUrl $Row.TenantId $Row.Type $Row.CurrentId) }
 }
 function Get-AsoRowsByIds($Ids) { @($Ids | ForEach-Object { $script:RowIndex[[string]$_] } | Where-Object { $_ }) }
 
@@ -221,6 +222,8 @@ function Invoke-AsoApi {
         'POST assess' { return Api-Assess $Body }
         'POST dashboard' { $p = Export-AsoDashboard; return @{ ok = $true; url = '/reports/dashboard.html' } }   # printable HTML report
         'POST report' { $c = Get-AsoCustomer ([string]$Body.tenantId); if (-not $c) { return New-AsoErr 'Unknown customer.' }; [void](Export-AsoDashboard); $f = Join-Path (Get-AsoSubDir 'reports') "tenants/$($c.TenantId)/index.html"; if (-not (Test-Path $f)) { return New-AsoErr 'No assessment results for this customer yet - run an assessment first.' }; return @{ ok = $true; url = "/reports/tenants/$($c.TenantId)/index.html" } }
+        'GET tsettings' { return Api-TSettings $Query }
+        'POST tsettings/apply' { return Api-TSettingsApply $Body }
         'POST pkg/import' { return Api-PkgImport $Body }
         'GET applylog' { return @{ ok = $true; rows = @($script:LastApply | ForEach-Object { [pscustomobject]@{ tenant = $_.Tenant; type = $_.Type; name = $_.Name; outcome = $_.Outcome; detail = $_.Detail; portal = $(if ($_.Outcome -in 'Created', 'Updated') { Get-AsoPortalUrl $_.TenantId $_.Type $_.Id } else { '' }) } }) } }
         'POST docs/build' { return Api-DocsBuild $Body }
@@ -461,6 +464,55 @@ function Api-PkgImport($Body) {
     } catch { New-AsoErr $_.Exception.Message } finally { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
+
+
+function Api-TSettings($Query) {
+    $ids = @(([string]$Query['tenants']) -split ',' | Where-Object { $_ })
+    $res = @{}; foreach ($id in $ids) { $r = Get-AsoResult $id 'TenantSettings'; if ($r) { $t = @($r.Tables | Where-Object { $_.Id -eq 'settings' })[0]; foreach ($row in @($t.Rows)) { if (-not $row.Key) { continue }; if (-not $res.ContainsKey([string]$row.Key)) { $res[$row.Key] = @() }; $res[$row.Key] += [pscustomobject]@{ tenantId = $id; status = [string]$row.Status; current = [string]$row.Current } } } }
+    $rows = foreach ($s in Get-AsoTSettingRegistry) {
+        $st = @($res[[string]$s.key]); $ok = @($st | Where-Object status -eq 'Compliant').Count; $drift = @($st | Where-Object status -eq 'Drift').Count
+        [pscustomobject]@{ id = [string]$s.id; area = [string]$s.area; title = [string]$s.title; recommended = [string]$s.options.recommended.label; alternative = [string]$s.options.alternative.label
+            state = $(if (-not $st.Count -or ($ok -eq 0 -and $drift -eq 0)) { 'Not assessed' } elseif ($drift) { "$drift of $($st.Count) differ from the recommendation" } else { "All $ok follow the recommendation" }) }
+    }
+    @{ ok = $true; rows = @($rows) }
+}
+
+function Api-TSettingsApply($Body) {
+    $t = @(Get-AsoTenantsFromBody $Body); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
+    $choices = @{}; foreach ($c in @($Body.settings)) { if ($c.id -and $c.option -in 'recommended', 'alternative') { $choices[[string]$c.id] = [string]$c.option } }
+    if (-not $choices.Count) { return New-AsoErr 'Tick at least one setting.' }
+    $dry = [bool]$Body.dry
+    if (-not $dry) { $nw = New-AsoNeedWrite $t; if ($nw) { return $nw }
+        if (-not $Body.confirmed) { return New-AsoNeedConfirm "Change $($choices.Count) tenant-wide setting(s) in $($t.Count) customer(s)? The previous values are saved so you can undo." } }
+    [void](Add-AsoWebJob -Name $(if ($dry) { 'Tenant settings preview' } else { 'Apply tenant settings' }) -Arguments @{ Tenants = @($t); Choices = $choices; Dry = $dry } -Script {
+            $reg = Get-AsoTSettingRegistry
+            foreach ($t in @($AsoArgs.Tenants)) {
+                if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
+                $rp = [ordered]@{ schema = 'alsecuro.restore-point/1'; tenantId = $t.TenantId; tenantName = $t.DisplayName; createdUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); snapshot = 'Tenant-wide settings'; whatIf = [bool]$AsoArgs.Dry; created = @(); updated = @() }
+                $cache = @{}
+                foreach ($s in $reg) {
+                    if (-not $AsoArgs.Choices.ContainsKey([string]$s.id)) { continue }
+                    $o = [ordered]@{ Type = 'TenantSetting'; Name = "$($s.title): $($s.options.($AsoArgs.Choices[[string]$s.id]).label)"; Action = "PATCH $($s.path)"; Outcome = ''; Detail = ''; Tenant = $t.DisplayName; TenantId = $t.TenantId; Id = '' }
+                    try {
+                        $body = $s.options.($AsoArgs.Choices[[string]$s.id]).body | ConvertTo-Json -Depth 10 | ConvertFrom-Json -AsHashtable
+                        if ($AsoArgs.Dry) { $o.Outcome = 'WhatIf'; $o.Detail = 'Would change' }
+                        else {
+                            if (-not $cache.ContainsKey($s.path)) { $cache[$s.path] = Invoke-AsoGraph -Tenant $t -Uri $s.path }
+                            $cur = $cache[$s.path]
+                            $prior = [ordered]@{}; foreach ($k in $body.Keys) { if ($k -eq '@odata.type') { $prior[$k] = $body[$k] } elseif ($body[$k] -is [hashtable]) { $sub = [ordered]@{}; foreach ($k2 in $body[$k].Keys) { $sub[$k2] = $cur.$k.$k2 }; $prior[$k] = $sub } else { $prior[$k] = $cur.$k } }
+                            $rp.updated += [ordered]@{ type = 'TenantSetting'; name = $o.Name; id = ''; method = 'PATCH'; path = [string]$s.path; prior = $prior; beta = $false }
+                            [void](Invoke-AsoGraph -Tenant $t -Method PATCH -Uri $s.path -Body $body -Write)
+                            $o.Outcome = 'Updated'; $o.Detail = 'Changed'
+                        }
+                    } catch { $o.Outcome = 'Failed'; $o.Detail = Get-AsoErrText $_ }
+                    [pscustomobject]$o
+                }
+                if (-not $AsoArgs.Dry -and $rp.updated.Count) { $f = Join-Path (Get-AsoBackupDir $t) ("restorepoint-{0}.json" -f (Get-Date).ToString('yyyyMMdd-HHmmss')); Save-AsoJson -Object $rp -Path $f -Depth 20 }
+            }
+            Stop-AsoDemo } -OnDone { param($s) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); Format-AsoOutcomeSummary @($s.Output) 'Settings:' })
+    @{ ok = $true }
+}
+
 function Api-Owners {
     # Who owns which enterprise app, across customers (apps WITH owners first-class: this is what an MSP needs to know).
     $out = New-Object System.Collections.Generic.List[object]
@@ -590,7 +642,7 @@ function Api-ResultSet([string]$Kind) {
     $sets = if ($Kind -eq 'pkg') { $script:PkgSets } else { $script:CloneSets }
     $rows = New-Object System.Collections.Generic.List[object]
     foreach ($s in $sets.Values) { foreach ($r in $s.Rows) { $rows.Add((Register-AsoRow $r $Kind)) } }
-    $sorted = @($rows | Sort-Object tenant, family, @{e = { switch ($_.state) { 'Drifted' { 0 } 'Missing' { 1 } 'NeedsMapping' { 2 } 'Unsupported' { 3 } default { 4 } } } }, type, name)
+    $sorted = @($rows | Sort-Object tenant, family, @{e = { switch ($_.state) { 'Drifted' { 0 } 'Missing' { 1 } 'NeedsMapping' { 2 } 'Unsupported' { 3 } 'Skipped' { 5 } default { 4 } } } }, type, name)
     @{ ok = $true; rows = $sorted }
 }
 
@@ -647,7 +699,7 @@ function Api-ApplyRows($Body, [string]$Kind) {
     $groups = @($rows | Group-Object TenantId, Family)
     $tenants = @($rows | Group-Object TenantId | ForEach-Object { Get-AsoCustomer $_.Name })
     if (-not $dry) {
-        $need = Test-AsoNeedWrite $tenants; if ($need.Count) { return New-AsoErr "Changes are not enabled for: $($need -join ', '). Use 'Enable changes (write sign-in)' first." }
+        $nw = New-AsoNeedWrite $tenants; if ($nw) { return $nw }
         if (-not $Body.confirmed) { return New-AsoNeedConfirm "APPLY $($rows.Count) change(s) to $($tenants.Count) customer(s)? Conditional Access policies are created $(if ($Kind -eq 'pkg') { if ($caState -eq 'disabled') { 'OFF' } else { 'REPORT-ONLY' } } else { 'REPORT-ONLY' }), Intune policies unassigned, nothing is deleted, and a restore point is written (you can undo)." }
     }
     $payload = @($groups | ForEach-Object { $first = $_.Group[0]; $doc = if ($Kind -eq 'pkg') { $sets[$first.TenantId].Docs[$first.Family] } else { $sets[$first.TenantId].Snapshot }; @{ Tenant = (Get-AsoCustomer $first.TenantId); Rows = @($_.Group); Doc = $doc } })
@@ -668,7 +720,7 @@ function Api-Undo($Body) {
     $rp = @(Get-AsoRestorePoints $t[0]) | Select-Object -First 1; if (-not $rp) { return New-AsoErr 'No restore point for this customer.' }
     $dry = [bool]$Body.dry
     if (-not $dry) {
-        $need = Test-AsoNeedWrite $t; if ($need.Count) { return New-AsoErr "Enable changes (write sign-in) for $($need -join ', ') first." }
+        $nw = New-AsoNeedWrite $t; if ($nw) { return $nw }
         if (-not $Body.confirmed) { return New-AsoNeedConfirm "Undo the apply from $($rp.Created)? $($rp.Created_n) created object(s) are DELETED, $($rp.Updated_n) updated one(s) are reverted." }
     }
     [void](Add-AsoWebJob -Name 'Undo apply' -Arguments @{ T = $t[0]; F = $rp.File; Dry = $dry } -Script {
@@ -759,7 +811,7 @@ function Api-FixApply($Body) {
     $dry = [bool]$Body.dry; $bg = [string]$Body.bg; if (-not (Test-AsoGuid $bg)) { return New-AsoErr 'Break-glass group id must be a GUID.' }
     $manual = @($rows | Where-Object Kind -eq 'manual'); $pkg = @($rows | Where-Object Kind -eq 'package')
     if (-not $dry -and $pkg.Count) {
-        $need = Test-AsoNeedWrite @($pkg | Group-Object TenantId | ForEach-Object { Get-AsoCustomer $_.Name }); if ($need.Count) { return New-AsoErr "Changes are not enabled for: $($need -join ', '). Use 'Enable changes (write sign-in)' first." }
+        $nw = New-AsoNeedWrite @($pkg | Group-Object TenantId | ForEach-Object { Get-AsoCustomer $_.Name }); if ($nw) { return $nw }
     }
     if (-not $dry -and $pkg.Count -and -not $Body.confirmed) { return New-AsoNeedConfirm "APPLY $($pkg.Count) package fix(es)? Conditional Access policies are created OFF, Intune policies unassigned, nothing is deleted, and a restore point is written (you can undo). Manual items are not changed." }
     if ($pkg.Count) {

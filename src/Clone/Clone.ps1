@@ -378,7 +378,16 @@ function Invoke-AsoCloneApply {
                     $r.Action = "POST $($d.Create)"
                     if ($WhatIf) { $r.Outcome = 'WhatIf'; $r.Detail = 'Would create'; if ($targetMap.ContainsKey($d.Id)) { $targetMap[$d.Id][[string]$row.Name] = 'planned-' + [guid]::NewGuid().ToString() } }
                     else {
-                        $new = Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri $d.Create -Body $body -Write -Beta:([bool]$d.Beta)
+                        $new = $null; $try = 0
+                        while ($true) {
+                            $try++
+                            try { $new = Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri $d.Create -Body $body -Write -Beta:([bool]$d.Beta); break }
+                            catch {
+                                # Newly created groups / locations take a few seconds to replicate in Entra: retry the Conditional Access policy instead of failing.
+                                if ($d.Id -eq 'ConditionalAccessPolicy' -and $try -lt 7 -and [string]$_.Exception.Message -match 'HTTP 400' -and [string]$_.Exception.Message -match '(?i)not found|does not exist|doesn.t exist|invalid.*(group|user|location|reference)|One or more') { if ($OnProgress) { & $OnProgress "Waiting for Entra to replicate new objects ($try/6)..." }; Start-Sleep -Seconds (6 * $try); continue }
+                                throw
+                            }
+                        }
                         $rp.created += [ordered]@{ type = $d.Id; name = $row.Name; id = [string]$new.id; uri = $d.Create; beta = [bool]$d.Beta }
                         if ($d.Id -eq 'NamedLocation') { $targetLoc[[string]$row.Name] = [string]$new.id }
                         if ($targetMap.ContainsKey($d.Id)) { $targetMap[$d.Id][[string]$row.Name] = [string]$new.id }

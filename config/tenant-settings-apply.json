@@ -1,0 +1,279 @@
+{
+ "_comment": "Tenant-wide settings that can be switched from ALSecuro. Each option is a Graph PATCH. 'recommended' is the ALSO baseline value. Current state per customer comes from the Tenant settings assessment (key).",
+ "settings": [
+  {
+   "id": "TS-USERS-APPS",
+   "area": "Users",
+   "title": "Users can register applications",
+   "key": "TS-USERS-APPS",
+   "path": "/policies/authorizationPolicy",
+   "options": {
+    "recommended": {
+     "label": "Block (admins only)",
+     "body": {
+      "defaultUserRolePermissions": {
+       "allowedToCreateApps": false
+      }
+     }
+    },
+    "alternative": {
+     "label": "Allow all users",
+     "body": {
+      "defaultUserRolePermissions": {
+       "allowedToCreateApps": true
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "TS-USERS-GROUPS",
+   "area": "Users",
+   "title": "Users can create security groups",
+   "key": "TS-USERS-GROUPS",
+   "path": "/policies/authorizationPolicy",
+   "options": {
+    "recommended": {
+     "label": "Block (admins only)",
+     "body": {
+      "defaultUserRolePermissions": {
+       "allowedToCreateSecurityGroups": false
+      }
+     }
+    },
+    "alternative": {
+     "label": "Allow all users",
+     "body": {
+      "defaultUserRolePermissions": {
+       "allowedToCreateSecurityGroups": true
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "TS-TENANT-CREATE",
+   "area": "Users",
+   "title": "Users can create tenants",
+   "key": "TS-TENANT-CREATE",
+   "path": "/policies/authorizationPolicy",
+   "options": {
+    "recommended": {
+     "label": "Block (admins only)",
+     "body": {
+      "defaultUserRolePermissions": {
+       "allowedToCreateTenants": false
+      }
+     }
+    },
+    "alternative": {
+     "label": "Allow all users",
+     "body": {
+      "defaultUserRolePermissions": {
+       "allowedToCreateTenants": true
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "TS-EMAIL-JOIN",
+   "area": "Users",
+   "title": "Email-verified users can join the organisation",
+   "key": "TS-EMAIL-JOIN",
+   "path": "/policies/authorizationPolicy",
+   "options": {
+    "recommended": {
+     "label": "Off",
+     "body": {
+      "allowEmailVerifiedUsersToJoinOrganization": false
+     }
+    },
+    "alternative": {
+     "label": "On",
+     "body": {
+      "allowEmailVerifiedUsersToJoinOrganization": true
+     }
+    }
+   }
+  },
+  {
+   "id": "TS-MSOL",
+   "area": "Users",
+   "title": "Block legacy MSOnline PowerShell",
+   "key": "TS-MSOL",
+   "path": "/policies/authorizationPolicy",
+   "options": {
+    "recommended": {
+     "label": "Block",
+     "body": {
+      "blockMsolPowerShell": true
+     }
+    },
+    "alternative": {
+     "label": "Allow",
+     "body": {
+      "blockMsolPowerShell": false
+     }
+    }
+   }
+  },
+  {
+   "id": "TS-GUEST-ROLE",
+   "area": "External collaboration",
+   "title": "Guest user access",
+   "key": "TS-GUEST-ROLE",
+   "path": "/policies/authorizationPolicy",
+   "options": {
+    "recommended": {
+     "label": "Restricted (most restrictive)",
+     "body": {
+      "guestUserRoleId": "10dae51f-b6af-4016-8d66-8c2a99b929b3"
+     }
+    },
+    "alternative": {
+     "label": "Limited (Microsoft default)",
+     "body": {
+      "guestUserRoleId": "2af84b1e-32c8-42b7-82bc-daa82404023b"
+     }
+    }
+   }
+  },
+  {
+   "id": "TS-INVITES",
+   "area": "External collaboration",
+   "title": "Who can invite guests",
+   "key": "TS-INVITES",
+   "path": "/policies/authorizationPolicy",
+   "options": {
+    "recommended": {
+     "label": "Admins and Guest Inviters only",
+     "body": {
+      "allowInvitesFrom": "adminsAndGuestInviters"
+     }
+    },
+    "alternative": {
+     "label": "Everyone",
+     "body": {
+      "allowInvitesFrom": "everyone"
+     }
+    }
+   }
+  },
+  {
+   "id": "TS-CONSENT",
+   "area": "Applications",
+   "title": "User consent to apps",
+   "key": "TS-CONSENT",
+   "path": "/policies/authorizationPolicy",
+   "options": {
+    "recommended": {
+     "label": "Low-risk apps from verified publishers only",
+     "body": {
+      "permissionGrantPolicyIdsAssignedToDefaultUserRole": [
+       "ManagePermissionGrantsForSelf.microsoft-user-default-low"
+      ]
+     }
+    },
+    "alternative": {
+     "label": "Users cannot consent",
+     "body": {
+      "permissionGrantPolicyIdsAssignedToDefaultUserRole": []
+     }
+    }
+   }
+  },
+  {
+   "id": "TS-FIDO2",
+   "area": "Sign-in methods",
+   "title": "Passkeys / FIDO2 security keys",
+   "key": "TS-FIDO2",
+   "path": "/policies/authenticationMethodsPolicy/authenticationMethodConfigurations/Fido2",
+   "options": {
+    "recommended": {
+     "label": "Enabled",
+     "body": {
+      "@odata.type": "#microsoft.graph.fido2AuthenticationMethodConfiguration",
+      "state": "enabled"
+     }
+    },
+    "alternative": {
+     "label": "Disabled",
+     "body": {
+      "@odata.type": "#microsoft.graph.fido2AuthenticationMethodConfiguration",
+      "state": "disabled"
+     }
+    }
+   }
+  },
+  {
+   "id": "TS-AUTHENTICATOR",
+   "area": "Sign-in methods",
+   "title": "Microsoft Authenticator",
+   "key": "TS-AUTHENTICATOR",
+   "path": "/policies/authenticationMethodsPolicy/authenticationMethodConfigurations/MicrosoftAuthenticator",
+   "options": {
+    "recommended": {
+     "label": "Enabled",
+     "body": {
+      "@odata.type": "#microsoft.graph.microsoftAuthenticatorAuthenticationMethodConfiguration",
+      "state": "enabled"
+     }
+    },
+    "alternative": {
+     "label": "Disabled",
+     "body": {
+      "@odata.type": "#microsoft.graph.microsoftAuthenticatorAuthenticationMethodConfiguration",
+      "state": "disabled"
+     }
+    }
+   }
+  },
+  {
+   "id": "TS-SMS",
+   "area": "Sign-in methods",
+   "title": "SMS sign-in / verification",
+   "key": "TS-SMS",
+   "path": "/policies/authenticationMethodsPolicy/authenticationMethodConfigurations/Sms",
+   "options": {
+    "recommended": {
+     "label": "Disabled",
+     "body": {
+      "@odata.type": "#microsoft.graph.smsAuthenticationMethodConfiguration",
+      "state": "disabled"
+     }
+    },
+    "alternative": {
+     "label": "Enabled",
+     "body": {
+      "@odata.type": "#microsoft.graph.smsAuthenticationMethodConfiguration",
+      "state": "enabled"
+     }
+    }
+   }
+  },
+  {
+   "id": "TS-VOICE",
+   "area": "Sign-in methods",
+   "title": "Voice call verification",
+   "key": "TS-VOICE",
+   "path": "/policies/authenticationMethodsPolicy/authenticationMethodConfigurations/Voice",
+   "options": {
+    "recommended": {
+     "label": "Disabled",
+     "body": {
+      "@odata.type": "#microsoft.graph.voiceAuthenticationMethodConfiguration",
+      "state": "disabled"
+     }
+    },
+    "alternative": {
+     "label": "Enabled",
+     "body": {
+      "@odata.type": "#microsoft.graph.voiceAuthenticationMethodConfiguration",
+      "state": "enabled"
+     }
+    }
+   }
+  }
+ ]
+}

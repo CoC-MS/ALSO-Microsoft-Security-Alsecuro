@@ -77,9 +77,11 @@ function Get-AsoPackagePlan {
         if ($Families -and $Families -notcontains $f.id) { continue }
         $rec = Resolve-AsoPackageTier -Family $f -Profile $Profile
         $tier = if ($TierOverride.ContainsKey($f.id)) { [string]$TierOverride[$f.id] } else { [string]$rec.Tier }
-        if (-not $rec.Eligible -and -not $TierOverride.ContainsKey($f.id)) { continue }
-        if ($f.os -and $Profile.Capabilities -notcontains 'Intune' -and -not $TierOverride.ContainsKey($f.id)) { continue }
-        if (-not $tier) { continue }
+        $skip = $null
+        if (-not $rec.Eligible -and -not $TierOverride.ContainsKey($f.id)) { $skip = [string]$rec.Reason; if (-not $skip) { $skip = 'Not included in this customer''s licence according to the ALSO licensing guide.' } }
+        elseif ($f.os -and $Profile.Capabilities -notcontains 'Intune' -and -not $TierOverride.ContainsKey($f.id)) { $skip = 'No Intune licence detected for this customer.' }
+        elseif (-not $tier) { $skip = 'No matching tier in the licensing guide.' }
+        if ($skip) { $rows.Add([pscustomobject]@{ Tenant = $Tenant.DisplayName; TenantId = $Tenant.TenantId; Type = $f.id; Name = [string]$f.title; State = 'Skipped'; Detail = $skip; Diff = @(); Risk = 'Info'; Resource = $null; CurrentId = ''; Family = $f.id; Tier = '' }); continue }
         if ($OnlyApplicable -and $f.os -and $f.os -notin 'Windows Server', 'Linux') { $osc = Get-AsoDeviceOsCounts $Tenant; if ($osc -and (-not $osc.ContainsKey($f.os) -or $osc[$f.os] -eq 0) -and -not $TierOverride.ContainsKey($f.id)) { continue } }
         if ($OnProgress) { & $OnProgress "Building package $($f.title) ($tier)..." }
         try {

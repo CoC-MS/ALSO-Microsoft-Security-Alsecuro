@@ -140,3 +140,5 @@ function Invoke-AsoRemediationPackages {
     }
     $results.ToArray()
 }
+
+function Get-AsoTSettingRegistry { @((Read-AsoJson (Join-Path (Get-AsoRoot) 'config/tenant-settings-apply.json')).settings) }

@@ -9,7 +9,9 @@
     "SPE_E7",
     "SPE_E7_*",
     "M365_E7",
-    "M365_E7_*"
+    "M365_E7_*",
+    "Microsoft_365_E7",
+    "Microsoft_365_E7_(*"
    ],
    "implies": [
     "DefenderSuite",
@@ -24,7 +26,9 @@
    "rank": 5,
    "skuPatterns": [
     "SPE_E5",
-    "SPE_E5_*"
+    "SPE_E5_*",
+    "Microsoft_365_E5",
+    "Microsoft_365_E5_(*"
    ],
    "implies": [
     "DefenderSuite",
@@ -37,7 +41,9 @@
    "rank": 4,
    "skuPatterns": [
     "SPE_E3",
-    "SPE_E3_*"
+    "SPE_E3_*",
+    "Microsoft_365_E3",
+    "Microsoft_365_E3_(*"
    ]
   },
   {
@@ -46,7 +52,9 @@
    "rank": 3,
    "skuPatterns": [
     "SPB",
-    "M365_BUSINESS_PREMIUM_*"
+    "M365_BUSINESS_PREMIUM_*",
+    "Microsoft_365_Business_Premium",
+    "Microsoft_365_Business_Premium_(*"
    ]
   },
   {
@@ -56,7 +64,8 @@
    "skuPatterns": [
     "SPE_F1",
     "M365_F3",
-    "M365_F3_*"
+    "M365_F3_*",
+    "Microsoft_365_F3"
    ]
   },
   {
@@ -65,7 +74,8 @@
    "rank": 1,
    "skuPatterns": [
     "M365_F1",
-    "M365_F1_*"
+    "M365_F1_*",
+    "Microsoft_365_F1"
    ]
   }
  ],
@@ -177,5 +187,5 @@
    }
   ]
  },
- "version": 2
+ "version": 3
 }

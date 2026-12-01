@@ -54,3 +54,5 @@ header.top{flex-wrap:wrap}#nav a{padding-left:10px;padding-right:10px}
 .tile.click{cursor:pointer;position:relative;transition:transform .08s,box-shadow .08s}.tile.click:hover,.tile.click:focus{transform:translateY(-2px);outline:2px solid var(--accent)}.tile .hint{font-size:11px;color:var(--muted);margin-top:2px}.tile.first .hint{color:#fff;opacity:.8}.detailhead{display:flex;justify-content:space-between;align-items:center}.card.detail:empty{display:none}
 .modalbox.wide{max-width:860px}label.radio{display:block;margin:4px 0;font-weight:600}
 a.plink{margin-right:10px;font-weight:600;white-space:nowrap}
+details.ptenant{border:1px solid var(--line);border-radius:14px;padding:6px 12px;margin:8px 0;background:var(--panel)}details.psolution{margin:6px 0 6px 14px;border-left:3px solid var(--accent);padding-left:10px}details.pcat{margin:4px 0 4px 14px}.ptable{width:100%;border-collapse:collapse}.ptable td{padding:4px 8px;border-top:1px solid var(--line);vertical-align:top}.ptable td.cb{width:26px}summary input[type=checkbox]{margin-right:8px}.planview summary{cursor:pointer;padding:5px 0}
+#nav a{font-size:13px;padding:6px 9px}header.top{gap:6px}
