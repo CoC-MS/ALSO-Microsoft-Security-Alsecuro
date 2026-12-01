@@ -20,9 +20,10 @@ Everything you set up is remembered when you close and re-open the window (selec
 | **Customers** | Sign-in state per customer. **Re-authenticate** button for direct customers whose sign-in expired (GDAP customers use your partner sign-in and never need it). |
 | **Assessment** | One score per customer from tenant-wide settings (incl. SPF/DMARC/DKIM), enterprise apps and permissions, who owns which apps, admin roles, MFA methods, inactive users/guests, sites and groups, devices, Conditional Access, licences and Defender alerts. Azure is checked automatically for customers that have subscriptions and skipped for those that do not. |
 | **Alerts** | Defender XDR alerts from all customers, fetched incrementally about every 90 seconds. New high/critical alerts pop up and can raise desktop notifications. |
-| **Policies & Fixes** | The ALSO policy library (synced one-way from your GitHub repos), licence detection per customer, compare and deploy packages, and a fix plan built from the findings: policies where they exist, step-by-step manual guidance where they do not. |
+| **Policies & Fixes** | Compare each customer with the ALSO baseline (automatic by licence, or pick packages), tick all missing or selected, and deploy: Conditional Access policies are created OFF, Intune policies unassigned. Also a fix plan built from the findings: and a fix plan built from the findings: policies where they exist, step-by-step manual guidance where they do not. |
+| **Documentation** (Settings) | Documents every policy and tenant-wide setting of chosen customers as a Word file and a print-ready page (Save as PDF). Read-only. |
 | **Clone & Backup** | Snapshot a well-configured tenant, compare other tenants to it and apply the difference; back up and restore a tenant's own configuration. |
-| **Deep scan** | A slower, much deeper scan on selected or all customers. Everything it needs ships in the folder (prepared automatically in the background the first time, then fully offline). |
+| **Deep scan** | A slower, much deeper scan on selected or all customers. Everything it needs ships in the folder (downloaded once, only when you first run a deep scan, then fully offline). |
 
 Changes to a customer tenant are always: dry run first, Conditional Access policies created **off**, Intune policies unassigned, nothing deleted, restore point written, **undo** available. Writing needs a separate explicit sign-in (**Enable changes**).
 

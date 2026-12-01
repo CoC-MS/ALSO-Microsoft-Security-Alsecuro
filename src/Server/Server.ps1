@@ -3,7 +3,7 @@
 
 $script:Web = @{ Token = ''; Port = 0; Listener = $null; LastPing = $null; Running = $false; Started = $null }
 
-$script:AsoMime = @{ '.html' = 'text/html; charset=utf-8'; '.js' = 'text/javascript; charset=utf-8'; '.css' = 'text/css; charset=utf-8'; '.png' = 'image/png'; '.svg' = 'image/svg+xml'; '.json' = 'application/json; charset=utf-8'; '.csv' = 'text/csv; charset=utf-8'; '.ico' = 'image/x-icon'; '.woff2' = 'font/woff2' }
+$script:AsoMime = @{ '.html' = 'text/html; charset=utf-8'; '.js' = 'text/javascript; charset=utf-8'; '.css' = 'text/css; charset=utf-8'; '.png' = 'image/png'; '.svg' = 'image/svg+xml'; '.json' = 'application/json; charset=utf-8'; '.csv' = 'text/csv; charset=utf-8'; '.ico' = 'image/x-icon'; '.woff2' = 'font/woff2'; '.docx' = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'; '.pdf' = 'application/pdf' }
 
 function New-AsoSessionToken { $b = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); -join ($b | ForEach-Object { $_.ToString('x2') }) }
 

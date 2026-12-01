@@ -138,7 +138,7 @@ function Get-AsoCustomerRows {
         [pscustomobject]@{
             tenantId = $c.TenantId; name = $c.DisplayName; domain = $c.DefaultDomain; source = $c.Source
             session = $label; action = $action; write = ($demo -or (Test-AsoSignedIn -Tenant $c -Client GraphWrite))
-            lastAssessed = $(if ($last) { $last.ToLocalTime().ToString('yyyy-MM-dd HH:mm') } else { '' }); ageMinutes = $(if ($last) { [int]((Get-Date) - $last.ToLocalTime()).TotalMinutes } else { $null }); score = $(if ($results.Count) { Get-AsoHealthScore $f } else { $null })
+            lastAssessed = $(if ($last) { $last.ToUniversalTime().ToString('o') } else { '' }); ageMinutes = $(if ($last) { [int]((Get-Date) - $last.ToLocalTime()).TotalMinutes } else { $null }); score = $(if ($results.Count) { Get-AsoHealthScore $f } else { $null })
             critical = @($f | Where-Object Severity -eq 'Critical').Count; high = @($f | Where-Object Severity -eq 'High').Count
             plan = $(if ($lic -and $lic.Profile) { [string]$lic.Profile.BaseLabel + $(if (@($lic.Profile.Addons).Count) { ' + ' + (@($lic.Profile.Addons) -join ' + ') } else { '' }) } else { '' })
         }
@@ -222,6 +222,8 @@ function Invoke-AsoApi {
         'POST dashboard' { $p = Export-AsoDashboard; return @{ ok = $true; url = '/reports/dashboard.html' } }   # printable HTML report
         'POST report' { $c = Get-AsoCustomer ([string]$Body.tenantId); if (-not $c) { return New-AsoErr 'Unknown customer.' }; [void](Export-AsoDashboard); $f = Join-Path (Get-AsoSubDir 'reports') "tenants/$($c.TenantId)/index.html"; if (-not (Test-Path $f)) { return New-AsoErr 'No assessment results for this customer yet - run an assessment first.' }; return @{ ok = $true; url = "/reports/tenants/$($c.TenantId)/index.html" } }
         'GET applylog' { return @{ ok = $true; rows = @($script:LastApply | ForEach-Object { [pscustomobject]@{ tenant = $_.Tenant; type = $_.Type; name = $_.Name; outcome = $_.Outcome; detail = $_.Detail } }) } }
+        'POST docs/build' { return Api-DocsBuild $Body }
+        'GET docs' { return Api-DocsList }
         'GET dashboard' { return Api-Dashboard }
         'GET owners' { return Api-Owners }
         'GET drill' { return Api-Drill $Query }
@@ -384,7 +386,7 @@ function Api-Dashboard {
     $attSorted = @($att | Sort-Object @{e = { Get-AsoSevRank $_.severity } }, @{e = { -$_.count } } | Select-Object -First 80)
     $alertSorted = @($alerts | Sort-Object @{e = { Get-AsoSevRank $_.severity } }, @{e = { [int]$_.ageHours } } | Select-Object -First 40)
     $assessed = @($rows | Where-Object { $null -ne $_.score })
-    @{ ok = $true; generated = (Get-Date).ToString('HH:mm:ss'); refreshHours = $ah
+    @{ ok = $true; generated = (Get-Date).ToString('HH:mm:ss'); generatedUtc = (Get-Date).ToUniversalTime().ToString('o'); refreshHours = $ah
         totals = @{ customers = $rows.Count; assessed = $assessed.Count; avgScore = $(if ($assessed.Count) { [int][math]::Round(($assessed | Measure-Object score -Average).Average) } else { $null }); critical = [int](($rows | Measure-Object critical -Sum).Sum); high = [int](($rows | Measure-Object high -Sum).Sum)
             alertsHigh = $alerts.Count; keyRisks = @{ globalAdmins = [int](($matrix | Measure-Object globalAdmins -Sum).Sum); permPriv = [int](($matrix | Measure-Object permPriv -Sum).Sum); adminNoPhish = [int](($matrix | Measure-Object adminNoPhish -Sum).Sum); adminNoMfa = [int](($matrix | Measure-Object adminNoMfa -Sum).Sum); criticalApps = [int](($matrix | Measure-Object criticalApps -Sum).Sum); dangerousApps = [int](($matrix | Measure-Object dangerousApps -Sum).Sum); expiredCreds = [int](($matrix | Measure-Object expiredCreds -Sum).Sum); caGaps = [int](($matrix | Measure-Object caGaps -Sum).Sum) }; reauth = @($rows | Where-Object { $_.action }).Count; stale = @($matrix | Where-Object stale).Count }
         customers = @($matrix | Sort-Object @{e = { if ($null -eq $_.score) { -1 } else { $_.score } } }); attention = $attSorted; alerts = $alertSorted }
@@ -413,6 +415,28 @@ function Api-Drill($Query) {
     @{ ok = $true; title = $d.Title; columns = @($cols); rows = $rows.ToArray() }
 }
 
+
+function Api-DocsBuild($Body) {
+    $t = @(Get-AsoTenantsFromBody $Body); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
+    $need = Test-AsoNeedSignIn $t; if ($need.Count) { return New-AsoErr "Sign in first: $($need -join ', ')" }
+    [void](Add-AsoWebJob -Name 'Document configuration' -Arguments @{ Tenants = @($t) } -Script {
+            foreach ($t in @($AsoArgs.Tenants)) {
+                if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
+                Send-AsoMessage "Documenting $($t.DisplayName)..."
+                Export-AsoConfigDocument -Tenant $t -OnProgress { param($m) Send-AsoMessage $m }
+            }
+            Stop-AsoDemo } -OnDone { param($s) $n = @($s.Output | Where-Object { $_.PSObject.Properties['Docx'] }).Count; "$n document(s) created - see Settings > Documentation." })
+    @{ ok = $true }
+}
+
+function Api-DocsList {
+    $dir = Join-Path (Get-AsoSubDir 'reports') 'docs'
+    $rows = @(Get-ChildItem $dir -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.docx', '.html' } | Sort-Object LastWriteTime -Descending | Select-Object -First 60 | ForEach-Object {
+            [pscustomobject]@{ name = $_.Name; kind = $(if ($_.Extension -eq '.docx') { 'Word' } else { 'PDF (print view)' }); sizeKB = [int]($_.Length / 1KB); modifiedUtc = $_.LastWriteTimeUtc.ToString('o'); url = "/reports/docs/$($_.Name)" }
+        })
+    @{ ok = $true; rows = $rows }
+}
+
 function Api-Owners {
     # Who owns which enterprise app, across customers (apps WITH owners first-class: this is what an MSP needs to know).
     $out = New-Object System.Collections.Generic.List[object]
@@ -429,9 +453,21 @@ function Api-Library {
     foreach ($f in Get-AsoPackageFamilies) {
         $src = Get-AsoPolicySources | Where-Object { $_.id -eq $f.source } | Select-Object -First 1; $content = if ($src) { Get-AsoSourceContent $src } else { $null }
         foreach ($t in $f.tiers.PSObject.Properties) {
-            $n = $null; if ($content) { $p = Join-Path $content ([string]$t.Value); if (Test-Path $p) { $n = @(Get-ChildItem $p -Recurse -Filter *.json -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'MigrationTable.json' }).Count } }
+            $n = $null; $dep = $null
+            if ($content) {
+                # same rule as the package builder: only JSON files in recognised policy folders, without migration tables / manifests / *_Settings.json
+                $p = Join-Path $content ([string]$t.Value)
+                if (Test-Path $p) {
+                    $pt = Read-AsoJson (Join-Path (Get-AsoRoot) 'config/package-types.json'); $files = New-Object System.Collections.Generic.List[object]
+                    foreach ($dir in @(Get-ChildItem $p -Recurse -Directory | Where-Object { $pt.types.PSObject.Properties.Name -contains $_.Name })) {
+                        $cfgT = $pt.types.($dir.Name)
+                        foreach ($jf in Get-ChildItem $dir.FullName -Filter *.json -File) { if ($jf.Name -in 'MigrationTable.json', 'build-manifest.json' -or $jf.Name -like '*_Settings.json') { continue }; $files.Add([pscustomobject]@{ Unsupported = [bool]$cfgT.unsupported }) }
+                    }
+                    $n = $files.Count; $dep = @($files | Where-Object { -not $_.Unsupported }).Count
+                }
+            }
             $st = $stat[[string]$f.source]
-            $rows.Add([pscustomobject]@{ k = "$($f.id)|$($t.Name)"; family = $f.id; title = [string]$f.title; tier = $t.Name; policies = $n; repo = $(if ($src) { [string]$src.repo } else { '' }); version = $(if ($st) { $st.Commit } else { '' }); synced = $(if ($st) { $st.Cached } else { '' }) })
+            $rows.Add([pscustomobject]@{ k = "$($f.id)|$($t.Name)"; family = $f.id; title = [string]$f.title; tier = $t.Name; policies = $n; deployable = $dep; repo = $(if ($src) { [string]$src.repo } else { '' }); version = $(if ($st) { $st.Commit } else { '' }); synced = $(if ($st) { $st.Cached } else { '' }) })
         }
     }
     @{ ok = $true; rows = $rows.ToArray(); text = $script:SyncText }
@@ -499,8 +535,9 @@ function Api-ZeroTrust($Body) {
     $demo = @($t | Where-Object { $_.Source -eq 'Demo' }); $real = @($t | Where-Object { $_.Source -ne 'Demo' })
     foreach ($d in $demo) { Set-AsoDemoTenant $d; try { New-AsoDemoSecurityReports -Tenant $d -Engine -Azure } catch { Write-AsoLog "Demo reports: $($_.Exception.Message)" 'WARN' } }
     $n = 0; $st = Get-AsoZtBundleStatus
+    if (-not $st.Ready -and $real.Count) { Start-AsoZtPrepare -Force }
     if ($st.Ready) { foreach ($c in $real) { $tt = $c; $sb = { Start-AsoZeroTrustRun -Tenant $tt }.GetNewClosure(); $ex = { [void](Import-AsoZeroTrustReport -Tenant $tt) }.GetNewClosure(); Add-AsoConsoleTask "Assessment engine - $($tt.DisplayName)" $sb $ex; $n++ } }
-    @{ ok = $true; message = ((@("$n console check(s) queued.") + $(if ($demo.Count) { 'Demo customers updated.' }) + $(if (-not $st.Ready -and $real.Count) { "Engine skipped: $($st.Message)" })) -join ' ') }
+    @{ ok = $true; message = ((@("$n console check(s) queued.") + $(if ($demo.Count) { 'Demo customers updated.' }) + $(if (-not $st.Ready -and $real.Count) { "Deep scan components are being prepared in the background now (one-time download) - run the deep scan again in a few minutes." })) -join ' ') }
 }
 
 function Api-SecAssess {
