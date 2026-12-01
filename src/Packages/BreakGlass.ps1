@@ -1,0 +1,80 @@
+# Break-glass (emergency access) package: two cloud-only Global Administrator accounts (svr_ea_01 / svr_ea_02) plus the security group that every
+# ALSO Conditional Access policy excludes. Available for every tenant (Business Basic and up): it needs no licence.
+# Passwords are generated here, shown to the operator ONCE (to store offline) and never written to disk.
+
+$script:AsoBgGroupName = 'ALSO-CA-BreakGlass-Exclude'
+$script:AsoGlobalAdminRoleId = '62e90394-69f5-4237-9190-012177145e10'
+
+function Get-AsoBgPrefix { $b = Read-AsoJson (Join-Path (Get-AsoRoot) 'config/tenant-baseline.json'); $p = [string]$b.expected.emergencyAccountPrefix; if ($p) { $p } else { 'svr_ea_' } }
+
+function New-AsoRandomPassword([int]$Length = 32) {
+    $sets = @('ABCDEFGHJKLMNPQRSTUVWXYZ', 'abcdefghijkmnopqrstuvwxyz', '23456789', '!#%*+-=?@^_')
+    $all = -join $sets; $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+    $pick = { param([string]$chars) $b = New-Object byte[] 4; $rng.GetBytes($b); $chars[[int]([BitConverter]::ToUInt32($b, 0) % $chars.Length)] }
+    $out = New-Object System.Collections.Generic.List[char]
+    foreach ($s in $sets) { $out.Add((& $pick $s)) }
+    while ($out.Count -lt $Length) { $out.Add((& $pick $all)) }
+    # shuffle
+    $arr = $out.ToArray(); for ($i = $arr.Length - 1; $i -gt 0; $i--) { $b = New-Object byte[] 4; $rng.GetBytes($b); $j = [int]([BitConverter]::ToUInt32($b, 0) % ($i + 1)); $t = $arr[$i]; $arr[$i] = $arr[$j]; $arr[$j] = $t }
+    -join $arr
+}
+
+function Get-AsoBreakGlassState {
+    <# Read-only: does this tenant have the break-glass group and emergency accounts? #>
+    param([Parameter(Mandatory)]$Tenant)
+    $pre = Get-AsoBgPrefix
+    $g = $null; $users = @()
+    try { $g = @(Invoke-AsoGraph -Tenant $Tenant -Uri ("/groups?`$filter=displayName eq '" + $script:AsoBgGroupName + "'&`$select=id,displayName")) | Where-Object { [string]$_.displayName -eq $script:AsoBgGroupName } | Select-Object -First 1 } catch { }
+    try { $users = @(Invoke-AsoGraph -Tenant $Tenant -Uri ("/users?`$filter=startswith(userPrincipalName,'$pre')&`$select=id,userPrincipalName,accountEnabled")) } catch { }
+    [pscustomobject]@{ TenantId = [string]$Tenant.TenantId; Tenant = [string]$Tenant.DisplayName; GroupId = $(if ($g) { [string]$g.id } else { '' }); GroupName = $script:AsoBgGroupName; Accounts = @($users | ForEach-Object { [string]$_.userPrincipalName }); Prefix = $pre }
+}
+
+function Invoke-AsoBreakGlassSetup {
+    <#
+      Creates (idempotently) the break-glass group, the emergency accounts and the Global Administrator role assignment, and puts the accounts in the group.
+      Output rows have the same shape as the other apply results; rows with a Secret property carry a generated password (the caller shows it once and drops it).
+      A restore point is written so the whole setup can be undone from the deployment history.
+    #>
+    param([Parameter(Mandatory)]$Tenant, [int]$Accounts = 2, [bool]$CreateAccounts = $true, [switch]$WhatIf, [scriptblock]$OnProgress)
+    $ts = (Get-Date).ToString('yyyyMMdd-HHmmss')
+    $rp = [ordered]@{ schema = 'alsecuro.restore-point/1'; tenantId = $Tenant.TenantId; tenantName = $Tenant.DisplayName; createdUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); snapshot = 'Break-glass accounts'; whatIf = [bool]$WhatIf; created = @(); updated = @() }
+    $mk = { param($Type, $Name, $Outcome, $Detail) [pscustomobject]@{ Type = $Type; Name = $Name; Action = ''; Outcome = $Outcome; Detail = $Detail; Tenant = [string]$Tenant.DisplayName; TenantId = [string]$Tenant.TenantId; Id = '' } }
+    $pre = Get-AsoBgPrefix; $st = Get-AsoBreakGlassState -Tenant $Tenant
+    $domain = [string]$Tenant.DefaultDomain
+    if (-not $domain) { try { $dm = @(Invoke-AsoGraph -Tenant $Tenant -Uri '/domains'); $d1 = $dm | Where-Object { $_.isDefault } | Select-Object -First 1; if (-not $d1) { $d1 = $dm | Where-Object { $_.isInitial } | Select-Object -First 1 }; if (-not $d1) { $d1 = $dm | Select-Object -First 1 }; $domain = [string]$d1.id } catch { } }
+    $rows = New-Object System.Collections.Generic.List[object]
+    try {
+        # 1) group
+        $gid = $st.GroupId
+        if ($gid) { $rows.Add((& $mk 'BreakGlassGroup' $script:AsoBgGroupName 'Skipped' 'Group already exists')) }
+        elseif ($WhatIf) { $gid = 'planned'; $rows.Add((& $mk 'BreakGlassGroup' $script:AsoBgGroupName 'WhatIf' 'Would create the security group that every ALSO Conditional Access policy excludes')) }
+        else {
+            if ($OnProgress) { & $OnProgress "Creating group $($script:AsoBgGroupName)" }
+            $g = Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri '/groups' -Body @{ displayName = $script:AsoBgGroupName; description = 'Emergency access (break-glass) accounts - excluded from all ALSO Conditional Access policies. Created by ALSecuro.'; mailEnabled = $false; mailNickname = 'also-breakglass-' + [guid]::NewGuid().ToString('N').Substring(0, 8); securityEnabled = $true } -Write
+            $gid = [string]$g.id; $rp.created += [ordered]@{ type = 'BreakGlassGroup'; name = $script:AsoBgGroupName; id = $gid; uri = '/groups'; beta = $false }
+            $rows.Add((& $mk 'BreakGlassGroup' $script:AsoBgGroupName 'Created' 'Security group created'))
+        }
+        # 2) accounts
+        if ($CreateAccounts) {
+            if (-not $domain) { throw 'The tenant default domain could not be determined.' }
+            foreach ($i in 1..$Accounts) {
+                $upn = ('{0}{1:00}@{2}' -f $pre, $i, $domain); $name = ('Emergency Access {0:00}' -f $i)
+                $exists = @($st.Accounts | Where-Object { $_ -ieq $upn }).Count -gt 0
+                if ($exists) { $rows.Add((& $mk 'BreakGlassUser' $upn 'Skipped' 'Account already exists (password unchanged)')); continue }
+                if ($WhatIf) { $rows.Add((& $mk 'BreakGlassUser' $upn 'WhatIf' 'Would create a cloud-only account with a long random password, Global Administrator, member of the break-glass group')); continue }
+                if ($OnProgress) { & $OnProgress "Creating $upn" }
+                $pw = New-AsoRandomPassword 32
+                $u = Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri '/users' -Body @{ accountEnabled = $true; displayName = $name; mailNickname = ('{0}{1:00}' -f $pre, $i); userPrincipalName = $upn; passwordPolicies = 'DisablePasswordExpiration'; passwordProfile = @{ forceChangePasswordNextSignIn = $false; password = $pw } } -Write
+                $uid = [string]$u.id; $rp.created += [ordered]@{ type = 'BreakGlassUser'; name = $upn; id = $uid; uri = '/users'; beta = $false }
+                $row = & $mk 'BreakGlassUser' $upn 'Created' 'Cloud-only account created. The password is shown once - store it offline.'; $row | Add-Member -NotePropertyName Secret -NotePropertyValue $pw; $row | Add-Member -NotePropertyName Upn -NotePropertyValue $upn; $rows.Add($row)
+                try { [void](Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri '/roleManagement/directory/roleAssignments' -Body @{ principalId = $uid; roleDefinitionId = $script:AsoGlobalAdminRoleId; directoryScopeId = '/' } -Write); $rows.Add((& $mk 'BreakGlassRole' $upn 'Created' 'Global Administrator assigned (permanent)')) }
+                catch { $rows.Add((& $mk 'BreakGlassRole' $upn 'Failed' (Get-AsoErrText $_))) }
+                if ($gid -and $gid -ne 'planned') { try { [void](Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri "/groups/$gid/members/`$ref" -Body @{ '@odata.id' = "https://graph.microsoft.com/v1.0/directoryObjects/$uid" } -Write); $rows.Add((& $mk 'BreakGlassMember' $upn 'Created' 'Added to the break-glass group')) } catch { $rows.Add((& $mk 'BreakGlassMember' $upn 'Failed' (Get-AsoErrText $_))) } }
+            }
+        }
+    } catch { $rows.Add((& $mk 'BreakGlass' 'Break-glass setup' 'Failed' (Get-AsoErrText $_))) }
+    finally {
+        if (-not $WhatIf -and $rp.created.Count) { $f = Join-Path (Get-AsoBackupDir $Tenant) "restorepoint-$ts.json"; Save-AsoJson -Object $rp -Path $f -Depth 20 }
+    }
+    $rows.ToArray()
+}

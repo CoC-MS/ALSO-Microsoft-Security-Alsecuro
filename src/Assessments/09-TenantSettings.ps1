@@ -15,13 +15,14 @@ function Invoke-AsoTenantSettingsAssessment {
     param([Parameter(Mandatory)]$Tenant, $Config)
     $res = New-AsoResult -Id 'TenantSettings' -Title 'Tenant-wide settings' -Tenant $Tenant
     $base = Read-AsoJson (Join-Path (Get-AsoRoot) 'config/tenant-baseline.json'); $x = $base.expected
-    $ctx = @{ amp = $null; mdm = @(); authz = $null; sd = $null; consent = $null; dev = $null; xt = $null; org = $null; spo = $null; gs = @(); doms = @(); ca = @(); ea = @() }
+    $ctx = @{ authzBeta = $null; amp = $null; mdm = @(); authz = $null; sd = $null; consent = $null; dev = $null; xt = $null; org = $null; spo = $null; gs = @(); doms = @(); ca = @(); ea = @() }
     $unavailable = New-Object System.Collections.Generic.List[string]
     $get = { param($key, $uri, [switch]$Beta, [switch]$List)
         try { $ctx[$key] = if ($List) { @(Invoke-AsoGraph -Tenant $Tenant -Uri $uri -Beta:$Beta) } else { Invoke-AsoGraph -Tenant $Tenant -Uri $uri -Beta:$Beta } }
         catch { $sc = Get-AsoStatusCode $_; if ($sc -in 400, 401, 403, 404) { $unavailable.Add("$key ($sc)") } else { $unavailable.Add("$key ($($_.Exception.Message))") } }
     }
     & $get 'authz' '/policies/authorizationPolicy'
+    & $get 'authzBeta' '/policies/authorizationPolicy' -Beta
     & $get 'sd' '/policies/identitySecurityDefaultsEnforcementPolicy'
     & $get 'consent' '/policies/adminConsentRequestPolicy'
     & $get 'dev' '/policies/deviceRegistrationPolicy'
@@ -49,6 +50,7 @@ function Invoke-AsoTenantSettingsAssessment {
     if ($a) {
         $d = $a.defaultUserRolePermissions
         & $cmp 'Users' 'Users can register applications' $d.allowedToCreateApps $x.usersCanRegisterApps 'Medium' 'TS-USERS-APPS' 'Lets any user create app registrations (a common path for consent phishing and shadow IT).' $ent
+        if ($ctx.authzBeta -and $ctx.authzBeta.defaultUserRolePermissions.PSObject.Properties['allowedToCreateAgentIdentityBlueprints']) { & $cmp 'Users' 'Users can create agent identity blueprints' $ctx.authzBeta.defaultUserRolePermissions.allowedToCreateAgentIdentityBlueprints $false 'Medium' 'TS-USERS-AGENTBP' 'Blueprints create agent identities; only admins should be able to introduce new AI agents.' $ent }
         & $cmp 'Users' 'Users can create security groups' $d.allowedToCreateSecurityGroups $x.usersCanCreateSecurityGroups 'Low' 'TS-USERS-GROUPS' 'Uncontrolled group creation makes access governance harder.' $ent
         & $cmp 'Users' 'Users can create tenants' $d.allowedToCreateTenants $(-not $x.restrictTenantCreation) 'Medium' 'TS-TENANT-CREATE' 'Restrict tenant creation to admins.' $ent
         $gr = @{}; foreach ($p in $base.guestRoles.PSObject.Properties) { $gr[$p.Name] = $p.Value }

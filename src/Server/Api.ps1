@@ -294,6 +294,10 @@ function Invoke-AsoApi {
         'GET azure/ready' { $r = Get-AsoAzureRemediationReadiness; return @{ ok = $true; ready = $r.Ready; missing = @($r.Missing) } }
         'POST azure' { return Api-Azure $Body }
         'GET zt/status' { return @{ ok = $true; status = (Get-AsoZtBundleStatus) } }
+        'GET breakglass' { return Api-BreakGlassState $Query }
+        'POST breakglass/setup' { return Api-BreakGlassSetup $Body }
+        'GET breakglass/credentials' { $c = @($script:BgCreds); $script:BgCreds = @(); return @{ ok = $true; rows = $c } }
+        'POST pkg/stop' { $script:ApplyStop.stop = $true; return @{ ok = $true; message = 'Stopping after the current policy...' } }
         'POST zt/vcredist' {
             if (-not $Body.confirmed) { return New-AsoNeedConfirm 'Download the Microsoft Visual C++ Redistributable from Microsoft and install it? Windows will ask for administrator approval. Only the installer signed by Microsoft is run.' }
             [void](Add-AsoWebJob -Name 'Install Visual C++ Redistributable' -Script { Install-AsoVcRedist | Out-Null } -OnDone { param($s) 'Visual C++ Redistributable installed - you can start the deep scan now.' }); return @{ ok = $true } }
@@ -572,11 +576,13 @@ function Api-TSettingsApply($Body) {
                         $body = $s.options.($AsoArgs.Choices[[string]$s.id]).body | ConvertTo-Json -Depth 10 | ConvertFrom-Json -AsHashtable
                         if ($AsoArgs.Dry) { $o.Outcome = 'WhatIf'; $o.Detail = 'Would change' }
                         else {
-                            if (-not $cache.ContainsKey($s.path)) { $cache[$s.path] = Invoke-AsoGraph -Tenant $t -Uri $s.path }
-                            $cur = $cache[$s.path]
+                            $spath = [string]$s.path
+                            if ($s.itemMatch) { $it = @(Invoke-AsoGraph -Tenant $t -Uri $s.path -Beta:([bool]$s.beta)) | Where-Object { [string]$_.displayName -like [string]$s.itemMatch } | Select-Object -First 1; if (-not $it) { throw 'This policy does not exist in the tenant (agent lifecycle policies are not available for this customer yet).' }; $spath = "$($s.path)/$($it.id)" }
+                            if (-not $cache.ContainsKey($spath)) { $cache[$spath] = Invoke-AsoGraph -Tenant $t -Uri $spath -Beta:([bool]$s.beta) }
+                            $cur = $cache[$spath]
                             $prior = [ordered]@{}; foreach ($k in $body.Keys) { if ($k -eq '@odata.type') { $prior[$k] = $body[$k] } elseif ($body[$k] -is [hashtable]) { $sub = [ordered]@{}; foreach ($k2 in $body[$k].Keys) { $sub[$k2] = $cur.$k.$k2 }; $prior[$k] = $sub } else { $prior[$k] = $cur.$k } }
-                            $rp.updated += [ordered]@{ type = 'TenantSetting'; name = $o.Name; id = ''; method = 'PATCH'; path = [string]$s.path; prior = $prior; beta = $false }
-                            [void](Invoke-AsoGraph -Tenant $t -Method PATCH -Uri $s.path -Body $body -Write)
+                            $rp.updated += [ordered]@{ type = 'TenantSetting'; name = $o.Name; id = ''; method = 'PATCH'; path = $spath; prior = $prior; beta = [bool]$s.beta }
+                            [void](Invoke-AsoGraph -Tenant $t -Method PATCH -Uri $spath -Body $body -Write -Beta:([bool]$s.beta))
                             $o.Outcome = 'Updated'; $o.Detail = 'Changed'
                         }
                     } catch { $o.Outcome = 'Failed'; $o.Detail = Get-AsoErrText $_ }
@@ -818,12 +824,45 @@ function Api-Backup($Body) {
     @{ ok = $true }
 }
 
+$script:BgCreds = @()
+function Api-BreakGlassState($Query) {
+    $ids = @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' }); $rows = New-Object System.Collections.Generic.List[object]
+    foreach ($id in $ids) {
+        $c = Get-AsoCustomer $id; if (-not $c) { continue }
+        if ($c.Source -eq 'Demo') { $rows.Add([pscustomobject]@{ tenantId = $c.TenantId; tenant = $c.DisplayName; groupId = ''; groupName = $script:AsoBgGroupName; accounts = @(); prefix = (Get-AsoBgPrefix) }); continue }
+        if (-not (Test-AsoSignedIn -Tenant $c)) { $rows.Add([pscustomobject]@{ tenantId = $c.TenantId; tenant = $c.DisplayName; groupId = ''; groupName = $script:AsoBgGroupName; accounts = @(); prefix = (Get-AsoBgPrefix); unknown = $true }); continue }
+        $s = Get-AsoBreakGlassState -Tenant $c; $rows.Add([pscustomobject]@{ tenantId = $s.TenantId; tenant = $s.Tenant; groupId = $s.GroupId; groupName = $s.GroupName; accounts = @($s.Accounts); prefix = $s.Prefix })
+    }
+    @{ ok = $true; rows = $rows.ToArray() }
+}
+function Api-BreakGlassSetup($Body) {
+    $t = @(Get-AsoTenantsFromBody $Body); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
+    $dry = [bool]$Body.dry; $accounts = [math]::Min(4, [math]::Max(1, [int]$(if ($Body.accounts) { $Body.accounts } else { 2 }))); $create = if ($null -eq $Body.createAccounts) { $true } else { [bool]$Body.createAccounts }
+    if (-not $dry) {
+        $nw = New-AsoNeedWrite $t @('BreakGlassUser', 'BreakGlassGroup'); if ($nw) { return $nw }
+        if (-not $Body.confirmed) { return New-AsoNeedConfirm "Create the break-glass group$(if ($create) { " and $accounts emergency Global Administrator account(s)" }) in $($t.Count) customer(s)? Passwords are shown once - store them offline." }
+    }
+    [void](Add-AsoWebJob -Name $(if ($dry) { 'Break-glass preview' } else { 'Break-glass setup' }) -Arguments @{ Tenants = @($t); Dry = $dry; N = $accounts; Create = $create } -Script {
+            foreach ($t in @($AsoArgs.Tenants)) {
+                if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
+                Invoke-AsoBreakGlassSetup -Tenant $t -Accounts $AsoArgs.N -CreateAccounts $AsoArgs.Create -WhatIf:([bool]$AsoArgs.Dry) -OnProgress { param($m) Send-AsoMessage $m }
+            }
+            Stop-AsoDemo } -OnDone { param($s)
+            $all = @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['Outcome'] })
+            foreach ($x in @($all | Where-Object { $_.PSObject.Properties['Secret'] })) { $script:BgCreds += [pscustomobject]@{ tenant = $x.Tenant; upn = $x.Upn; password = $x.Secret } }
+            $script:LastApply = @($all | ForEach-Object { $_ | Select-Object * -ExcludeProperty Secret })
+            Format-AsoOutcomeSummary $script:LastApply 'Break-glass:' })
+    @{ ok = $true }
+}
+
+$script:ApplyStop = [hashtable]::Synchronized(@{ stop = $false })
 function Api-ApplyRows($Body, [string]$Kind) {
     $incDrift = [bool]$Body.includeDrifted
     $rows = @(Get-AsoRowsByIds $Body.rowIds | Where-Object { $_.State -in 'Missing', 'Drifted' -and ($Kind -ne 'pkg' -or $_.State -eq 'Missing' -or ($incDrift -and $_.Type -ne 'ConditionalAccessPolicy')) })
     if (-not $rows.Count) { return New-AsoErr 'Select Missing / Drifted rows first.' }
     $dry = [bool]$Body.dry; $bg = [string]$Body.bg; if (-not (Test-AsoGuid $bg)) { return New-AsoErr 'Break-glass group id must be a GUID.' }
     $caState = if ($Body.caState -eq 'report') { 'enabledForReportingButNotEnforced' } else { 'disabled' }
+    $bgMap = @{}; foreach ($m in @($Body.bgMap)) { if ($m.tenantId -and (Test-AsoGuid ([string]$m.groupId)) -and $m.groupId) { $bgMap[[string]$m.tenantId] = [string]$m.groupId } }
     $sets = if ($Kind -eq 'pkg') { $script:PkgSets } else { $script:CloneSets }
     $groups = @($rows | Group-Object TenantId, Family)
     $tenants = @($rows | Group-Object TenantId | ForEach-Object { Get-AsoCustomer $_.Name })
@@ -832,11 +871,12 @@ function Api-ApplyRows($Body, [string]$Kind) {
         if (-not $Body.confirmed) { return New-AsoNeedConfirm "APPLY $($rows.Count) change(s) to $($tenants.Count) customer(s)? Conditional Access policies are created $(if ($Kind -eq 'pkg') { if ($caState -eq 'disabled') { 'OFF' } else { 'REPORT-ONLY' } } else { 'REPORT-ONLY' }), Intune policies unassigned, nothing is deleted, and a restore point is written (you can undo)." }
     }
     $payload = @($groups | ForEach-Object { $first = $_.Group[0]; $doc = if ($Kind -eq 'pkg') { $sets[$first.TenantId].Docs[$first.Family] } else { $sets[$first.TenantId].Snapshot }; @{ Tenant = (Get-AsoCustomer $first.TenantId); Rows = @($_.Group); Doc = $doc } })
-    [void](Add-AsoWebJob -Name $(if ($dry) { 'Dry run' } else { 'Apply configuration' }) -Arguments @{ Groups = $payload; Dry = $dry; Bg = $bg; Ca = $caState; Drift = $incDrift } -Script {
+    $script:ApplyStop.stop = $false
+    [void](Add-AsoWebJob -Name $(if ($dry) { 'Dry run' } else { 'Apply configuration' }) -Arguments @{ Groups = $payload; Dry = $dry; Bg = $bg; BgMap = $bgMap; Ca = $caState; Drift = $incDrift; Stop = $script:ApplyStop } -Script {
             foreach ($g in @($AsoArgs.Groups)) {
                 $t = $g.Tenant; if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
-                $ex = if ($AsoArgs.Bg) { @($AsoArgs.Bg) } else { @() }
-                $r = Invoke-AsoCloneApply -Tenant $t -Rows $g.Rows -Snapshot $g.Doc -ExcludeGroupIds $ex -PackageCaState $AsoArgs.Ca -IncludeDrifted:([bool]$AsoArgs.Drift) -WhatIf:([bool]$AsoArgs.Dry) -OnProgress { param($m) Send-AsoMessage $m }
+                $ex = if ($AsoArgs.BgMap -and $AsoArgs.BgMap.ContainsKey([string]$t.TenantId)) { @($AsoArgs.BgMap[[string]$t.TenantId]) } elseif ($AsoArgs.Bg) { @($AsoArgs.Bg) } else { @() }
+                $r = Invoke-AsoCloneApply -Tenant $t -Rows $g.Rows -Snapshot $g.Doc -ExcludeGroupIds $ex -PackageCaState $AsoArgs.Ca -IncludeDrifted:([bool]$AsoArgs.Drift) -WhatIf:([bool]$AsoArgs.Dry) -StopFlag $AsoArgs.Stop -OnProgress { param($m) Send-AsoMessage $m }
                 foreach ($x in $r) { $x | Add-Member -NotePropertyName Tenant -NotePropertyValue $t.DisplayName -Force; Write-AsoLog "Apply $($t.DisplayName): $($x.Type)/$($x.Name) -> $($x.Outcome) $($x.Detail)" }
                 $r
             }
@@ -950,9 +990,10 @@ function Api-FixApply($Body) {
                 foreach ($g in @($AsoArgs.Groups)) {
                     $t = $g.Tenant; if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
                     $ex = if ($AsoArgs.Bg) { @($AsoArgs.Bg) } else { @() }
-                    Invoke-AsoRemediationPackages -Tenant $t -PlanRows $g.Rows -ExcludeGroupIds $ex -WhatIf:([bool]$AsoArgs.Dry) -OnProgress { param($m) Send-AsoMessage $m }
+                    $rr = @(Invoke-AsoRemediationPackages -Tenant $t -PlanRows $g.Rows -ExcludeGroupIds $ex -WhatIf:([bool]$AsoArgs.Dry) -OnProgress { param($m) Send-AsoMessage $m })
+                    foreach ($x in $rr) { if ($x.PSObject.Properties['Outcome']) { $x | Add-Member -NotePropertyName Tenant -NotePropertyValue $t.DisplayName -Force }; $x }
                 }
-                Stop-AsoDemo } -OnDone { param($s) Format-AsoOutcomeSummary @($s.Output) 'Package fixes:' })
+                Stop-AsoDemo } -OnDone { param($s) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); Format-AsoOutcomeSummary @($s.Output) 'Package fixes:' })
     }
     @{ ok = $true; message = $(if ($pkg.Count) { "$($pkg.Count) package fix(es) $(if ($dry) { 'previewed' } else { 'started' })." } else { '' }) + $(if ($manual.Count) { " $($manual.Count) manual item(s): follow the steps in the table (or export the plan)." } else { '' }) }
 }

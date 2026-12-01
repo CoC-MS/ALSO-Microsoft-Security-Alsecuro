@@ -66,6 +66,7 @@ function Get-AsoErrText($Err) {
     $hint = ''
     if ($m -match 'HTTP 40[13]|Authorization_RequestDenied|Forbidden|Insufficient privileges|Forbidden') { $hint = ' | Hint: a permission is missing for this change. Deploy again and approve the permission request (an admin of the customer must consent); the signed-in account also needs the Conditional Access Administrator role for Conditional Access policies.' }
     elseif ($m -match 'NotSignedIn|NeedsReauth') { $hint = ' | Hint: deploy again and sign in when asked.' }
+    elseif ($m -match 'HTTP 400' -and $m -match '(?i)(application|service principal|appId).{0,80}(not found|does not exist|invalid)') { $hint = ' | Hint: the policy targets an app that does not exist in this tenant yet (for example an Intune or Windows 365 app that was never used). Open that service once in the tenant, or remove the app from the policy, then deploy again.' }
     elseif ($m -match 'HTTP 400') { $hint = ' | Hint: Microsoft rejected the policy content. Open the Activity log in Settings for the full response.' }
     elseif ($m -match 'HTTP 409') { $hint = ' | Hint: an object with this name already exists.' }
     if ($txt.Length -gt 900) { $txt = $txt.Substring(0, 900) + '...' }
@@ -314,8 +315,8 @@ function Invoke-AsoCloneApply {
       DSC "Set" for the selected Test rows (Missing / Drifted). Never deletes. Writes a restore point BEFORE finishing (also on error).
       -RestoreOriginalState : (backup restore) create CA policies in their original state instead of report-only.
     #>
-    param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)]$Rows, [Parameter(Mandatory)]$Snapshot, [string[]]$ExcludeGroupIds, [switch]$RestoreOriginalState, [string]$PackageCaState = 'disabled', [switch]$IncludeDrifted, [switch]$WhatIf, [scriptblock]$OnProgress)
-    $ts = (Get-Date).ToString('yyyyMMdd-HHmmss')
+    param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)]$Rows, [Parameter(Mandatory)]$Snapshot, [string[]]$ExcludeGroupIds, [switch]$RestoreOriginalState, [string]$PackageCaState = 'disabled', [switch]$IncludeDrifted, [switch]$WhatIf, [scriptblock]$OnProgress, [hashtable]$StopFlag)
+    $ts = (Get-Date).ToString('yyyyMMdd-HHmmss'); if (-not $script:AsoRunCreated) { $script:AsoRunCreated = New-Object System.Collections.Generic.List[string] }; $createdIds = $script:AsoRunCreated; $idx = 0
     $rp = [ordered]@{ schema = 'alsecuro.restore-point/1'; tenantId = $Tenant.TenantId; tenantName = $Tenant.DisplayName; createdUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); snapshot = $Snapshot.name; whatIf = [bool]$WhatIf; created = @(); updated = @() }
     $results = New-Object System.Collections.Generic.List[object]
     $targetLoc = @{}
@@ -346,8 +347,11 @@ function Invoke-AsoCloneApply {
     }
     try {
         foreach ($row in $todo) {
-            $d = Get-AsoCloneType $row.Type
-            if ($OnProgress) { & $OnProgress "$(if ($WhatIf) { 'Planning' } else { 'Applying' }) $($d.Id): $($row.Name)" }
+            $d = Get-AsoCloneType $row.Type; $idx++
+            if ($StopFlag -and $StopFlag.stop) {
+                $results.Add([pscustomobject]([ordered]@{ Type = $d.Id; Name = $row.Name; Action = ''; Outcome = 'Skipped'; Detail = 'Stopped by you before this item'; Id = ''; TenantId = $Tenant.TenantId })); continue
+            }
+            if ($OnProgress) { & $OnProgress ("PROGRESS|{0}|{1} {2}/{3}: {4} {5}" -f [int](100 * ($idx - 1) / [math]::Max(1, @($todo).Count)), $(if ($WhatIf) { 'Planning' } else { 'Applying' }), $idx, @($todo).Count, $d.Id, $row.Name) }
             $r = [ordered]@{ Type = $d.Id; Name = $row.Name; Action = ''; Outcome = ''; Detail = ''; Id = [string]$row.CurrentId; TenantId = $Tenant.TenantId }
             try {
                 $json = $row.Resource.properties | ConvertTo-Json -Depth 30
@@ -383,12 +387,13 @@ function Invoke-AsoCloneApply {
                             $try++
                             try { $new = Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri $d.Create -Body $body -Write -Beta:([bool]$d.Beta); break }
                             catch {
-                                # Newly created groups / locations take a few seconds to replicate in Entra: retry the Conditional Access policy instead of failing.
-                                if ($d.Id -eq 'ConditionalAccessPolicy' -and $try -lt 7 -and [string]$_.Exception.Message -match 'HTTP 400' -and [string]$_.Exception.Message -match '(?i)not found|does not exist|doesn.t exist|invalid.*(group|user|location|reference)|One or more') { if ($OnProgress) { & $OnProgress "Waiting for Entra to replicate new objects ($try/6)..." }; Start-Sleep -Seconds (6 * $try); continue }
+                                # Only objects created in THIS run can still be replicating: retry briefly for those, fail at once for anything else (a persistent 400 means the policy itself is not valid for this tenant).
+                                $refNew = $false; foreach ($cid in $createdIds) { if ($json -like "*$cid*") { $refNew = $true; break } }
+                                if ($d.Id -eq 'ConditionalAccessPolicy' -and $refNew -and $try -lt 4 -and [string]$_.Exception.Message -match 'HTTP 400' -and [string]$_.Exception.Message -match '(?i)not found|does not exist|doesn.t exist|invalid.*(group|user|location|reference)') { if ($OnProgress) { & $OnProgress "Waiting for Entra to replicate new objects ($try/3)..." }; Start-Sleep -Seconds (5 * $try); continue }
                                 throw
                             }
                         }
-                        $rp.created += [ordered]@{ type = $d.Id; name = $row.Name; id = [string]$new.id; uri = $d.Create; beta = [bool]$d.Beta }
+                        $rp.created += [ordered]@{ type = $d.Id; name = $row.Name; id = [string]$new.id; uri = $d.Create; beta = [bool]$d.Beta }; if ($d.Id -in 'Group', 'NamedLocation', 'AuthenticationContext') { $createdIds.Add([string]$new.id) }
                         if ($d.Id -eq 'NamedLocation') { $targetLoc[[string]$row.Name] = [string]$new.id }
                         if ($targetMap.ContainsKey($d.Id)) { $targetMap[$d.Id][[string]$row.Name] = [string]$new.id }
                         $r.Id = [string]$new.id; $r.Outcome = 'Created'; $r.Detail = $(if ($d.Id -eq 'ConditionalAccessPolicy' -and $isPackage) { "Created, state: $PackageCaState (review, pilot, then enable)" } elseif ($d.Id -eq 'ConditionalAccessPolicy' -and -not $RestoreOriginalState) { 'Created in REPORT-ONLY mode' } elseif ($d.Id -like 'Intune*' -or $d.Id -like 'AppProtection*') { 'Created without assignments' } else { 'Created' })

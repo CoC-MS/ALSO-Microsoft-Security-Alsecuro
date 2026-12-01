@@ -12,7 +12,7 @@ function Invoke-AsoHttp {
     while ($true) {
         $attempt++
         try {
-            $p = @{ Method = $Method; Uri = $Uri; Headers = $Headers; UseBasicParsing = $true; ErrorAction = 'Stop' }
+            $p = @{ Method = $Method; Uri = $Uri; Headers = $Headers; UseBasicParsing = $true; ErrorAction = 'Stop'; TimeoutSec = $(if ($Method -eq 'GET') { 60 } else { 120 }) }
             if ($null -ne $Body) { $p.Body = if ($Body -is [string]) { $Body } else { $Body | ConvertTo-Json -Depth 20 -Compress }; $p.ContentType = 'application/json' }
             $resp = Invoke-WebRequest @p
             if ($Raw) { return $resp }

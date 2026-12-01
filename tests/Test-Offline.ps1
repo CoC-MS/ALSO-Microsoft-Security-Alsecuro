@@ -51,4 +51,10 @@ Write-Host ('After undo:   ' + ((($rows3 | Group-Object State | ForEach-Object {
 foreach ($c in $tenants) { Set-AsoDemoTenant $c; $script:AsoCurrentTenantId = $c.TenantId; $b = New-AsoTenantBackup -Tenant $c -Keep 3; $cmp = Compare-AsoBackupWithLive -Tenant $c; Write-Host ("Backup {0}: {1} resources; vs live: {2}" -f $c.DisplayName, $b.Resources, ((($cmp | Group-Object State | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ' ')) ) }
 $dash = Export-AsoDashboard
 Write-Host "Dashboard: $dash ($([int]((Get-Item $dash).Length/1KB)) KB)"
+# ---- break-glass package ----
+$bgT = @(Get-AsoCustomers)[0]; Set-AsoDemoTenant $bgT; $script:AsoCurrentTenantId = $bgT.TenantId
+$bgDry = @(Invoke-AsoBreakGlassSetup -Tenant $bgT -WhatIf); $bgRun = @(Invoke-AsoBreakGlassSetup -Tenant $bgT)
+$bgPw = @($bgRun | Where-Object { $_.PSObject.Properties['Secret'] })
+Write-Host ("Break-glass: dry={0} rows, created={1}, accounts with password={2}" -f $bgDry.Count, @($bgRun | Where-Object Outcome -eq 'Created').Count, $bgPw.Count)
+if ($bgPw.Count -ne 2 -or @($bgPw | Where-Object { $_.Secret.Length -ne 32 }).Count -or @($bgRun | Where-Object Outcome -eq 'Failed').Count) { Write-Host '  break-glass setup incomplete' -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

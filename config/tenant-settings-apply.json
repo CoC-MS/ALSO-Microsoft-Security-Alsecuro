@@ -77,6 +77,56 @@
    }
   },
   {
+   "id": "TS-USERS-AGENTBP",
+   "area": "Users",
+   "title": "Users can create agent identity blueprints",
+   "key": "TS-USERS-AGENTBP",
+   "path": "/policies/authorizationPolicy",
+   "beta": true,
+   "options": {
+    "recommended": {
+     "label": "No (admins only)",
+     "body": {
+      "defaultUserRolePermissions": {
+       "allowedToCreateAgentIdentityBlueprints": false
+      }
+     }
+    },
+    "alternative": {
+     "label": "Yes (all users)",
+     "body": {
+      "defaultUserRolePermissions": {
+       "allowedToCreateAgentIdentityBlueprints": true
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "TS-AGENT-LIFECYCLE",
+   "area": "Agents",
+   "title": "Default agent identity inactivity lifecycle policy",
+   "key": "TS-AGENT-LIFECYCLE",
+   "path": "/identityGovernance/lifecycleWorkflows/lifecyclePolicies",
+   "itemMatch": "Default Agent Identity Inactivity*",
+   "options": {
+    "recommended": {
+     "label": "Enabled",
+     "body": {
+      "@odata.type": "#microsoft.graph.identityGovernance.agentIdentityLifecyclePolicy",
+      "isEnabled": true
+     }
+    },
+    "alternative": {
+     "label": "Disabled",
+     "body": {
+      "@odata.type": "#microsoft.graph.identityGovernance.agentIdentityLifecyclePolicy",
+      "isEnabled": false
+     }
+    }
+   }
+  },
+  {
    "id": "TS-EMAIL-JOIN",
    "area": "Users",
    "title": "Email-verified users can join the organisation",
@@ -428,11 +478,6 @@
   }
  ],
  "manual": [
-  {
-   "title": "Break-glass (emergency access) accounts",
-   "area": "Sign-in",
-   "how": "Create two cloud-only Global Administrator accounts named svr_ea_01 and svr_ea_02 with long random passwords stored offline, exclude them from Conditional Access (the ALSO CA packages use the break-glass exclusion group), and alert on their sign-ins."
-  },
   {
    "title": "Unified audit log",
    "area": "Compliance",
