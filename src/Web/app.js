@@ -114,7 +114,11 @@ function act(path, body) {
         return null;
       });
     }
-    if (r && r.needsWrite) { return ensureWrite(r.tenantIds, r.scopes).then(function (ok) { if (!ok) { toast('The sign-in was not completed.', true); return null; } return act(path, body); }); }
+    if (r && r.needsWrite) {
+      body._wr = (body._wr || 0) + 1;
+      if (body._wr > 1) { delete body._wr; toast('Microsoft did not grant the permission' + (r.missing && r.missing.length ? 's ' + r.missing.join(', ') : '') + '. An admin of the customer has to approve it (Global Administrator or the matching admin role). Nothing was changed.', true); return null; }
+      return ensureWrite(r.tenantIds, r.scopes).then(function (ok) { if (!ok) { delete body._wr; toast('The sign-in was not completed.', true); return null; } return act(path, body); });
+    }
     if (r && r.needsConfirm) { return modal('Please confirm', r.message).then(function (ok) { if (!ok) { return null; } body.confirmed = true; return api('POST', path, body).then(function (r2) { if (r2 && r2.needsWrite) { return ensureWrite(r2.tenantIds, r2.scopes).then(function (ok) { return ok ? act(path, body) : null; }); } return handle(r2); }); }); }
     return handle(r);
   });
@@ -167,7 +171,7 @@ function makeTable(o) {
         else if (c.t === 'score') { if (v === null || v === undefined || v === '') { td.appendChild(el('span', { class: 'muted', text: 'not assessed' })); } else { td.appendChild(el('span', { class: 'score ' + (v >= 80 ? 'ok' : v >= 60 ? 'warn' : 'bad'), text: String(v) })); } }
         else if (c.pre) { td.className += ' pre'; td.textContent = v === null || v === undefined ? '' : String(v); }
         else if (c.t === 'link') { if (v && /^https:\/\//.test(v)) { td.appendChild(el('a', { href: v, target: '_blank', rel: 'noopener noreferrer', text: 'Open' })); } }
-        else if (v === true) { td.textContent = 'Yes'; } else if (v === false) { td.textContent = 'No'; } else if (v !== null && v !== undefined) { td.textContent = fmtLocal(String(v)); }
+        else if (v === true) { td.textContent = 'Yes'; } else if (v === false) { td.textContent = 'No'; } else if (v !== null && v !== undefined) { var sv = String(v); var lk = /^https:\/\/(entra|intune|security|admin|portal)\.(microsoft|azure)\.com\//.exec(sv); if (lk) { var host = lk[1], lab = { entra: 'Open in Entra', intune: 'Open in Intune', security: 'Open in Defender', admin: 'Open in Microsoft 365 admin', portal: 'Open in Azure' }[host]; var an = el('a', { href: sv, class: 'cell-link', text: lab }); an.target = '_blank'; an.rel = 'noopener noreferrer'; td.appendChild(an); } else { td.textContent = fmtLocal(sv); } }
         tr.appendChild(td);
       });
       tr.onclick = function () { if (!o.select) { return; } if (o.select === 'single') { st.sel = {}; st.sel[r[o.key]] = true; } else if (st.sel[r[o.key]]) { delete st.sel[r[o.key]]; } else { st.sel[r[o.key]] = true; } changed(); draw(); };
@@ -954,8 +958,17 @@ function openDeployWizard(opts) {
     var bar = el('div', { class: 'wzbar' }, [el('div', { class: 'wzfill' })]); sh.body.appendChild(bar); bar.firstChild.style.width = '6%';
     var canStop = W.mode !== 'settings' && W.mode !== 'fixes'; var stopped = false;
     sh.nav(null, null); if (canStop) { var sb = btn('Stop after the current policy', 'danger', function () { stopped = true; sb.disabled = true; api('POST', 'pkg/stop', {}); sh.setStatus('Stopping after the current policy...', 'busy'); }); sh.foot.insertBefore(sb, sh.foot.firstChild); }
-    var prep = Promise.resolve(true);
-    if (W.mode !== 'settings' && W.mode !== 'fixes' && W.mode !== 'breakglass' && W.sel.some(function (r) { return r.type === 'ConditionalAccessPolicy'; })) { prep = prepareBg(); }
+    var ensureAll = function () {
+      var types = {}; W.sel.forEach(function (r) { types[r.type] = 1; });
+      if (W.mode === 'breakglass' || ((W.bgChoice === 'create' || W.bgChoice === 'group') && W.sel.some(function (r) { return r.type === 'ConditionalAccessPolicy'; }))) { types.BreakGlassUser = 1; }
+      if (W.mode === 'settings' || W.mode === 'fixes' || !Object.keys(types).length) { return Promise.resolve(true); }
+      return api('GET', 'writeneed?tenants=' + encodeURIComponent(chosen().join(',')) + '&types=' + encodeURIComponent(Object.keys(types).join(','))).then(function (r) {
+        if (r && r.needsWrite) { sh.setStatus('Sign in once to allow all changes of this deployment...', 'busy'); return ensureWrite(r.tenantIds, r.scopes); }
+        return true;
+      });
+    };
+    var prep = ensureAll();
+    if (W.mode !== 'settings' && W.mode !== 'fixes' && W.mode !== 'breakglass' && W.sel.some(function (r) { return r.type === 'ConditionalAccessPolicy'; })) { prep = prep.then(function (ok) { return ok ? prepareBg() : false; }); }
     prep.then(function (ok) {
       if (!ok) { sh.busy = false; go('options'); return; }
       runApply(false, function (job, rows) { W.result = { job: job, rows: rows, stopped: stopped }; go('result'); }, function (pr) { var v = pr.value > 0 ? pr.value : 10; bar.firstChild.style.width = Math.max(6, v) + '%'; });

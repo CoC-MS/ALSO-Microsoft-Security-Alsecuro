@@ -164,7 +164,7 @@ function Test-AsoNeedSignIn($Tenants) { @($Tenants | Where-Object { $_.Source -n
 function New-AsoNeedWrite($Tenants, [string[]]$Types = @()) {
     $sc = @(Get-AsoWriteScopesFor $Types)
     $n = @($Tenants | Where-Object { $_.Source -ne 'Demo' -and ((-not (Test-AsoSignedIn -Tenant $_ -Client GraphWrite)) -or @(Get-AsoMissingScopes -Tenant $_ -Needed $sc -Resource graphwrite).Count) })
-    if ($n.Count) { @{ ok = $false; needsWrite = $true; tenantIds = @($n | ForEach-Object { $_.TenantId }); names = @($n | ForEach-Object { $_.DisplayName }); scopes = $sc; error = "Sign in again to allow changes for: $(($n | ForEach-Object { $_.DisplayName }) -join ', ')" } } else { $null }
+    if ($n.Count) { $miss = @($n | ForEach-Object { Get-AsoMissingScopes -Tenant $_ -Needed $sc -Resource graphwrite } | Select-Object -Unique); @{ ok = $false; needsWrite = $true; tenantIds = @($n | ForEach-Object { $_.TenantId }); names = @($n | ForEach-Object { $_.DisplayName }); scopes = $sc; missing = $miss; error = "Sign in again to allow changes for: $(($n | ForEach-Object { $_.DisplayName }) -join ', ')" } } else { $null }
 }
 function Test-AsoNeedWrite($Tenants) { @($Tenants | Where-Object { $_.Source -ne 'Demo' -and -not (Test-AsoSignedIn -Tenant $_ -Client GraphWrite) } | ForEach-Object { $_.DisplayName }) }
 function Get-AsoSectionTitle([string]$Id) { $c = Get-AsoAssessmentCatalog | Where-Object Id -eq $Id; if ($c) { [string]$c.Title } elseif ($Id -eq 'PolicyRead') { 'Policy compare' } else { $Id } }
@@ -294,6 +294,9 @@ function Invoke-AsoApi {
         'GET azure/ready' { $r = Get-AsoAzureRemediationReadiness; return @{ ok = $true; ready = $r.Ready; missing = @($r.Missing) } }
         'POST azure' { return Api-Azure $Body }
         'GET zt/status' { return @{ ok = $true; status = (Get-AsoZtBundleStatus) } }
+        'GET writeneed' {
+            $ids = @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' }); $ty = @(([string]$Query['types']) -split ',' | Where-Object { $_ -match '^[A-Za-z0-9]+$' })
+            $tn = @($ids | ForEach-Object { Get-AsoCustomer $_ } | Where-Object { $_ }); $nw = New-AsoNeedWrite $tn $ty; if ($nw) { return $nw }; return @{ ok = $true } }
         'GET breakglass' { return Api-BreakGlassState $Query }
         'POST breakglass/setup' { return Api-BreakGlassSetup $Body }
         'GET breakglass/credentials' { $c = @($script:BgCreds); $script:BgCreds = @(); return @{ ok = $true; rows = $c } }
@@ -696,7 +699,7 @@ function Api-Alerts($Query) {
         foreach ($a in @($tbl.Rows)) { $rows.Add([pscustomobject]@{ tenant = $c.DisplayName; severity = $a.Severity; status = $a.Status; title = $a.Title; source = $a.Source; created = $a.Created; ageHours = $a.AgeHours; assignedTo = $a.AssignedTo; link = $a.Link; open = [bool]$a.Open }) }
     }
     $mode = [string]$Query['filter']
-    $f = @($rows | Where-Object { switch ($mode) { 'all' { $true } 'high' { $_.open -and $_.severity -in 'high', 'critical' } default { $_.open } } } | Sort-Object @{e = { switch ($_.severity) { 'high' { 0 } 'medium' { 1 } 'low' { 2 } default { 3 } } } }, @{e = { [int]$_.ageHours } })
+    $f = @($rows | Where-Object { $r0 = $_; switch ($mode) { 'all' { $true } 'high' { $r0.open -and $r0.severity -in 'high', 'critical' } default { $r0.open } } } | Sort-Object @{e = { switch ($_.severity) { 'high' { 0 } 'medium' { 1 } 'low' { 2 } default { 3 } } } }, @{e = { [int]$_.ageHours } })
     $hi = @($rows | Where-Object { $_.open -and $_.severity -in 'high', 'critical' }).Count
     @{ ok = $true; rows = $f; open = @($rows | Where-Object open).Count; high = $hi; customers = @($rows | Select-Object -ExpandProperty tenant -Unique).Count }
 }

@@ -261,8 +261,10 @@ function Connect-AsoTenantWrite {
     <# Separate sign-in with write scopes for ONE tenant (needed to apply a golden config or restore a backup). #>
     param([Parameter(Mandatory)][string]$TenantId, [string[]]$Scopes = @(), [string]$LoginHint = '')
     $state = Get-AsoAuthState
-    $scopes = Get-AsoGraphScopeList 'GraphWrite'; if (-not $scopes) { $w = if ($Scopes.Count) { $Scopes } else { $script:AsoWriteScopes }; $scopes = @($w | Select-Object -Unique) | ForEach-Object { "https://graph.microsoft.com/$_" } }
-    $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'GraphWrite') -Scopes $scopes -Authority $TenantId -LoginHint $LoginHint
+    # Write permissions ACCUMULATE: a new sign-in asks for what is needed now plus what this session already has, so later steps never ask again.
+    $have = @(); try { $have = @(Get-AsoGrantedScopes -Tenant ([pscustomobject]@{ TenantId = $TenantId; DisplayName = $TenantId; Via = '' }) -Resource graphwrite | Where-Object { $_ -and $_ -ne '*' -and $_ -like '*.*' }) } catch { }
+    $scopes = Get-AsoGraphScopeList 'GraphWrite'; if (-not $scopes) { $w = if ($Scopes.Count) { @($Scopes + $have) } else { $script:AsoWriteScopes }; $scopes = @($w | Select-Object -Unique) | ForEach-Object { "https://graph.microsoft.com/$_" } }
+    $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'GraphWrite') -Scopes $scopes -Authority $TenantId -LoginHint $LoginHint -Prompt $(if ($LoginHint) { '' } else { 'select_account' })
     $id = ConvertFrom-AsoJwt $tok.id_token
     $tid = $TenantId.ToLowerInvariant()
     $state.Sessions["GraphWrite|$tid"] = @{ RefreshToken = $tok.refresh_token; Account = [string]$id.preferred_username; HomeTenantId = [string]$id.tid }
