@@ -7,7 +7,7 @@ $script:JobQueue = $null
 $script:Progress = @{ value = 0; text = '' }
 $script:ConsoleQueue = New-Object System.Collections.Queue
 $script:ConsoleProc = $null; $script:ConsoleOnExit = $null; $script:QueueText = 'No console running.'
-$script:SyncText = 'Policies: not checked yet'; $script:SyncTick = [datetime]::MinValue
+$script:SyncText = 'Policies: not checked yet'; $script:PolicyUpdates = @(); $script:SyncTick = [datetime]::MinValue
 $script:RowIndex = @{}; $script:PkgSets = @{}; $script:CloneSets = @{}; $script:PendingSbd = @()
 $script:LastResultSummary = @{ pkg = ''; clone = '' }; $script:LastFix = New-Object System.Collections.Generic.List[object]
 
@@ -117,7 +117,9 @@ function Start-AsoSyncJob([bool]$Force) {
     $f = $Force
     Add-AsoWebJob -Name 'Check for policy updates' -Arguments @{ Force = $f } -Script { Invoke-AsoAutoSync -Force:([bool]$AsoArgs.Force) -OnProgress { param($m) Send-AsoMessage $m } } -OnDone { param($s)
         $sum = @($s.Output | Where-Object { $_.PSObject.Properties['Checked'] }) | Select-Object -First 1; $when = (Get-Date).ToString('HH:mm')
+        if ($sum) { if ($sum.Updated -gt 0 -or $Force) { $script:PolicyUpdates = @() }; if (@($sum.Available).Count) { $script:PolicyUpdates = @($sum.Available) } elseif ($sum.Updated) { $script:PolicyUpdates = @() } }
         if ($s.Failed -or -not $sum) { $script:SyncText = "Policies: could not check ($when) - using cached copy"; return 'Could not reach GitHub - cached policies in use.' }
+        elseif (@($sum.Available).Count) { $script:SyncText = "Policies: update available for $(@($sum.Available).Count) repo(s) ($when)"; return 'Policy updates are available on GitHub.' }
         elseif ($sum.Updated) { $script:SyncText = "Policies: $($sum.Updated) repo(s) updated at $when ($($sum.Added) new, $($sum.Changed) changed files)"; return ($sum.Messages -join ' | ') }
         elseif ($sum.Failed -gt 0 -and $sum.Checked -eq 0) { $script:SyncText = "Policies: GitHub not reachable ($when) - using cached copy"; return 'Could not reach GitHub - cached policies in use.' }
         else { $script:SyncText = "Policies: up to date ($when)" + $(if ($sum.Failed) { ", $($sum.Failed) repo(s) unreachable" } else { '' }); return '' } }
@@ -218,6 +220,7 @@ function Invoke-AsoApi {
         # --- assessments / dashboard ---
         'POST assess' { return Api-Assess $Body }
         'POST dashboard' { $p = Export-AsoDashboard; return @{ ok = $true; url = '/reports/dashboard.html' } }   # printable HTML report
+        'POST report' { $c = Get-AsoCustomer ([string]$Body.tenantId); if (-not $c) { return New-AsoErr 'Unknown customer.' }; [void](Export-AsoDashboard); $f = Join-Path (Get-AsoSubDir 'reports') "tenants/$($c.TenantId)/index.html"; if (-not (Test-Path $f)) { return New-AsoErr 'No assessment results for this customer yet - run an assessment first.' }; return @{ ok = $true; url = "/reports/tenants/$($c.TenantId)/index.html" } }
         'GET dashboard' { return Api-Dashboard }
         'GET owners' { return Api-Owners }
         'GET library' { return Api-Library }
@@ -274,7 +277,7 @@ function Api-Security {
     $d = Get-AsoDataDir; $remember = [bool](Get-AsoLocalSetting 'rememberSignIns' $true)
     $mb = { param($b) if ($b -ge 1MB) { '{0:N1} MB' -f ($b / 1MB) } elseif ($b -ge 1KB) { '{0:N0} KB' -f ($b / 1KB) } else { "$b B" } }
     $locs = @(
-        @{ what = 'Program'; path = (Get-AsoRoot); note = 'The ALSecuro files themselves (scripts, policy library seed, UI). No customer data is stored here.' }
+        @{ what = 'Program'; path = (Get-AsoRoot); note = 'The ALSecuro files themselves (scripts and UI). No customer data is stored here.' }
         @{ what = 'Customer list'; path = (Join-Path $d 'store'); note = 'Customer names, tenant IDs, domains, notes.'; size = & $mb (Get-AsoFolderSize (Join-Path $d 'store')) }
         @{ what = 'Assessment results, backups, restore points'; path = (Join-Path $d 'tenants'); note = 'JSON per customer: findings, settings, backups of tenant configuration, restore points, deep-scan output. Sensitive - treat like customer data.'; size = & $mb (Get-AsoFolderSize (Join-Path $d 'tenants')) }
         @{ what = 'Reports'; path = (Join-Path $d 'reports'); note = 'Generated HTML reports.'; size = & $mb (Get-AsoFolderSize (Join-Path $d 'reports')) }
@@ -299,7 +302,7 @@ function Get-AsoApiState {
         progress = $script:Progress; queue = $script:QueueText; sync = $script:SyncText
         assessments = @(Get-AsoAssessmentCatalog | ForEach-Object { [pscustomobject]@{ id = $_.Id; title = $_.Title } })
         busy = ($script:ActiveJobs.Count -gt 0)
-        alertSeq = $script:AlertSeq; newAlerts = @($script:NewAlerts.ToArray() | Select-Object -Last 5); alertsText = $script:AlertsText
+        policyUpdates = @($script:PolicyUpdates); alertSeq = $script:AlertSeq; newAlerts = @($script:NewAlerts.ToArray() | Select-Object -Last 5); alertsText = $script:AlertsText
         deepScan = @{ enabled = ((Get-AsoConfig).deepScan.enabled -ne $false); preparing = $script:ZtPreparing }
     }
 }
@@ -361,13 +364,14 @@ function Api-Dashboard {
     $rows = @(Get-AsoCustomerRows); $matrix = New-Object System.Collections.Generic.List[object]
     $att = New-Object System.Collections.Generic.List[object]; $alerts = New-Object System.Collections.Generic.List[object]
     foreach ($r in $rows) {
-        $res = @{}; foreach ($id in 'EnterpriseApps', 'SecurityAlerts', 'TenantSettings', 'AuthMethods', 'SecurityAssessment', 'Roles') { $res[$id] = Get-AsoResult $r.tenantId $id }
+        $res = @{}; foreach ($id in 'EnterpriseApps', 'SecurityAlerts', 'TenantSettings', 'AuthMethods', 'SecurityAssessment', 'Roles', 'ConditionalAccess', 'Devices') { $res[$id] = Get-AsoResult $r.tenantId $id }
+        $ro = Get-AsoKpiMap $res.Roles; $ca = Get-AsoKpiMap $res.ConditionalAccess; $dv = Get-AsoKpiMap $res.Devices
         $ea = Get-AsoKpiMap $res.EnterpriseApps; $sa = Get-AsoKpiMap $res.SecurityAlerts; $ts = Get-AsoKpiMap $res.TenantSettings; $am = Get-AsoKpiMap $res.AuthMethods
         $total = $null; $with = $null; if ($null -ne $ea['appsWithOwner']) { $with = [int]$ea['appsWithOwner']; $total = $with + [int]$ea['noOwner'] }
         $c = Get-AsoCustomer $r.tenantId; $azure = if ($null -eq $c.AzureSubCount -or $c.AzureCheckedUtc -eq $null) { 'not checked' } elseif ([int]$c.AzureSubCount -eq 0) { 'no subscriptions' } else { "$([int]$c.AzureSubCount) subscription(s)" }
         $matrix.Add([pscustomobject]@{ tenantId = $r.tenantId; name = $r.name; domain = $r.domain; session = $r.session; action = $r.action; score = $r.score; critical = $r.critical; high = $r.high
                 alertsHigh = $(if ($null -ne $sa['openHighCritical']) { [int]$sa['openHighCritical'] } else { $null }); alertsOpen = $sa['open']; appsOwners = $(if ($null -ne $total) { "$with / $total" } else { '' }); appsNoOwner = $ea['noOwner']
-                drift = $ts['drift']; mfaPct = $am['mfaPct']; azure = $azure; plan = $r.plan; lastAssessed = $r.lastAssessed; ageMinutes = $r.ageMinutes; stale = ($null -ne $r.ageMinutes -and $r.ageMinutes -gt ($ah * 90)) })
+                drift = $ts['drift']; mfaPct = $am['mfaPct']; globalAdmins = $ro['gaActive']; permPriv = $ro['permanentPriv']; guestPriv = $ro['guestPriv']; adminNoMfa = $am['adminNoMfa']; adminNoPhish = $am['adminNoPhishRes']; criticalApps = $ea['riskCritical']; dangerousApps = $ea['dangerousAppPerms']; expiredCreds = $ea['expiredCreds']; caGaps = $ca['gaps']; nonCompliant = $dv['nonCompliant']; azure = $azure; plan = $r.plan; lastAssessed = $r.lastAssessed; ageMinutes = $r.ageMinutes; stale = ($null -ne $r.ageMinutes -and $r.ageMinutes -gt ($ah * 90)) })
         foreach ($id in (Get-AsoAllResultIds)) {
             $x = Get-AsoResult $r.tenantId $id; if (-not $x -or $id -eq 'SecurityAssessment') { continue }
             foreach ($f in @($x.Findings)) { if ($f.Severity -in 'Critical', 'High') { $att.Add([pscustomobject]@{ tenantId = $r.tenantId; tenant = $r.name; severity = $f.Severity; area = [string]$x.Title; title = $f.Title; detail = [string]$f.Detail; count = [int]$f.Count; rec = [string]$f.Recommendation }) } }
@@ -380,7 +384,7 @@ function Api-Dashboard {
     $assessed = @($rows | Where-Object { $null -ne $_.score })
     @{ ok = $true; generated = (Get-Date).ToString('HH:mm:ss'); refreshHours = $ah
         totals = @{ customers = $rows.Count; assessed = $assessed.Count; avgScore = $(if ($assessed.Count) { [int][math]::Round(($assessed | Measure-Object score -Average).Average) } else { $null }); critical = [int](($rows | Measure-Object critical -Sum).Sum); high = [int](($rows | Measure-Object high -Sum).Sum)
-            alertsHigh = $alerts.Count; reauth = @($rows | Where-Object { $_.action }).Count; stale = @($matrix | Where-Object stale).Count }
+            alertsHigh = $alerts.Count; keyRisks = @{ globalAdmins = [int](($matrix | Measure-Object globalAdmins -Sum).Sum); permPriv = [int](($matrix | Measure-Object permPriv -Sum).Sum); adminNoPhish = [int](($matrix | Measure-Object adminNoPhish -Sum).Sum); adminNoMfa = [int](($matrix | Measure-Object adminNoMfa -Sum).Sum); criticalApps = [int](($matrix | Measure-Object criticalApps -Sum).Sum); dangerousApps = [int](($matrix | Measure-Object dangerousApps -Sum).Sum); expiredCreds = [int](($matrix | Measure-Object expiredCreds -Sum).Sum); caGaps = [int](($matrix | Measure-Object caGaps -Sum).Sum) }; reauth = @($rows | Where-Object { $_.action }).Count; stale = @($matrix | Where-Object stale).Count }
         customers = @($matrix | Sort-Object @{e = { if ($null -eq $_.score) { -1 } else { $_.score } } }); attention = $attSorted; alerts = $alertSorted }
 }
 

@@ -76,7 +76,11 @@ The data folder is locked to your Windows account (and SYSTEM). Keep the disk en
 
 ## Policy library and sync
 
-The ALSO repositories (Conditional Access, Windows, Windows Server, Linux, macOS, iOS/iPadOS, Android, AI security for Windows 11, Purview, Attack Prevention) ship as a snapshot in `vendor/policies/` so the tool works offline from the first start. On start and then hourly, ALSecuro checks GitHub and downloads a repo only if its branch moved. Sync is strictly **one way: GitHub → this computer**. Licensing guides in the repo READMEs are parsed on every sync, so a licence-guide change in GitHub changes the recommendation.
+The ALSO repositories (Conditional Access, Windows, Windows Server, Linux, macOS, iOS/iPadOS, Android, AI security for Windows 11, Purview, Attack Prevention) are **not stored in the tool's folder**. ALSecuro connects to GitHub, downloads them once into its data folder (`sources\`) and keeps them there. Sync is strictly **one way: GitHub → this computer**; nothing is uploaded.
+
+- On start and then hourly it checks whether a repo changed and, if so, shows a banner: **Updated policies are available**. Nothing changes until you click **Update now** (or **Check for updates now** in Settings / Policies & Fixes).
+- Licensing guides in the repo READMEs are re-read after every update, so a change in GitHub changes the recommendation.
+- Set `"autoSync": { "mode": "auto" }` in `config/app.json` to download updates automatically instead.
 
 Add or remove repositories in `config/app.json` → `policySources`.
 
@@ -92,7 +96,6 @@ src/Packages     licence detection, policy packages, remediation plan
 src/Clone        snapshot / compare / apply / undo engine
 src/Integrations policy sync, Azure baseline, deep scan
 vendor/azure     Azure audit / remediation / rollback scripts
-vendor/policies  bundled ALSO policy snapshot
 vendor/zerotrust deep-scan components (created automatically, hash-verified)
 config           thresholds, licence map, package map, remediation map
 tests            Test-Offline.ps1, Test-Packages.ps1

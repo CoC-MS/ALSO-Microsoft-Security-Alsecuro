@@ -7,21 +7,7 @@ function Test-AsoRepoName([string]$Repo, [string]$Branch) {
     ($Repo -match '^[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+$') -and ($Branch -match '^[A-Za-z0-9_.\-/]+$') -and ($Branch -notmatch '\.\.')
 }
 
-function Initialize-AsoPolicySeed($Source) {
-    # First start / offline: copy the bundled snapshot (vendor/policies/<id>) into the data folder. Later GitHub syncs replace it one-way.
-    $seed = Join-Path (Get-AsoRoot) "vendor/policies/$($Source.id)"; $dest = Get-AsoSourceDir $Source
-    if (-not (Test-Path (Join-Path $seed 'content'))) { return $false }
-    New-Item -ItemType Directory -Path $dest -Force | Out-Null
-    Copy-Item (Join-Path $seed 'content') (Join-Path $dest 'content') -Recurse -Force
-    if (Test-Path (Join-Path $seed '.commit')) { Copy-Item (Join-Path $seed '.commit') (Join-Path $dest '.commit') -Force }
-    Write-AsoLog "Policy source '$($Source.name)' initialised from the bundled snapshot"
-    $true
-}
-function Get-AsoSourceContent($Source) {
-    $p = Join-Path (Get-AsoSourceDir $Source) 'content'
-    if (-not (Test-Path $p)) { [void](Initialize-AsoPolicySeed $Source) }
-    if (Test-Path $p) { $p } else { $null }
-}
+function Get-AsoSourceContent($Source) { $p = Join-Path (Get-AsoSourceDir $Source) 'content'; if (Test-Path $p) { $p } else { $null } }
 
 function Get-AsoFileManifest([string]$Root) {
     # relative path -> sha256 (used to tell the operator which policies are new / changed after an update)
@@ -35,6 +21,12 @@ function Get-AsoFileManifest([string]$Root) {
 }
 
 function Get-AsoSourceDir($Source) { Join-Path (Get-AsoSubDir 'sources') $Source.id }
+
+function Get-AsoRemoteCommit($Source) {
+    $branch = if ($Source.branch) { [string]$Source.branch } else { 'main' }
+    $headers = @{ 'User-Agent' = 'ALSecuro'; Accept = 'application/vnd.github+json' }; if ($env:ASO_GITHUB_TOKEN) { $headers.Authorization = "Bearer $($env:ASO_GITHUB_TOKEN)" }
+    try { (Invoke-RestMethod -Uri "https://api.github.com/repos/$($Source.repo)/commits/$branch" -Headers $headers -TimeoutSec 30).sha } catch { '' }
+}
 
 function Update-AsoPolicySource {
     <# Downloads the latest branch zip for a policy source. Returns @{ Path; Commit; Updated } #>
@@ -100,11 +92,18 @@ function Invoke-AsoAutoSync {
     #>
     param([switch]$Force, [scriptblock]$OnProgress)
     $cfg = Get-AsoConfig; $min = if ($cfg.autoSync.minMinutesBetweenChecks) { [int]$cfg.autoSync.minMinutesBetweenChecks } else { 30 }
-    $sum = [pscustomobject]@{ Checked = 0; Updated = 0; Added = 0; Changed = 0; Failed = 0; Messages = New-Object System.Collections.Generic.List[string] }
+    $sum = [pscustomobject]@{ Available = New-Object System.Collections.Generic.List[string]; Checked = 0; Updated = 0; Added = 0; Changed = 0; Failed = 0; Messages = New-Object System.Collections.Generic.List[string] }
     foreach ($s in Get-AsoPolicySources) {
         $chk = Join-Path (Get-AsoSourceDir $s) '.checked'
         if (-not $Force -and (Test-Path $chk) -and ((Get-Date) - [IO.File]::GetLastWriteTime($chk)).TotalMinutes -lt $min -and (Get-AsoSourceContent $s)) { continue }
         if ($OnProgress) { & $OnProgress "Checking $($s.name) for updates..." }
+        # Content already present: by default only tell the operator an update exists (heads-up); the Update button downloads it.
+        if (-not $Force -and $cfg.autoSync.mode -ne 'auto' -and (Get-AsoSourceContent $s)) {
+            $stampF = Join-Path (Get-AsoSourceDir $s) '.commit'; $rc = Get-AsoRemoteCommit $s; $sum.Checked++
+            if ($rc -and (Test-Path $stampF) -and ([IO.File]::ReadAllText($stampF).Trim() -ne $rc)) { $sum.Available.Add([string]$s.name) }
+            Set-Content -Path $chk -Value (Get-Date).ToUniversalTime().ToString('o') -Encoding ASCII -ErrorAction SilentlyContinue
+            continue
+        }
         try {
             $r = Update-AsoPolicySource -Source $s; $sum.Checked++
             if ($r.Updated) { $sum.Updated++; $sum.Added += $r.Added; $sum.Changed += $r.Changed; $sum.Messages.Add("$($s.name): $($r.Added) new, $($r.Changed) changed file(s)") }
