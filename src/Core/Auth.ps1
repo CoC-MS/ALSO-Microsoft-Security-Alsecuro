@@ -33,7 +33,7 @@ $script:AsoGraphScopes = @(
     'AuditLog.Read.All', 'Reports.Read.All', 'UserAuthenticationMethod.Read.All',
     'Policy.Read.All', 'Sites.Read.All', 'Device.Read.All',
     'DeviceManagementManagedDevices.Read.All', 'DeviceManagementConfiguration.Read.All', 'DeviceManagementApps.Read.All', 'DeviceManagementServiceConfig.Read.All',
-    'SecurityAlert.Read.All', 'SecurityIncident.Read.All', 'SharePointTenantSettings.Read.All'
+    'SecurityAlert.Read.All', 'SecurityIncident.Read.All', 'SharePointTenantSettings.Read.All', 'SecurityEvents.Read.All', 'ThreatHunting.Read.All'
 )
 $script:AsoPartnerScopes = @('DelegatedAdminRelationship.Read.All', 'Organization.Read.All')
 

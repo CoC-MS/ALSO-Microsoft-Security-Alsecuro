@@ -10,6 +10,9 @@ $script:AsoDashColumns = @(
     @{ A = 'TenantSettings'; K = 'drift'; H = 'Tenant settings off baseline' }
     @{ A = 'TenantSettings'; K = 'highDrift'; H = 'High-risk setting drift' }
     @{ A = 'Licensing'; K = 'plan'; H = 'Licence plan' }
+    @{ A = 'SecureScore'; K = 'percent'; H = 'Secure Score' }
+    @{ A = 'Vulnerabilities'; K = 'critical'; H = 'Critical vulnerabilities' }
+    @{ A = 'Vulnerabilities'; K = 'high'; H = 'High vulnerabilities' }
     @{ A = 'SecurityAlerts'; K = 'openHighCritical'; H = 'High alerts' }
     @{ A = 'SecurityAlerts'; K = 'open'; H = 'Open alerts' }
     @{ A = 'GoldenDrift'; K = 'drifted'; H = 'Drift vs golden' }
@@ -132,6 +135,8 @@ function Get-AsoReportPortalLinks {
         'SecurityAlerts' { & $add 'Defender: Incidents' "https://security.microsoft.com/incidents?tid=$TenantId"; & $add 'Defender: Alerts' "https://security.microsoft.com/alerts?tid=$TenantId" }
         'TenantSettings' { & $add 'Entra: User settings' "${e}Microsoft_AAD_UsersAndTenants/UserManagementMenuBlade/~/UserSettings"; & $add 'Entra: External collaboration' "${e}Microsoft_AAD_IAM/AllowlistPolicyBlade"; & $add 'Entra: Authentication methods' "${e}Microsoft_AAD_IAM/AuthenticationMethodsMenuBlade/~/AdminAuthMethods"; & $add 'SharePoint admin: Sharing' 'https://admin.microsoft.com/sharepoint?page=sharing&modal=sharing' }
         'Licensing' { & $add 'Microsoft 365 admin: Licenses' 'https://admin.microsoft.com/Adminportal/Home#/licenses' }
+        'SecureScore' { & $add 'Defender: Secure Score' "https://security.microsoft.com/securescore?tid=$TenantId" }
+        'Vulnerabilities' { & $add 'Defender: Vulnerability management dashboard' "https://security.microsoft.com/vulnerabilities/vulnerability-management?tid=$TenantId"; & $add 'Defender: Weaknesses' "https://security.microsoft.com/vulnerabilities/vulnerability-management-weaknesses?tid=$TenantId" }
         'AzureBaseline' { & $add 'Azure portal' "https://portal.azure.com/$TenantId"; & $add 'Defender for Cloud' "https://portal.azure.com/$TenantId/#view/Microsoft_Azure_Security/SecurityMenuBlade/~/0" }
         'SecurityAssessment' { & $add 'Entra overview' "https://entra.microsoft.com/$TenantId"; & $add 'Defender portal' $d }
         'ZeroTrust' { & $add 'Entra overview' "https://entra.microsoft.com/$TenantId" }

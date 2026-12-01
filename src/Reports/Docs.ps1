@@ -1,68 +1,229 @@
-# Configuration documentation: every policy and tenant-wide setting of a customer -> Word (.docx, built natively, no Office needed) or a print-ready page (Save as PDF).
+# Configuration documentation at SETTING level (in the spirit of IntuneManagement's documentation): every Conditional Access policy, Intune / Defender (endpoint security)
+# policy, tenant-wide setting and - for customers with Azure - the Azure settings, as a Word file (.docx, built natively, no Office needed) and a print-ready page (Save as PDF).
 
 function ConvertTo-AsoXmlText([string]$s) { $s = [regex]::Replace([string]$s, '[\x00-\x08\x0B\x0C\x0E-\x1F]', ''); [Security.SecurityElement]::Escape($s) }
 
+function Get-AsoDocHuman([string]$n) {
+    if (-not $n) { return '' }
+    $x = ($n -creplace '([a-z0-9])([A-Z])', '$1 $2') -replace '[_\.]+', ' ' -replace '\s+', ' '
+    $x = $x.Trim(); if ($x.Length) { $x.Substring(0, 1).ToUpper() + $x.Substring(1) } else { $x }
+}
+
 function Get-AsoDocValue($v) {
     if ($null -eq $v) { return '' }
-    if ($v -is [System.Collections.IDictionary]) { return (($v.Keys | ForEach-Object { "$_=$(Get-AsoDocValue $v[$_])" }) -join '; ') }
+    if ($v -is [bool]) { return $(if ($v) { 'Yes' } else { 'No' }) }
+    if ($v -is [System.Collections.IDictionary]) { return (($v.Keys | ForEach-Object { "$(Get-AsoDocHuman $_): $(Get-AsoDocValue $v[$_])" }) -join '; ') }
     if ($v -is [array] -or ($v -is [System.Collections.IEnumerable] -and $v -isnot [string])) { return ((@($v) | ForEach-Object { Get-AsoDocValue $_ }) -join ', ') }
-    if ($v -is [pscustomobject]) { return (($v.PSObject.Properties | ForEach-Object { "$($_.Name)=$(Get-AsoDocValue $_.Value)" }) -join '; ') }
+    if ($v -is [pscustomobject]) { return (($v.PSObject.Properties | Where-Object { $null -ne $_.Value -and $_.Name -notlike '@odata*' } | ForEach-Object { "$(Get-AsoDocHuman $_.Name): $(Get-AsoDocValue $_.Value)" }) -join '; ') }
     [string]$v
 }
 
-function Get-AsoCaSummary($p) {
-    $u = $p.conditions.users; $a = $p.conditions.applications
-    $inc = @(); if ($u) { $inc += @($u.includeUsers); $inc += @($u.includeGroups | ForEach-Object { 'group' }); $inc += @($u.includeRoles | ForEach-Object { 'role' }) }
-    $exc = @(); if ($u) { $exc += @($u.excludeUsers | Where-Object { $_ }); $exc += @($u.excludeGroups | Where-Object { $_ }); $exc += @($u.excludeRoles | Where-Object { $_ }) }
-    $gc = $p.grantControls; $grant = if ($gc) { (@($gc.builtInControls) -join " $($gc.operator) ") + $(if ($gc.authenticationStrength) { ' authentication strength' }) } else { '' }
-    $sc = $p.sessionControls; $sess = @(); if ($sc) { foreach ($pr in $sc.PSObject.Properties) { if ($pr.Value) { $sess += $pr.Name } } }
-    [ordered]@{
-        State = [string]$p.state; Users = ("Include: " + $(if ($inc.Count) { ($inc | Select-Object -Unique) -join ', ' } else { '-' }) + " | Exclude: $($exc.Count) object(s)")
-        Apps = $(if ($a) { (@($a.includeApplications) -join ', ') + $(if (@($a.excludeApplications).Count) { " (excl. $(@($a.excludeApplications).Count))" } else { '' }) + $(if (@($a.includeUserActions).Count) { ' user actions: ' + (@($a.includeUserActions) -join ', ') } else { '' }) } else { '' })
-        Conditions = ((@(if ($p.conditions.clientAppTypes) { 'clients: ' + (@($p.conditions.clientAppTypes) -join '/') }; if ($p.conditions.platforms) { 'platforms: ' + (@($p.conditions.platforms.includePlatforms) -join '/') }; if ($p.conditions.locations) { 'locations: include ' + (@($p.conditions.locations.includeLocations) -join '/') }; if (@($p.conditions.signInRiskLevels).Count) { 'sign-in risk: ' + (@($p.conditions.signInRiskLevels) -join '/') }; if (@($p.conditions.userRiskLevels).Count) { 'user risk: ' + (@($p.conditions.userRiskLevels) -join '/') }) -join '; '))
-        Grant = $grant; Session = ($sess -join ', ')
+function ConvertTo-AsoDocFlatRows($Obj, [string]$Prefix = '', [int]$Depth = 0, $Skip = @()) {
+    # flattens a policy object into @(name, value) rows with readable names
+    $rows = New-Object System.Collections.Generic.List[object]
+    if ($null -eq $Obj -or $Depth -gt 5) { return @() }
+    $props = if ($Obj -is [System.Collections.IDictionary]) { $Obj.Keys | ForEach-Object { [pscustomobject]@{ Name = $_; Value = $Obj[$_] } } } else { $Obj.PSObject.Properties }
+    foreach ($p in $props) {
+        $n = [string]$p.Name; $v = $p.Value
+        if ($n -like '*@odata*' -or $n -in $Skip -or $null -eq $v -or ($v -is [string] -and $v -eq '')) { continue }
+        $label = $(if ($Prefix) { "$Prefix > " } else { '' }) + (Get-AsoDocHuman $n)
+        if ($v -is [pscustomobject] -or $v -is [System.Collections.IDictionary]) { foreach ($r in (ConvertTo-AsoDocFlatRows $v $label ($Depth + 1) $Skip)) { $rows.Add($r) } }
+        elseif ($v -is [array] -and @($v).Count -and ($v[0] -is [pscustomobject] -or $v[0] -is [System.Collections.IDictionary])) { $i = 0; foreach ($e in $v) { $i++; foreach ($r in (ConvertTo-AsoDocFlatRows $e "$label #$i" ($Depth + 1) $Skip)) { $rows.Add($r) } } }
+        else { $val = Get-AsoDocValue $v; if ($val -ne '') { $rows.Add(@($label, $(if ($val.Length -gt 600) { $val.Substring(0, 600) + '...' } else { $val }))) } }
     }
+    $rows.ToArray()
 }
 
-function New-AsoConfigDocModel {
-    param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)]$Snapshot)
-    $b = New-Object System.Collections.Generic.List[object]
-    $lic = Get-AsoResult $Tenant.TenantId 'Licensing'; $planTxt = if ($lic -and $lic.Profile) { [string]$lic.Profile.BaseLabel + $(if (@($lic.Profile.Addons).Count) { ' + ' + (@($lic.Profile.Addons) -join ' + ') } else { '' }) } else { 'not detected' }
-    $b.Add(@{ t = 'p'; x = "Customer: $($Tenant.DisplayName)   |   Domain: $($Tenant.DefaultDomain)   |   Tenant ID: $($Tenant.TenantId)" })
-    $b.Add(@{ t = 'p'; x = "Licence plan: $planTxt   |   Documented: $((Get-Date).ToString('yyyy-MM-dd HH:mm'))   |   Read-only snapshot of the live configuration" })
-    $sa = Get-AsoResult $Tenant.TenantId 'SecurityAssessment'; $ts = Get-AsoResult $Tenant.TenantId 'TenantSettings'
-    if ($ts) {
-        $t = @($ts.Tables | Where-Object { $_.Id -eq 'settings' })[0]
-        if ($t) { $b.Add(@{ t = 'h1'; x = 'Tenant-wide settings' }); $b.Add(@{ t = 'table'; cols = @('Area', 'Setting', 'Status', 'Current', 'Expected'); rows = @($t.Rows | ForEach-Object { , @([string]$_.Area, [string]$_.Setting, [string]$_.Status, (Get-AsoDocValue $_.Current), (Get-AsoDocValue $_.Expected)) }) }) }
+# ---------- name resolution ----------
+function New-AsoDocLookup($Tenant) {
+    $L = @{ Dir = @{}; Roles = @{}; Locs = @{}; Apps = @{}; Filters = @{}; Defs = @{}; DefFetched = 0 }
+    try { foreach ($rt in @(Invoke-AsoGraph -Tenant $Tenant -Uri '/directoryRoleTemplates?$select=id,displayName')) { $L.Roles[[string]$rt.id] = [string]$rt.displayName } } catch { }
+    try { foreach ($loc in @(Invoke-AsoGraph -Tenant $Tenant -Uri '/identity/conditionalAccess/namedLocations')) { $L.Locs[[string]$loc.id] = [string]$loc.displayName } } catch { }
+    $L
+}
+function Resolve-AsoDocIds($Tenant, $L, [string[]]$Ids) {
+    $need = @($Ids | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' -and -not $L.Dir.ContainsKey($_) -and -not $L.Roles.ContainsKey($_) } | Select-Object -Unique)
+    if ($need.Count) { $m = Get-AsoDirectoryObjectNames -Tenant $Tenant -Ids $need; foreach ($k in $m.Keys) { $L.Dir[$k] = $(if ($m[$k].Upn) { "$($m[$k].Name) ($($m[$k].Upn))" } else { [string]$m[$k].Name }) } }
+}
+function Get-AsoDocName($L, [string]$Id) {
+    if ($Id -eq 'All') { return 'All' }; if ($Id -eq 'None') { return 'None' }; if ($Id -eq 'GuestsOrExternalUsers') { return 'Guest or external users' }; if ($Id -eq 'AllTrusted') { return 'All trusted locations' }
+    if ($L.Dir.ContainsKey($Id)) { return $L.Dir[$Id] }; if ($L.Roles.ContainsKey($Id)) { return $L.Roles[$Id] }; if ($L.Locs.ContainsKey($Id)) { return $L.Locs[$Id] }; if ($L.Apps.ContainsKey($Id)) { return $L.Apps[$Id] }
+    $Id
+}
+$script:AsoWellKnownApps = @{ '00000002-0000-0ff1-ce00-000000000000' = 'Office 365 Exchange Online'; '00000003-0000-0ff1-ce00-000000000000' = 'Office 365 SharePoint Online'; '00000003-0000-0000-c000-000000000000' = 'Microsoft Graph'; '797f4846-ba00-4fd7-ba43-dac1f8f63013' = 'Windows Azure Service Management API'; 'd4ebce55-015a-49b5-a083-c84d1797ae8c' = 'Microsoft Intune Enrollment'; '0000000a-0000-0000-c000-000000000000' = 'Microsoft Intune'; 'Office365' = 'Office 365'; 'MicrosoftAdminPortals' = 'Microsoft Admin Portals'; '2793995e-0a7d-40d7-bd35-6968ba142197' = 'My Apps'; 'c44b4083-3bb0-49c1-b47d-974e53cbdf3c' = 'Azure portal'; '1b3c667f-cde3-4090-b60b-3d2abd0117f0' = 'Windows Azure Active Directory'; '29d9ed98-a469-4536-ade2-f981bc1d605e' = 'Microsoft Authentication Broker' }
+
+# ---------- Conditional Access ----------
+function Get-AsoCaDocRows($P, $L) {
+    $r = New-Object System.Collections.Generic.List[object]; $add = { param($k, $v) $s = if ($v -is [array]) { ($v | Where-Object { $_ }) -join '; ' } else { [string]$v }; if ($s) { $r.Add(@($k, $s)) } }
+    $nm = { param($ids) @($ids | Where-Object { $_ } | ForEach-Object { Get-AsoDocName $L ([string]$_) }) }
+    & $add 'State' $(switch ([string]$P.state) { 'enabled' { 'On' } 'disabled' { 'Off' } 'enabledForReportingButNotEnforced' { 'Report-only' } default { [string]$P.state } })
+    & $add 'Created' ([string]$P.createdDateTime); & $add 'Last modified' ([string]$P.modifiedDateTime)
+    $u = $P.conditions.users
+    if ($u) {
+        & $add 'Users - include' (& $nm @($u.includeUsers)); & $add 'Groups - include' (& $nm @($u.includeGroups)); & $add 'Roles - include' (& $nm @($u.includeRoles))
+        if ($u.includeGuestsOrExternalUsers) { & $add 'Guests / external users - include' (Get-AsoDocValue $u.includeGuestsOrExternalUsers) }
+        & $add 'Users - exclude' (& $nm @($u.excludeUsers)); & $add 'Groups - exclude' (& $nm @($u.excludeGroups)); & $add 'Roles - exclude' (& $nm @($u.excludeRoles))
+        if ($u.excludeGuestsOrExternalUsers) { & $add 'Guests / external users - exclude' (Get-AsoDocValue $u.excludeGuestsOrExternalUsers) }
     }
-    $names = @{ ConditionalAccessPolicy = 'Conditional Access policies'; NamedLocation = 'Named locations'; AuthorizationPolicy = 'User and guest settings'; AuthMethodConfig = 'Authentication methods'; AdminConsentRequestPolicy = 'Admin consent workflow'; IntuneCompliancePolicy = 'Intune compliance policies'; IntuneSettingsCatalog = 'Intune settings catalog policies'; IntuneDeviceConfiguration = 'Intune device configuration profiles'; AppProtectionIos = 'App protection policies (iOS)'; AppProtectionAndroid = 'App protection policies (Android)' }
-    $order = 'ConditionalAccessPolicy', 'NamedLocation', 'AuthMethodConfig', 'AuthorizationPolicy', 'AdminConsentRequestPolicy', 'IntuneCompliancePolicy', 'IntuneDeviceConfiguration', 'IntuneSettingsCatalog', 'AppProtectionIos', 'AppProtectionAndroid'
-    foreach ($tid in $order) {
-        $items = @($Snapshot.resources | Where-Object { ([string]$_.type).Split('/')[-1] -eq $tid })
-        if (-not $items.Count) { continue }
-        $b.Add(@{ t = 'h1'; x = "$($names[$tid]) ($($items.Count))" })
-        if ($tid -eq 'ConditionalAccessPolicy') {
-            $b.Add(@{ t = 'table'; cols = @('Policy', 'State', 'Users', 'Applications', 'Conditions', 'Grant', 'Session'); rows = @($items | Sort-Object key | ForEach-Object { $s = Get-AsoCaSummary $_.properties; , @([string]$_.key, $s.State, $s.Users, $s.Apps, $s.Conditions, $s.Grant, $s.Session) }) })
-        } elseif ($tid -eq 'IntuneSettingsCatalog') {
-            $b.Add(@{ t = 'table'; cols = @('Policy', 'Platform', 'Technology', 'Settings', 'Description'); rows = @($items | Sort-Object key | ForEach-Object { $pp = $_.properties; , @([string]$_.key, [string]$pp.platforms, [string]$pp.technologies, [string]@($pp.settings).Count, [string]$pp.description) }) })
-        } elseif ($tid -in 'NamedLocation') {
-            $b.Add(@{ t = 'table'; cols = @('Name', 'Type', 'Details'); rows = @($items | Sort-Object key | ForEach-Object { $pp = $_.properties; , @([string]$_.key, ([string]$pp.'@odata.type' -replace '#microsoft.graph.', ''), $(if ($pp.ipRanges) { (@($pp.ipRanges | ForEach-Object { $_.cidrAddress }) -join ', ') } elseif ($pp.countriesAndRegions) { (@($pp.countriesAndRegions) -join ', ') } else { '' })) }) })
-        } else {
-            $skip = 'displayName', 'name', 'description', '@odata.type', 'roleScopeTagIds', 'version'
-            $b.Add(@{ t = 'table'; cols = @('Name', 'Type', 'Key settings'); rows = @($items | Sort-Object key | ForEach-Object { $pp = $_.properties; $kv = @(); if ($pp) { foreach ($pr in $pp.PSObject.Properties) { if ($pr.Name -notin $skip -and $null -ne $pr.Value -and $kv.Count -lt 12) { $v = Get-AsoDocValue $pr.Value; if ($v.Length -gt 140) { $v = $v.Substring(0, 140) + '...' }; $kv += "$($pr.Name): $v" } } }; , @([string]$_.key, ([string]$pp.'@odata.type' -replace '#microsoft.graph.', ''), ($kv -join '; ')) }) })
+    $a = $P.conditions.applications
+    if ($a) { & $add 'Target resources - include' (& $nm @($a.includeApplications)); & $add 'Target resources - exclude' (& $nm @($a.excludeApplications)); & $add 'User actions' @($a.includeUserActions); & $add 'Authentication context' @($a.includeAuthenticationContextClassReferences) }
+    $c = $P.conditions
+    & $add 'User risk levels' @($c.userRiskLevels); & $add 'Sign-in risk levels' @($c.signInRiskLevels); & $add 'Insider risk levels' ([string]$c.insiderRiskLevels)
+    if ($c.platforms) { & $add 'Device platforms - include' @($c.platforms.includePlatforms); & $add 'Device platforms - exclude' @($c.platforms.excludePlatforms) }
+    if ($c.locations) { & $add 'Locations - include' (& $nm @($c.locations.includeLocations)); & $add 'Locations - exclude' (& $nm @($c.locations.excludeLocations)) }
+    & $add 'Client apps' @($c.clientAppTypes)
+    if ($c.devices -and $c.devices.deviceFilter) { & $add 'Device filter' "$($c.devices.deviceFilter.mode): $($c.devices.deviceFilter.rule)" }
+    if ($c.authenticationFlows) { & $add 'Authentication flows' (Get-AsoDocValue $c.authenticationFlows) }
+    $g = $P.grantControls
+    if ($g) {
+        & $add 'Grant - operator' ([string]$g.operator); & $add 'Grant - require' (@($g.builtInControls) | ForEach-Object { Get-AsoDocHuman $_ }); & $add 'Grant - custom controls' @($g.customAuthenticationFactors)
+        if ($g.authenticationStrength) { & $add 'Grant - authentication strength' $(if ($g.authenticationStrength.displayName) { [string]$g.authenticationStrength.displayName } else { [string]$g.authenticationStrength.id }) }
+        & $add 'Grant - terms of use' (& $nm @($g.termsOfUse))
+    }
+    $s = $P.sessionControls
+    if ($s) {
+        if ($s.signInFrequency -and $s.signInFrequency.isEnabled) { & $add 'Session - sign-in frequency' $(if ($s.signInFrequency.type) { "$($s.signInFrequency.value) $($s.signInFrequency.type)" } else { [string]$s.signInFrequency.frequencyInterval }) }
+        if ($s.persistentBrowser -and $s.persistentBrowser.isEnabled) { & $add 'Session - persistent browser' ([string]$s.persistentBrowser.mode) }
+        if ($s.applicationEnforcedRestrictions -and $s.applicationEnforcedRestrictions.isEnabled) { & $add 'Session - app enforced restrictions' 'On' }
+        if ($s.cloudAppSecurity -and $s.cloudAppSecurity.isEnabled) { & $add 'Session - Defender for Cloud Apps' ([string]$s.cloudAppSecurity.cloudAppSecurityType) }
+        if ($s.continuousAccessEvaluation) { & $add 'Session - continuous access evaluation' ([string]$s.continuousAccessEvaluation.mode) }
+        if ($s.disableResilienceDefaults) { & $add 'Session - resilience defaults disabled' 'Yes' }
+    }
+    $r.ToArray()
+}
+
+# ---------- Intune ----------
+function Get-AsoAssignmentText($Assignments, $L) {
+    $out = @()
+    foreach ($a in @($Assignments)) {
+        $t = $a.target; $ty = ([string]$t.'@odata.type') -replace '#microsoft.graph.', ''
+        $what = switch ($ty) { 'allDevicesAssignmentTarget' { 'All devices' } 'allLicensedUsersAssignmentTarget' { 'All users' } 'groupAssignmentTarget' { "Group: $(Get-AsoDocName $L ([string]$t.groupId))" } 'exclusionGroupAssignmentTarget' { "EXCLUDE group: $(Get-AsoDocName $L ([string]$t.groupId))" } default { $ty } }
+        if ($t.deviceAndAppManagementAssignmentFilterId) { $what += " (filter $($t.deviceAndAppManagementAssignmentFilterType): $($t.deviceAndAppManagementAssignmentFilterId))" }
+        $out += $what
+    }
+    if (-not $out.Count) { 'Not assigned' } else { $out -join '; ' }
+}
+
+function Get-AsoCatalogRows($Settings, $L, $Tenant) {
+    $defs = $L.Defs
+    foreach ($s in @($Settings)) { foreach ($d in @($s.settingDefinitions)) { if ($d.id) { $defs[[string]$d.id] = $d } } }
+    $rows = New-Object System.Collections.Generic.List[object]
+    $getDef = { param($id) if (-not $defs.ContainsKey($id) -and $L.DefFetched -lt 400) { $L.DefFetched++; try { $defs[$id] = Invoke-AsoGraph -Tenant $Tenant -Uri "/deviceManagement/configurationSettings/$id" -Beta } catch { $defs[$id] = $null } }; $defs[$id] }
+    $walk = $null
+    $walk = {
+        param($i, [int]$ind)
+        if (-not $i) { return }
+        $id = [string]$i.settingDefinitionId; $d = & $getDef $id
+        $name = if ($d -and $d.displayName) { [string]$d.displayName } else { Get-AsoDocHuman (($id -split '_')[-1]) }
+        $pad = ('  ' * $ind)
+        $opt = { param($v) $o = if ($d) { @($d.options | Where-Object { $_.itemId -eq $v })[0] } else { $null }; if ($o -and $o.displayName) { [string]$o.displayName } else { [string]$v } }
+        $ty = ([string]$i.'@odata.type') -replace '#microsoft.graph.deviceManagementConfiguration', ''
+        switch ($ty) {
+            'ChoiceSettingInstance' { $rows.Add(@("$pad$name", (& $opt $i.choiceSettingValue.value))); foreach ($c in @($i.choiceSettingValue.children)) { & $walk $c ($ind + 1) } }
+            'SimpleSettingInstance' { $v = $i.simpleSettingValue.value; $rows.Add(@("$pad$name", $(if ($i.simpleSettingValue.'@odata.type' -match 'Secret') { '(secret, hidden)' } else { [string]$v }))) }
+            'SimpleSettingCollectionInstance' { $rows.Add(@("$pad$name", ((@($i.simpleSettingCollectionValue) | ForEach-Object { [string]$_.value }) -join ', '))) }
+            'ChoiceSettingCollectionInstance' { $rows.Add(@("$pad$name", ((@($i.choiceSettingCollectionValue) | ForEach-Object { & $opt $_.value }) -join ', '))); foreach ($v in @($i.choiceSettingCollectionValue)) { foreach ($c in @($v.children)) { & $walk $c ($ind + 1) } } }
+            'GroupSettingCollectionInstance' { $rows.Add(@("$pad$name", '')); foreach ($g in @($i.groupSettingCollectionValue)) { foreach ($c in @($g.children)) { & $walk $c ($ind + 1) } } }
+            'GroupSettingInstance' { $rows.Add(@("$pad$name", '')); foreach ($c in @($i.groupSettingValue.children)) { & $walk $c ($ind + 1) } }
+            default { $rows.Add(@("$pad$name", (Get-AsoDocValue ($i.PSObject.Properties | Where-Object { $_.Name -like '*Value' } | Select-Object -First 1).Value))) }
         }
     }
-    if (@($Snapshot.errors).Count) { $b.Add(@{ t = 'h1'; x = 'Not readable' }); foreach ($e in @($Snapshot.errors)) { $b.Add(@{ t = 'p'; x = [string]$e }) } }
-    [pscustomobject]@{ Title = "Configuration documentation - $($Tenant.DisplayName)"; Blocks = $b.ToArray() }
+    foreach ($s in @($Settings)) { & $walk $s.settingInstance 0 }
+    $rows.ToArray()
 }
 
+function Get-AsoConfigDocData {
+    param([Parameter(Mandatory)]$Tenant, [scriptblock]$OnProgress)
+    $say = { param($m) if ($OnProgress) { & $OnProgress $m } }
+    $b = New-Object System.Collections.Generic.List[object]; $errors = New-Object System.Collections.Generic.List[string]; $count = 0
+    $lic = Get-AsoResult $Tenant.TenantId 'Licensing'; $planTxt = if ($lic -and $lic.Profile) { [string]$lic.Profile.BaseLabel + $(if (@($lic.Profile.Addons).Count) { ' + ' + (@($lic.Profile.Addons) -join ' + ') } else { '' }) } else { 'not detected' }
+    $b.Add(@{ t = 'kv'; rows = @(@('Customer', $Tenant.DisplayName), @('Primary domain', $Tenant.DefaultDomain), @('Tenant ID', $Tenant.TenantId), @('Licence plan', $planTxt), @('Documented', (Get-Date).ToString('yyyy-MM-dd HH:mm')), @('Scope', 'Read-only snapshot of the live configuration (setting level)')) })
+    $L = New-AsoDocLookup $Tenant
+
+    # --- Tenant-wide settings (Entra, SharePoint, devices, email authentication) ---
+    & $say 'Tenant-wide settings...'
+    $ts = Get-AsoResult $Tenant.TenantId 'TenantSettings'
+    if ($ts) {
+        $t = @($ts.Tables | Where-Object { $_.Id -eq 'settings' })[0]
+        if ($t) {
+            $b.Add(@{ t = 'h1'; x = 'Tenant-wide settings' }); $b.Add(@{ t = 'p'; x = "Read $(([datetime]$ts.GeneratedUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm')). Status compares the setting with the ALSO baseline." })
+            foreach ($grp in @($t.Rows | Group-Object Area)) { $b.Add(@{ t = 'h2'; x = [string]$grp.Name }); $b.Add(@{ t = 'table'; cols = @('Setting', 'Current value', 'Baseline', 'Status'); rows = @($grp.Group | ForEach-Object { , @([string]$_.Setting, (Get-AsoDocValue $_.Current), (Get-AsoDocValue $_.Expected), [string]$_.Status) }) }); $count += @($grp.Group).Count }
+        }
+    }
+    $am = Get-AsoResult $Tenant.TenantId 'AuthMethods'
+    if ($am) { $pt = @($am.Tables | Where-Object { $_.Id -eq 'policy' })[0]; if ($pt) { $b.Add(@{ t = 'h2'; x = 'Authentication methods policy' }); $b.Add(@{ t = 'table'; cols = @('Method', 'State', 'Included targets', 'Excluded targets'); rows = @($pt.Rows | ForEach-Object { , @([string]$_.Method, [string]$_.State, (Get-AsoDocValue $_.Targets), (Get-AsoDocValue $_.ExcludedGroups)) }) }); $count += @($pt.Rows).Count } }
+
+    # --- Conditional Access ---
+    & $say 'Conditional Access...'
+    $ca = @(); try { $ca = @(Invoke-AsoGraph -Tenant $Tenant -Uri '/identity/conditionalAccess/policies') } catch { $errors.Add("Conditional Access: $(Get-AsoErrText $_)") }
+    if ($ca.Count) {
+        $ids = New-Object System.Collections.Generic.List[string]
+        foreach ($p in $ca) { foreach ($x in @($p.conditions.users.includeUsers) + @($p.conditions.users.excludeUsers) + @($p.conditions.users.includeGroups) + @($p.conditions.users.excludeGroups)) { if ($x) { $ids.Add([string]$x) } } }
+        Resolve-AsoDocIds $Tenant $L $ids.ToArray()
+        $apps = @($ca | ForEach-Object { @($_.conditions.applications.includeApplications) + @($_.conditions.applications.excludeApplications) } | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' } | Select-Object -Unique | Select-Object -First 80)
+        foreach ($a in $apps) { if ($script:AsoWellKnownApps.ContainsKey($a)) { $L.Apps[$a] = $script:AsoWellKnownApps[$a] } else { try { $sp = @(Invoke-AsoGraph -Tenant $Tenant -Uri "/servicePrincipals?`$filter=appId eq '$a'&`$select=displayName" -NoPaging)[0]; if ($sp) { $L.Apps[$a] = [string]$sp.displayName } } catch { } } }
+        foreach ($k in $script:AsoWellKnownApps.Keys) { if (-not $L.Apps.ContainsKey($k)) { $L.Apps[$k] = $script:AsoWellKnownApps[$k] } }
+        $b.Add(@{ t = 'h1'; x = "Conditional Access policies ($($ca.Count))" })
+        $b.Add(@{ t = 'table'; cols = @('Policy', 'State', 'Grant', 'Last modified'); rows = @($ca | Sort-Object displayName | ForEach-Object { , @([string]$_.displayName, $(switch ([string]$_.state) { 'enabled' { 'On' } 'disabled' { 'Off' } default { 'Report-only' } }), ((@($_.grantControls.builtInControls) | ForEach-Object { Get-AsoDocHuman $_ }) -join " $($_.grantControls.operator) "), [string]$_.modifiedDateTime) }) })
+        foreach ($p in ($ca | Sort-Object displayName)) { $b.Add(@{ t = 'h3'; x = [string]$p.displayName }); $b.Add(@{ t = 'kv'; rows = @(Get-AsoCaDocRows $p $L) }); $count++ }
+    }
+
+    # --- Intune / Defender (endpoint security) ---
+    $types = @(Get-AsoCloneTypes | Where-Object { $_.Id -in 'IntuneCompliancePolicy', 'IntuneDeviceConfiguration', 'IntuneSettingsCatalog', 'AppProtectionIos', 'AppProtectionAndroid' })
+    $titles = @{ IntuneCompliancePolicy = 'Device compliance policies'; IntuneDeviceConfiguration = 'Device configuration profiles'; IntuneSettingsCatalog = 'Settings catalog and endpoint security policies (Defender, firewall, attack surface reduction ...)'; AppProtectionIos = 'App protection policies - iOS/iPadOS'; AppProtectionAndroid = 'App protection policies - Android' }
+    $skipProps = 'id', 'createdDateTime', 'lastModifiedDateTime', 'version', 'roleScopeTagIds', 'supportsScopeTags', 'isAssigned', 'deployedAppCount', 'settingCount', 'creationSource', 'templateReference', 'settings', 'assignments', 'displayName', 'name', 'description', 'platforms', 'technologies'
+    foreach ($d in $types) {
+        & $say "$($d.Title)..."
+        $items = @(); try { $items = @(Get-AsoCloneResources -Tenant $Tenant -Type $d -NoSettings) } catch { $errors.Add("$($d.Title): $(Get-AsoErrText $_)"); continue }
+        if (-not $items.Count) { continue }
+        # assignments for all policies of the type in batches
+        $asg = @{}
+        try { $asg = Invoke-AsoGraphBatch -Tenant $Tenant -Beta -Requests @($items | ForEach-Object { @{ id = [string]$_.id; url = "$($d.List)/$($_.id)/assignments" } }) } catch { }
+        $gids = @($asg.Values | ForEach-Object { @($_.value) } | ForEach-Object { $_.target.groupId } | Where-Object { $_ })
+        if ($gids.Count) { Resolve-AsoDocIds $Tenant $L $gids }
+        $catalog = @{}
+        if ($d.Settings) { try { $catalog = Invoke-AsoGraphBatch -Tenant $Tenant -Beta -Requests @($items | ForEach-Object { @{ id = [string]$_.id; url = "$($d.List)/$($_.id)/settings?`$expand=settingDefinitions" } }) } catch { } }
+        $b.Add(@{ t = 'h1'; x = "$($titles[$d.Id]) ($($items.Count))" })
+        $b.Add(@{ t = 'table'; cols = @('Policy', 'Platform', 'Assigned to', 'Last modified'); rows = @($items | Sort-Object { [string]$_.$($d.Key) } | ForEach-Object { , @([string]$_.$($d.Key), $(if ($_.platforms) { [string]$_.platforms } else { ([string]$_.'@odata.type' -replace '#microsoft.graph.', '' -replace 'CompliancePolicy|Configuration|ManagedAppProtection', '') }), (Get-AsoAssignmentText $asg[[string]$_.id].value $L), [string]$_.lastModifiedDateTime) }) })
+        foreach ($it in ($items | Sort-Object { [string]$_.$($d.Key) })) {
+            $name = [string]$it.$($d.Key); $b.Add(@{ t = 'h3'; x = $name }); $count++
+            $meta = @(@('Type', ([string]$it.'@odata.type' -replace '#microsoft.graph.', '')), @('Description', [string]$it.description), @('Platform', [string]$it.platforms), @('Technology', [string]$it.technologies), @('Created', [string]$it.createdDateTime), @('Last modified', [string]$it.lastModifiedDateTime), @('Assigned to', (Get-AsoAssignmentText $asg[[string]$it.id].value $L))) | Where-Object { $_[1] }
+            $b.Add(@{ t = 'kv'; rows = @($meta) })
+            if ($d.Settings) {
+                $srows = @(Get-AsoCatalogRows @($catalog[[string]$it.id].value) $L $Tenant)
+                if ($srows.Count) { $b.Add(@{ t = 'table'; cols = @('Setting', 'Value'); rows = @($srows | ForEach-Object { , @([string]$_[0], [string]$_[1]) }) }) } else { $b.Add(@{ t = 'p'; x = 'No settings could be read for this policy.' }) }
+            } else {
+                $srows = @(ConvertTo-AsoDocFlatRows $it '' 0 $skipProps)
+                if ($srows.Count) { $b.Add(@{ t = 'table'; cols = @('Setting', 'Value'); rows = @($srows | ForEach-Object { , @([string]$_[0], [string]$_[1]) }) }) }
+            }
+        }
+    }
+
+    # --- Azure (only customers that have subscriptions) ---
+    $az = Get-AsoResult $Tenant.TenantId 'AzureBaseline'
+    if ($az) {
+        $b.Add(@{ t = 'h1'; x = 'Azure settings (baseline)' }); $k = @{}; foreach ($x in @($az.Kpis)) { $k[[string]$x.Key] = $x.Value }
+        $b.Add(@{ t = 'kv'; rows = @(@('Compliance score', "$($k['score']) %"), @('Compliant checks', [string]$k['compliantCount']), @('Non-compliant findings', [string]$k['nonCompliant'])) })
+        $ft = @($az.Tables | Where-Object { $_.Id -eq 'findings' })[0]
+        if ($ft) { foreach ($grp in @($ft.Rows | Group-Object Area)) { $b.Add(@{ t = 'h2'; x = [string]$grp.Name }); $b.Add(@{ t = 'table'; cols = @('Check', 'Status', 'Severity', 'Subscription', 'Resource', 'Current value', 'Expected'); rows = @($grp.Group | ForEach-Object { , @([string]$_.ControlName, [string]$_.Status, [string]$_.Severity, [string]$_.SubscriptionName, [string]$_.ResourceName, (Get-AsoDocValue $_.CurrentValue), (Get-AsoDocValue $_.ExpectedValue)) }) }); $count += @($grp.Group).Count } }
+    }
+    if ($errors.Count) { $b.Add(@{ t = 'h1'; x = 'Not readable' }); foreach ($e in $errors) { $b.Add(@{ t = 'p'; x = $e }) } }
+    [pscustomobject]@{ Title = "Configuration documentation - $($Tenant.DisplayName)"; Blocks = $b.ToArray(); Items = $count }
+}
+
+# ---------- renderers ----------
 function ConvertTo-AsoDocHtml($Model) {
     $sb = New-Object Text.StringBuilder; $e = { param($s) [Net.WebUtility]::HtmlEncode([string]$s) }
-    [void]$sb.Append("<!doctype html><html><head><meta charset=utf-8><title>$(& $e $Model.Title)</title><style>body{font:12px/1.4 Segoe UI,Arial,sans-serif;margin:24px;color:#172033}h1{font-size:18px;border-bottom:2px solid #00677f;padding-bottom:3px;margin-top:26px}.t{font-size:24px;font-weight:700;color:#00677f}table{border-collapse:collapse;width:100%;margin:8px 0}th,td{border:1px solid #c9d2dc;padding:4px 6px;text-align:left;vertical-align:top;word-break:break-word}th{background:#e3f4f8}.note{color:#5b6678}@media print{h1{page-break-after:avoid}tr{page-break-inside:avoid}.noprint{display:none}}</style></head><body><div class=noprint style='background:#fff1cc;padding:8px;margin-bottom:12px'>Choose <b>Save as PDF</b> in the print dialog. <button onclick='window.print()'>Print / Save as PDF</button></div><div class=t>$(& $e $Model.Title)</div><div class=note>ALSecuro by ALSO Group</div>")
+    [void]$sb.Append("<!doctype html><html><head><meta charset=utf-8><title>$(& $e $Model.Title)</title><style>body{font:12px/1.4 Segoe UI,Arial,sans-serif;margin:24px;color:#172033}h1{font-size:18px;border-bottom:2px solid #00677f;padding-bottom:3px;margin-top:28px;page-break-before:always}h2{font-size:15px;color:#00677f;margin:18px 0 4px}h3{font-size:13px;margin:16px 0 4px;page-break-after:avoid}.t{font-size:26px;font-weight:700;color:#00677f}table{border-collapse:collapse;width:100%;margin:6px 0 10px}th,td{border:1px solid #c9d2dc;padding:3px 6px;text-align:left;vertical-align:top;word-break:break-word}th{background:#e3f4f8}table.kv td:first-child{width:28%;font-weight:600;background:#f5f8fa}.note{color:#5b6678}.toc a{color:#00677f;text-decoration:none}@media print{tr{page-break-inside:avoid}.noprint{display:none}}</style></head><body><div class=noprint style='background:#fff1cc;padding:8px;margin-bottom:12px'>Choose <b>Save as PDF</b> in the print dialog. <button onclick='window.print()'>Print / Save as PDF</button></div><div class=t>$(& $e $Model.Title)</div><div class=note>ALSecuro by ALSO Group</div>")
+    $h1 = @($Model.Blocks | Where-Object { $_.t -eq 'h1' }); if ($h1.Count) { [void]$sb.Append('<h2>Contents</h2><div class=toc>'); $n = 0; foreach ($h in $h1) { $n++; [void]$sb.Append("<div><a href='#s$n'>$(& $e $h.x)</a></div>") }; [void]$sb.Append('</div>') }
+    $n = 0
     foreach ($bl in $Model.Blocks) {
         switch ($bl.t) {
-            'h1' { [void]$sb.Append("<h1>$(& $e $bl.x)</h1>") }
+            'h1' { $n++; [void]$sb.Append("<h1 id='s$n'>$(& $e $bl.x)</h1>") }
+            'h2' { [void]$sb.Append("<h2>$(& $e $bl.x)</h2>") }
+            'h3' { [void]$sb.Append("<h3>$(& $e $bl.x)</h3>") }
             'p' { [void]$sb.Append("<p>$(& $e $bl.x)</p>") }
+            'kv' { [void]$sb.Append('<table class=kv><tbody>'); foreach ($r in $bl.rows) { [void]$sb.Append("<tr><td>$(& $e $r[0])</td><td>$(& $e $r[1])</td></tr>") }; [void]$sb.Append('</tbody></table>') }
             'table' { [void]$sb.Append('<table><thead><tr>' + (($bl.cols | ForEach-Object { "<th>$(& $e $_)</th>" }) -join '') + '</tr></thead><tbody>'); foreach ($r in $bl.rows) { [void]$sb.Append('<tr>' + (($r | ForEach-Object { "<td>$(& $e $_)</td>" }) -join '') + '</tr>') }; [void]$sb.Append('</tbody></table>') }
         }
     }
@@ -75,24 +236,33 @@ function Save-AsoDocx($Model, [string]$Path) {
     $run = { param($t, [bool]$bold = $false, [int]$size = 0)
         $rpr = ''; if ($bold) { $rpr += '<w:b/>' }; if ($size) { $rpr += ('<w:sz w:val="' + $size + '"/>') }
         '<w:r><w:rPr>' + $rpr + '</w:rPr><w:t xml:space="preserve">' + (& $x $t) + '</w:t></w:r>' }
+    $cell = { param($t, [int]$w, [bool]$bold = $false, [string]$fill = '') $t = [string]$t; if ($t.Length -gt 1500) { $t = $t.Substring(0, 1500) + '...' }; '<w:tc><w:tcPr><w:tcW w:w="' + $w + '" w:type="dxa"/>' + $(if ($fill) { '<w:shd w:val="clear" w:fill="' + $fill + '"/>' } else { '' }) + '</w:tcPr><w:p>' + (& $run $t $bold 16) + '</w:p></w:tc>' }
     $body = New-Object Text.StringBuilder
     [void]$body.Append("<w:p><w:pPr><w:pStyle w:val=`"Title`"/></w:pPr>$(& $run $Model.Title)</w:p><w:p>$(& $run 'ALSecuro by ALSO Group')</w:p>")
+    $h1 = @($Model.Blocks | Where-Object { $_.t -eq 'h1' }); if ($h1.Count) { [void]$body.Append("<w:p><w:pPr><w:pStyle w:val=`"Heading2`"/></w:pPr>$(& $run 'Contents')</w:p>"); foreach ($h in $h1) { [void]$body.Append("<w:p>$(& $run $h.x)</w:p>") } }
     foreach ($bl in $Model.Blocks) {
         switch ($bl.t) {
-            'h1' { [void]$body.Append("<w:p><w:pPr><w:pStyle w:val=`"Heading1`"/></w:pPr>$(& $run $bl.x)</w:p>") }
+            'h1' { [void]$body.Append("<w:p><w:pPr><w:pStyle w:val=`"Heading1`"/><w:pageBreakBefore/></w:pPr>$(& $run $bl.x)</w:p>") }
+            'h2' { [void]$body.Append("<w:p><w:pPr><w:pStyle w:val=`"Heading2`"/></w:pPr>$(& $run $bl.x)</w:p>") }
+            'h3' { [void]$body.Append("<w:p><w:pPr><w:pStyle w:val=`"Heading3`"/></w:pPr>$(& $run $bl.x)</w:p>") }
             'p' { [void]$body.Append("<w:p>$(& $run $bl.x)</w:p>") }
+            'kv' {
+                [void]$body.Append('<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="5000" w:type="pct"/><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="4200"/><w:gridCol w:w="10800"/></w:tblGrid>')
+                foreach ($r in $bl.rows) { [void]$body.Append('<w:tr><w:trPr><w:cantSplit/></w:trPr>' + (& $cell $r[0] 4200 $true 'F5F8FA') + (& $cell $r[1] 10800) + '</w:tr>') }
+                [void]$body.Append('</w:tbl><w:p/>')
+            }
             'table' {
                 [void]$body.Append('<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="5000" w:type="pct"/><w:tblLayout w:type="fixed"/></w:tblPr>')
                 $n = @($bl.cols).Count; $w = [int](15000 / [math]::Max(1, $n)); [void]$body.Append('<w:tblGrid>' + ((1..$n | ForEach-Object { "<w:gridCol w:w=`"$w`"/>" }) -join '') + '</w:tblGrid>')
-                [void]$body.Append('<w:tr><w:trPr><w:tblHeader/></w:trPr>' + (($bl.cols | ForEach-Object { "<w:tc><w:tcPr><w:tcW w:w=`"$w`" w:type=`"dxa`"/><w:shd w:val=`"clear`" w:fill=`"E3F4F8`"/></w:tcPr><w:p>$(& $run $_ $true 16)</w:p></w:tc>" }) -join '') + '</w:tr>')
-                foreach ($r in $bl.rows) { [void]$body.Append('<w:tr>' + (($r | ForEach-Object { $t = [string]$_; if ($t.Length -gt 1500) { $t = $t.Substring(0, 1500) + '...' }; "<w:tc><w:tcPr><w:tcW w:w=`"$w`" w:type=`"dxa`"/></w:tcPr><w:p>$(& $run $t $false 16)</w:p></w:tc>" }) -join '') + '</w:tr>') }
+                [void]$body.Append('<w:tr><w:trPr><w:tblHeader/></w:trPr>' + (($bl.cols | ForEach-Object { & $cell $_ $w $true 'E3F4F8' }) -join '') + '</w:tr>')
+                foreach ($r in $bl.rows) { [void]$body.Append('<w:tr><w:trPr><w:cantSplit/></w:trPr>' + (($r | ForEach-Object { & $cell $_ $w }) -join '') + '</w:tr>') }
                 [void]$body.Append('</w:tbl><w:p/>')
             }
         }
     }
     $sect = '<w:sectPr><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/><w:pgMar w:top="900" w:right="900" w:bottom="900" w:left="900" w:header="400" w:footer="400" w:gutter="0"/></w:sectPr>'
     $doc = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' + $body.ToString() + $sect + '</w:body></w:document>'
-    $styles = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="20"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="80"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:rPr><w:b/><w:color w:val="00677F"/><w:sz w:val="44"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:before="320" w:after="100"/><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:color w:val="00677F"/><w:sz w:val="30"/></w:rPr></w:style><w:style w:type="table" w:styleId="TableGrid"><w:name w:val="Table Grid"/><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="4" w:color="C9D2DC"/><w:left w:val="single" w:sz="4" w:color="C9D2DC"/><w:bottom w:val="single" w:sz="4" w:color="C9D2DC"/><w:right w:val="single" w:sz="4" w:color="C9D2DC"/><w:insideH w:val="single" w:sz="4" w:color="C9D2DC"/><w:insideV w:val="single" w:sz="4" w:color="C9D2DC"/></w:tblBorders><w:tblCellMar><w:left w:w="70" w:type="dxa"/><w:right w:w="70" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style></w:styles>'
+    $styles = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="20"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="80"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:rPr><w:b/><w:color w:val="00677F"/><w:sz w:val="44"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:before="320" w:after="100"/><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:color w:val="00677F"/><w:sz w:val="32"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:before="240" w:after="80"/><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:b/><w:color w:val="00677F"/><w:sz w:val="26"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading3"><w:name w:val="heading 3"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:before="200" w:after="60"/><w:outlineLvl w:val="2"/></w:pPr><w:rPr><w:b/><w:sz w:val="22"/></w:rPr></w:style><w:style w:type="table" w:styleId="TableGrid"><w:name w:val="Table Grid"/><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="4" w:color="C9D2DC"/><w:left w:val="single" w:sz="4" w:color="C9D2DC"/><w:bottom w:val="single" w:sz="4" w:color="C9D2DC"/><w:right w:val="single" w:sz="4" w:color="C9D2DC"/><w:insideH w:val="single" w:sz="4" w:color="C9D2DC"/><w:insideV w:val="single" w:sz="4" w:color="C9D2DC"/></w:tblBorders><w:tblCellMar><w:left w:w="70" w:type="dxa"/><w:right w:w="70" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style></w:styles>'
     $ct = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>'
     $rels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'
     $drels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>'
@@ -106,14 +276,13 @@ function Save-AsoDocx($Model, [string]$Path) {
 }
 
 function Export-AsoConfigDocument {
-    <# Reads the customer's live configuration (read-only) and writes <reports>/docs/<customer>-<timestamp>.docx and .html. Returns both paths. #>
+    <# Reads the customer's live configuration (read-only) and writes <reports>/docs/<customer>-<timestamp>.docx and .html. #>
     param([Parameter(Mandatory)]$Tenant, [scriptblock]$OnProgress)
-    $snap = Export-AsoTenantSnapshot -Tenant $Tenant -Mode Backup -Name 'documentation' -OnProgress $OnProgress
-    $model = New-AsoConfigDocModel -Tenant $Tenant -Snapshot $snap
+    $model = Get-AsoConfigDocData -Tenant $Tenant -OnProgress $OnProgress
     $dir = Join-Path (Get-AsoSubDir 'reports') 'docs'; New-Item -ItemType Directory -Path $dir -Force | Out-Null
     $base = (ConvertTo-AsoSlug $Tenant.DisplayName) + '-configuration-' + (Get-Date).ToString('yyyyMMdd-HHmm')
     $docx = Join-Path $dir "$base.docx"; $html = Join-Path $dir "$base.html"
     Save-AsoDocx -Model $model -Path $docx
     Export-Utf8NoBomFile $html (ConvertTo-AsoDocHtml $model)
-    [pscustomobject]@{ Docx = $docx; Html = $html; Resources = @($snap.resources).Count }
+    [pscustomobject]@{ Docx = $docx; Html = $html; Resources = $model.Items }
 }

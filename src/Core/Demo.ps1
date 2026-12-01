@@ -86,6 +86,7 @@ function New-AsoDemoCa($d) {
 
 function Get-AsoDemoConfig {
     $tid = [string]$script:AsoCurrentTenantId
+    $script:AsoDemoHasTvm = ([math]::Abs(('tvm' + $tid).GetHashCode()) % 4 -ne 0)
     if ($script:AsoDemoCfg -and $script:AsoDemoCfgFor -eq $tid) { return $script:AsoDemoCfg }
     $q = $script:AsoDemoQuality; $d = Get-AsoDemoData
     $rng = New-Object System.Random([math]::Abs(('cfg' + $tid).GetHashCode()))
@@ -129,7 +130,7 @@ function Invoke-AsoDemoHandler {
     $out = $null
     if ($Method -eq 'POST' -and $path -eq '/applications') { return ConvertTo-DemoObj @{ id = [guid]::NewGuid().ToString(); appId = [guid]::NewGuid().ToString() } }
     if ($Method -eq 'POST' -and $path -eq '/servicePrincipals') { return ConvertTo-DemoObj @{ id = [guid]::NewGuid().ToString() } }
-    if ($Method -ne 'GET' -and $path -notmatch '\$batch|getByIds') {
+    if ($Method -ne 'GET' -and $path -notmatch '\$batch|getByIds|runHuntingQuery') {
         $cfg = Get-AsoDemoConfig; $script:AsoDemoWrites += "$Method $path"
         $lists = @{ '/identity/conditionalAccess/policies' = $cfg.ca; '/identity/conditionalAccess/namedLocations' = $cfg.locations; '/deviceManagement/deviceCompliancePolicies' = $cfg.compliance; '/deviceManagement/configurationPolicies' = $cfg.catalog }
         $base = ($path -replace '/[0-9a-fA-F\-]{36}$', '')
@@ -154,6 +155,24 @@ function Invoke-AsoDemoHandler {
                     $inner = Invoke-AsoDemoHandler 'GET' ('https://graph.microsoft.com/v1.0' + $r.url) $null
                     @{ id = $r.id; status = 200; body = $inner } })
             return ConvertTo-DemoObj @{ responses = $resp }
+        }
+        '/assignments(\?|$)' { $out = @{ value = @(@{ id = 'a1'; target = @{ '@odata.type' = '#microsoft.graph.allDevicesAssignmentTarget' } }) } }
+        '^/directoryRoleTemplates' { $out = @{ value = @(@{ id = 'def-ga'; displayName = 'Global Administrator' }) } }
+        '/security/secureScores' {
+            $max = 198; $cur = [math]::Round($max * (0.25 + 0.6 * $q), 1)
+            $out = @{ value = @(0..9 | ForEach-Object { $day = $_; @{ id = "s$day"; createdDateTime = (New-DemoDate (3 * $day)); currentScore = [math]::Round($cur - 1.5 * $day, 1); maxScore = $max; averageComparativeScores = @(@{ basis = 'AllTenants'; averageScore = 71.2 }, @{ basis = 'TotalSeats'; averageScore = 80.5 }); controlScores = @(@{ controlName = 'AdminMFAV2'; score = 10 }, @{ controlName = 'BlockLegacyAuthentication'; score = $(if ($q -ge 0.5) { 8 } else { 0 }) }) } }) }
+        }
+        '/security/secureScoreControlProfiles' {
+            $out = @{ value = @(@{ id = 'AdminMFAV2'; title = 'Ensure multifactor authentication is enabled for all users in administrative roles'; maxScore = 10; rank = 1; service = 'AzureAD'; controlCategory = 'Identity'; implementationCost = 'Low'; userImpact = 'Low'; tier = 'Core'; deprecated = $false }, @{ id = 'BlockLegacyAuthentication'; title = 'Block legacy authentication'; maxScore = 8; rank = 2; service = 'AzureAD'; controlCategory = 'Identity'; implementationCost = 'Moderate'; userImpact = 'Moderate'; tier = 'Core'; deprecated = $false }, @{ id = 'mdo_safelinksforemail'; title = 'Turn on Safe Links for Office applications'; maxScore = 6; rank = 3; service = 'MDO'; controlCategory = 'Apps'; implementationCost = 'Low'; userImpact = 'Low'; tier = 'Core'; deprecated = $false }, @{ id = 'old'; title = 'Retired action'; maxScore = 3; rank = 9; deprecated = $true }) }
+        }
+        '/security/runHuntingQuery' {
+            if (-not $script:AsoDemoHasTvm) { throw 'HTTP 403 POST /security/runHuntingQuery {"error":{"code":"Forbidden","message":"Defender for Endpoint is not enabled for this tenant"}}' }
+            $qs = [string]$Body.Query; $bad = [math]::Max(1, [int](10 * (1 - $q)))
+            if ($qs -match 'by Severity=VulnerabilitySeverityLevel') { $out = @{ results = @(@{ Severity = 'Critical'; Cves = $bad + 1; ExposedDevices = 4 + $bad; ExploitableCves = [int]($bad / 3) }, @{ Severity = 'High'; Cves = 3 * $bad; ExposedDevices = 9 + $bad; ExploitableCves = [int]($bad / 2) }, @{ Severity = 'Medium'; Cves = 8 * $bad; ExposedDevices = 12; ExploitableCves = 0 }, @{ Severity = 'Low'; Cves = 3; ExposedDevices = 2; ExploitableCves = 0 }) } }
+            elseif ($qs -match 'Devices=dcount\(DeviceId\)$') { $out = @{ results = @(@{ Devices = 14 + $bad }) } }
+            elseif ($qs -match 'make_set') { $out = @{ results = @(1..([math]::Min(12, 3 + $bad)) | ForEach-Object { @{ CveId = "CVE-2025-$(1000 + $_)"; Severity = $(if ($_ % 3 -eq 0) { 'Critical' } else { 'High' }); CvssScore = [math]::Round(9.8 - $_ * 0.2, 1); IsExploitAvailable = [int]($_ % 2 -eq 0); PublishedDate = (New-DemoDate (20 + $_)); ExposedDevices = 2 + $_; Software = @('Google Chrome', 'Microsoft Edge'); VulnerabilityDescription = 'Remote code execution vulnerability (demo).' } }) } }
+            elseif ($qs -match 'by SoftwareVendor') { $out = @{ results = @(@{ SoftwareVendor = 'google'; SoftwareName = 'chrome'; CriticalCves = 2 + $bad; HighCves = 6; Devices = 11 }, @{ SoftwareVendor = 'microsoft'; SoftwareName = 'edge'; CriticalCves = 1; HighCves = 4; Devices = 9 }, @{ SoftwareVendor = 'adobe'; SoftwareName = 'acrobat_reader_dc'; CriticalCves = 0; HighCves = 5; Devices = 6 }) } }
+            else { $out = @{ results = @(@{ DeviceName = 'DEV-1'; OSPlatform = 'Windows11'; CriticalCves = 2 + $bad; HighCves = 7 }, @{ DeviceName = 'DEV-5'; OSPlatform = 'Windows10'; CriticalCves = 1; HighCves = 9 }, @{ DeviceName = 'MAC-2'; OSPlatform = 'macOS'; CriticalCves = 0; HighCves = 3 }) } }
         }
         '^/servicePrincipals\(appId=' { $names = @($script:AsoGraphScopes + $script:AsoPartnerScopes + $script:AsoWriteScopes | Select-Object -Unique); $out = @{ id = (New-DemoGuid 'graph-sp'); oauth2PermissionScopes = @($names | Where-Object { $_ -ne 'SharePointTenantSettings.Read.All' } | ForEach-Object { @{ value = $_; id = (New-DemoGuid "scope-$_") } }) } }
         '^/applications\?.*displayName' { $out = @{ value = @() } }

@@ -12,6 +12,8 @@ function Get-AsoAssessmentCatalog {
         [pscustomobject]@{ Id = 'TenantSettings'; Title = 'Tenant-wide settings'; Fn = 'Invoke-AsoTenantSettingsAssessment'; Icon = 'Settings' }
         [pscustomobject]@{ Id = 'Licensing'; Title = 'Licensing and recommended packages'; Fn = 'Invoke-AsoLicensingAssessment'; Icon = 'Lic' }
         [pscustomobject]@{ Id = 'SecurityAlerts'; Title = 'Defender alerts'; Fn = 'Invoke-AsoSecurityAlertsAssessment'; Icon = 'Alerts' }
+        [pscustomobject]@{ Id = 'SecureScore'; Title = 'Microsoft Secure Score'; Fn = 'Invoke-AsoSecureScoreAssessment'; Icon = 'Score' }
+        [pscustomobject]@{ Id = 'Vulnerabilities'; Title = 'Vulnerabilities (Defender)'; Fn = 'Invoke-AsoVulnerabilitiesAssessment'; Icon = 'Vuln' }
     )
 }
 
