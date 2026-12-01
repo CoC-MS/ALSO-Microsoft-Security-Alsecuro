@@ -141,8 +141,8 @@ function Get-AsoCustomerRows {
         $f = @($results | ForEach-Object { $_.Findings } | Where-Object { $_ })
         $last = ($results | ForEach-Object { [datetime]$_.GeneratedUtc } | Sort-Object -Descending | Select-Object -First 1)
         $demo = ($c.Source -eq 'Demo'); $ss = if ($demo) { 'demo' } else { Get-AsoSessionState $c }
-        $label = switch ($ss) { 'demo' { 'Demo' } 'signed-in' { 'Signed in' } 'reauth' { 'Re-auth needed' } 'none' { 'Sign-in needed' } 'partner-reauth' { 'Partner re-auth needed' } default { 'Partner sign-in needed' } }
-        $action = if ($ss -in 'reauth', 'none' -and $c.Source -eq 'Direct') { 'reauth' } elseif ($ss -like 'partner-*') { 'partner' } else { '' }
+        $label = switch ($ss) { 'demo' { 'Demo' } 'signed-in' { 'Signed in' } 'reauth' { 'Re-auth needed' } 'none' { 'Sign-in needed' } 'partner-reauth' { 'Partner re-auth needed' } 'consent' { 'Needs approval' } default { 'Partner sign-in needed' } }
+        $action = if ($ss -in 'reauth', 'none' -and $c.Source -eq 'Direct') { 'reauth' } elseif ($ss -eq 'consent') { 'consent' } elseif ($ss -like 'partner-*') { 'partner' } else { '' }
         $lic = $results | Where-Object { $_.Id -eq 'Licensing' } | Select-Object -First 1
         [pscustomobject]@{
             tenantId = $c.TenantId; name = $c.DisplayName; domain = $c.DefaultDomain; source = $c.Source
@@ -239,6 +239,14 @@ function Invoke-AsoApi {
         'GET applylog' { return @{ ok = $true; rows = @($script:LastApply | ForEach-Object { [pscustomobject]@{ tenant = $_.Tenant; type = $_.Type; name = $_.Name; outcome = $_.Outcome; detail = $_.Detail; portal = $(if ($_.Outcome -in 'Created', 'Updated') { Get-AsoPortalUrl $_.TenantId $_.Type $_.Id } else { '' }) } }) } }
         'POST docs/build' { return Api-DocsBuild $Body }
         'GET docs' { return Api-DocsList }
+        'GET apps' { return @{ ok = $true; status = (Get-AsoAppStatus) } }
+        'POST apps/register' {
+            if (-not $Body.confirmed) { return New-AsoNeedConfirm 'Register the two ALSecuro apps in YOUR Microsoft Entra tenant? A browser window asks you to sign in with an Application Administrator or Global Administrator of your own tenant. Existing sign-ins to customers are cleared (you sign in again once; customers approve the apps once).' }
+            [void](Add-AsoWebJob -Name 'Register ALSecuro apps' -Script { $r = Register-AsoApps; foreach ($n in $r.Notes) { Send-AsoMessage $n } } -OnDone { param($s) 'ALSecuro apps registered. Sign in to your customers again.' }); return @{ ok = $true } }
+        'POST apps/reset' { if (-not $Body.confirmed) { return New-AsoNeedConfirm 'Go back to the generic Microsoft Graph Command Line Tools sign-in? Customer sign-ins are cleared.' }; Reset-AsoApps; return @{ ok = $true; message = 'Using the generic sign-in again.' } }
+        'GET apps/consent' { $out = foreach ($id in @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' })) { $c = Get-AsoCustomer $id; [pscustomobject]@{ tenant = $(if ($c) { $c.DisplayName } else { $id }); links = @(Get-AsoConsentLinks $id) } }; return @{ ok = $true; rows = @($out); registered = (Get-AsoAppStatus).Registered } }
+        'POST consent' { $t = @(Get-AsoTenantsFromBody $Body | Where-Object { $_.Source -ne 'Demo' }); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
+            foreach ($c in $t) { [void](Add-AsoWebJob -Name "Grant access $($c.DisplayName)" -Arguments @{ T = $c } -Script { Grant-AsoConsent -Tenant $AsoArgs.T -Kind Graph } -OnDone { param($s) 'Access granted.' }) }; return @{ ok = $true; message = 'A browser window opens: sign in with your partner account and approve the app for the customer.' } }
         'GET dashboard' { return Api-Dashboard }
         'GET owners' { return Api-Owners }
         'GET drill' { return Api-Drill $Query }
@@ -310,7 +318,7 @@ function Api-Security {
         memoryOnly = @('Access tokens (about 1 hour, never written to disk)', 'Write-access sign-ins used to deploy policies (never stored, ask again each session)', 'Azure management sign-ins (never stored; when the Azure audit window opens, its short-lived tokens are handed over in a file in the locked data folder\tokens that the window deletes within seconds)')
         leaves = @('login.microsoftonline.com - Microsoft sign-in', 'graph.microsoft.com - reading (and, only when you deploy, changing) customer tenant settings', 'management.azure.com - Azure subscriptions and the Azure baseline (only if you run it)', 'github.com / codeload.github.com - one-way download of ALSO policies and licensing guides (nothing is uploaded)', 'DNS queries for the verified domains of your customers - email authentication (SPF / DMARC / DKIM) checks', 'github.com (PowerShell releases) - only if you let the tool install PowerShell 7 for your user (Start.cmd or the Deep scan page)')
         network = 'The console listens on 127.0.0.1 only (this computer), on a random port, protected by a one-time secret; it stops after 30 idle minutes.'
-        scopes = @($script:AsoGraphScopes)
+        scopes = @($script:AsoGraphScopes); apps = (Get-AsoAppStatus)
     }
 }
 

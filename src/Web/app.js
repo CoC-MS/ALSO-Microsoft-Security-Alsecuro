@@ -328,6 +328,18 @@ function deployDialog(rows) {
 function portalLinks(tid) { return [['Entra', 'https://entra.microsoft.com/' + tid], ['Intune', 'https://intune.microsoft.com/' + tid], ['Defender', 'https://security.microsoft.com/?tid=' + tid], ['Azure', 'https://portal.azure.com/' + tid]]; }
 function portalCell(td, r) { var tid = r.tenantId; if (!tid || /^[0-9a-f-]{36}$/i.test(tid) === false) { return; } portalLinks(tid).forEach(function (p) { td.appendChild(el('a', { href: p[1], target: '_blank', rel: 'noopener noreferrer', class: 'plink', text: p[0], onclick: function (e) { e.stopPropagation(); } })); }); }
 function rowPortalCell(td, r) { if (r.portal && /^https:\/\/(entra|intune)\.microsoft\.com\//.test(r.portal)) { td.appendChild(el('a', { href: r.portal, target: '_blank', rel: 'noopener noreferrer', class: 'plink', text: 'Open in portal', onclick: function (e) { e.stopPropagation(); } })); } }
+function showConsentLinks(ids) {
+  api('GET', 'apps/consent?tenants=' + encodeURIComponent(ids.join(','))).then(function (r) {
+    if (!r || r.ok === false) { toast((r && r.error) || 'Could not build the links.', true); return; }
+    if (!r.registered) { toast('Register the ALSecuro apps first (Security page).', true); return; }
+    var ov = el('div', { class: 'modal' }); var box = el('div', { class: 'modalbox wide' }); ov.appendChild(box);
+    box.appendChild(el('h3', { text: 'Approval links' })); box.appendChild(el('p', { class: 'muted', text: 'A Global Administrator of the customer opens each link once and approves. The apps then show up in the customer\u2019s Entra admin center under Enterprise applications. GDAP customers: use Grant access instead.' }));
+    var txt = []; (r.rows || []).forEach(function (c) { txt.push('# ' + c.tenant); (c.links || []).forEach(function (l) { txt.push(l.Name + ': ' + l.Url); }); txt.push(''); });
+    var ta = el('textarea', { style: 'width:100%;height:240px;font-family:monospace;font-size:12px' }); ta.value = txt.join('\n'); box.appendChild(ta);
+    box.appendChild(el('div', { class: 'mactions' }, [btn('Copy', 'ghost', function () { ta.select(); try { document.execCommand('copy'); toast('Copied.'); } catch (e) { } }), btn('Close', 'primary', function () { ov.remove(); })]));
+    document.body.appendChild(ov);
+  });
+}
 function openReport(id) { var w = window.open('about:blank', '_blank'); api('POST', 'report', { tenantId: id }).then(function (r) { if (r && r.ok !== false && r.url) { w.location = r.url + '#theme=' + document.documentElement.getAttribute('data-theme'); } else { if (w) { w.close(); } toast((r && r.error) || 'No report yet.', true); } }); }
 function reportCell(td, r) { td.appendChild(btn('Read full report', 'sm', function (e) { e.stopPropagation(); openReport(r.tenantId); })); }
 function showReport(id) {
@@ -361,6 +373,7 @@ function dashDetail(label, action) {
 function sessionCell(td, r) {
   td.appendChild(el('span', { class: badgeClass(r.session), text: r.session }));
   if (r.action === 'reauth') { td.appendChild(btn('Re-authenticate', 'sm', function (e) { e.stopPropagation(); act('reauth', { tenantId: r.tenantId }); })); }
+  else if (r.action === 'consent') { td.appendChild(btn('Grant access', 'sm', function (e) { e.stopPropagation(); act('consent', { tenantIds: [r.tenantId] }); })); }
   else if (r.action === 'partner') { td.appendChild(btn('Partner sign-in', 'sm', function (e) { e.stopPropagation(); act('partner'); })); }
 }
 function ageText(v) { if (v === null || v === undefined || v === '') { return 'never'; } if (v < 2) { return 'just now'; } if (v < 60) { return v + ' min ago'; } if (v < 1440) { return Math.round(v / 60) + ' h ago'; } return Math.round(v / 1440) + ' d ago'; }
@@ -388,7 +401,7 @@ var pageBuilders = {
   },
   customers: function (m) {
     m.appendChild(heading('CUSTOMERS', 'Customers', 'Select the customers the other pages work on. Sign-ins are remembered encrypted on this PC (read-only) - see Settings for exactly where.'));
-    m.appendChild(el('div', { class: 'toolbar' }, [btn('+ Sign in to a customer', 'primary', function () { act('signin'); }), btn('Partner sign-in (GDAP import)', '', function () { act('partner'); }), btn('Assess selected', '', function () { var s = needSel(); if (s.length) { act('assess', { tenantIds: s, skipSignedOut: true }); } }), btn('Assess all', '', function () { act('assess', { all: true, skipSignedOut: true }); }), btn('Load demo customers', '', function () { act('demo'); }), btn('Remove selected', 'danger', function () { var s = needSel(); if (s.length) { act('remove', { tenantIds: s }); } }), btn('Sign out everywhere', '', function () { act('signout'); })]));
+    m.appendChild(el('div', { class: 'toolbar' }, [btn('+ Sign in to a customer', 'primary', function () { act('signin'); }), btn('Partner sign-in (GDAP import)', '', function () { act('partner'); }), btn('Assess selected', '', function () { var s = needSel(); if (s.length) { act('assess', { tenantIds: s, skipSignedOut: true }); } }), btn('Assess all', '', function () { act('assess', { all: true, skipSignedOut: true }); }), btn('Load demo customers', '', function () { act('demo'); }), btn('Remove selected', 'danger', function () { var s = needSel(); if (s.length) { act('remove', { tenantIds: s }); } }), btn('Sign out everywhere', '', function () { act('signout'); }), btn('Approval links for customers', '', function () { var s = needSel(); if (s.length) { showConsentLinks(s); } })]));
     view.tbl = makeTable({ key: 'tenantId', select: 'multi', columns: CUSTCOLS, empty: 'No customers yet. Sign in to a customer, import your GDAP customers, or load the demo customers.', onChange: function (ids) { S.selected = {}; ids.forEach(function (i) { S.selected[i] = true; }); persistSelected(); updateChrome(); } });
     m.appendChild(view.tbl.el);
     view.custwarn = el('div'); m.appendChild(view.custwarn);
@@ -616,6 +629,11 @@ var pageRefresh = {
   security: function () {
     api('GET', 'security').then(function (r) {
       if (!view.sec || !r || r.ok === false) { return; } var c = view.sec; c.textContent = '';
+      var ap = r.apps || {}; var card0 = el('div', { class: 'note' + (ap.Registered ? '' : ' warn') });
+      card0.appendChild(el('b', { text: 'Microsoft Entra apps: ' + (ap.Registered ? 'registered' : 'not registered yet') })); card0.appendChild(el('p', { class: 'muted', text: ap.Registered ? ('Sign-ins use \u201C' + ap.AssessmentName + '\u201D (read-only) and \u201C' + ap.EnforceName + '\u201D (deploy / change / delete, only when you enable changes). Registered in your tenant ' + (ap.Tenant || '') + '.') : 'Until you register them, ALSecuro signs in with the generic Microsoft Graph Command Line Tools app. Register once and every customer shows ALSecuro by name when approving, and you can see and revoke the apps in each customer\u2019s Enterprise applications.' }));
+      card0.appendChild(el('div', { class: 'toolbar' }, [btn(ap.Registered ? 'Update the apps' : 'Register the ALSecuro apps', 'primary', function () { act('apps/register', {}); }), ap.Registered ? btn('Go back to the generic sign-in', '', function () { act('apps/reset', {}).then(function () { pageRefresh.security(); }); }) : null]));
+      card0.appendChild(el('p', { class: 'muted', text: 'Registering needs an Application Administrator or Global Administrator of YOUR own (partner) tenant. After registering, sign in to your customers again; each customer approves the apps once (Global Administrator of the customer, or you through GDAP with Grant access).' }));
+      c.appendChild(card0);
       c.appendChild(el('h2', { text: 'Where your data and sign-in tokens live' }));
       var t = el('table', { class: 'kvt' }); r.locations.forEach(function (l) { t.appendChild(el('tr', {}, [el('th', { text: l.what }), el('td', { class: 'pre', text: l.path }), el('td', { text: l.size || '' }), el('td', { class: 'muted', text: l.note })])); }); c.appendChild(el('div', { class: 'tw' }, [t]));
       c.appendChild(el('p', { class: 'muted', text: 'The data folder is locked to your Windows account (and SYSTEM). Customer data never leaves this computer except as listed below. Tip: keep the disk encrypted (BitLocker).' }));

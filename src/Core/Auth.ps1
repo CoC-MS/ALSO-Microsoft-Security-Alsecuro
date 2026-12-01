@@ -8,6 +8,15 @@ $script:AsoClients = @{
     Arm   = '1950a258-227b-4e31-a9cf-717495945fc2'   # Azure PowerShell
     GraphWrite = '14d82eec-204b-4c2f-b7e8-296a70dab67e'   # same public client, separate session with WRITE scopes (clone / restore only)
 }
+function Get-AsoClientId {
+    # Own multi-tenant apps ("ALSecuro by ALSO Group Assessment" / "... Enforce/Delete") once registered; until then the Microsoft Graph Command Line Tools client is the fallback.
+    param([string]$Kind)
+    switch ($Kind) {
+        'Graph' { $a = [string](Get-AsoLocalSetting 'assessmentAppId' ''); if ($a) { return $a }; return $script:AsoClients.Graph }
+        'GraphWrite' { $a = [string](Get-AsoLocalSetting 'enforceAppId' ''); if ($a) { return $a }; return $script:AsoClients.GraphWrite }
+        default { return $script:AsoClients[$Kind] }
+    }
+}
 # Write scopes are requested ONLY when the operator explicitly enables changes for a tenant.
 $script:AsoWriteScopes = @(
     'Policy.Read.All', 'Policy.ReadWrite.ConditionalAccess', 'Policy.ReadWrite.Authorization', 'Policy.ReadWrite.AuthenticationMethod', 'Policy.ReadWrite.ConsentRequest',
@@ -33,6 +42,7 @@ function New-AsoAuthState {
             Sessions = [hashtable]::Synchronized(@{})   # "<client>|<tenantKey>" -> @{ RefreshToken; Account; HomeTenantId }
             Tokens   = [hashtable]::Synchronized(@{})   # "<client>|<tenantId>|<resource>" -> @{ AccessToken; Expires }
             NeedsReauth = [hashtable]::Synchronized(@{}) # session key -> reason (refresh token rejected / expired)
+            NeedsConsent = [hashtable]::Synchronized(@{}) # customer tenant id -> reason (the ALSecuro app is not approved in that tenant yet)
         })
 }
 function Set-AsoAuthState($State) { $script:AsoAuthState = $State }
@@ -114,7 +124,7 @@ function Connect-AsoTenant {
     param([string]$TenantHint = 'organizations', [string]$LoginHint = '')
     $state = Get-AsoAuthState
     $scopes = $script:AsoGraphScopes | ForEach-Object { "https://graph.microsoft.com/$_" }
-    $tok = Invoke-AsoBrowserSignIn -ClientId $script:AsoClients.Graph -Scopes $scopes -Authority $TenantHint -LoginHint $LoginHint
+    $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Graph') -Scopes $scopes -Authority $TenantHint -LoginHint $LoginHint
     $id = ConvertFrom-AsoJwt $tok.id_token
     if (-not $id.tid) { throw 'Sign-in did not return a tenant id.' }
     $tid = $id.tid.ToLowerInvariant()
@@ -136,7 +146,7 @@ function Connect-AsoPartner {
     param([string]$LoginHint = '')
     $state = Get-AsoAuthState
     $scopes = ($script:AsoGraphScopes + $script:AsoPartnerScopes | Select-Object -Unique) | ForEach-Object { "https://graph.microsoft.com/$_" }
-    $tok = Invoke-AsoBrowserSignIn -ClientId $script:AsoClients.Graph -Scopes $scopes -Authority 'organizations' -LoginHint $LoginHint
+    $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Graph') -Scopes $scopes -Authority 'organizations' -LoginHint $LoginHint
     $id = ConvertFrom-AsoJwt $tok.id_token
     $ptid = $id.tid.ToLowerInvariant()
     $state.Sessions["Graph|$ptid"] = @{ RefreshToken = $tok.refresh_token; Account = [string]$id.preferred_username; HomeTenantId = $ptid }
@@ -162,7 +172,7 @@ function Connect-AsoTenantWrite {
     param([Parameter(Mandatory)][string]$TenantId)
     $state = Get-AsoAuthState
     $scopes = $script:AsoWriteScopes | ForEach-Object { "https://graph.microsoft.com/$_" }
-    $tok = Invoke-AsoBrowserSignIn -ClientId $script:AsoClients.GraphWrite -Scopes $scopes -Authority $TenantId
+    $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'GraphWrite') -Scopes $scopes -Authority $TenantId
     $id = ConvertFrom-AsoJwt $tok.id_token
     $tid = $TenantId.ToLowerInvariant()
     $state.Sessions["GraphWrite|$tid"] = @{ RefreshToken = $tok.refresh_token; Account = [string]$id.preferred_username; HomeTenantId = [string]$id.tid }
@@ -212,9 +222,15 @@ function Get-AsoToken {
     $ProgressPreference = 'SilentlyContinue'
     try {
         $r = Invoke-RestMethod -Method Post -Uri "https://login.microsoftonline.com/$tid/oauth2/v2.0/token" -Body @{
-            client_id = $script:AsoClients[$client]; grant_type = 'refresh_token'; refresh_token = $sess.RefreshToken; scope = "$scope offline_access" }
+            client_id = (Get-AsoClientId $client); grant_type = 'refresh_token'; refresh_token = $sess.RefreshToken; scope = "$scope offline_access" }
     } catch {
         $detail = ''; try { $detail = [string]$_.ErrorDetails.Message } catch { }
+        $viaPartner = ($sessKey -ne "$client|$tid")
+        if ($viaPartner -and $detail -match 'consent_required|AADSTS(65001|650052|90094|500011|70011)') {
+            $state.NeedsConsent[$tid] = $(if ($detail.Length -gt 200) { $detail.Substring(0, 200) } else { $detail })
+            Write-AsoLog "Customer '$($Tenant.DisplayName)' has not approved the ALSecuro app yet" 'WARN'
+            throw "ConsentRequired: '$($Tenant.DisplayName)' has not approved the ALSecuro app yet. Use Grant access."
+        }
         if ($detail -match 'invalid_grant|interaction_required|consent_required|AADSTS(50173|700082|50076|50079|65001|70043|50078)') {
             $state.NeedsReauth[$sessKey] = $(if ($detail.Length -gt 200) { $detail.Substring(0, 200) } else { $detail })
             Write-AsoLog "Sign-in for '$($Tenant.DisplayName)' needs to be renewed ($sessKey)" 'WARN'
@@ -223,12 +239,12 @@ function Get-AsoToken {
         throw
     }
     if ($r.refresh_token -and $r.refresh_token -ne $sess.RefreshToken) { $sess.RefreshToken = $r.refresh_token; if ($client -eq 'Graph') { Save-AsoTokenCache } }
-    $state.NeedsReauth.Remove($sessKey)
+    $state.NeedsReauth.Remove($sessKey); $state.NeedsConsent.Remove($tid)
     $state.Tokens[$cacheKey] = @{ AccessToken = $r.access_token; Expires = (Get-Date).AddSeconds([int]$r.expires_in - 120) }
     $r.access_token
 }
 
-function Disconnect-AsoAll { $s = Get-AsoAuthState; $s.Sessions.Clear(); $s.Tokens.Clear(); $s.NeedsReauth.Clear(); Clear-AsoTokenCache; Write-AsoLog 'All sessions cleared (including remembered sign-ins)' }
+function Disconnect-AsoAll { $s = Get-AsoAuthState; $s.Sessions.Clear(); $s.Tokens.Clear(); $s.NeedsReauth.Clear(); $s.NeedsConsent.Clear(); Clear-AsoTokenCache; Write-AsoLog 'All sessions cleared (including remembered sign-ins)' }
 
 
 # ---------- remembered sign-ins (encrypted with Windows DPAPI, this Windows user only) ----------
@@ -268,6 +284,7 @@ function Get-AsoSessionState {
     param($Tenant)
     $st = Get-AsoAuthState; $tid = ([string]$Tenant.TenantId).ToLowerInvariant()
     $key = "Graph|$tid"
+    if ($st.NeedsConsent.ContainsKey($tid) -and -not $st.Sessions.ContainsKey($key)) { return 'consent' }
     if ($st.Sessions.ContainsKey($key)) { if ($st.NeedsReauth.ContainsKey($key)) { return 'reauth' } else { return 'signed-in' } }
     if ($Tenant.Via) {
         $pk = "Graph|$(([string]$Tenant.Via).ToLowerInvariant())"
@@ -276,4 +293,19 @@ function Get-AsoSessionState {
     }
     if ($st.NeedsReauth.ContainsKey($key)) { return 'reauth' }
     'none'
+}
+
+function Grant-AsoConsent {
+    <# Interactive sign-in INTO one customer tenant with the ALSecuro app and the consent prompt forced - for GDAP customers (the partner admin approves the app for the customer) and for customers whose admin has not approved yet. #>
+    param([Parameter(Mandatory)]$Tenant, [ValidateSet('Graph', 'GraphWrite')][string]$Kind = 'Graph')
+    $state = Get-AsoAuthState; $tid = ([string]$Tenant.TenantId).ToLowerInvariant()
+    $list = if ($Kind -eq 'Graph') { $script:AsoGraphScopes } else { $script:AsoWriteScopes }
+    $scopes = $list | ForEach-Object { "https://graph.microsoft.com/$_" }
+    $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId $Kind) -Scopes $scopes -Authority $tid -LoginHint ([string]$Tenant.SignedInAs) -Prompt 'consent'
+    $id = ConvertFrom-AsoJwt $tok.id_token
+    $res = if ($Kind -eq 'Graph') { 'graph' } else { 'graphwrite' }
+    $state.Sessions["$Kind|$tid"] = @{ RefreshToken = $tok.refresh_token; Account = [string]$id.preferred_username; HomeTenantId = [string]$id.tid }
+    $state.Tokens["$Kind|$tid|$res"] = @{ AccessToken = $tok.access_token; Expires = (Get-Date).AddSeconds([int]$tok.expires_in - 120) }
+    $state.NeedsConsent.Remove($tid); $state.NeedsReauth.Remove("$Kind|$tid"); if ($Kind -eq 'Graph') { Save-AsoTokenCache }
+    Write-AsoLog "Access granted for tenant $tid ($Kind) by $($id.preferred_username)"
 }

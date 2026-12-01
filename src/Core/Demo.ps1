@@ -127,6 +127,8 @@ function Invoke-AsoDemoHandler {
     param([string]$Method, [string]$Uri, $Body)
     $d = Get-AsoDemoData; $q = $script:AsoDemoQuality; $path = ($Uri -replace '^https://(graph|management)\.[a-z.]+/(v1\.0/|beta/)?', '/')
     $out = $null
+    if ($Method -eq 'POST' -and $path -eq '/applications') { return ConvertTo-DemoObj @{ id = [guid]::NewGuid().ToString(); appId = [guid]::NewGuid().ToString() } }
+    if ($Method -eq 'POST' -and $path -eq '/servicePrincipals') { return ConvertTo-DemoObj @{ id = [guid]::NewGuid().ToString() } }
     if ($Method -ne 'GET' -and $path -notmatch '\$batch|getByIds') {
         $cfg = Get-AsoDemoConfig; $script:AsoDemoWrites += "$Method $path"
         $lists = @{ '/identity/conditionalAccess/policies' = $cfg.ca; '/identity/conditionalAccess/namedLocations' = $cfg.locations; '/deviceManagement/deviceCompliancePolicies' = $cfg.compliance; '/deviceManagement/configurationPolicies' = $cfg.catalog }
@@ -153,8 +155,11 @@ function Invoke-AsoDemoHandler {
                     @{ id = $r.id; status = 200; body = $inner } })
             return ConvertTo-DemoObj @{ responses = $resp }
         }
-        '^/servicePrincipals\?' { $out = @{ value = @($d.apps | ForEach-Object { $c = $_.Clone(); $c.Remove('_bad'); if ($c.appOwnerOrganizationId -eq 'self') { $c.appOwnerOrganizationId = $script:AsoCurrentTenantId }; $c }) } }
-        '^/applications\?' { $out = @{ value = $d.regs } }
+        '^/servicePrincipals\(appId=' { $names = @($script:AsoGraphScopes + $script:AsoPartnerScopes + $script:AsoWriteScopes | Select-Object -Unique); $out = @{ id = (New-DemoGuid 'graph-sp'); oauth2PermissionScopes = @($names | Where-Object { $_ -ne 'SharePointTenantSettings.Read.All' } | ForEach-Object { @{ value = $_; id = (New-DemoGuid "scope-$_") } }) } }
+        '^/applications\?.*displayName' { $out = @{ value = @() } }
+        '^/servicePrincipals\?.*filter=appId' { $out = @{ value = @() } }
+        '^/servicePrincipals\?(?!.*filter=appId)' { $out = @{ value = @($d.apps | ForEach-Object { $c = $_.Clone(); $c.Remove('_bad'); if ($c.appOwnerOrganizationId -eq 'self') { $c.appOwnerOrganizationId = $script:AsoCurrentTenantId }; $c }) } }
+        '^/applications\?(?!.*displayName)' { $out = @{ value = $d.regs } }
         '^/oauth2PermissionGrants' { $out = @{ value = @($d.apps | Where-Object { $_._bad } | Select-Object -First 4 | ForEach-Object { @{ clientId = $_.id; consentType = 'AllPrincipals'; resourceId = $d.resId; scope = 'Mail.ReadWrite Files.ReadWrite.All User.Read' } }) } }
         '^/servicePrincipals/([^/]+)/appRoleAssignments' {
             $id = $Matches[1]; $app = $d.apps | Where-Object { $_.id -eq $id }; $v = @()
