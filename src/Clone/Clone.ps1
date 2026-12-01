@@ -64,8 +64,8 @@ function Get-AsoErrText($Err) {
     $head = if ($http.Success) { "HTTP $($http.Groups[1].Value) on $($http.Groups[2].Value) $($http.Groups[3].Value -replace '^https://graph.microsoft.com/', '')" } else { '' }
     $txt = if ($msg) { "$head - ${code}: $msg" } else { $m }
     $hint = ''
-    if ($m -match 'HTTP 40[13]|Authorization_RequestDenied|Forbidden|Insufficient privileges|Forbidden') { $hint = ' | Hint: a permission is missing for this change. Click "Enable changes" again for this customer and approve the new permissions (an admin of the customer must consent).' }
-    elseif ($m -match 'NotSignedIn|NeedsReauth') { $hint = ' | Hint: sign in again with "Enable changes".' }
+    if ($m -match 'HTTP 40[13]|Authorization_RequestDenied|Forbidden|Insufficient privileges|Forbidden') { $hint = ' | Hint: a permission is missing for this change. Deploy again and approve the permission request (an admin of the customer must consent); the signed-in account also needs the Conditional Access Administrator role for Conditional Access policies.' }
+    elseif ($m -match 'NotSignedIn|NeedsReauth') { $hint = ' | Hint: deploy again and sign in when asked.' }
     elseif ($m -match 'HTTP 400') { $hint = ' | Hint: Microsoft rejected the policy content. Open the Activity log in Settings for the full response.' }
     elseif ($m -match 'HTTP 409') { $hint = ' | Hint: an object with this name already exists.' }
     if ($txt.Length -gt 900) { $txt = $txt.Substring(0, 900) + '...' }

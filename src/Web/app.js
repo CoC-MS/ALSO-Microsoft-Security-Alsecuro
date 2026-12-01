@@ -1,7 +1,7 @@
 (function () {
 'use strict';
 var S = { state: null, selected: {}, page: 'home', seen: {}, first: true, cache: {}, timer: null, autoAlerts: null, logPos: 0, ui: {}, uiPatch: {}, uiTimer: null, alertSeq: null };
-var PAGES = [['home', 'Home'], ['dashboard', 'Dashboard'], ['customers', 'Customers'], ['assessment', 'Assessment'], ['reports', 'Reports'], ['docs', 'Documentation'], ['alerts', 'Alerts'], ['vulns', 'Vulnerabilities'], ['packages', 'Policies & Fixes'], ['clone', 'Clone & Backup'], ['deepscan', 'Deep scan'], ['security', 'Security'], ['settings', 'Settings']];
+var PAGES = [['home', 'Home'], ['dashboard', 'Dashboard'], ['customers', 'Customers'], ['assessment', 'Assessment'], ['reports', 'Reports'], ['docs', 'Documentation'], ['alerts', 'Alerts'], ['vulns', 'Vulnerabilities'], ['packages', 'ALSO policy templates'], ['clone', 'Clone & Backup'], ['deepscan', 'Deep scan'], ['security', 'Security'], ['settings', 'Settings']];
 
 /* ---------- helpers ---------- */
 function $(s, r) { return (r || document).querySelector(s); }
