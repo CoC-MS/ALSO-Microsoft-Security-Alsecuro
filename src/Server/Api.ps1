@@ -162,9 +162,9 @@ function Get-AsoTenantsFromBody($Body, [switch]$AllIfEmpty) {
     @($ids | ForEach-Object { Get-AsoCustomer ([string]$_) } | Where-Object { $_ })
 }
 function Test-AsoNeedSignIn($Tenants) { @($Tenants | Where-Object { $_.Source -ne 'Demo' -and -not (Test-AsoSignedIn -Tenant $_) } | ForEach-Object { $_.DisplayName }) }
-function New-AsoNeedWrite($Tenants, [string[]]$Types = @()) {
+function New-AsoNeedWrite($Tenants, [string[]]$Types = @(), [switch]$SessionOnly) {
     $sc = @(Get-AsoWriteScopesFor $Types)
-    $n = @($Tenants | Where-Object { $_.Source -ne 'Demo' -and ((-not (Test-AsoSignedIn -Tenant $_ -Client GraphWrite)) -or @(Get-AsoMissingScopes -Tenant $_ -Needed $sc -Resource graphwrite).Count) })
+    $n = @($Tenants | Where-Object { $_.Source -ne 'Demo' -and ((-not (Test-AsoSignedIn -Tenant $_ -Client GraphWrite)) -or (-not $SessionOnly -and @(Get-AsoMissingScopes -Tenant $_ -Needed $sc -Resource graphwrite).Count)) })
     if ($n.Count) { $miss = @($n | ForEach-Object { Get-AsoMissingScopes -Tenant $_ -Needed $sc -Resource graphwrite } | Select-Object -Unique); @{ ok = $false; needsWrite = $true; tenantIds = @($n | ForEach-Object { $_.TenantId }); names = @($n | ForEach-Object { $_.DisplayName }); scopes = $sc; missing = $miss; error = "Sign in again to allow changes for: $(($n | ForEach-Object { $_.DisplayName }) -join ', ')" } } else { $null }
 }
 function Test-AsoNeedWrite($Tenants) { @($Tenants | Where-Object { $_.Source -ne 'Demo' -and -not (Test-AsoSignedIn -Tenant $_ -Client GraphWrite) } | ForEach-Object { $_.DisplayName }) }
@@ -852,7 +852,7 @@ function Api-BreakGlassSetup($Body) {
     $t = @(Get-AsoTenantsFromBody $Body); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
     $dry = [bool]$Body.dry; $accounts = [math]::Min(4, [math]::Max(1, [int]$(if ($Body.accounts) { $Body.accounts } else { 2 }))); $create = if ($null -eq $Body.createAccounts) { $true } else { [bool]$Body.createAccounts }
     if (-not $dry) {
-        $nw = New-AsoNeedWrite $t @('BreakGlassUser', 'BreakGlassGroup'); if ($nw) { return $nw }
+        $nw = New-AsoNeedWrite $t @('BreakGlassUser', 'BreakGlassGroup') -SessionOnly:([bool]$Body.writeChecked); if ($nw) { return $nw }
         if (-not $Body.confirmed) { return New-AsoNeedConfirm "Create the break-glass group$(if ($create) { " and $accounts emergency Global Administrator account(s)" }) in $($t.Count) customer(s)? Passwords are shown once - store them offline." }
     }
     [void](Add-AsoWebJob -Name $(if ($dry) { 'Break-glass preview' } else { 'Break-glass setup' }) -Arguments @{ Tenants = @($t); Dry = $dry; N = $accounts; Create = $create } -Script {
@@ -915,7 +915,7 @@ function Api-TenantDelete($Body) {
     $dry = [bool]$Body.dry; $tenants = @($rows | Group-Object TenantId | ForEach-Object { Get-AsoCustomer $_.Name })
     $nUsers = @($rows | Where-Object { $_.Type -in 'User', 'Group' }).Count; $nBg = @($rows | Where-Object { [string]$_.Name -match '^(ALSO-CA-BreakGlass|svr_ea_)' }).Count
     if (-not $dry) {
-        $nw = New-AsoNeedWrite $tenants @($rows | ForEach-Object { [string]$_.Type } | Select-Object -Unique); if ($nw) { return $nw }
+        $nw = New-AsoNeedWrite $tenants @($rows | ForEach-Object { [string]$_.Type } | Select-Object -Unique) -SessionOnly:([bool]$Body.writeChecked); if ($nw) { return $nw }
         if (-not $Body.confirmed) { return New-AsoNeedConfirm ("DELETE $($rows.Count) item(s) from $($tenants.Count) customer tenant(s)? A copy is saved so Undo can restore them where Microsoft allows it (users and Microsoft 365 groups come back from the recycle bin; policies are recreated without assignments; devices and apps cannot be restored)." + $(if ($nUsers) { " This includes users / groups: members and access are lost for security groups." }) + $(if ($nBg) { " WARNING: this includes break-glass (emergency access) accounts or their group." })) }
     }
     $payload = @($rows | Group-Object TenantId | ForEach-Object { @{ Tenant = (Get-AsoCustomer $_.Name); Rows = @($_.Group) } })
@@ -1039,7 +1039,7 @@ function Api-ApplyRows($Body, [string]$Kind) {
     $groups = @($rows | Group-Object TenantId, Family)
     $tenants = @($rows | Group-Object TenantId | ForEach-Object { Get-AsoCustomer $_.Name })
     if (-not $dry) {
-        $nw = New-AsoNeedWrite $tenants @($rows | ForEach-Object { [string]$_.Type } | Select-Object -Unique); if ($nw) { return $nw }
+        $nw = New-AsoNeedWrite $tenants @($rows | ForEach-Object { [string]$_.Type } | Select-Object -Unique) -SessionOnly:([bool]$Body.writeChecked); if ($nw) { return $nw }
         if (-not $Body.confirmed) { return New-AsoNeedConfirm "APPLY $($rows.Count) change(s) to $($tenants.Count) customer(s)? Conditional Access policies are created $(if ($Kind -eq 'pkg') { if ($caState -eq 'disabled') { 'OFF' } else { 'REPORT-ONLY' } } else { 'REPORT-ONLY' }), Intune policies unassigned, nothing is deleted, and a restore point is written (you can undo)." }
     }
     $payload = @($groups | ForEach-Object { $first = $_.Group[0]; $doc = if ($Kind -eq 'pkg') { $sets[$first.TenantId].Docs[$first.Family] } else { $sets[$first.TenantId].Snapshot }; @{ Tenant = (Get-AsoCustomer $first.TenantId); Rows = @($_.Group); Doc = $doc } })

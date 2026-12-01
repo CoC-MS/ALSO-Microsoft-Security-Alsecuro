@@ -57,10 +57,16 @@ function ensureWrite(ids, scopes) {
   toast('A Microsoft sign-in window opens - sign in with an admin of the customer to allow this change.');
   return api('POST', 'writesignin', { tenantIds: ids, scopes: scopes || [], confirmed: true }).then(function () {
     return waitJobs('Enable changes').then(function () {
-      return api('GET', 'state').then(function (s) { S.state = s; return (s.customers || []).filter(function (c) { return ids.indexOf(c.tenantId) >= 0; }).every(function (c) { return c.write; }); });
+      return api('GET', 'state').then(function (s) {
+        S.state = s; S.lastWriteError = '';
+        var okAll = (s.customers || []).filter(function (c) { return ids.indexOf(c.tenantId) >= 0; }).every(function (c) { return c.write; });
+        if (!okAll) { var fj = (s.jobs || []).filter(function (j) { return j.name.indexOf('Enable changes') === 0 && j.state === 'failed'; }).sort(function (a, b) { return b.id - a.id; })[0]; if (fj && fj.error && !/cancelled/i.test(fj.error)) { S.lastWriteError = fj.error; } }
+        return okAll;
+      });
     });
   });
 }
+function writeFailText() { return S.lastWriteError ? 'The sign-in failed: ' + S.lastWriteError.replace(/\s+/g, ' ').slice(0, 300) + ' - nothing was changed. (Settings > Activity log shows which permissions were asked for and granted.)' : 'The sign-in was cancelled or not completed - nothing was changed.'; }
 function ensureScopes(r) {
   var msg = 'To read ' + (r.sections || []).join(', ') + ' for ' + (r.names || []).join(', ') + ', ALSecuro needs these additional read-only permissions. They are requested only now, because this section needs them:\n\n' + (r.scopes || []).join('\n') + '\n\nA Microsoft sign-in window opens - an admin of the customer approves them once.';
   return modal('More permissions needed', msg, { ok: 'Approve permissions', cancel: 'Not now' }).then(function (ok) {
@@ -117,7 +123,7 @@ function act(path, body) {
     if (r && r.needsWrite) {
       body._wr = (body._wr || 0) + 1;
       if (body._wr > 1) { delete body._wr; toast('Microsoft did not grant the permission' + (r.missing && r.missing.length ? 's ' + r.missing.join(', ') : '') + '. An admin of the customer has to approve it (Global Administrator or the matching admin role). Nothing was changed.', true); return null; }
-      return ensureWrite(r.tenantIds, r.scopes).then(function (ok) { if (!ok) { delete body._wr; toast('The sign-in was not completed.', true); return null; } return act(path, body); });
+      return ensureWrite(r.tenantIds, r.scopes).then(function (ok) { if (!ok) { delete body._wr; toast(writeFailText(), true); return null; } return act(path, body); });
     }
     if (r && r.needsConfirm) { return modal('Please confirm', r.message).then(function (ok) { if (!ok) { return null; } body.confirmed = true; return api('POST', path, body).then(function (r2) { if (r2 && r2.needsWrite) { return ensureWrite(r2.tenantIds, r2.scopes).then(function (ok) { return ok ? act(path, body) : null; }); } return handle(r2); }); }); }
     return handle(r);
@@ -919,9 +925,9 @@ function openDeployWizard(opts) {
   }
   function applyReq(dry) {
     if (W.mode === 'settings') { return { path: 'tsettings/apply', job: dry ? 'Tenant settings preview' : 'Apply tenant settings', body: { tenantIds: chosen(), dry: dry, settings: W.setIds.map(function (i) { return { id: i, option: W.tset.choice(i) }; }) } }; }
-    if (W.mode === 'breakglass') { return { path: 'breakglass/setup', job: dry ? 'Break-glass preview' : 'Break-glass setup', body: { tenantIds: chosen(), dry: dry, accounts: W.bgN || 2, createAccounts: W.bgAcc === undefined ? true : W.bgAcc } }; }
+    if (W.mode === 'breakglass') { return { path: 'breakglass/setup', job: dry ? 'Break-glass preview' : 'Break-glass setup', body: { tenantIds: chosen(), dry: dry, accounts: W.bgN || 2, createAccounts: W.bgAcc === undefined ? true : W.bgAcc, writeChecked: !!W.writeChecked } }; }
     if (W.mode === 'fixes') { return { path: 'fix/apply', job: dry ? 'Fix preview' : 'Apply fixes', body: { rowIds: W.sel.map(function (r) { return r.id; }), dry: dry, bg: W.bg } }; }
-    return { path: 'pkg/apply', job: dry ? 'Dry run' : 'Apply configuration', body: { rowIds: W.sel.map(function (r) { return r.id; }), dry: dry, bg: W.bg, bgMap: W.bgMap || [], caState: W.caState, includeDrifted: W.sel.some(function (r) { return r.state === 'Drifted'; }) } };
+    return { path: 'pkg/apply', job: dry ? 'Dry run' : 'Apply configuration', body: { rowIds: W.sel.map(function (r) { return r.id; }), dry: dry, bg: W.bg, bgMap: W.bgMap || [], writeChecked: !!W.writeChecked, caState: W.caState, includeDrifted: W.sel.some(function (r) { return r.state === 'Drifted'; }) } };
   }
   function runApply(dry, done, onTick) {
     sh.busy = true; var t0 = Date.now(); var rq = applyReq(dry); if (!dry) { rq.body.confirmed = true; }
@@ -975,7 +981,7 @@ function openDeployWizard(opts) {
       var mapNow = function (rs) { W.bgMap = rs.filter(function (x) { return x.groupId; }).map(function (x) { return { tenantId: x.tenantId, groupId: x.groupId }; }); };
       if (!missing.length || choice === 'exclude') { mapNow(rows); sh.busy = false; return true; }
       var t0 = Date.now(); sh.setStatus('Creating the break-glass group' + (choice === 'create' ? ' and emergency accounts' : '') + '...', 'busy');
-      return act('breakglass/setup', { tenantIds: missing, dry: false, accounts: 2, createAccounts: choice === 'create', confirmed: true }).then(function (r2) {
+      return act('breakglass/setup', { tenantIds: missing, dry: false, accounts: 2, createAccounts: choice === 'create', confirmed: true, writeChecked: !!W.writeChecked }).then(function (r2) {
         if (sh.closed) { return false; }
         if (!r2 || r2.ok === false) { sh.setStatus((r2 && r2.error) || 'Cancelled.', r2 && r2.error ? 'warn' : ''); return false; }
         return wzWaitJob('Break-glass setup', t0, function (run, pr, ms) { sh.setStatus('Break-glass: ' + (pr.text || 'working...') + '  (' + Math.round(ms / 1000) + ' s)', 'busy'); }).then(function (job) {
@@ -997,15 +1003,15 @@ function openDeployWizard(opts) {
       if (W.mode === 'breakglass' || ((W.bgChoice === 'create' || W.bgChoice === 'group') && W.sel.some(function (r) { return r.type === 'ConditionalAccessPolicy'; }))) { types.BreakGlassUser = 1; }
       if (W.mode === 'settings' || W.mode === 'fixes' || !Object.keys(types).length) { return Promise.resolve(true); }
       return api('GET', 'writeneed?tenants=' + encodeURIComponent(chosen().join(',')) + '&types=' + encodeURIComponent(Object.keys(types).join(','))).then(function (r) {
-        if (r && r.needsWrite) { sh.setStatus('Sign in once to allow all changes of this deployment...', 'busy'); sh.signingIn = true; return ensureWrite(r.tenantIds, r.scopes).then(function (ok) { sh.signingIn = false; return ok && !sh.closed; }); }
-        return true;
+        if (r && r.needsWrite) { sh.setStatus('Sign in once to allow all changes of this deployment...', 'busy'); sh.signingIn = true; return ensureWrite(r.tenantIds, r.scopes).then(function (ok) { sh.signingIn = false; W.writeChecked = ok && !sh.closed; return ok && !sh.closed; }); }
+        W.writeChecked = true; return true;
       });
     };
     var prep = ensureAll();
     if (W.mode !== 'settings' && W.mode !== 'fixes' && W.mode !== 'breakglass' && W.sel.some(function (r) { return r.type === 'ConditionalAccessPolicy'; })) { prep = prep.then(function (ok) { return ok ? prepareBg() : false; }); }
     prep.then(function (ok) {
       if (sh.closed) { return; }
-      if (!ok) { sh.busy = false; sh.setStatus('The sign-in was cancelled or not completed - nothing was changed.', 'warn'); go('options'); return; }
+      if (!ok) { sh.busy = false; sh.setStatus(writeFailText(), 'warn'); go('options'); return; }
       runApply(false, function (job, rows) { W.result = { job: job, rows: rows, stopped: stopped }; go('result'); }, function (pr) { var v = pr.value > 0 ? pr.value : 10; bar.firstChild.style.width = Math.max(6, v) + '%'; });
     });
   }
@@ -1165,7 +1171,7 @@ function openDeleteWizard() {
     var sp = splitSel(); var rows = []; sh.busy = true; var t0 = Date.now();
     function stepTenant() {
       if (!sp.tenant.length) { return Promise.resolve(); }
-      sh.setStatus(dry ? 'Preparing the preview...' : 'Deleting...', 'busy'); var body = { rowIds: sp.tenant.map(function (r) { return r.id; }), dry: dry }; if (!dry) { body.confirmed = true; }
+      sh.setStatus(dry ? 'Preparing the preview...' : 'Deleting...', 'busy'); var body = { rowIds: sp.tenant.map(function (r) { return r.id; }), dry: dry, writeChecked: !!W.writeChecked }; if (!dry) { body.confirmed = true; }
       return act('tenant/delete', body).then(function (r) {
         if (!r || r.ok === false) { throw new Error((r && r.error) || 'Cancelled before anything was changed.'); }
         return wzWaitJob(dry ? 'Delete preview' : 'Delete policies', t0, function (run2, pr, ms) { sh.setStatus((dry ? 'Preview: ' : 'Deleting: ') + (pr.text || 'working...') + '  (' + Math.round(ms / 1000) + ' s)', 'busy'); }).then(function () { return api('GET', 'applylog').then(function (a) { rows = rows.concat(a.rows || []); }); });
@@ -1196,11 +1202,11 @@ function openDeleteWizard() {
     var bar = el('div', { class: 'wzbar' }, [el('div', { class: 'wzfill' })]); sh.body.appendChild(bar); bar.firstChild.style.width = '10%'; sh.nav(null, null);
     var sp = splitSel(); var types = {}; sp.tenant.forEach(function (r) { types[r.type] = 1; });
     var pre = Object.keys(types).length ? api('GET', 'writeneed?tenants=' + encodeURIComponent(chosen().join(',')) + '&types=' + encodeURIComponent(Object.keys(types).join(','))).then(function (r) {
-      if (r && r.needsWrite) { sh.setStatus('Sign in once to allow the deletion...', 'busy'); sh.signingIn = true; return ensureWrite(r.tenantIds, r.scopes).then(function (ok) { sh.signingIn = false; return ok && !sh.closed; }); }
-      return true; }) : Promise.resolve(true);
+      if (r && r.needsWrite) { sh.setStatus('Sign in once to allow the deletion...', 'busy'); sh.signingIn = true; return ensureWrite(r.tenantIds, r.scopes).then(function (ok) { sh.signingIn = false; W.writeChecked = ok && !sh.closed; return ok && !sh.closed; }); }
+      W.writeChecked = true; return true; }) : Promise.resolve(true);
     pre.then(function (ok) {
       if (sh.closed) { return; }
-      if (!ok) { sh.setStatus('The sign-in was cancelled or not completed - nothing was deleted.', 'warn'); go('preview'); return; }
+      if (!ok) { sh.setStatus(writeFailText().replace('nothing was changed', 'nothing was deleted'), 'warn'); go('preview'); return; }
       run(false, function (rows) { W.result = { rows: rows }; go('result'); });
     });
   }

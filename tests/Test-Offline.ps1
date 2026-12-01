@@ -66,4 +66,15 @@ $pvL = New-AsoPurviewListCommand -Tenant $pvT -OutFile (Join-Path $pvDir 'x.json
 $invTypes = @(Get-AsoInventoryTypes); $secs = @($invTypes | Select-Object -ExpandProperty section -Unique)
 Write-Host ("Purview: deploy command ok={0}, list/remove commands built={1}; inventory: {2} types in {3} sections" -f $pvOk, ($pvL.Command -match 'Get-DlpCompliancePolicy' -and $pvR.Command -match 'Remove-DlpCompliancePolicy'), $invTypes.Count, $secs.Count)
 if (-not $pvOk -or $secs.Count -lt 6 -or -not ($pvL.Command -match 'Get-Label') -or -not ($pvR.Command -match 'WhatIf')) { Write-Host '  purview / inventory check failed' -ForegroundColor Red; $fail++ }
+# ---- write scopes: session record is merged with the token claim (no second prompt for a harmless claim difference) ----
+$savedH = $script:AsoHttpHandler; $script:AsoHttpHandler = $null
+try {
+    $b64u = { param($o) [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($o | ConvertTo-Json -Compress))).TrimEnd('=').Replace('+', '-').Replace('/', '_') }
+    $jwt = "x.$(& $b64u @{ scp = 'Policy.Read.All Group.ReadWrite.All' }).y"; $stt = Get-AsoAuthState; $tq = 'aaaaaaaa-1111-4111-8111-000000000077'
+    $stt.Tokens["GraphWrite|$tq|graphwrite"] = @{ AccessToken = $jwt; Expires = (Get-Date).AddMinutes(30) }; $stt.Sessions["GraphWrite|$tq"] = @{ RefreshToken = 'r'; Scopes = @('Policy.ReadWrite.ConditionalAccess') }
+    $gs = @(Get-AsoGrantedScopes -Tenant ([pscustomobject]@{ TenantId = $tq; DisplayName = 'x'; Via = '' }) -Resource graphwrite)
+    $miss = @(Get-AsoMissingScopes -Tenant ([pscustomobject]@{ TenantId = $tq; DisplayName = 'x'; Via = '' }) -Needed @('Policy.ReadWrite.ConditionalAccess', 'Group.ReadWrite.All', 'User.ReadWrite.All') -Resource graphwrite)
+    Write-Host ("Write scopes: granted={0}; missing={1}" -f ($gs -join ','), ($miss -join ','))
+    if ($gs -notcontains 'Policy.ReadWrite.ConditionalAccess' -or $miss.Count -ne 1 -or $miss[0] -ne 'User.ReadWrite.All') { Write-Host '  write scope merge failed' -ForegroundColor Red; $fail++ }
+} finally { $script:AsoHttpHandler = $savedH }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

@@ -133,7 +133,10 @@ function Get-AsoGrantedScopes {
     if ($script:AsoHttpHandler) { return @('*') }
     try { $tok = Get-AsoToken -Tenant $Tenant -Resource $Resource } catch { return $null }
     $c = ConvertFrom-AsoJwt $tok; if (-not $c -or -not $c.scp) { return $null }
-    @(([string]$c.scp) -split ' ' | Where-Object { $_ })
+    $out = @(([string]$c.scp) -split ' ' | Where-Object { $_ })
+    # the scopes Microsoft reported at sign-in are remembered on the session: a harmless difference in the token claim must not trigger another prompt
+    try { $sk = if ($Resource -eq 'graphwrite') { 'GraphWrite' } else { 'Graph' }; $sess = (Get-AsoAuthState).Sessions["$sk|$(([string]$Tenant.TenantId).ToLowerInvariant())"]; if ($sess -and $sess.Scopes) { $out = @($out + @($sess.Scopes) | Select-Object -Unique) } } catch { }
+    $out
 }
 function Get-AsoMissingScopes {
     param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)][string[]]$Needed, [ValidateSet('graph', 'graphwrite')][string]$Resource = 'graph')
@@ -213,6 +216,7 @@ function Invoke-AsoBrowserSignIn {
             $isAuth = $ok -or $qs['error']
             $enc = { param($t) [Net.WebUtility]::HtmlEncode([string]$t) }
             $card = if (-not $isAuth) { '' } elseif ($ok) { "<div class=ic>&#10003;</div><h1>$(& $enc $StepTitle)</h1><p>$(& $enc $StepText)</p><p class=m>You can close this tab.</p>" }
+                    elseif ($Prompt -eq '') { "<div class=ic>&#8987;</div><h1>Microsoft needs a confirmation</h1><p>New permissions have to be approved. A normal sign-in window opens next.</p>" }
                     elseif ($Prompt -eq 'none') { "<div class=ic>&#8987;</div><h1>Azure was not connected silently</h1><p>That is fine: ALSecuro asks again, with one click, when an Azure check needs it. You can close this tab and go back to ALSecuro.</p>" }
                     else { "<div class=ic style='background:#c0392b'>!</div><h1>Sign-in was not completed</h1><p>Go back to ALSecuro for details.</p>" }
             $page = "<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><meta name=color-scheme content='dark light'><title>ALSecuro</title><style>html,body{margin:0;height:100%}body{background:#0f172a;color:#e8edf7;font-family:Segoe UI,system-ui,Arial,sans-serif;display:grid;place-items:center}.c{max-width:560px;padding:32px;text-align:center}.ic{width:64px;height:64px;border-radius:50%;background:#12805c;color:#fff;font-size:34px;line-height:64px;margin:0 auto 18px}h1{font-size:24px;margin:0 0 10px}p{font-size:16px;line-height:1.5;margin:6px 0}.m{color:#9aa9c6;font-size:14px}.b{font-weight:800;font-size:22px;margin-bottom:22px;letter-spacing:-.4px}</style></head><body><div class=c><div class=b>ALSecuro <span style='font-weight:400;font-size:13px;color:#9aa9c6'>by ALSO Group</span></div>$card</div></body></html>"
@@ -224,7 +228,7 @@ function Invoke-AsoBrowserSignIn {
         }
         if (-not $resp) { throw "Timed out waiting for browser sign-in ($TimeoutSeconds s)." }
         if ($resp['error']) {
-            if ($Prompt -eq 'none' -and $resp['error'] -in 'login_required', 'interaction_required', 'consent_required', 'account_selection_required') { throw "InteractionRequired: $($resp['error'])" }
+            if ($Prompt -in 'none', '' -and ($resp['error'] -in 'login_required', 'interaction_required', 'consent_required', 'account_selection_required' -or [string]$resp['error_description'] -match 'AADSTS(65001|90094|50058|50076|50079)')) { throw "InteractionRequired: $($resp['error'])" }
             throw "$($resp['error']): $($resp['error_description'])"
         }
         if ($resp['state'] -ne $state) { throw 'Sign-in response state mismatch (possible tampering).' }
@@ -293,13 +297,24 @@ function Connect-AsoTenantWrite {
     $state = Get-AsoAuthState
     # Write permissions ACCUMULATE: a new sign-in asks for what is needed now plus what this session already has, so later steps never ask again.
     $have = @(); try { $have = @(Get-AsoGrantedScopes -Tenant ([pscustomobject]@{ TenantId = $TenantId; DisplayName = $TenantId; Via = '' }) -Resource graphwrite | Where-Object { $_ -and $_ -ne '*' -and $_ -like '*.*' }) } catch { }
-    $scopes = Get-AsoGraphScopeList 'GraphWrite'; if (-not $scopes) { $w = if ($Scopes.Count) { @($Scopes + $have) } else { $script:AsoWriteScopes }; $scopes = @($w | Select-Object -Unique) | ForEach-Object { "https://graph.microsoft.com/$_" } }
-    $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'GraphWrite') -Scopes $scopes -Authority $TenantId -LoginHint $LoginHint -Prompt $(if ($LoginHint) { '' } else { 'select_account' })
+    $want = if ($Scopes.Count) { @($Scopes + $have | Select-Object -Unique) } else { @($script:AsoWriteScopes) }
+    $scopes = Get-AsoGraphScopeList 'GraphWrite'; if (-not $scopes) { $scopes = $want | ForEach-Object { "https://graph.microsoft.com/$_" } }
+    $haveL = @($have | ForEach-Object { $_.ToLowerInvariant() }); $new = @($want | Where-Object { $_.ToLowerInvariant() -notin $haveL })
+    # silent sign-in only when no NEW permission is needed; new permissions need the Microsoft consent screen
+    $prompt = if ($LoginHint -and -not $new.Count) { '' } else { 'select_account' }
+    Write-AsoLog "WRITE sign-in for ${TenantId}: asking for $($want -join ', ') (new: $(if ($new.Count) { $new -join ', ' } else { 'none' }); prompt: $(if ($prompt) { $prompt } else { 'silent' }))" 'INFO'
+    try { $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'GraphWrite') -Scopes $scopes -Authority $TenantId -LoginHint $LoginHint -Prompt $prompt -StepTitle 'Permission to make changes approved' -StepText 'You can close this tab and go back to ALSecuro: the deployment continues there.' }
+    catch {
+        if ($prompt -eq '' -and [string]$_.Exception.Message -match '^InteractionRequired') { Write-AsoLog 'Silent write sign-in was refused - asking again with the Microsoft screen' 'INFO'; $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'GraphWrite') -Scopes $scopes -Authority $TenantId -LoginHint $LoginHint -Prompt 'select_account' -StepTitle 'Permission to make changes approved' -StepText 'You can close this tab and go back to ALSecuro: the deployment continues there.' }
+        else { throw }
+    }
     $id = ConvertFrom-AsoJwt $tok.id_token
     $tid = $TenantId.ToLowerInvariant()
-    $state.Sessions["GraphWrite|$tid"] = @{ RefreshToken = $tok.refresh_token; Account = [string]$id.preferred_username; HomeTenantId = [string]$id.tid }
+    $granted = @(([string]$tok.scope) -split ' ' | ForEach-Object { $_ -replace '^https://graph\.microsoft\.com/', '' } | Where-Object { $_ -and $_ -notin 'openid', 'profile', 'offline_access', 'email' })
+    $state.Sessions["GraphWrite|$tid"] = @{ RefreshToken = $tok.refresh_token; Account = [string]$id.preferred_username; HomeTenantId = [string]$id.tid; Scopes = $granted }
     $state.Tokens["GraphWrite|$tid|graphwrite"] = @{ AccessToken = $tok.access_token; Expires = (Get-Date).AddSeconds([int]$tok.expires_in - 120) }
-    Write-AsoLog "WRITE sign-in for tenant $tid as $($id.preferred_username)" 'WARN'
+    $grantedL = @($granted | ForEach-Object { $_.ToLowerInvariant() }); $miss = @($want | Where-Object { $_.ToLowerInvariant() -notin $grantedL })
+    Write-AsoLog "WRITE sign-in for tenant $tid as $($id.preferred_username); granted: $($granted -join ', ')$(if ($miss.Count) { '; NOT granted: ' + ($miss -join ', ') })" 'WARN'
     $id.preferred_username
 }
 
