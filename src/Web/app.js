@@ -697,7 +697,7 @@ var pageRefresh = {
     api('GET', 'sources').then(function (r) { if (view.src) { view.src.set(r.sources || []); view.sinfo.textContent = '  ' + r.text; } });
     api('GET', 'settings').then(function (r) {
       if (!view.set) { return; } view.set.textContent = '';
-      view.set.appendChild(el('div', { class: 'kv' }, [el('b', { text: 'Data folder' }), el('span', { text: r.dataDir }), el('b', { text: 'PowerShell' }), el('span', { text: r.pwsh })]));
+      var ap = r.apps || {}; view.set.appendChild(el('div', { class: 'kv' }, [el('b', { text: 'Data folder' }), el('span', { text: r.dataDir }), el('b', { text: 'PowerShell' }), el('span', { text: r.pwsh }), el('b', { text: 'Sign-in app (read)' }), el('span', { text: ap.AssessmentAppId ? (ap.AssessmentName + ' - ' + ap.AssessmentAppId) : 'not set yet - the first sign-in registers it' }), el('b', { text: 'Sign-in app (changes)' }), el('span', { text: ap.EnforceAppId ? (ap.EnforceName + ' - ' + ap.EnforceAppId) : 'not set yet' })]));
       view.set.appendChild(el('div', { class: 'toolbar' }, [btn('Edit thresholds and refresh intervals (config\\app.json)', '', function () { api('POST', 'openconfig', {}); }), btn('Quit ALSecuro', 'danger', function () { modal('Quit ALSecuro', 'Stop the local server and close the tool? Running jobs will be cancelled.', { ok: 'Quit' }).then(function (ok) { if (ok) { api('POST', 'quit', {}).then(function () { document.body.textContent = 'ALSecuro has stopped. You can close this tab.'; }); } }); })]));
     });
     api('GET', 'log?pos=0').then(function (r) { var b = $('#logbox'); if (b) { b.textContent = r.text; b.scrollTop = b.scrollHeight; S.logPos = r.pos; } });

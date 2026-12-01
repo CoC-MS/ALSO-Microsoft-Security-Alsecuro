@@ -207,7 +207,7 @@ function Invoke-AsoApi {
             [void](Add-AsoWebJob -Name "Re-authenticate $($c.DisplayName)" -Arguments @{ T = $c.TenantId; U = [string]$c.SignedInAs } -Script { Connect-AsoTenant -TenantHint $AsoArgs.T -LoginHint $AsoArgs.U | Out-Null } -OnDone { param($s) 'Signed in again.' })
             return @{ ok = $true; message = 'A browser window opens for the sign-in.' }
         }
-        'GET settings' { return @{ ok = $true; dataDir = (Get-AsoDataDir); version = '1.0'; pwsh = $PSVersionTable.PSVersion.ToString(); config = (Get-AsoConfig).thresholds } }
+        'GET settings' { return @{ ok = $true; apps = (Get-AsoAppStatus); dataDir = (Get-AsoDataDir); version = '1.0'; pwsh = $PSVersionTable.PSVersion.ToString(); config = (Get-AsoConfig).thresholds } }
         'POST openfolder' {
             $p = switch ([string]$Body.what) { 'data' { Get-AsoDataDir } 'reports' { Get-AsoSubDir 'reports' } 'golden' { Get-AsoGoldenDir } default { $null } }
             if (-not $p) { return New-AsoErr 'Unknown folder.' }; Start-Process $p; return @{ ok = $true }
