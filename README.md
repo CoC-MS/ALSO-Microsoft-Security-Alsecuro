@@ -6,8 +6,9 @@ It runs **only on your computer**: a small PowerShell 7 server listens on `127.0
 
 ## Start
 
-1. Install PowerShell 7 once: `winget install --id Microsoft.PowerShell`
-2. Double-click **`Start.cmd`** (or run `pwsh ./Start-ALSecuro.ps1`). Your browser opens ALSecuro.
+1. Double-click **`Start.cmd`**. If PowerShell 7 is missing it offers to install it **for your user only (no administrator rights needed)** into `%LOCALAPPDATA%\ALSecuro\pwsh`, after checking the download against Microsoft's published SHA-256 hash. (Or install it yourself: `winget install --id Microsoft.PowerShell`.)
+2. The first start unblocks the downloaded files; your browser then opens ALSecuro.
+   Alternatively run `pwsh ./Start-ALSecuro.ps1` (or run `pwsh ./Start-ALSecuro.ps1`). Your browser opens ALSecuro.
 3. **Customers → Sign in to a customer**, or **Partner sign-in** to import your GDAP customers. Demo data: **Load demo customers**.
 
 Everything you set up is remembered when you close and re-open the window (selected customers, last page, form fields, theme) and read-only sign-ins are remembered encrypted (see below).
