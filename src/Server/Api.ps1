@@ -162,7 +162,7 @@ function Get-AsoTenantsFromBody($Body, [switch]$AllIfEmpty) {
 function Test-AsoNeedSignIn($Tenants) { @($Tenants | Where-Object { $_.Source -ne 'Demo' -and -not (Test-AsoSignedIn -Tenant $_) } | ForEach-Object { $_.DisplayName }) }
 function New-AsoNeedWrite($Tenants) { $n = @($Tenants | Where-Object { $_.Source -ne 'Demo' -and -not (Test-AsoSignedIn -Tenant $_ -Client GraphWrite) }); if ($n.Count) { @{ ok = $false; needsWrite = $true; tenantIds = @($n | ForEach-Object { $_.TenantId }); names = @($n | ForEach-Object { $_.DisplayName }); error = "Sign in again to allow changes for: $(($n | ForEach-Object { $_.DisplayName }) -join ', ')" } } else { $null } }
 function Test-AsoNeedWrite($Tenants) { @($Tenants | Where-Object { $_.Source -ne 'Demo' -and -not (Test-AsoSignedIn -Tenant $_ -Client GraphWrite) } | ForEach-Object { $_.DisplayName }) }
-function New-AsoNeedApps { if ((Get-AsoConfig).auth.allowGenericSignIn -eq $true) { return $null }; if ((Get-AsoAppStatus).Registered) { return $null }; @{ ok = $false; needsApps = $true; error = 'ALSecuro has to register its own Microsoft Entra apps first (one time).' } }
+function New-AsoNeedApps { if ((Get-AsoConfig).auth.allowGenericSignIn -eq $true) { return $null }; $st0 = Get-AsoAppStatus; if ($st0.Registered -and -not $st0.NeedsUpdate) { return $null }; @{ ok = $false; needsApps = $true; error = 'ALSecuro has to register its own Microsoft Entra apps first (one time).' } }
 function New-AsoErr([string]$Msg) { @{ ok = $false; error = $Msg } }
 function New-AsoNeedConfirm([string]$Msg) { @{ ok = $false; needsConfirm = $true; message = $Msg } }
 

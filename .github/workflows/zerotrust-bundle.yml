@@ -22,7 +22,9 @@ jobs:
         id: chk
         shell: pwsh
         run: |
-          if ('${{ github.event_name }}' -eq 'push' -and (Test-Path vendor/zerotrust/bundle.json)) { 'skip=true' | Out-File $env:GITHUB_OUTPUT -Append } else { 'skip=false' | Out-File $env:GITHUB_OUTPUT -Append }
+          $want = [int]([regex]::Match((Get-Content tools/Build-ZeroTrustBundle.ps1 -Raw), 'bundleRevision:\s*(\d+)').Groups[1].Value)
+          $have = 0; if (Test-Path vendor/zerotrust/bundle.json) { $j = Get-Content vendor/zerotrust/bundle.json -Raw | ConvertFrom-Json; if ($j.bundleRevision) { $have = [int]$j.bundleRevision } else { $have = 1 } } else { $have = 0 }
+          if ('${{ github.event_name }}' -eq 'push' -and $have -ge $want) { 'skip=true' | Out-File $env:GITHUB_OUTPUT -Append } else { 'skip=false' | Out-File $env:GITHUB_OUTPUT -Append }
       - name: Install latest stable PowerShell
         if: steps.chk.outputs.skip == 'false'
         shell: powershell

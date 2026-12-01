@@ -8,6 +8,12 @@ $script:AsoClients = @{
     Arm   = '1950a258-227b-4e31-a9cf-717495945fc2'   # Azure PowerShell
     GraphWrite = '14d82eec-204b-4c2f-b7e8-296a70dab67e'   # same public client, separate session with WRITE scopes (clone / restore only)
 }
+function Get-AsoGraphScopeList([string]$Kind) {
+    # With ALSecuro's own apps the sign-in asks for everything the app was registered with (.default): the customer approves ONCE, including what the deep scan needs.
+    $own = if ($Kind -eq 'GraphWrite') { [string](Get-AsoLocalSetting 'enforceAppId' '') } else { [string](Get-AsoLocalSetting 'assessmentAppId' '') }
+    if ($own) { return @('https://graph.microsoft.com/.default') }
+    $null
+}
 function Get-AsoClientId {
     # Own multi-tenant apps ("ALSecuro by ALSO Group Assessment" / "... Enforce/Delete") once registered; until then the Microsoft Graph Command Line Tools client is the fallback.
     param([string]$Kind)
@@ -124,7 +130,7 @@ function Connect-AsoTenant {
     #>
     param([string]$TenantHint = 'organizations', [string]$LoginHint = '')
     $state = Get-AsoAuthState
-    $scopes = $script:AsoGraphScopes | ForEach-Object { "https://graph.microsoft.com/$_" }
+    $scopes = Get-AsoGraphScopeList 'Graph'; if (-not $scopes) { $scopes = $script:AsoGraphScopes | ForEach-Object { "https://graph.microsoft.com/$_" } }
     $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Graph') -Scopes $scopes -Authority $TenantHint -LoginHint $LoginHint
     $id = ConvertFrom-AsoJwt $tok.id_token
     if (-not $id.tid) { throw 'Sign-in did not return a tenant id.' }
@@ -146,7 +152,7 @@ function Connect-AsoPartner {
     #>
     param([string]$LoginHint = '')
     $state = Get-AsoAuthState
-    $scopes = ($script:AsoGraphScopes + $script:AsoPartnerScopes | Select-Object -Unique) | ForEach-Object { "https://graph.microsoft.com/$_" }
+    $scopes = Get-AsoGraphScopeList 'Graph'; if (-not $scopes) { $scopes = ($script:AsoGraphScopes + $script:AsoPartnerScopes | Select-Object -Unique) | ForEach-Object { "https://graph.microsoft.com/$_" } }
     $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Graph') -Scopes $scopes -Authority 'organizations' -LoginHint $LoginHint
     $id = ConvertFrom-AsoJwt $tok.id_token
     $ptid = $id.tid.ToLowerInvariant()
@@ -172,7 +178,7 @@ function Connect-AsoTenantWrite {
     <# Separate sign-in with write scopes for ONE tenant (needed to apply a golden config or restore a backup). #>
     param([Parameter(Mandatory)][string]$TenantId)
     $state = Get-AsoAuthState
-    $scopes = $script:AsoWriteScopes | ForEach-Object { "https://graph.microsoft.com/$_" }
+    $scopes = Get-AsoGraphScopeList 'GraphWrite'; if (-not $scopes) { $scopes = $script:AsoWriteScopes | ForEach-Object { "https://graph.microsoft.com/$_" } }
     $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'GraphWrite') -Scopes $scopes -Authority $TenantId
     $id = ConvertFrom-AsoJwt $tok.id_token
     $tid = $TenantId.ToLowerInvariant()
@@ -300,8 +306,7 @@ function Grant-AsoConsent {
     <# Interactive sign-in INTO one customer tenant with the ALSecuro app and the consent prompt forced - for GDAP customers (the partner admin approves the app for the customer) and for customers whose admin has not approved yet. #>
     param([Parameter(Mandatory)]$Tenant, [ValidateSet('Graph', 'GraphWrite')][string]$Kind = 'Graph')
     $state = Get-AsoAuthState; $tid = ([string]$Tenant.TenantId).ToLowerInvariant()
-    $list = if ($Kind -eq 'Graph') { $script:AsoGraphScopes } else { $script:AsoWriteScopes }
-    $scopes = $list | ForEach-Object { "https://graph.microsoft.com/$_" }
+    $scopes = Get-AsoGraphScopeList $Kind; if (-not $scopes) { $list = if ($Kind -eq 'Graph') { $script:AsoGraphScopes } else { $script:AsoWriteScopes }; $scopes = $list | ForEach-Object { "https://graph.microsoft.com/$_" } }
     $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId $Kind) -Scopes $scopes -Authority $tid -LoginHint ([string]$Tenant.SignedInAs) -Prompt 'consent'
     $id = ConvertFrom-AsoJwt $tok.id_token
     $res = if ($Kind -eq 'Graph') { 'graph' } else { 'graphwrite' }

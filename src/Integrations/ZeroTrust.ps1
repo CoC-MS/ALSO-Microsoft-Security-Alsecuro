@@ -50,18 +50,39 @@ function Start-AsoZeroTrustRun {
     $st = Get-AsoZtBundleStatus; if (-not $st.Ready) { throw $st.Message }
     $cfg = Get-AsoConfig
     $days = if ($cfg.deepScan.days) { [int]$cfg.deepScan.days } else { 30 }
-    $root = Get-AsoZtRoot
-    $out = Join-Path (Get-AsoTenantDir $Tenant.TenantId) 'zerotrust'; New-Item -ItemType Directory -Path $out -Force | Out-Null
+    $root = Get-AsoZtRoot; $tid = [string]$Tenant.TenantId; $c = Get-AsoCustomer $tid
+    $out = Join-Path (Get-AsoTenantDir $tid) 'zerotrust'; New-Item -ItemType Directory -Path $out -Force | Out-Null
     $appdata = Join-Path $root 'appdata'
+    $log = Join-Path (Get-AsoSubDir 'logs') ("deepscan-$(ConvertTo-AsoSlug $Tenant.DisplayName)-$((Get-Date).ToString('yyyyMMdd-HHmm')).log")
+    $unb = Join-Path (Get-AsoDataDir) ("zt-unblocked-$(([string]$st.BuiltUtc) -replace '[^0-9]', '').txt")
+    # Graph: the deep scan signs in with ALSecuro's own app (-ClientId) when it is registered.
+    $app = [string](Get-AsoLocalSetting 'assessmentAppId' '')
+    # Azure: only for customers that have subscriptions; reuses the ALSecuro Azure sign-in (no extra prompt). Customers without Azure skip the Azure checks.
+    $services = @('Graph', 'ExchangeOnline', 'SecurityCompliance', 'SharePointOnline', 'AipService'); $azPre = ''
+    if ([int]$c.AzureSubCount -gt 0) {
+        try {
+            $tok = Get-AsoAzureTokens -Tenant $Tenant
+            $tokFile = Join-Path (Get-AsoSubDir 'tokens') ('azrun-' + [guid]::NewGuid().ToString('N') + '.json')
+            [IO.File]::WriteAllText($tokFile, ($tok | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding($false)))
+            $azPre = "`$aso = Get-Content -Raw -LiteralPath $(ConvertTo-AsoPsLiteral $tokFile) | ConvertFrom-Json; Remove-Item -LiteralPath $(ConvertTo-AsoPsLiteral $tokFile) -Force -ErrorAction SilentlyContinue; Import-Module Az.Accounts; Connect-AzAccount -AccessToken `$aso.arm -GraphAccessToken `$aso.graph -AccountId `$aso.account -Tenant $(ConvertTo-AsoPsLiteral $tid) -ErrorAction Stop | Out-Null"
+            $services += 'Azure'
+        } catch { Write-AsoLog "Deep scan: Azure part skipped for $($Tenant.DisplayName) - $($_.Exception.Message)" 'WARN' }
+    }
+    $connect = "Connect-ZtAssessment -TenantId $(ConvertTo-AsoPsLiteral $tid)" + $(if ($app) { " -ClientId $(ConvertTo-AsoPsLiteral $app)" }) + " -Service $(($services | ForEach-Object { ConvertTo-AsoPsLiteral $_ }) -join ',')"
     # APPDATA is redirected (for this console only) so the module finds its dependencies in the bundle and never downloads anything.
-    $cmd = @"
-`$env:APPDATA = $(ConvertTo-AsoPsLiteral $appdata)
-`$env:PSModulePath = (Join-Path `$env:APPDATA 'ZeroTrustAssessment\Modules') + [IO.Path]::PathSeparator + `$env:PSModulePath
-Import-Module $(ConvertTo-AsoPsLiteral (Join-Path $root 'ZeroTrustAssessment/ZeroTrustAssessment.psd1')) -Force
-Connect-ZtAssessment -TenantId $(ConvertTo-AsoPsLiteral $Tenant.TenantId)
-Invoke-ZtAssessment -Path $(ConvertTo-AsoPsLiteral $out) -Days $days -DisableTelemetry
-"@
-    Start-AsoConsole -Title "ALSecuro - deep scan - $($Tenant.DisplayName)" -Command ($cmd -replace "`r?`n", '; ') -WorkingDirectory $out -MinPwsh $(if ($st.RequiredPwsh) { [version]$st.RequiredPwsh } else { [version]'7.0' })
+    $lines = @(
+        "Start-Transcript -Path $(ConvertTo-AsoPsLiteral $log) | Out-Null"
+        "`$env:APPDATA = $(ConvertTo-AsoPsLiteral $appdata)"
+        "`$env:PSModulePath = (Join-Path `$env:APPDATA 'ZeroTrustAssessment\Modules') + [IO.Path]::PathSeparator + `$env:PSModulePath"
+        "if ((`$IsWindows -or `$env:OS -like '*Windows*') -and -not (Test-Path -LiteralPath $(ConvertTo-AsoPsLiteral $unb))) { Write-Host 'Preparing the bundled components (one time)...'; Get-ChildItem -LiteralPath $(ConvertTo-AsoPsLiteral $root) -Recurse -File | Unblock-File -ErrorAction SilentlyContinue; Set-Content -LiteralPath $(ConvertTo-AsoPsLiteral $unb) -Value 'ok' }"
+        "Import-Module $(ConvertTo-AsoPsLiteral (Join-Path $root 'ZeroTrustAssessment/ZeroTrustAssessment.psd1')) -Force"
+        $(if ($azPre) { $azPre })
+        $connect
+        "Invoke-ZtAssessment -Path $(ConvertTo-AsoPsLiteral $out) -Days $days -DisableTelemetry"
+        "Stop-Transcript | Out-Null"
+    ) | Where-Object { $_ }
+    Write-AsoLog "Deep scan for $($Tenant.DisplayName): services $($services -join ', '); Graph client $(if ($app) { 'ALSecuro app' } else { 'Microsoft default' }); log $log"
+    Start-AsoConsole -Title "ALSecuro - deep scan - $($Tenant.DisplayName)" -Command ($lines -join '; ') -WorkingDirectory $out -MinPwsh $(if ($st.RequiredPwsh) { [version]$st.RequiredPwsh } else { [version]'7.0' })
 }
 
 function Install-AsoNewPwsh {
