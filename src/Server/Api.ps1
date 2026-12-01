@@ -7,7 +7,7 @@ $script:JobQueue = $null
 $script:Progress = @{ value = 0; text = '' }
 $script:ConsoleQueue = New-Object System.Collections.Queue
 $script:ConsoleProc = $null; $script:ConsoleOnExit = $null; $script:QueueText = 'No console running.'
-$script:SyncText = 'Policies: not checked yet'; $script:PolicyUpdates = @(); $script:LastApply = @(); $script:SyncTick = [datetime]::MinValue
+$script:SyncText = 'Policies: not checked yet'; $script:PolicyUpdates = @(); $script:LastApply = @(); $script:ImportDocs = @{}; $script:SyncTick = [datetime]::MinValue
 $script:RowIndex = @{}; $script:PkgSets = @{}; $script:CloneSets = @{}; $script:PendingSbd = @()
 $script:LastResultSummary = @{ pkg = ''; clone = '' }; $script:LastFix = New-Object System.Collections.Generic.List[object]
 
@@ -157,7 +157,7 @@ function New-AsoNeedConfirm([string]$Msg) { @{ ok = $false; needsConfirm = $true
 
 function Register-AsoRow($Row, [string]$Kind) {
     $id = [guid]::NewGuid().ToString('N'); $script:RowIndex[$id] = $Row
-    [pscustomobject]@{ id = $id; tenant = $Row.Tenant; tenantId = $Row.TenantId; state = $Row.State; type = $Row.Type; name = $Row.Name; risk = $Row.Risk; detail = $Row.Detail; family = [string]$Row.Family; tier = [string]$Row.Tier }
+    [pscustomobject]@{ id = $id; tenant = $Row.Tenant; tenantId = $Row.TenantId; state = $Row.State; type = $Row.Type; name = $Row.Name; risk = $Row.Risk; detail = $Row.Detail; family = [string]$Row.Family; tier = [string]$Row.Tier; portal = (Get-AsoPortalUrl $Row.TenantId $Row.Type $Row.CurrentId) }
 }
 function Get-AsoRowsByIds($Ids) { @($Ids | ForEach-Object { $script:RowIndex[[string]$_] } | Where-Object { $_ }) }
 
@@ -221,7 +221,8 @@ function Invoke-AsoApi {
         'POST assess' { return Api-Assess $Body }
         'POST dashboard' { $p = Export-AsoDashboard; return @{ ok = $true; url = '/reports/dashboard.html' } }   # printable HTML report
         'POST report' { $c = Get-AsoCustomer ([string]$Body.tenantId); if (-not $c) { return New-AsoErr 'Unknown customer.' }; [void](Export-AsoDashboard); $f = Join-Path (Get-AsoSubDir 'reports') "tenants/$($c.TenantId)/index.html"; if (-not (Test-Path $f)) { return New-AsoErr 'No assessment results for this customer yet - run an assessment first.' }; return @{ ok = $true; url = "/reports/tenants/$($c.TenantId)/index.html" } }
-        'GET applylog' { return @{ ok = $true; rows = @($script:LastApply | ForEach-Object { [pscustomobject]@{ tenant = $_.Tenant; type = $_.Type; name = $_.Name; outcome = $_.Outcome; detail = $_.Detail } }) } }
+        'POST pkg/import' { return Api-PkgImport $Body }
+        'GET applylog' { return @{ ok = $true; rows = @($script:LastApply | ForEach-Object { [pscustomobject]@{ tenant = $_.Tenant; type = $_.Type; name = $_.Name; outcome = $_.Outcome; detail = $_.Detail; portal = $(if ($_.Outcome -in 'Created', 'Updated') { Get-AsoPortalUrl $_.TenantId $_.Type $_.Id } else { '' }) } }) } }
         'POST docs/build' { return Api-DocsBuild $Body }
         'GET docs' { return Api-DocsList }
         'GET dashboard' { return Api-Dashboard }
@@ -437,6 +438,29 @@ function Api-DocsList {
     @{ ok = $true; rows = $rows }
 }
 
+
+function Api-PkgImport($Body) {
+    # IntuneManagement-style import: the browser sends the JSON files of a downloaded / exported folder; they are written to a temp folder, converted to a deployable document and the temp folder is removed.
+    $files = @($Body.files); if (-not $files.Count) { return New-AsoErr 'No files received.' }
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) ('aso-imp-' + [guid]::NewGuid().ToString('N')); New-Item -ItemType Directory -Path $tmp | Out-Null
+    try {
+        $n = 0
+        foreach ($f in $files) {
+            $parts = @(([string]$f.path -replace '\\', '/') -split '/' | Where-Object { $_ -and $_ -ne '.' -and $_ -ne '..' } | ForEach-Object { $_ -replace '[<>:"|?*\x00-\x1f]', '_' })
+            if ($parts.Count -lt 1 -or $parts[-1] -notlike '*.json') { continue }
+            $dest = Join-Path $tmp ($parts -join [IO.Path]::DirectorySeparatorChar); New-Item -ItemType Directory -Path (Split-Path $dest) -Force | Out-Null
+            [IO.File]::WriteAllText($dest, [string]$f.content, (New-Object Text.UTF8Encoding($false))); $n++
+        }
+        if (-not $n) { return New-AsoErr 'The folder has no JSON files.' }
+        $name = [string]$Body.name; if (-not $name) { $name = 'Imported folder' }; $name = ($name -replace '[^\w \-\.\(\)]', '_')
+        $doc = New-AsoPackageSnapshot -Root $tmp -Name "Import: $name" -CompareContent
+        if (-not @($doc.resources).Count) { return New-AsoErr 'No policies found. The folder must contain the usual export sub-folders (ConditionalAccess, SettingsCatalog, CompliancePolicies, Groups, NamedLocations, ...) with JSON files.' }
+        $id = [guid]::NewGuid().ToString('N'); $script:ImportDocs = @{ $id = $doc }
+        $sum = (@($doc.resources | Group-Object { ([string]$_.type).Split('/')[-1] } | Sort-Object Name | ForEach-Object { "$($_.Count) $($_.Name)" }) -join ', ')
+        @{ ok = $true; importId = $id; count = @($doc.resources).Count; summary = "$(@($doc.resources).Count) policies / objects from $n file(s): $sum" + $(if (@($doc.errors).Count) { ". Skipped: $(@($doc.errors).Count) file(s)" } else { '' }) }
+    } catch { New-AsoErr $_.Exception.Message } finally { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
 function Api-Owners {
     # Who owns which enterprise app, across customers (apps WITH owners first-class: this is what an MSP needs to know).
     $out = New-Object System.Collections.Generic.List[object]
@@ -614,7 +638,8 @@ function Api-Backup($Body) {
 }
 
 function Api-ApplyRows($Body, [string]$Kind) {
-    $rows = @(Get-AsoRowsByIds $Body.rowIds | Where-Object { $_.State -in 'Missing', 'Drifted' -and ($Kind -ne 'pkg' -or $_.State -eq 'Missing') })
+    $incDrift = [bool]$Body.includeDrifted
+    $rows = @(Get-AsoRowsByIds $Body.rowIds | Where-Object { $_.State -in 'Missing', 'Drifted' -and ($Kind -ne 'pkg' -or $_.State -eq 'Missing' -or ($incDrift -and $_.Type -ne 'ConditionalAccessPolicy')) })
     if (-not $rows.Count) { return New-AsoErr 'Select Missing / Drifted rows first.' }
     $dry = [bool]$Body.dry; $bg = [string]$Body.bg; if (-not (Test-AsoGuid $bg)) { return New-AsoErr 'Break-glass group id must be a GUID.' }
     $caState = if ($Body.caState -eq 'report') { 'enabledForReportingButNotEnforced' } else { 'disabled' }
@@ -626,11 +651,11 @@ function Api-ApplyRows($Body, [string]$Kind) {
         if (-not $Body.confirmed) { return New-AsoNeedConfirm "APPLY $($rows.Count) change(s) to $($tenants.Count) customer(s)? Conditional Access policies are created $(if ($Kind -eq 'pkg') { if ($caState -eq 'disabled') { 'OFF' } else { 'REPORT-ONLY' } } else { 'REPORT-ONLY' }), Intune policies unassigned, nothing is deleted, and a restore point is written (you can undo)." }
     }
     $payload = @($groups | ForEach-Object { $first = $_.Group[0]; $doc = if ($Kind -eq 'pkg') { $sets[$first.TenantId].Docs[$first.Family] } else { $sets[$first.TenantId].Snapshot }; @{ Tenant = (Get-AsoCustomer $first.TenantId); Rows = @($_.Group); Doc = $doc } })
-    [void](Add-AsoWebJob -Name $(if ($dry) { 'Dry run' } else { 'Apply configuration' }) -Arguments @{ Groups = $payload; Dry = $dry; Bg = $bg; Ca = $caState } -Script {
+    [void](Add-AsoWebJob -Name $(if ($dry) { 'Dry run' } else { 'Apply configuration' }) -Arguments @{ Groups = $payload; Dry = $dry; Bg = $bg; Ca = $caState; Drift = $incDrift } -Script {
             foreach ($g in @($AsoArgs.Groups)) {
                 $t = $g.Tenant; if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
                 $ex = if ($AsoArgs.Bg) { @($AsoArgs.Bg) } else { @() }
-                $r = Invoke-AsoCloneApply -Tenant $t -Rows $g.Rows -Snapshot $g.Doc -ExcludeGroupIds $ex -PackageCaState $AsoArgs.Ca -WhatIf:([bool]$AsoArgs.Dry) -OnProgress { param($m) Send-AsoMessage $m }
+                $r = Invoke-AsoCloneApply -Tenant $t -Rows $g.Rows -Snapshot $g.Doc -ExcludeGroupIds $ex -PackageCaState $AsoArgs.Ca -IncludeDrifted:([bool]$AsoArgs.Drift) -WhatIf:([bool]$AsoArgs.Dry) -OnProgress { param($m) Send-AsoMessage $m }
                 foreach ($x in $r) { $x | Add-Member -NotePropertyName Tenant -NotePropertyValue $t.DisplayName -Force; Write-AsoLog "Apply $($t.DisplayName): $($x.Type)/$($x.Name) -> $($x.Outcome) $($x.Detail)" }
                 $r
             }
@@ -697,6 +722,19 @@ function Api-PkgCompare($Body) {
     $need = Test-AsoNeedSignIn $t; if ($need.Count) { return New-AsoErr "Sign in first: $($need -join ', ')" }
     $ov = ConvertFrom-AsoTierOverride ([string]$Body.tierOverride); $only = -not [bool]$Body.all; $script:PkgSets = @{}
     $fam = @($Body.families | Where-Object { $_ -match '^[A-Za-z0-9]+$' })
+    if ($Body.importId) {
+        $doc = $script:ImportDocs[[string]$Body.importId]; if (-not $doc) { return New-AsoErr 'The imported folder is no longer loaded - import it again.' }
+        $doc.compareContent = [bool]$Body.contentCompare
+        [void](Add-AsoWebJob -Name 'Compare imported policies' -Arguments @{ Tenants = @($t); Doc = $doc } -Script {
+                foreach ($t in @($AsoArgs.Tenants)) {
+                    if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
+                    $rows = @(Test-AsoTenantAgainstSnapshot -Tenant $t -Snapshot $AsoArgs.Doc -OnProgress { param($m) Send-AsoMessage $m })
+                    foreach ($r in $rows) { $r | Add-Member -NotePropertyName Family -NotePropertyValue 'Import' -Force; $r | Add-Member -NotePropertyName Tier -NotePropertyValue 'JSON' -Force }
+                    [pscustomobject]@{ Tenant = $t; Rows = $rows; Docs = @{ Import = $AsoArgs.Doc } }
+                }
+                Stop-AsoDemo } -OnDone { param($s) foreach ($set in @($s.Output)) { if ($set.Tenant) { $script:PkgSets[$set.Tenant.TenantId] = $set } }; 'Comparison with the imported JSON finished.' })
+        return @{ ok = $true }
+    }
     [void](Add-AsoWebJob -Name 'Compare packages' -Arguments @{ Tenants = @($t); Ov = $ov; Only = $only; Fam = $fam } -Script {
             foreach ($t in @($AsoArgs.Tenants)) {
                 if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }

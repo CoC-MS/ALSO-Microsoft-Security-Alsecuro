@@ -53,3 +53,4 @@ h3{margin:14px 0 4px}
 header.top{flex-wrap:wrap}#nav a{padding-left:10px;padding-right:10px}
 .tile.click{cursor:pointer;position:relative;transition:transform .08s,box-shadow .08s}.tile.click:hover,.tile.click:focus{transform:translateY(-2px);outline:2px solid var(--accent)}.tile .hint{font-size:11px;color:var(--muted);margin-top:2px}.tile.first .hint{color:#fff;opacity:.8}.detailhead{display:flex;justify-content:space-between;align-items:center}.card.detail:empty{display:none}
 .modalbox.wide{max-width:860px}label.radio{display:block;margin:4px 0;font-weight:600}
+a.plink{margin-right:10px;font-weight:600;white-space:nowrap}

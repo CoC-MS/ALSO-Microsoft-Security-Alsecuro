@@ -23,8 +23,9 @@ function Get-AsoPackageRoot($Family, [string]$Tier) {
 
 function New-AsoPackageSnapshot {
     <# Builds a deployable document from a package folder. Server variants (MDBS/MDES/DFS) are filtered by file-name tag. #>
-    param([Parameter(Mandatory)]$Family, [Parameter(Mandatory)][string]$Tier, [string]$ServerTag)
-    $root = Get-AsoPackageRoot -Family $Family -Tier $Tier
+    param($Family, [string]$Tier = 'Import', [string]$ServerTag, [string]$Root, [string]$Name, [switch]$CompareContent)
+    if (-not $Family) { $Family = [pscustomobject]@{ id = 'Import'; title = $(if ($Name) { $Name } else { 'Imported folder' }); source = 'import' } }
+    $root = if ($Root) { $Root } else { Get-AsoPackageRoot -Family $Family -Tier $Tier }
     $pt = Read-AsoJson (Join-Path (Get-AsoRoot) 'config/package-types.json')
     $typeByFolder = @{}; foreach ($p in $pt.types.PSObject.Properties) { $typeByFolder[$p.Name] = $p.Value }
     $allTypes = Get-AsoAllCloneTypes; $tags = 'MDBS', 'MDES', 'DFS'
@@ -58,7 +59,7 @@ function New-AsoPackageSnapshot {
         }
     }
     [pscustomobject][ordered]@{
-        schema = 'alsecuro.tenant-config/1'; mode = 'Package'; name = "ALSO $($Family.title) $Tier"
+        schema = 'alsecuro.tenant-config/1'; mode = 'Package'; compareContent = [bool]$CompareContent; name = $(if ($Name) { $Name } else { "ALSO $($Family.title) $Tier" })
         package = [pscustomobject]@{ family = $Family.id; tier = $Tier; serverTag = $ServerTag }
         source = [pscustomobject]@{ tenantId = ''; tenantName = "ALSO policy repository ($($Family.source))"; domain = '' }
         createdUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); types = @($res | ForEach-Object { ([string]$_.type).Split('/')[-1] } | Select-Object -Unique)
