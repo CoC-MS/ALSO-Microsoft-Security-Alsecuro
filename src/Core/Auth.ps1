@@ -166,6 +166,18 @@ function ConvertFrom-AsoJwt([string]$Jwt) {
     } catch { $null }
 }
 
+function Get-AsoAuthorizeScopeString {
+    <# Scopes for the authorize URL: Microsoft Graph scopes are written short (unprefixed = Graph on the v2 endpoint), de-duplicated, and a Read scope is dropped when its ReadWrite twin is requested. #>
+    param([string[]]$Scopes)
+    $seen = New-Object System.Collections.Generic.List[string]
+    foreach ($x in @($Scopes | Where-Object { $_ })) {
+        $n = if ($x -like 'https://graph.microsoft.com/*' -and $x -notlike '*/.default') { $x.Substring('https://graph.microsoft.com/'.Length) } else { $x }
+        if (-not ($seen | Where-Object { $_ -ieq $n })) { $seen.Add($n) }
+    }
+    $rw = @($seen | Where-Object { $_ -like '*.ReadWrite.*' })
+    $out = @($seen | Where-Object { $n = $_; -not ($n -like '*.Read.*' -and @($rw | Where-Object { $_ -ieq ($n -replace '\.Read\.', '.ReadWrite.') }).Count) })
+    (@($out) + 'offline_access' + 'openid' + 'profile') -join ' '
+}
 function Invoke-AsoBrowserSignIn {
     <#
       Opens the system browser, waits for the loopback redirect, redeems the code.
@@ -189,12 +201,13 @@ function Invoke-AsoBrowserSignIn {
     $state = & $rand 16
     $port = Get-Random -Minimum 49200 -Maximum 65000
     $redirect = "http://localhost:$port/"
-    $scope = (@($Scopes) + 'offline_access' + 'openid' + 'profile') -join ' '
+    $scope = Get-AsoAuthorizeScopeString $Scopes
     $q = "client_id=$ClientId&response_type=code&response_mode=query&redirect_uri=$([uri]::EscapeDataString($redirect))" +
         "&scope=$([uri]::EscapeDataString($scope))&state=$state&code_challenge=$challenge&code_challenge_method=S256"
     if ($Prompt) { $q += "&prompt=$Prompt" }
     if ($LoginHint) { $q += "&login_hint=$([uri]::EscapeDataString($LoginHint))" }
     $authUrl = "https://login.microsoftonline.com/$Authority/oauth2/v2.0/authorize?$q"
+    if ($authUrl.Length -gt 1900) { throw "Too many permissions were requested at once ($(@($scope -split ' ').Count) scopes, address length $($authUrl.Length)). Run the steps one after the other." }
 
     $AsoCancelState = Get-AsoAuthState; $AsoCancelState.CancelSignIn = $false
     if (Get-Command Send-AsoMessage -ErrorAction SilentlyContinue) { Send-AsoMessage 'Waiting for you to sign in in the browser window (press Cancel to stop)...' }
@@ -259,6 +272,7 @@ function Connect-AsoTenant {
     $dom = ($org.verifiedDomains | Where-Object { $_.isInitial } | Select-Object -First 1).name
     $c = Set-AsoCustomer -TenantId $tid -DisplayName $org.displayName -DefaultDomain $dom -Source Direct -SignedInAs ([string]$id.preferred_username)
     Write-AsoLog "Signed in to tenant $($org.displayName) ($tid) as $($id.preferred_username)"
+    $state.Tokens.Remove("Graph|$tid|graph")   # next token via .default: includes every permission consented so far
     $c
 }
 
@@ -297,7 +311,7 @@ function Connect-AsoTenantWrite {
     $state = Get-AsoAuthState
     # Write permissions ACCUMULATE: a new sign-in asks for what is needed now plus what this session already has, so later steps never ask again.
     $have = @(); try { $have = @(Get-AsoGrantedScopes -Tenant ([pscustomobject]@{ TenantId = $TenantId; DisplayName = $TenantId; Via = '' }) -Resource graphwrite | Where-Object { $_ -and $_ -ne '*' -and $_ -like '*.*' }) } catch { }
-    $want = if ($Scopes.Count) { @($Scopes + $have | Select-Object -Unique) } else { @($script:AsoWriteScopes) }
+    $want = if ($Scopes.Count) { @($Scopes | Select-Object -Unique) } else { @($script:AsoWriteScopes) }   # only what is needed now: earlier permissions stay consented and come back with the next token (.default)
     $scopes = Get-AsoGraphScopeList 'GraphWrite'; if (-not $scopes) { $scopes = $want | ForEach-Object { "https://graph.microsoft.com/$_" } }
     $haveL = @($have | ForEach-Object { $_.ToLowerInvariant() }); $new = @($want | Where-Object { $_.ToLowerInvariant() -notin $haveL })
     # silent sign-in only when no NEW permission is needed; new permissions need the Microsoft consent screen
@@ -311,8 +325,9 @@ function Connect-AsoTenantWrite {
     $id = ConvertFrom-AsoJwt $tok.id_token
     $tid = $TenantId.ToLowerInvariant()
     $granted = @(([string]$tok.scope) -split ' ' | ForEach-Object { $_ -replace '^https://graph\.microsoft\.com/', '' } | Where-Object { $_ -and $_ -notin 'openid', 'profile', 'offline_access', 'email' })
-    $state.Sessions["GraphWrite|$tid"] = @{ RefreshToken = $tok.refresh_token; Account = [string]$id.preferred_username; HomeTenantId = [string]$id.tid; Scopes = $granted }
-    $state.Tokens["GraphWrite|$tid|graphwrite"] = @{ AccessToken = $tok.access_token; Expires = (Get-Date).AddSeconds([int]$tok.expires_in - 120) }
+    $prevS = @(); try { $prevS = @($state.Sessions["GraphWrite|$tid"].Scopes) } catch { }
+    $state.Sessions["GraphWrite|$tid"] = @{ RefreshToken = $tok.refresh_token; Account = [string]$id.preferred_username; HomeTenantId = [string]$id.tid; Scopes = @($prevS + $granted | Where-Object { $_ } | Select-Object -Unique) }
+    $state.Tokens.Remove("GraphWrite|$tid|graphwrite")   # the next token is redeemed with .default: it carries EVERY permission consented so far
     $grantedL = @($granted | ForEach-Object { $_.ToLowerInvariant() }); $miss = @($want | Where-Object { $_.ToLowerInvariant() -notin $grantedL })
     Write-AsoLog "WRITE sign-in for tenant $tid as $($id.preferred_username); granted: $($granted -join ', ')$(if ($miss.Count) { '; NOT granted: ' + ($miss -join ', ') })" 'WARN'
     $id.preferred_username

@@ -77,4 +77,14 @@ try {
     Write-Host ("Write scopes: granted={0}; missing={1}" -f ($gs -join ','), ($miss -join ','))
     if ($gs -notcontains 'Policy.ReadWrite.ConditionalAccess' -or $miss.Count -ne 1 -or $miss[0] -ne 'User.ReadWrite.All') { Write-Host '  write scope merge failed' -ForegroundColor Red; $fail++ }
 } finally { $script:AsoHttpHandler = $savedH }
+# ---- authorize URL stays short (AADSTS90015 guard) ----
+$allTypes = @($script:AsoWriteScopeByType.Keys); $worst = @(Get-AsoWriteScopesFor $allTypes + (Get-AsoReadScopesFor @($script:AsoSectionScopes.Keys)) | Select-Object -Unique)
+$sstr = Get-AsoAuthorizeScopeString (@($worst) | ForEach-Object { "https://graph.microsoft.com/$_" })
+$encLen = [uri]::EscapeDataString($sstr).Length
+$dup = @(@($sstr -split ' ') | Group-Object { $_.ToLowerInvariant() } | Where-Object Count -gt 1).Count
+$readTwin = @(@($sstr -split ' ') | Where-Object { $n = $_; $n -like '*.Read.*' -and @($sstr -split ' ' | Where-Object { $_ -ieq ($n -replace '\.Read\.', '.ReadWrite.') }).Count }).Count
+Write-Host ("Authorize scopes (worst case: every write type + every read section): {0} scopes, encoded length {1}" -f (@($sstr -split ' ').Count), $encLen)
+if ($encLen -gt 1500 -or $sstr -match 'https://graph\.microsoft\.com/' -or $dup -or $readTwin) { Write-Host '  authorize scope string too long or not normalised' -ForegroundColor Red; $fail++ }
+$guard = $false; try { $huge = 1..120 | ForEach-Object { "Some.Made.Up$_" }; $null = Invoke-AsoBrowserSignIn -ClientId 'x' -Scopes $huge -TimeoutSeconds 1 } catch { $guard = ($_.Exception.Message -match 'Too many permissions') }
+if (-not $guard) { Write-Host '  oversize guard did not trigger' -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

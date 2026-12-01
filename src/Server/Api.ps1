@@ -221,7 +221,7 @@ function Invoke-AsoApi {
             $t = @(Get-AsoTenantsFromBody $Body | Where-Object { $_.Source -ne 'Demo' }); if (-not $t.Count) { return @{ ok = $true } }
             $sc = @($Body.scopes | Where-Object { $_ -match '^[A-Za-z0-9\.]+$' }); if (-not $sc.Count) { return New-AsoErr 'No permissions given.' }
             foreach ($c in $t) {
-                $have = @(Get-AsoGrantedScopes -Tenant $c); $all = @($have + $sc | Where-Object { $_ -and $_ -ne '*' } | Select-Object -Unique)
+                $all = @($sc | Where-Object { $_ } | Select-Object -Unique)   # only what is needed now (earlier permissions stay consented)
                 [void](Add-AsoWebJob -Name "More permissions $($c.DisplayName)" -Arguments @{ T = $c; S = $all } -Script { if ($AsoArgs.T.Source -eq 'GDAP') { Grant-AsoConsent -Tenant $AsoArgs.T -Kind Graph -Scopes $AsoArgs.S } else { Connect-AsoTenant -TenantHint $AsoArgs.T.TenantId -LoginHint ([string]$AsoArgs.T.SignedInAs) -Scopes $AsoArgs.S | Out-Null } } -OnDone { param($s) 'Permissions added.' })
             }
             return @{ ok = $true; message = 'A browser window opens: approve the additional permissions.' }
