@@ -16,6 +16,7 @@ foreach ($c in Get-AsoCustomers) {
         if ($bad) { $fail++ }
         $rc = (@($x.Tables | ForEach-Object { $_.Rows.Count }) -join '/')
         $note = if ($bad) { ' <-- ' + ($x.Notes -join ' | ') } else { '' }
+        if ($x.Id -eq 'Roles') { $az = @(($x.Tables | Where-Object Id -eq 'azure').Rows); if ($az.Count) { $viaG = @($az | Where-Object { $_.Via -like 'Group:*' -or $_.Via -like 'PIM group:*' }).Count; Write-Host ("  Azure roles: {0} rows, {1} via groups, {2} eligible" -f $az.Count, $viaG, @($az | Where-Object { $_.State -like 'Eligible*' }).Count); if (-not $viaG) { Write-Host '  Azure group members missing' -ForegroundColor Red; $fail++ } } }
         Write-Host ('{0,-26} {1,-18} {2,-9} KPIs={3} Findings={4} Rows={5}{6}' -f $c.DisplayName, $x.Id, $x.Status, $x.Kpis.Count, $x.Findings.Count, $rc, $note)
     }
 }

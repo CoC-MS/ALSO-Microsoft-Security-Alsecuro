@@ -175,7 +175,10 @@ function Invoke-AsoBrowserSignIn {
             if ($isAuth) { $resp = $qs }
         }
         if (-not $resp) { throw "Timed out waiting for browser sign-in ($TimeoutSeconds s)." }
-        if ($resp['error']) { throw "$($resp['error']): $($resp['error_description'])" }
+        if ($resp['error']) {
+            if ($Prompt -eq 'none' -and $resp['error'] -in 'login_required', 'interaction_required', 'consent_required', 'account_selection_required') { throw "InteractionRequired: $($resp['error'])" }
+            throw "$($resp['error']): $($resp['error_description'])"
+        }
         if ($resp['state'] -ne $state) { throw 'Sign-in response state mismatch (possible tampering).' }
     }
     finally { try { $listener.Stop(); $listener.Close() } catch { } }
@@ -252,10 +255,19 @@ function Connect-AsoTenantWrite {
 
 function Connect-AsoAzure {
     # Azure Resource Manager sign-in for a tenant (Azure roles / Azure baseline). Separate consent (Azure management API).
-    param([Parameter(Mandatory)][string]$TenantId, [string]$LoginHint = '')
+    # With a login hint the token is first requested SILENTLY (prompt=none: the browser tab opens and closes by itself, no click) because the operator just signed in to Entra.
+    # Only when Microsoft needs interaction does a normal sign-in window appear (never with -Silent).
+    param([Parameter(Mandatory)][string]$TenantId, [string]$LoginHint = '', [switch]$Silent)
     $state = Get-AsoAuthState
-    # With a login hint the browser signs in silently when you already have a Microsoft session (no extra click).
-    $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Arm') -Scopes @('https://management.azure.com/user_impersonation') -Authority $TenantId -LoginHint $LoginHint -Prompt $(if ($LoginHint) { '' } else { 'select_account' })
+    $scopes = @('https://management.azure.com/user_impersonation'); $tok = $null
+    if ($LoginHint) {
+        try { $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Arm') -Scopes $scopes -Authority $TenantId -LoginHint $LoginHint -Prompt 'none' -TimeoutSeconds 45 }
+        catch { if ([string]$_.Exception.Message -notmatch '^InteractionRequired|Timed out') { throw } }
+    }
+    if (-not $tok) {
+        if ($Silent) { return $null }
+        $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Arm') -Scopes $scopes -Authority $TenantId -LoginHint $LoginHint -Prompt $(if ($LoginHint) { '' } else { 'select_account' })
+    }
     $id = ConvertFrom-AsoJwt $tok.id_token
     $state.Sessions["Arm|$($TenantId.ToLowerInvariant())"] = @{ RefreshToken = $tok.refresh_token; Account = [string]$id.preferred_username; HomeTenantId = [string]$id.tid }
     $state.Tokens["Arm|$($TenantId.ToLowerInvariant())|arm"] = @{ AccessToken = $tok.access_token; Expires = (Get-Date).AddSeconds([int]$tok.expires_in - 120) }

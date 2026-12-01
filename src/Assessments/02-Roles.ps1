@@ -105,8 +105,11 @@ function Invoke-AsoRolesAssessment {
     # --- Azure RBAC ---
     $azRows = New-Object System.Collections.Generic.List[object]
     if (-not (Test-AsoSignedIn -Tenant $Tenant -Client Arm)) {
-        $res.Notes.Add('Azure roles were not collected: no Azure sign-in for this tenant yet (use "Azure sign-in" in the customer menu).')
-        if ($res.Status -eq 'Completed') { $res.Status = 'Partial' }
+        $cz = Get-AsoCustomer $Tenant.TenantId
+        if (-not ($cz.AzureCheckedUtc -and [int]$cz.AzureSubCount -eq 0)) {
+            $res.Notes.Add('Azure roles were not collected: Azure is not connected for this customer yet. Sign in to the customer again (Customers page > Re-authenticate) or run the assessment again and approve the Azure sign-in.')
+            if ($res.Status -eq 'Completed') { $res.Status = 'Partial' }
+        }
     } else {
         Add-AsoSafe $res 'Azure roles' {
             $subs = @(Invoke-AsoArm -Tenant $Tenant -Path '/subscriptions' -ApiVersion '2022-12-01' | Where-Object { $_.state -eq 'Enabled' })
@@ -118,7 +121,14 @@ function Invoke-AsoRolesAssessment {
                 if ($defNames.Count -eq 0) { foreach ($d in @(Invoke-AsoArm -Tenant $Tenant -Path "$base/roleDefinitions" -ApiVersion '2022-04-01')) { $defNames[[string]$d.id.Split('/')[-1]] = $d.properties.roleName } }
                 foreach ($kind in @(@{ P = 'roleAssignments'; V = '2022-04-01'; S = 'Active' }, @{ P = 'roleEligibilityScheduleInstances'; V = '2020-10-01'; S = 'Eligible' }, @{ P = 'roleAssignmentScheduleInstances'; V = '2020-10-01'; S = 'ActiveSchedule' })) {
                     try { foreach ($a in @(Invoke-AsoArm -Tenant $Tenant -Path "$base/$($kind.P)" -ApiVersion $kind.V)) { $raw.Add(@{ Sub = $s; A = $a; S = $kind.S }) } }
-                    catch { if ($kind.S -eq 'Eligible') { $res.Notes.Add("Azure PIM eligibility not readable for '$($s.displayName)'.") } }
+                    catch {
+                        $why = (([string]$_.Exception.Message) -replace '\s+', ' '); if ($why.Length -gt 140) { $why = $why.Substring(0, 140) }
+                        switch ($kind.S) {
+                            'Eligible' { $res.Notes.Add("Azure PIM eligible roles could not be read for '$($s.displayName)' (needs Reader on the subscription and Azure PIM / Entra ID P2): $why") }
+                            'Active' { $res.Notes.Add("Azure role assignments could not be read for '$($s.displayName)' (the signed-in account needs at least Reader on the subscription): $why") }
+                            default { $res.Notes.Add("Azure PIM-activated roles could not be read for '$($s.displayName)': $why") }
+                        }
+                    }
                 }
             }
             $ids = @($raw | ForEach-Object { [string]$_.A.properties.principalId })
@@ -138,10 +148,36 @@ function Invoke-AsoRolesAssessment {
                 elseif ($state -eq 'Active') { $state = 'Active (permanent)' }
                 $key = "$($r.Sub.subscriptionId)|$state|$($p.principalId)|$rid|$scope"; if ($seen[$key]) { continue }; $seen[$key] = $true
                 $azRows.Add([pscustomobject]@{
-                        Platform = 'Azure'; Subscription = [string]$r.Sub.displayName; Role = $roleName; Principal = $(if ($pn) { $pn.Name } else { [string]$p.principalId }); Type = $(if ($pn) { $pn.Type } else { [string]$p.principalType })
+                        Platform = 'Azure'; Subscription = [string]$r.Sub.displayName; Role = $roleName; Via = 'Direct'; Principal = $(if ($pn) { $pn.Name } else { [string]$p.principalId }); Type = $(if ($pn) { switch ($pn.Type) { 'user' { if ($pn.UserType -eq 'Guest') { 'Guest' } else { 'User' } } 'group' { 'Group' } 'servicePrincipal' { 'ServicePrincipal' } default { [string]$pn.Type } } } else { [string]$p.principalType })
                         Upn = $(if ($pn) { [string]$pn.Upn } else { '' }); State = $state; ScopeLevel = $level; Scope = $scope; Privileged = [bool]($roleName -in 'Owner', 'Contributor', 'User Access Administrator', 'Role Based Access Control Administrator')
                         PrincipalId = [string]$p.principalId
                     })
+            }
+            # Groups holding Azure roles: show who is behind them (transitive members + PIM-for-Groups eligible / active members)
+            $azGroups = @($azRows | Where-Object { $_.Type -eq 'Group' } | Group-Object PrincipalId)
+            if ($azGroups.Count) {
+                $gids = @($azGroups | ForEach-Object { $_.Name })
+                $mem = @{}; try { $mem = Invoke-AsoGraphBatch -Tenant $Tenant -Requests @($gids | ForEach-Object { @{ id = "m$_"; url = "/groups/$_/transitiveMembers/microsoft.graph.user?`$select=id,displayName,userPrincipalName,userType,accountEnabled&`$top=100" } }) } catch { $res.Notes.Add('Members of groups that hold Azure roles could not be read (Group.Read.All / GroupMember.Read.All).') }
+                $pim = @{}
+                foreach ($kind in @(@{ P = 'eligibilityScheduleInstances'; S = 'Eligible' }, @{ P = 'assignmentScheduleInstances'; S = 'Active' })) {
+                    try { $pim[$kind.S] = Invoke-AsoGraphBatch -Tenant $Tenant -Requests @($gids | ForEach-Object { @{ id = "p$_"; url = "/identityGovernance/privilegedAccess/group/$($kind.P)?`$filter=groupId%20eq%20'$_'&`$expand=principal" } }) }
+                    catch { $pim[$kind.S] = @{}; $res.Notes.Add("PIM for Groups ($($kind.S.ToLower()) members of groups that hold Azure roles) could not be read (needs Entra ID P2 and the PIM group read permissions).") }
+                }
+                $extra = New-Object System.Collections.Generic.List[object]
+                foreach ($g in $azGroups) {
+                    $gid = $g.Name; $first = $g.Group[0]
+                    foreach ($ar in @($g.Group)) {
+                        foreach ($u in @($mem["m$gid"].value)) {
+                            $extra.Add([pscustomobject]@{ Platform = 'Azure'; Subscription = $ar.Subscription; Role = $ar.Role; Via = "Group: $($ar.Principal)"; Principal = [string]$u.displayName; Type = $(if ($u.userType -eq 'Guest') { 'Guest' } else { 'User' }); Upn = [string]$u.userPrincipalName; State = "$($ar.State) (via group)"; ScopeLevel = $ar.ScopeLevel; Scope = $ar.Scope; Privileged = $ar.Privileged; PrincipalId = [string]$u.id })
+                        }
+                        foreach ($st in 'Eligible', 'Active') {
+                            foreach ($i in @($pim[$st]["p$gid"].value)) {
+                                $extra.Add([pscustomobject]@{ Platform = 'Azure'; Subscription = $ar.Subscription; Role = $ar.Role; Via = "PIM group: $($ar.Principal)"; Principal = [string]$i.principal.displayName; Type = (Get-AsoPrincipalKind $i.principal); Upn = [string]$i.principal.userPrincipalName; State = "$st in PIM group ($($i.accessId))"; ScopeLevel = $ar.ScopeLevel; Scope = $ar.Scope; Privileged = $ar.Privileged; PrincipalId = [string]$i.principalId })
+                            }
+                        }
+                    }
+                }
+                foreach ($x in $extra) { $azRows.Add($x) }
             }
         }
     }
@@ -156,7 +192,7 @@ function Invoke-AsoRolesAssessment {
     $disabled = @($rows | Where-Object { $_.Enabled -eq $false -and $_.Privileged })
     $viaGroups = @($rows | Where-Object { $_.Via -ne 'Direct' })
     $eligible = @($rows | Where-Object { $_.State -like 'Eligible*' })
-    $azOwnerPerm = @($azRows | Where-Object { $_.Role -in 'Owner', 'User Access Administrator' -and $_.State -eq 'Active (permanent)' -and $_.Type -in 'User', 'Guest' })
+    $azOwnerPerm = @($azRows | Where-Object { $_.Role -in 'Owner', 'User Access Administrator' -and $_.State -like 'Active (permanent)*' -and $_.Type -in 'User', 'Guest' })
 
     $res.Kpis.Add((New-AsoKpi 'gaActive' 'Global Administrators (active)' $gaActive.Count $(if ($gaActive.Count -gt [int]$t.maxGlobalAdmins -or $gaActive.Count -lt [int]$t.minGlobalAdmins) { 'bad' } else { 'ok' })))
     $gaEligRows = @($rows | Where-Object { $_.Role -eq 'Global Administrator' -and $_.State -like 'Eligible*' -and $_.Type -in 'User', 'Guest' })
@@ -176,7 +212,8 @@ function Invoke-AsoRolesAssessment {
     $res.Kpis.Add((New-AsoKpi 'viaGroups' 'Role assignments via groups / PIM groups' $viaGroups.Count 'info'))
     $res.Notes.Add("Read $($eligible.Count) eligible (PIM) role assignment(s), including $($gaElig.Count) Global Administrator(s) ($($gaEligDirect.Count) direct, $($gaEligGroup.Count) via PIM groups).")
     $res.Kpis.Add((New-AsoKpi 'azureActive' 'Azure active role assignments' @($azRows | Where-Object { $_.State -like 'Active*' }).Count 'info'))
-    $res.Kpis.Add((New-AsoKpi 'azureEligible' 'Azure eligible role assignments' @($azRows | Where-Object { $_.State -eq 'Eligible' }).Count 'info'))
+    $res.Kpis.Add((New-AsoKpi 'azureEligible' 'Azure eligible role assignments' @($azRows | Where-Object { $_.State -like 'Eligible*' }).Count 'info'))
+    $res.Kpis.Add((New-AsoKpi 'azureViaGroup' 'Azure roles held via groups / PIM groups' @($azRows | Where-Object { $_.Via -ne 'Direct' }).Count 'info'))
     $res.Kpis.Add((New-AsoKpi 'azureStandingOwner' 'Azure standing Owner / UAA (users)' $azOwnerPerm.Count $(if ($azOwnerPerm.Count -gt 2) { 'bad' } elseif ($azOwnerPerm.Count) { 'warn' } else { 'ok' })))
 
     if ($gaActive.Count -gt [int]$t.maxGlobalAdmins) { $res.Findings.Add((New-AsoFinding -Severity High -Title "Too many Global Administrators ($($gaActive.Count))" -Count $gaActive.Count -Recommendation "Reduce to at most $($t.maxGlobalAdmins); use least-privileged roles and PIM.")) }
@@ -196,7 +233,7 @@ function Invoke-AsoRolesAssessment {
             ) @($rows | Sort-Object @{e = { -not $_.Privileged } }, Role, Principal)))
     $res.Tables.Add((New-AsoTable 'azure' 'Azure roles (active and eligible)' @(
                 (New-AsoCol Subscription 'Subscription'), (New-AsoCol Role 'Role'), (New-AsoCol Privileged 'Privileged'), (New-AsoCol Principal 'Principal'), (New-AsoCol Type 'Type' badge), (New-AsoCol Upn 'UPN'),
-                (New-AsoCol State 'State'), (New-AsoCol ScopeLevel 'Scope level'), (New-AsoCol Scope 'Scope')
+                (New-AsoCol State 'State'), (New-AsoCol Via 'Via'), (New-AsoCol ScopeLevel 'Scope level'), (New-AsoCol Scope 'Scope')
             ) @($azRows | Sort-Object Subscription, @{e = { -not $_.Privileged } }, Role)))
     $res
 }

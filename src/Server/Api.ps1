@@ -229,7 +229,7 @@ function Invoke-AsoApi {
             $c = Get-AsoCustomer ([string]$Body.tenantId); if (-not $c) { return New-AsoErr 'Unknown customer.' }
             if ($c.Source -eq 'GDAP') { return New-AsoErr 'GDAP customers use the partner sign-in - use Partner sign-in.' }
             $keep = @(); $ss = (Get-AsoAuthState).Sessions["Graph|$($c.TenantId.ToLowerInvariant())"]; if ($ss -and $ss.Scopes) { $keep = @($ss.Scopes) }
-            [void](Add-AsoWebJob -Name "Re-authenticate $($c.DisplayName)" -Arguments @{ T = $c.TenantId; U = [string]$c.SignedInAs; S = $keep } -Script { Connect-AsoTenant -TenantHint $AsoArgs.T -LoginHint $AsoArgs.U -Scopes $AsoArgs.S | Out-Null } -OnDone { param($s) 'Signed in again.' })
+            [void](Add-AsoWebJob -Name "Re-authenticate $($c.DisplayName)" -Arguments @{ T = $c.TenantId; U = [string]$c.SignedInAs; S = $keep } -Script { Connect-AsoTenant -TenantHint $AsoArgs.T -LoginHint $AsoArgs.U -Scopes $AsoArgs.S | Out-Null; try { [void](Connect-AsoAzure -TenantId $AsoArgs.T -LoginHint $AsoArgs.U -Silent) } catch { } } -OnDone { param($s) 'Signed in again.' })
             return @{ ok = $true; message = 'A browser window opens for the sign-in.' }
         }
         'GET settings' { return @{ ok = $true; apps = (Get-AsoAppStatus); dataDir = (Get-AsoDataDir); version = '1.0'; pwsh = $PSVersionTable.PSVersion.ToString(); config = (Get-AsoConfig).thresholds } }
@@ -239,7 +239,7 @@ function Invoke-AsoApi {
         }
         'POST openconfig' { Start-Process (Join-Path (Get-AsoRoot) 'config/app.json'); return @{ ok = $true } }
         # --- customers & sign-in ---
-        'POST signin' { $na = New-AsoNeedApps; if ($na) { return $na }; [void](Add-AsoWebJob -Name 'Customer sign-in (browser)' -Script { Connect-AsoTenant | Out-Null } -OnDone { param($s) 'Signed in.' }); return @{ ok = $true } }
+        'POST signin' { $na = New-AsoNeedApps; if ($na) { return $na }; [void](Add-AsoWebJob -Name 'Customer sign-in (browser)' -Script { $c = Connect-AsoTenant; try { if ($c -and $c.Source -ne 'GDAP') { [void](Connect-AsoAzure -TenantId $c.TenantId -LoginHint ([string]$c.SignedInAs) -Silent) } } catch { } } -OnDone { param($s) 'Signed in.' }); return @{ ok = $true } }
         'POST partner' { $na = New-AsoNeedApps; if ($na) { return $na }; [void](Add-AsoWebJob -Name 'Partner sign-in (GDAP import)' -Script { $c = Connect-AsoPartner; Send-AsoMessage "Imported $(@($c).Count) GDAP customer(s)" } -OnDone { param($s) 'GDAP customers imported.' }); return @{ ok = $true } }
         'POST demo' { Initialize-AsoDemo -RegisterCustomers; Stop-AsoDemo; return @{ ok = $true; message = 'Demo customers loaded (fake data).' } }
         'POST remove' {
@@ -399,13 +399,16 @@ function Api-Assess($Body) {
                 $i++
                 if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
                 if (-not $AsoArgs.Auto) { Send-AsoMessage ("PROGRESS|{0}|Assessing {1} ({2}/{3})" -f [int](100 * ($i - 1) / $n), $t.DisplayName, $i, $n) }
+                # Azure first: the sign-in / subscription check must exist BEFORE the roles assessment so Azure roles can be read in the same run.
+                $pre = $null
+                if ($t.Source -ne 'Demo' -and (-not $AsoArgs.Auto -or (Test-AsoSignedIn -Tenant $t -Client Arm))) { $pre = Invoke-AsoAzurePrecheck -Tenant $t -NoPrompt:([bool]$AsoArgs.Auto); $t = Get-AsoCustomer $t.TenantId }
                 try { $tids = if ($AsoArgs.IdsBy -and $AsoArgs.IdsBy.ContainsKey($t.TenantId)) { @($AsoArgs.IdsBy[$t.TenantId]) } else { @($AsoArgs.Ids) }; [void](Invoke-AsoTenantAssessment -Tenant $t -Assessments $tids -Config $cfg) } catch { Write-AsoLog "Assessment failed for $($t.DisplayName): $($_.Exception.Message)" 'ERROR' }
                 # Azure: pre-check for subscriptions. None -> skipped silently (re-checked weekly). Some -> baseline queued.
                 if ($t.Source -eq 'Demo') {
                     [void](Set-AsoCustomer -TenantId $t.TenantId -AzureCheckedUtc (Get-Date).ToUniversalTime().ToString('o') -AzureSubCount $(if ((Get-AsoDemoConfig).HasAzure) { 2 } else { 0 }))
                     if ($AsoArgs.Deep -or (Get-AsoDemoConfig $t).HasAzure) { try { New-AsoDemoSecurityReports -Tenant $t -Engine:([bool]$AsoArgs.Deep) -Azure:([bool](Get-AsoDemoConfig $t).HasAzure) } catch { Write-AsoLog "Demo reports: $($_.Exception.Message)" 'WARN' } }
                 } else {
-                    if (-not $AsoArgs.Auto -or (Test-AsoSignedIn -Tenant $t -Client Arm)) { $pre = Invoke-AsoAzurePrecheck -Tenant $t -NoPrompt:([bool]$AsoArgs.Auto); if ($pre.Count -gt 0) { try { $nr = Invoke-AsoAzureNativeAssessment -Tenant (Get-AsoCustomer $t.TenantId); if ($nr) { Save-AsoResult $nr } } catch { Write-AsoLog "Azure checks failed for $($t.DisplayName): $($_.Exception.Message)" 'WARN' } }; [pscustomobject]@{ AzureCheck = $t.TenantId; Count = $pre.Count; Error = $pre.Error } }
+                    if ($pre) { if ($pre.Count -gt 0) { try { $nr = Invoke-AsoAzureNativeAssessment -Tenant (Get-AsoCustomer $t.TenantId); if ($nr) { Save-AsoResult $nr } } catch { Write-AsoLog "Azure checks failed for $($t.DisplayName): $($_.Exception.Message)" 'WARN' } }; [pscustomobject]@{ AzureCheck = $t.TenantId; Count = $pre.Count; Error = $pre.Error } }
                 }
             }
             Stop-AsoDemo; if (-not $AsoArgs.Auto) { Send-AsoMessage 'PROGRESS|100|Assessment finished.' }; [void](Export-AsoDashboard)
