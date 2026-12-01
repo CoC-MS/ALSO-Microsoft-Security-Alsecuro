@@ -1,0 +1,41 @@
+{
+  "@odata.context": "https://graph.microsoft.com/beta/$metadata#applications",
+  "value": [
+    {
+      "isZtModelRow": true,
+      "@odata.type": "#microsoft.graph.application",
+      "id": "00000000-0000-0000-0000-000000000000",
+      "appId": "00000000-0000-0000-0000-000000000000",
+      "displayName": "model",
+      "signInAudience": "AzureADMyOrg",
+      "tags": [
+        "model"
+      ],
+      "owners": [
+        {
+          "@odata.type": "#microsoft.graph.user",
+          "id": "00000000-0000-0000-0000-000000000000",
+          "displayName": "model",
+          "userPrincipalName": "model@example.com",
+          "userType": "Member",
+          "accountEnabled": true
+        }
+      ],
+      "passwordCredentials": [
+        {
+          "startDateTime": "1900-01-01T00:00:00Z",
+          "endDateTime": "1900-01-01T00:00:00Z"
+        }
+      ],
+      "keyCredentials": [
+        {
+          "startDateTime": "1900-01-01T00:00:00Z",
+          "endDateTime": "1900-01-01T00:00:00Z"
+        }
+      ],
+      "servicePrincipalLockConfiguration": {
+        "isEnabled": false
+      }
+    }
+  ]
+}
