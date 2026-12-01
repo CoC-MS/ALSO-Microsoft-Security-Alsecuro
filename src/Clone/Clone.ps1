@@ -351,6 +351,7 @@ function Invoke-AsoCloneApply {
     try {
         foreach ($row in $todo) {
             $d = Get-AsoCloneType $row.Type; $idx++
+            $useBeta = [bool]$d.Beta -or ($isPackage -and $d.Id -in 'ConditionalAccessPolicy', 'NamedLocation')   # the package exports come from the beta API (compliant network locations, CAE strictLocation ...)
             if ($StopFlag -and $StopFlag.stop) {
                 $results.Add([pscustomobject]([ordered]@{ Type = $d.Id; Name = $row.Name; Action = ''; Outcome = 'Skipped'; Detail = 'Stopped by you before this item'; Id = ''; TenantId = $Tenant.TenantId })); continue
             }
@@ -388,7 +389,15 @@ function Invoke-AsoCloneApply {
                         $new = $null; $try = 0
                         while ($true) {
                             $try++
-                            try { $new = Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri $d.Create -Body $body -Write -Beta:([bool]$d.Beta); break }
+                            try {
+                                if ($d.Id -eq 'AuthenticationContext') {
+                                    # contexts c1..c99 have fixed ids and cannot be POSTed: they are created with PATCH on their id
+                                    $cid = [string]$body['id']; if (-not $cid) { throw 'The authentication context has no id (c1 - c99).' }
+                                    $pb = @{ displayName = [string]$body['displayName']; description = [string]$body['description']; isAvailable = $true }
+                                    $new = Invoke-AsoGraph -Tenant $Tenant -Method PATCH -Uri "$($d.Create)/$cid" -Body $pb -Write; if (-not $new) { $new = [pscustomobject]@{ id = $cid } }
+                                } else { $new = Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri $d.Create -Body $body -Write -Beta:$useBeta }
+                                break
+                            }
                             catch {
                                 # Only objects created in THIS run can still be replicating: retry briefly for those, fail at once for anything else (a persistent 400 means the policy itself is not valid for this tenant).
                                 $refNew = $false; foreach ($cid in $createdIds) { if ($json -like "*$cid*") { $refNew = $true; break } }
@@ -396,7 +405,7 @@ function Invoke-AsoCloneApply {
                                 throw
                             }
                         }
-                        $rp.created += [ordered]@{ type = $d.Id; name = $row.Name; id = [string]$new.id; uri = $d.Create; beta = [bool]$d.Beta }; if ($d.Id -in 'Group', 'NamedLocation', 'AuthenticationContext') { $createdIds.Add([string]$new.id) }
+                        $rp.created += [ordered]@{ type = $d.Id; name = $row.Name; id = [string]$new.id; uri = $d.Create; beta = $useBeta }; if ($d.Id -in 'Group', 'NamedLocation', 'AuthenticationContext') { $createdIds.Add([string]$new.id) }
                         if ($d.Id -eq 'NamedLocation') { $targetLoc[[string]$row.Name] = [string]$new.id }
                         if ($targetMap.ContainsKey($d.Id)) { $targetMap[$d.Id][[string]$row.Name] = [string]$new.id }
                         $r.Id = [string]$new.id; $r.Outcome = 'Created'; $r.Detail = $(if ($d.Id -eq 'ConditionalAccessPolicy' -and $isPackage) { "Created, state: $PackageCaState (review, pilot, then enable)" } elseif ($d.Id -eq 'ConditionalAccessPolicy' -and -not $RestoreOriginalState) { 'Created in REPORT-ONLY mode' } elseif ($d.Id -like 'Intune*' -or $d.Id -like 'AppProtection*') { 'Created without assignments' } else { 'Created' })
@@ -416,7 +425,10 @@ function Invoke-AsoCloneApply {
                         $r.Outcome = 'Updated'; $r.Detail = "Updated $($row.Diff.Count) propert$(if ($row.Diff.Count -eq 1) { 'y' } else { 'ies' })"
                     }
                 }
-            } catch { $r.Outcome = 'Failed'; $r.Detail = Get-AsoErrText $_; Write-AsoLog "Clone apply $($d.Id)/$($row.Name) failed: $($_.Exception.Message)" 'ERROR' }
+            } catch {
+                if ($d.Id -eq 'NamedLocation' -and [string]$row.Name -like '*Compliant Network*') { $r.Outcome = 'Skipped'; $r.Detail = 'The "All Compliant Network locations" location only exists when Global Secure Access is enabled in the tenant (Entra > Global Secure Access). Policies that use it are not created until then.'; Write-AsoLog "Compliant network location skipped for $($Tenant.DisplayName): $($_.Exception.Message)" 'WARN' }
+                else { $r.Outcome = 'Failed'; $r.Detail = Get-AsoErrText $_; Write-AsoLog "Clone apply $($d.Id)/$($row.Name) failed: $($_.Exception.Message)" 'ERROR' }
+            }
             $results.Add([pscustomobject]$r)
         }
     } finally {

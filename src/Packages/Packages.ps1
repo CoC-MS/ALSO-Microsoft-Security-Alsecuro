@@ -56,6 +56,9 @@ function New-AsoPackageSnapshot {
                 if ($t.Id -eq 'Group') { foreach ($k in 'membershipRule', 'membershipRuleProcessingState') { if ($props.Contains($k) -and -not $props[$k]) { $props.Remove($k) } } }
             }
             $res.Add([pscustomobject][ordered]@{ name = "$typeId/$key"; type = "ALSO.Tenant/$typeId"; key = $key; properties = $props; needsMapping = $false; notes = @(); sourceFile = $f.FullName.Substring($root.Length).TrimStart('\', '/') })
+            # The package's MigrationTable only lists groups. Named locations are referenced by id in the policies too, so map them by name as well
+            # (authentication contexts keep their fixed ids c1..c99 and need no mapping).
+            if ($typeId -eq 'NamedLocation' -and $j.id -and -not @($migration | Where-Object { [string]$_.Id -eq [string]$j.id }).Count) { $migration.Add([pscustomobject]@{ Type = 'NamedLocation'; DisplayName = $key; Id = [string]$j.id }) }
         }
     }
     [pscustomobject][ordered]@{
