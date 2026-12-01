@@ -81,6 +81,12 @@ function act(path, body) {
         toast('ALSecuro apps registered - continuing.'); return act(path, body);
       });
     }
+    if (r && r.needsAzureWrite) {
+      toast('A Microsoft sign-in window opens - sign in to allow changes to Azure resources.');
+      return api('POST', 'azurewritesignin', { tenantIds: r.tenantIds }).then(function () {
+        return new Promise(function (resolve) { var t0 = Date.now(); (function wait() { api('GET', 'state').then(function (s) { var rows = (s.customers || []).filter(function (c) { return r.tenantIds.indexOf(c.tenantId) >= 0; }); if (rows.length && rows.every(function (c) { return c.azureWrite; })) { resolve(true); } else if (Date.now() - t0 > 300000) { resolve(false); } else { setTimeout(wait, 1500); } }); })(); });
+      }).then(function (ok) { return ok ? act(path, body) : null; });
+    }
     if (r && r.needsWrite) { return ensureWrite(r.tenantIds).then(function (ok) { if (!ok) { toast('The sign-in was not completed.', true); return null; } return act(path, body); }); }
     if (r && r.needsConfirm) { return modal('Please confirm', r.message).then(function (ok) { if (!ok) { return null; } body.confirmed = true; return api('POST', path, body).then(function (r2) { if (r2 && r2.needsWrite) { return ensureWrite(r2.tenantIds).then(function (ok) { return ok ? act(path, body) : null; }); } return handle(r2); }); }); }
     return handle(r);
@@ -592,6 +598,9 @@ var pageBuilders = {
       el('p', { text: 'To scan a customer the account you sign in with needs:' }),
       (function () { var ul = el('ul'); ['Microsoft Entra: Global Reader and Security Reader (Global Administrator also works).', 'Permission to consent to the read-only Microsoft Graph permissions the scan asks for - the first time this needs a Global Administrator or Application Administrator (or an admin who has already approved them for the tenant).', 'Azure resources (only if the customer has subscriptions): Reader on the subscriptions, so the Azure checks can read them.', 'Exchange Online and Teams checks: a read-only role such as View-Only Organization Management and Teams Reader (Global Reader covers most of it).', 'For GDAP customers: the GDAP relationship must include Global Reader and Security Reader (and Reader on Azure for the Azure part).', 'On this computer: PowerShell 7.6 or newer (the tool installs it for your user if it is older) and internet access to the customer tenant.', 'Sign-in: Microsoft Graph and Azure use the ALSecuro by ALSO Group Assessment app (approved once per customer, no extra Microsoft app). Exchange Online, Security & Compliance (Purview), SharePoint admin and Azure Information Protection checks use the sign-in built into Microsoft\u2019s own modules for those services; those modules are included in the ALSecuro folder. Each scan writes a log (see the Security page: Activity log folder).'].forEach(function (t) { ul.appendChild(el('li', { text: t })); }); return ul; })(),
       el('p', { class: 'muted', text: 'The scan is read-only: it never changes anything in the customer tenant. Azure is detected automatically - customers without subscriptions are skipped for the Azure part.' })]);
+    var azDry = check('Preview only (-WhatIf): change nothing', true);
+    function azAct(w) { var s = needSel(); if (s.length) { act('azure', { tenantIds: s, what: w, whatIf: azDry.input.checked }); } }
+    m.appendChild(el('details', { class: 'card' }, [el('summary', { text: 'Azure remediation and rollback (changes Azure resources)' }), el('p', { class: 'muted', text: 'Azure baseline findings are detected automatically during every assessment. Remediation fixes them interactively per finding and writes a rollback snapshot; it asks for a separate sign-in with the "ALSecuro by ALSO Group Enforce/Delete" app. You need Contributor or Owner on the subscriptions. Run the Azure part of an assessment first.' }), el('div', { class: 'toolbar' }, [btn('Remediate (interactive)', '', function () { azAct('Remediate'); }), btn('Rollback last remediation', 'danger', function () { azAct('Rollback'); }), azDry.el])]));
     m.appendChild(card([el('h2', { text: 'Requirements' }), req]));
   },
   security: function (m) {

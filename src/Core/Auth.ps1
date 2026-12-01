@@ -20,6 +20,7 @@ function Get-AsoClientId {
     switch ($Kind) {
         'Graph' { $a = (Get-AsoAppId 'Assessment'); if ($a) { return $a }; return $script:AsoClients.Graph }
         'GraphWrite' { $a = (Get-AsoAppId 'Enforce'); if ($a) { return $a }; return $script:AsoClients.GraphWrite }
+        'ArmWrite' { $x = (Get-AsoAppId 'Enforce'); if ($x -and (Get-AsoAppsVer) -ge 4) { return $x }; return $script:AsoClients.Arm }
         'Arm' { $x = (Get-AsoAppId 'Assessment'); if ($x -and (Get-AsoAppsVer) -ge 2) { return $x }; return $script:AsoClients.Arm }
         default { return $script:AsoClients[$Kind] }
     }
@@ -193,7 +194,7 @@ function Connect-AsoAzure {
     param([Parameter(Mandatory)][string]$TenantId, [string]$LoginHint = '')
     $state = Get-AsoAuthState
     # With a login hint the browser signs in silently when you already have a Microsoft session (no extra click).
-    $tok = Invoke-AsoBrowserSignIn -ClientId $script:AsoClients.Arm -Scopes @('https://management.azure.com/user_impersonation') -Authority $TenantId -LoginHint $LoginHint -Prompt $(if ($LoginHint) { '' } else { 'select_account' })
+    $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Arm') -Scopes @('https://management.azure.com/user_impersonation') -Authority $TenantId -LoginHint $LoginHint -Prompt $(if ($LoginHint) { '' } else { 'select_account' })
     $id = ConvertFrom-AsoJwt $tok.id_token
     $state.Sessions["Arm|$($TenantId.ToLowerInvariant())"] = @{ RefreshToken = $tok.refresh_token; Account = [string]$id.preferred_username; HomeTenantId = [string]$id.tid }
     $state.Tokens["Arm|$($TenantId.ToLowerInvariant())|arm"] = @{ AccessToken = $tok.access_token; Expires = (Get-Date).AddSeconds([int]$tok.expires_in - 120) }
@@ -202,7 +203,7 @@ function Connect-AsoAzure {
 }
 
 function Test-AsoSignedIn {
-    param($Tenant, [ValidateSet('Graph', 'Arm', 'GraphWrite')][string]$Client = 'Graph')
+    param($Tenant, [ValidateSet('Graph', 'Arm', 'GraphWrite', 'ArmWrite')][string]$Client = 'Graph')
     if ($script:AsoHttpHandler) { return $true }
     if ($Client -eq 'Graph') { return ((Get-AsoSessionState $Tenant) -eq 'signed-in') }
     $s = Get-AsoAuthState
@@ -211,11 +212,11 @@ function Test-AsoSignedIn {
 }
 
 function Get-AsoToken {
-    param([Parameter(Mandatory)]$Tenant, [ValidateSet('graph', 'arm', 'graphwrite')][string]$Resource = 'graph')
+    param([Parameter(Mandatory)]$Tenant, [ValidateSet('graph', 'arm', 'graphwrite', 'armwrite')][string]$Resource = 'graph')
     if ($script:AsoHttpHandler) { return 'demo-token' }   # demo / test transport: no real sign-in
     $state = Get-AsoAuthState
     $tid = ([string]$Tenant.TenantId).ToLowerInvariant()
-    $client = switch ($Resource) { 'arm' { 'Arm' } 'graphwrite' { 'GraphWrite' } default { 'Graph' } }
+    $client = switch ($Resource) { 'arm' { 'Arm' } 'armwrite' { 'ArmWrite' } 'graphwrite' { 'GraphWrite' } default { 'Graph' } }
     $cacheKey = "$client|$tid|$Resource"
     $c = $state.Tokens[$cacheKey]
     if ($c -and $c.Expires -gt (Get-Date)) { return $c.AccessToken }
@@ -225,7 +226,7 @@ function Get-AsoToken {
     if (-not $sess -and $Tenant.Via -and $client -eq 'Graph') { $sessKey = "Graph|$(([string]$Tenant.Via).ToLowerInvariant())"; $sess = $state.Sessions[$sessKey] }
     if (-not $sess) { throw $(if ($client -eq 'GraphWrite') { "NotSignedIn: changes are not enabled for '$($Tenant.DisplayName)'. Use 'Enable changes' first." } else { "NotSignedIn: no active $client sign-in for '$($Tenant.DisplayName)'. Use Sign in." }) }
 
-    $scope = if ($Resource -eq 'arm') { 'https://management.azure.com/.default' } else { 'https://graph.microsoft.com/.default' }
+    $scope = if ($Resource -in 'arm', 'armwrite') { 'https://management.azure.com/.default' } else { 'https://graph.microsoft.com/.default' }
     $ProgressPreference = 'SilentlyContinue'
     try {
         $r = Invoke-RestMethod -Method Post -Uri "https://login.microsoftonline.com/$tid/oauth2/v2.0/token" -Body @{
@@ -314,4 +315,16 @@ function Grant-AsoConsent {
     $state.Tokens["$Kind|$tid|$res"] = @{ AccessToken = $tok.access_token; Expires = (Get-Date).AddSeconds([int]$tok.expires_in - 120) }
     $state.NeedsConsent.Remove($tid); $state.NeedsReauth.Remove("$Kind|$tid"); if ($Kind -eq 'Graph') { Save-AsoTokenCache }
     Write-AsoLog "Access granted for tenant $tid ($Kind) by $($id.preferred_username)"
+}
+
+function Connect-AsoAzureWrite {
+    # Azure Resource Manager sign-in with the ALSecuro by ALSO Group Enforce/Delete app - only for Azure remediation / rollback (changes Azure resources).
+    param([Parameter(Mandatory)][string]$TenantId, [string]$LoginHint = '')
+    $state = Get-AsoAuthState; $tid = $TenantId.ToLowerInvariant()
+    $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'ArmWrite') -Scopes @('https://management.azure.com/user_impersonation') -Authority $TenantId -LoginHint $LoginHint -Prompt $(if ($LoginHint) { '' } else { 'select_account' })
+    $id = ConvertFrom-AsoJwt $tok.id_token
+    $state.Sessions["ArmWrite|$tid"] = @{ RefreshToken = $tok.refresh_token; Account = [string]$id.preferred_username; HomeTenantId = [string]$id.tid }
+    $state.Tokens["ArmWrite|$tid|armwrite"] = @{ AccessToken = $tok.access_token; Expires = (Get-Date).AddSeconds([int]$tok.expires_in - 120) }
+    Write-AsoLog "Azure WRITE sign-in for tenant $tid as $($id.preferred_username)" 'WARN'
+    $id.preferred_username
 }

@@ -10,7 +10,7 @@ $script:AsoAppDefs = @(
 $script:AsoGraphAppId = '00000003-0000-0000-c000-000000000000'
 $script:AsoArmAppId = '797f4846-ba00-4fd7-ba43-dac1f8f63013'          # Azure Service Management API
 $script:AsoArmScopeId = '41094075-9dad-400e-a0bd-54e686782033'         # user_impersonation (delegated)
-$script:AsoAppsVersion = 3
+$script:AsoAppsVersion = 4
 
 function Get-AsoDeepScanScopes {
     # The read-only Graph permissions the deep scan asks for: taken from the bundled module when present, otherwise this list.
@@ -70,7 +70,7 @@ function New-AsoAppRegistrations {
         if ($missing.Count) { $notes.Add("$($def.Name): not available as delegated Graph permission, skipped: $($missing -join ', ')") }
         $body = @{ displayName = $def.Name; signInAudience = 'AzureADMultipleOrgs'; isFallbackPublicClient = $true; notes = $def.Note; tags = @('ALSecuro')
             publicClient = @{ redirectUris = @('http://localhost') }; requiredResourceAccess = @(@{ resourceAppId = $script:AsoGraphAppId; resourceAccess = $access }) }
-        if ($def.Key -eq 'Assessment') { $body.requiredResourceAccess += @{ resourceAppId = $script:AsoArmAppId; resourceAccess = @(@{ id = $script:AsoArmScopeId; type = 'Scope' }) } }   # Azure sign-in for the Azure baseline: no separate Microsoft app needed
+        if ($true) { $body.requiredResourceAccess += @{ resourceAppId = $script:AsoArmAppId; resourceAccess = @(@{ id = $script:AsoArmScopeId; type = 'Scope' }) } }   # Azure sign-in for the Azure baseline: no separate Microsoft app needed
         $q = [uri]::EscapeDataString("displayName eq '$($def.Name -replace "'", "''")'")
         $found = @((Invoke-AsoHttp -Method GET -Uri "$gb/applications?`$filter=$q&`$select=id,appId" -Headers $h).value) | Select-Object -First 1
         if ($found) { [void](Invoke-AsoHttp -Method PATCH -Uri "$gb/applications/$($found.id)" -Headers $h -Body $body); $appId = [string]$found.appId; $notes.Add("$($def.Name): updated") }

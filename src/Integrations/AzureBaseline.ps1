@@ -27,15 +27,24 @@ function Invoke-AsoAzurePrecheck {
 }
 
 function Get-AsoAzureTokens {
-    # Short-lived Azure + Graph access tokens for the Azure audit console (so it needs no second sign-in).
-    param($Tenant)
-    $arm = Get-AsoToken -Tenant $Tenant -Resource arm     # throws a clear error when there is no Azure sign-in
+    # Short-lived Azure + Graph access tokens for the Azure audit console (so it needs no second sign-in). -Write uses the Enforce/Delete app.
+    param($Tenant, [switch]$Write)
+    $arm = Get-AsoToken -Tenant $Tenant -Resource $(if ($Write) { 'armwrite' } else { 'arm' })     # throws a clear error when there is no Azure sign-in
     $graph = ''; try { $graph = Get-AsoToken -Tenant $Tenant -Resource graph } catch { }
     $acct = ''
     try { $c = ConvertFrom-AsoJwt $arm; foreach ($k in 'upn', 'unique_name', 'preferred_username', 'email') { if (-not $acct -and $c.$k) { $acct = [string]$c.$k } } } catch { }
     if (-not $acct) { $acct = [string](Get-AsoCustomer $Tenant.TenantId).SignedInAs }
     if (-not $acct) { $acct = 'alsecuro' }
     @{ arm = $arm; graph = $graph; account = $acct }
+}
+
+function New-AsoAzConnectSnippet {
+    # PowerShell text for a console: reads the token file (and deletes it), then Connect-AzAccount -AccessToken. No generic Microsoft app, no second sign-in.
+    param($Tenant, [switch]$Write)
+    $tok = Get-AsoAzureTokens -Tenant $Tenant -Write:$Write
+    $tokFile = Join-Path (Get-AsoSubDir 'tokens') ('azrun-' + [guid]::NewGuid().ToString('N') + '.json')
+    [IO.File]::WriteAllText($tokFile, ($tok | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding($false)))
+    "`$aso = Get-Content -Raw -LiteralPath $(ConvertTo-AsoPsLiteral $tokFile) | ConvertFrom-Json; Remove-Item -LiteralPath $(ConvertTo-AsoPsLiteral $tokFile) -Force -ErrorAction SilentlyContinue; if (-not `$aso.arm) { throw 'No Azure access token was handed over - start again.' }; Connect-AzAccount -AccessToken `$aso.arm $(if ($tok.graph) { '-GraphAccessToken $aso.graph ' })-AccountId `$aso.account -Tenant $(ConvertTo-AsoPsLiteral $Tenant.TenantId) -ErrorAction Stop | Out-Null"
 }
 
 function Start-AsoAzureAudit {
@@ -70,7 +79,9 @@ function Start-AsoAzureRemediation {
     $audit = Get-ChildItem $out -Filter 'AzureSecurityAudit_*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if (-not $audit) { throw 'Run the Azure audit first.' }
     $script = Join-Path (Get-AsoAzureDir) 'Invoke-AzureSecurityRemediation.ps1'
-    $cmd = "Connect-AzAccount -Tenant $(ConvertTo-AsoPsLiteral $Tenant.TenantId) | Out-Null; & $(ConvertTo-AsoPsLiteral $script) -AuditReportPath $(ConvertTo-AsoPsLiteral $audit.FullName) -OutputPath $(ConvertTo-AsoPsLiteral $out) -WaiverPath $(ConvertTo-AsoPsLiteral (Join-Path $out 'waivers.json'))"
+    $modPath0 = Join-Path (Get-AsoZtRoot) 'appdata/ZeroTrustAssessment/Modules'; $pre0 = if (Test-Path $modPath0) { "`$env:PSModulePath = $(ConvertTo-AsoPsLiteral $modPath0) + [IO.Path]::PathSeparator + `$env:PSModulePath; " } else { '' }
+    if (-not $WhatIf -and -not (Test-AsoSignedIn -Tenant $Tenant -Client ArmWrite)) { throw 'NeedsAzureWrite: sign in for Azure changes first.' }
+    $cmd = "${pre0}Import-Module Az.Accounts; $(New-AsoAzConnectSnippet -Tenant $Tenant -Write:(-not $WhatIf)); & $(ConvertTo-AsoPsLiteral $script) -AuditReportPath $(ConvertTo-AsoPsLiteral $audit.FullName) -OutputPath $(ConvertTo-AsoPsLiteral $out) -WaiverPath $(ConvertTo-AsoPsLiteral (Join-Path $out 'waivers.json'))"
     if ($WhatIf) { $cmd += ' -WhatIf' }
     Start-AsoConsole -Title "ALSecuro - Azure remediation - $($Tenant.DisplayName)" -Command $cmd -WorkingDirectory (Get-AsoAzureDir)
 }
@@ -82,7 +93,9 @@ function Start-AsoAzureRollback {
     $out = Join-Path (Get-AsoTenantDir $Tenant.TenantId) 'azure'
     $snap = Get-ChildItem $out -Filter 'RemediationSnapshot_*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if (-not $snap) { throw 'No remediation snapshot found for this customer.' }
-    $cmd = "Connect-AzAccount -Tenant $(ConvertTo-AsoPsLiteral $Tenant.TenantId) | Out-Null; & $(ConvertTo-AsoPsLiteral (Join-Path (Get-AsoAzureDir) 'Invoke-AzureSecurityRollback.ps1')) -SnapshotPath $(ConvertTo-AsoPsLiteral $snap.FullName) -OutputPath $(ConvertTo-AsoPsLiteral $out)"
+    $modPath1 = Join-Path (Get-AsoZtRoot) 'appdata/ZeroTrustAssessment/Modules'; $pre1 = if (Test-Path $modPath1) { "`$env:PSModulePath = $(ConvertTo-AsoPsLiteral $modPath1) + [IO.Path]::PathSeparator + `$env:PSModulePath; " } else { '' }
+    if (-not $WhatIf -and -not (Test-AsoSignedIn -Tenant $Tenant -Client ArmWrite)) { throw 'NeedsAzureWrite: sign in for Azure changes first.' }
+    $cmd = "${pre1}Import-Module Az.Accounts; $(New-AsoAzConnectSnippet -Tenant $Tenant -Write:(-not $WhatIf)); & $(ConvertTo-AsoPsLiteral (Join-Path (Get-AsoAzureDir) 'Invoke-AzureSecurityRollback.ps1')) -SnapshotPath $(ConvertTo-AsoPsLiteral $snap.FullName) -OutputPath $(ConvertTo-AsoPsLiteral $out)"
     if ($WhatIf) { $cmd += ' -WhatIf' }
     Start-AsoConsole -Title "ALSecuro - Azure rollback - $($Tenant.DisplayName)" -Command $cmd -WorkingDirectory (Get-AsoAzureDir)
 }

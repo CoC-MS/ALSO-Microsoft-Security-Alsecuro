@@ -147,7 +147,7 @@ function Get-AsoCustomerRows {
         $lic = $results | Where-Object { $_.Id -eq 'Licensing' } | Select-Object -First 1
         [pscustomobject]@{
             tenantId = $c.TenantId; name = $c.DisplayName; domain = $c.DefaultDomain; source = $c.Source
-            session = $label; action = $action; write = ($demo -or (Test-AsoSignedIn -Tenant $c -Client GraphWrite))
+            session = $label; action = $action; write = ($demo -or (Test-AsoSignedIn -Tenant $c -Client GraphWrite)); azureWrite = ($demo -or (Test-AsoSignedIn -Tenant $c -Client ArmWrite))
             lastAssessed = $(if ($last) { $last.ToUniversalTime().ToString('o') } else { '' }); ageMinutes = $(if ($last) { [int]((Get-Date) - $last.ToLocalTime()).TotalMinutes } else { $null }); score = $(if ($results.Count) { Get-AsoHealthScore $f } else { $null })
             critical = @($f | Where-Object Severity -eq 'Critical').Count; high = @($f | Where-Object Severity -eq 'High').Count
             plan = $(if ($lic -and $lic.Profile) { [string]$lic.Profile.BaseLabel + $(if (@($lic.Profile.Addons).Count) { ' + ' + (@($lic.Profile.Addons) -join ' + ') } else { '' }) } else { '' })
@@ -247,6 +247,7 @@ function Invoke-AsoApi {
             [void](Add-AsoWebJob -Name 'Register ALSecuro apps' -Script { try { $r = Register-AsoApps; foreach ($n in $r.Notes) { Send-AsoMessage $n } } catch { throw (Get-AsoErrText $_) } } -OnDone { param($s) 'ALSecuro apps registered. Their IDs are saved in config\app.json - commit that file so every installation uses these apps (nobody sees the generic Microsoft Graph Command Line Tools app again).' }); return @{ ok = $true } }
         'POST apps/reset' { if (-not $Body.confirmed) { return New-AsoNeedConfirm 'Go back to the generic Microsoft Graph Command Line Tools sign-in? Customer sign-ins are cleared.' }; Reset-AsoApps; return @{ ok = $true; message = 'Using the generic sign-in again.' } }
         'GET apps/consent' { $out = foreach ($id in @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' })) { $c = Get-AsoCustomer $id; [pscustomobject]@{ tenant = $(if ($c) { $c.DisplayName } else { $id }); links = @(Get-AsoConsentLinks $id) } }; return @{ ok = $true; rows = @($out); registered = (Get-AsoAppStatus).Registered } }
+        'POST azurewritesignin' { $na = New-AsoNeedApps; if ($na) { return $na }; foreach ($c in (Get-AsoTenantsFromBody $Body)) { [void](Add-AsoWebJob -Name "Azure changes sign-in $($c.DisplayName)" -Arguments @{ T = $c.TenantId; U = [string]$c.SignedInAs } -Script { Connect-AsoAzureWrite -TenantId $AsoArgs.T -LoginHint $AsoArgs.U | Out-Null } -OnDone { param($s) 'Azure changes sign-in complete.' }) }; return @{ ok = $true } }
         'POST consent' { $na = New-AsoNeedApps; if ($na) { return $na }; $t = @(Get-AsoTenantsFromBody $Body | Where-Object { $_.Source -ne 'Demo' }); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
             foreach ($c in $t) { [void](Add-AsoWebJob -Name "Grant access $($c.DisplayName)" -Arguments @{ T = $c } -Script { Grant-AsoConsent -Tenant $AsoArgs.T -Kind Graph } -OnDone { param($s) 'Access granted.' }) }; return @{ ok = $true; message = 'A browser window opens: sign in with your partner account and approve the app for the customer.' } }
         'GET vulns' { return Api-Vulns }
@@ -364,7 +365,7 @@ function Api-Assess($Body) {
                     [void](Set-AsoCustomer -TenantId $t.TenantId -AzureCheckedUtc (Get-Date).ToUniversalTime().ToString('o') -AzureSubCount $(if ((Get-AsoDemoConfig).HasAzure) { 2 } else { 0 }))
                     if ($AsoArgs.Deep -or (Get-AsoDemoConfig $t).HasAzure) { try { New-AsoDemoSecurityReports -Tenant $t -Engine:([bool]$AsoArgs.Deep) -Azure:([bool](Get-AsoDemoConfig $t).HasAzure) } catch { Write-AsoLog "Demo reports: $($_.Exception.Message)" 'WARN' } }
                 } else {
-                    if (-not $AsoArgs.Auto -or (Test-AsoSignedIn -Tenant $t -Client Arm)) { $pre = Invoke-AsoAzurePrecheck -Tenant $t -NoPrompt:([bool]$AsoArgs.Auto); [pscustomobject]@{ AzureCheck = $t.TenantId; Count = $pre.Count; Error = $pre.Error } }
+                    if (-not $AsoArgs.Auto -or (Test-AsoSignedIn -Tenant $t -Client Arm)) { $pre = Invoke-AsoAzurePrecheck -Tenant $t -NoPrompt:([bool]$AsoArgs.Auto); if ($pre.Count -gt 0) { try { $nr = Invoke-AsoAzureNativeAssessment -Tenant (Get-AsoCustomer $t.TenantId); if ($nr) { Save-AsoResult $nr } } catch { Write-AsoLog "Azure checks failed for $($t.DisplayName): $($_.Exception.Message)" 'WARN' } }; [pscustomobject]@{ AzureCheck = $t.TenantId; Count = $pre.Count; Error = $pre.Error } }
                 }
             }
             Stop-AsoDemo; if (-not $AsoArgs.Auto) { Send-AsoMessage 'PROGRESS|100|Assessment finished.' }; [void](Export-AsoDashboard)
@@ -372,13 +373,10 @@ function Api-Assess($Body) {
             $pc = $script:PendingConsole; $script:PendingConsole = $null; $notes = @(); $n = 0
             if ($pc -and -not $s.Failed -and @($pc.tenants).Count) {
                 $azure = @{}; foreach ($o in @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['AzureCheck'] })) { $azure[[string]$o.AzureCheck] = $o }
-                $azMissing = @(Test-AsoAzureModules); $withAz = @($azure.Values | Where-Object { $_.Count -gt 0 })
-                if ($withAz.Count -and $azMissing.Count) { $notes += 'Azure baseline skipped: its components (vendor/zerotrust) are not part of this copy of ALSecuro.' }
                 $ztReady = $true; if ($pc.deep) { $ztReady = (Get-AsoZtBundleStatus).Ready; if (-not $ztReady) { $notes += 'Deep scan skipped: its components are not part of this copy of ALSecuro.' } }
                 foreach ($c in @($pc.tenants)) {
                     $t = $c
                     if ($pc.deep -and $ztReady) { $sb = { Start-AsoZeroTrustRun -Tenant $t }.GetNewClosure(); $ex = { [void](Import-AsoZeroTrustReport -Tenant $t) }.GetNewClosure(); Add-AsoConsoleTask "Deep scan - $($t.DisplayName)" $sb $ex; $n++ }
-                    $az = $azure[[string]$t.TenantId]; if ($az -and $az.Count -gt 0 -and -not $azMissing.Count) { $sb2 = { Start-AsoAzureAudit -Tenant $t }.GetNewClosure(); $ex2 = { [void](Import-AsoAzureReport -Tenant $t) }.GetNewClosure(); Add-AsoConsoleTask "Azure baseline - $($t.DisplayName)" $sb2 $ex2; $n++ }
                 }
             }
             if ($s.Failed -or $pc.auto) { '' } else { (@('Assessment finished.') + $(if ($n) { "$n extra scan(s) queued; results import automatically." }) + $notes) -join ' ' } })
@@ -676,6 +674,7 @@ function Api-Azure($Body) {
     $what = [string]$Body.what; $whatIf = [bool]$Body.whatIf
     $subs = @(([string]$Body.subs -split '[,;\s]+') | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' })
     if ($what -in 'Remediate', 'Rollback' -and -not $whatIf -and -not $Body.confirmed) { return New-AsoNeedConfirm "$what will CHANGE Azure resources (interactive per finding, with rollback snapshot) for: $(($t | ForEach-Object { $_.DisplayName }) -join ', '). Continue?" }
+    if ($what -in 'Remediate', 'Rollback' -and -not $whatIf) { $nw = @($t | Where-Object { $_.Source -ne 'Demo' -and -not (Test-AsoSignedIn -Tenant $_ -Client ArmWrite) }); if ($nw.Count) { return @{ ok = $false; needsAzureWrite = $true; tenantIds = @($nw | ForEach-Object { $_.TenantId }); error = "Sign in for Azure changes: $(($nw | ForEach-Object { $_.DisplayName }) -join ', ')" } } }
     foreach ($c in $t) {
         $tt = $c; $s = $subs; $w = $whatIf
         switch ($what) {
@@ -694,7 +693,7 @@ function Api-ZeroTrust($Body) {
     $demo = @($t | Where-Object { $_.Source -eq 'Demo' }); $real = @($t | Where-Object { $_.Source -ne 'Demo' })
     foreach ($d in $demo) { Set-AsoDemoTenant $d; try { New-AsoDemoSecurityReports -Tenant $d -Engine -Azure } catch { Write-AsoLog "Demo reports: $($_.Exception.Message)" 'WARN' } }
     $n = 0; $st = Get-AsoZtBundleStatus
-    if ($st.Ready) { foreach ($c in $real) { $tt = $c; $sb = { Start-AsoZeroTrustRun -Tenant $tt }.GetNewClosure(); $ex = { [void](Import-AsoZeroTrustReport -Tenant $tt) }.GetNewClosure(); Add-AsoConsoleTask "Assessment engine - $($tt.DisplayName)" $sb $ex; $n++ } }
+    if ($st.Ready) { foreach ($c in $real) { $tt = $c; $sb = { Start-AsoZeroTrustRun -Tenant $tt }.GetNewClosure(); $ex = { [void](Import-AsoZeroTrustReport -Tenant $tt) }.GetNewClosure(); Add-AsoConsoleTask "Deep scan - $($tt.DisplayName)" $sb $ex; $n++; if ([int]$tt.AzureSubCount -gt 0 -and -not @(Test-AsoAzureModules).Count) { $sb2 = { Start-AsoAzureAudit -Tenant $tt }.GetNewClosure(); $ex2 = { [void](Import-AsoAzureReport -Tenant $tt) }.GetNewClosure(); Add-AsoConsoleTask "Azure full baseline (47 controls) - $($tt.DisplayName)" $sb2 $ex2; $n++ } } }
     @{ ok = $true; message = ((@("$n console check(s) queued.") + $(if ($demo.Count) { 'Demo customers updated.' }) + $(if (-not $st.Ready -and $real.Count) { "$($st.Message)" })) -join ' ') }
 }
 

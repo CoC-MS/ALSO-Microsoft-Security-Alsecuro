@@ -130,7 +130,7 @@ function Invoke-AsoDemoHandler {
     $out = $null
     if ($Method -eq 'POST' -and $path -eq '/applications') { return ConvertTo-DemoObj @{ id = [guid]::NewGuid().ToString(); appId = [guid]::NewGuid().ToString() } }
     if ($Method -eq 'POST' -and $path -eq '/servicePrincipals') { return ConvertTo-DemoObj @{ id = [guid]::NewGuid().ToString() } }
-    if ($Method -ne 'GET' -and $path -notmatch '\$batch|getByIds|runHuntingQuery') {
+    if ($Method -ne 'GET' -and $path -notmatch '\$batch|getByIds|runHuntingQuery|ResourceGraph') {
         $cfg = Get-AsoDemoConfig; $script:AsoDemoWrites += "$Method $path"
         $lists = @{ '/identity/conditionalAccess/policies' = $cfg.ca; '/identity/conditionalAccess/namedLocations' = $cfg.locations; '/deviceManagement/deviceCompliancePolicies' = $cfg.compliance; '/deviceManagement/configurationPolicies' = $cfg.catalog }
         $base = ($path -replace '/[0-9a-fA-F\-]{36}$', '')
@@ -156,6 +156,7 @@ function Invoke-AsoDemoHandler {
                     @{ id = $r.id; status = 200; body = $inner } })
             return ConvertTo-DemoObj @{ responses = $resp }
         }
+        '/providers/Microsoft.Security/pricings' { $out = @{ value = @(@{ name = 'VirtualMachines'; properties = @{ pricingTier = $(if ($q -ge 0.5) { 'Standard' } else { 'Free' }) } }, @{ name = 'StorageAccounts'; properties = @{ pricingTier = 'Free' } }, @{ name = 'Arm'; properties = @{ pricingTier = 'Standard' } }) } }
         '/assignments(\?|$)' { $out = @{ value = @(@{ id = 'a1'; target = @{ '@odata.type' = '#microsoft.graph.allDevicesAssignmentTarget' } }) } }
         '^/directoryRoleTemplates' { $out = @{ value = @(@{ id = 'def-ga'; displayName = 'Global Administrator' }) } }
         '/security/secureScores' {
@@ -164,6 +165,12 @@ function Invoke-AsoDemoHandler {
         }
         '/security/secureScoreControlProfiles' {
             $out = @{ value = @(@{ id = 'AdminMFAV2'; title = 'Ensure multifactor authentication is enabled for all users in administrative roles'; maxScore = 10; rank = 1; service = 'AzureAD'; controlCategory = 'Identity'; implementationCost = 'Low'; userImpact = 'Low'; tier = 'Core'; deprecated = $false }, @{ id = 'BlockLegacyAuthentication'; title = 'Block legacy authentication'; maxScore = 8; rank = 2; service = 'AzureAD'; controlCategory = 'Identity'; implementationCost = 'Moderate'; userImpact = 'Moderate'; tier = 'Core'; deprecated = $false }, @{ id = 'mdo_safelinksforemail'; title = 'Turn on Safe Links for Office applications'; maxScore = 6; rank = 3; service = 'MDO'; controlCategory = 'Apps'; implementationCost = 'Low'; userImpact = 'Low'; tier = 'Core'; deprecated = $false }, @{ id = 'old'; title = 'Retired action'; maxScore = 3; rank = 9; deprecated = $true }) }
+        }
+        'ResourceGraph/resources' {
+            $qs = [string]$Body.Query; $bad = $q -lt 0.7
+            $rows = @(0..3 | ForEach-Object { @{ id = "/subscriptions/sub-1/resourceGroups/rg$_/providers/x/res$_"; name = "res$_"; subscriptionId = 'sub-1'; resourceGroup = "rg$_"; ok = (-not ($bad -and $_ % 2 -eq 0)); cur = $(if ($bad -and $_ % 2 -eq 0) { 'false' } else { 'true' }) } })
+            if ($qs -match 'securityRules') { $rows = @(if ($bad) { @{ id = '/x/nsg'; name = 'nsg1 / allow-rdp'; subscriptionId = 'sub-1'; resourceGroup = 'rg0'; ok = $false; cur = 'inbound port 3389 from internet' } }) }
+            $out = @{ data = $rows }
         }
         '/security/runHuntingQuery' {
             if (-not $script:AsoDemoHasTvm) { throw 'HTTP 403 POST /security/runHuntingQuery {"error":{"code":"Forbidden","message":"Defender for Endpoint is not enabled for this tenant"}}' }
