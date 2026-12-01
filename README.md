@@ -78,7 +78,14 @@ The data folder is locked to your Windows account (and SYSTEM). Keep the disk en
 - Read-only by default: sign-ins use read scopes; write scopes are requested separately and only when you click **Enable changes**.
 - Deep-scan components are verified against a SHA-256 manifest before every run and run with telemetry disabled.
 
-**Entra apps.** On the Security page, *Register the ALSecuro apps* creates two multi-tenant public-client apps in **your own** Microsoft Entra tenant (you sign in once as Application Administrator / Global Administrator):
+**Entra apps (ALSecuro's own sign-in).** ALSecuro signs in with two multi-tenant public-client apps (no secrets) instead of the generic *Microsoft Graph Command Line Tools* app:
+
+- **ALSecuro by ALSO Group Assessment** - read-only delegated Microsoft Graph permissions (assessments, alerts, reports, deep scan) plus Azure sign-in.
+- **ALSecuro by ALSO Group Enforce/Delete** - delegated write permissions to deploy, change and undo/delete; used only when you enable changes.
+
+Customers approve them once and they appear as enterprise applications in each customer tenant (the *Approval links for customers* button builds the links; GDAP customers use *Grant access*). The deep scan uses the Assessment app for Graph and Azure too; only the Exchange / Purview compliance / SharePoint admin / Azure Information Protection parts use the sign-in built into Microsoft's own modules for those services, which are bundled in `vendor/zerotrust`.
+
+**Publisher setup (once, by ALSO).** The app IDs are stored in `config/app.json` under `entraApps`, so every installation signs in with the ALSecuro apps from the first click. To create them: start ALSecuro from a copy that has empty IDs, do any sign-in action, and let it register the apps (a one-time sign-in with an Application Administrator / Global Administrator of the **ALSO tenant**; this one step necessarily uses Microsoft's Graph Command Line Tools app, only in that tenant). The IDs are written to `config/app.json`: **commit that file.** Nobody else ever sees the generic app or has to register anything. (Optional: add ALSO as a verified publisher in Entra so customers see the blue verified badge.) An installation without shipped IDs offers to register its own apps in its own tenant.
 
 - **ALSecuro by ALSO Group Assessment** – read-only delegated Microsoft Graph permissions (assessments, alerts, reports).
 - **ALSecuro by ALSO Group Enforce/Delete** – delegated write permissions to deploy, change and undo/delete; used only when you enable changes.

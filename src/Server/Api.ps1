@@ -16,6 +16,7 @@ function Initialize-AsoApp {
     Initialize-AsoDataSecurity
     $script:JobQueue = New-AsoJobQueue
     [void](Restore-AsoTokenCache)
+    try { Sync-AsoAppConfig } catch { }
     $script:SessionCheckTick = (Get-Date).AddMinutes(-9999); $script:AlertsTick = (Get-Date).AddMinutes(-9999); $script:AssessTick = (Get-Date).AddMinutes(-9999)
     $script:SyncTick = (Get-Date).AddMinutes(-9999)
     if ((Get-AsoConfig).autoSync.checkOnStart -ne $false) { [void](Start-AsoSyncJob $false) }
@@ -243,7 +244,7 @@ function Invoke-AsoApi {
         'GET apps' { return @{ ok = $true; status = (Get-AsoAppStatus) } }
         'POST apps/register' {
             if (-not $Body.confirmed) { return New-AsoNeedConfirm 'Register the two ALSecuro apps in YOUR Microsoft Entra tenant? A browser window asks you to sign in with an Application Administrator or Global Administrator of your own tenant. Existing sign-ins to customers are cleared (you sign in again once; customers approve the apps once).' }
-            [void](Add-AsoWebJob -Name 'Register ALSecuro apps' -Script { try { $r = Register-AsoApps; foreach ($n in $r.Notes) { Send-AsoMessage $n } } catch { throw (Get-AsoErrText $_) } } -OnDone { param($s) 'ALSecuro apps registered.' }); return @{ ok = $true } }
+            [void](Add-AsoWebJob -Name 'Register ALSecuro apps' -Script { try { $r = Register-AsoApps; foreach ($n in $r.Notes) { Send-AsoMessage $n } } catch { throw (Get-AsoErrText $_) } } -OnDone { param($s) 'ALSecuro apps registered. Their IDs are saved in config\app.json - commit that file so every installation uses these apps (nobody sees the generic Microsoft Graph Command Line Tools app again).' }); return @{ ok = $true } }
         'POST apps/reset' { if (-not $Body.confirmed) { return New-AsoNeedConfirm 'Go back to the generic Microsoft Graph Command Line Tools sign-in? Customer sign-ins are cleared.' }; Reset-AsoApps; return @{ ok = $true; message = 'Using the generic sign-in again.' } }
         'GET apps/consent' { $out = foreach ($id in @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' })) { $c = Get-AsoCustomer $id; [pscustomobject]@{ tenant = $(if ($c) { $c.DisplayName } else { $id }); links = @(Get-AsoConsentLinks $id) } }; return @{ ok = $true; rows = @($out); registered = (Get-AsoAppStatus).Registered } }
         'POST consent' { $na = New-AsoNeedApps; if ($na) { return $na }; $t = @(Get-AsoTenantsFromBody $Body | Where-Object { $_.Source -ne 'Demo' }); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }

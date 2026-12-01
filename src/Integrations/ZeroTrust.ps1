@@ -56,7 +56,7 @@ function Start-AsoZeroTrustRun {
     $log = Join-Path (Get-AsoSubDir 'logs') ("deepscan-$(ConvertTo-AsoSlug $Tenant.DisplayName)-$((Get-Date).ToString('yyyyMMdd-HHmm')).log")
     $unb = Join-Path (Get-AsoDataDir) ("zt-unblocked-$(([string]$st.BuiltUtc) -replace '[^0-9]', '').txt")
     # Graph: the deep scan signs in with ALSecuro's own app (-ClientId) when it is registered.
-    $app = [string](Get-AsoLocalSetting 'assessmentAppId' '')
+    $app = (Get-AsoAppId 'Assessment')
     # Azure: only for customers that have subscriptions; reuses the ALSecuro Azure sign-in (no extra prompt). Customers without Azure skip the Azure checks.
     $services = @('Graph', 'ExchangeOnline', 'SecurityCompliance', 'SharePointOnline', 'AipService'); $azPre = ''
     if ([int]$c.AzureSubCount -gt 0) {

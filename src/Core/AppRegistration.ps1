@@ -24,10 +24,37 @@ function Get-AsoAppScopesFor([string]$Key) {
     @($script:AsoWriteScopes | Select-Object -Unique)
 }
 
+function Get-AsoAppId([string]$Key) {
+    # this PC's own registration first, otherwise the IDs shipped in config/app.json (registered once by the publisher)
+    $name = if ($Key -eq 'Enforce') { 'enforceAppId' } else { 'assessmentAppId' }
+    $l = [string](Get-AsoLocalSetting $name ''); if ($l) { return $l }
+    $e = (Get-AsoConfig).entraApps; if ($e -and $e.PSObject.Properties[$name]) { return [string]$e.$name }
+    ''
+}
+function Get-AsoAppsVer {
+    $l = [int](Get-AsoLocalSetting 'appsVersion' 0); if ($l -and [string](Get-AsoLocalSetting 'assessmentAppId' '')) { return $l }
+    $e = (Get-AsoConfig).entraApps; if ($e -and $e.appsVersion) { return [int]$e.appsVersion }
+    0
+}
+function Save-AsoAppConfig {
+    # writes the IDs into config/app.json of the program folder so the publisher can commit them (best effort)
+    param([string]$AssessmentAppId, [string]$EnforceAppId, [string]$TenantId, [int]$Version)
+    $f = Join-Path (Get-AsoRoot) 'config/app.json'; $o = Read-AsoJson $f; if (-not $o) { return }
+    $ea = [ordered]@{ _comment = [string]$o.entraApps._comment; assessmentAppId = $AssessmentAppId; enforceAppId = $EnforceAppId; tenantId = $TenantId; appsVersion = $Version }
+    $o | Add-Member -NotePropertyName entraApps -NotePropertyValue ([pscustomobject]$ea) -Force
+    try { [IO.File]::WriteAllText($f, ($o | ConvertTo-Json -Depth 12), (New-Object Text.UTF8Encoding($false))) } catch { Write-AsoLog "Could not write the app IDs to config/app.json: $($_.Exception.Message)" 'WARN' }
+}
+function Sync-AsoAppConfig {
+    # an installation that registered the apps itself exports the IDs into config/app.json (once)
+    $l = [string](Get-AsoLocalSetting 'assessmentAppId' ''); $m = [string](Get-AsoLocalSetting 'enforceAppId' ''); $e = (Get-AsoConfig).entraApps
+    if ($l -and $m -and (-not $e -or -not $e.assessmentAppId)) { Save-AsoAppConfig -AssessmentAppId $l -EnforceAppId $m -TenantId ([string](Get-AsoLocalSetting 'appsTenantId' '')) -Version ([int](Get-AsoLocalSetting 'appsVersion' 0)) }
+}
 function Get-AsoAppStatus {
-    $a = [string](Get-AsoLocalSetting 'assessmentAppId' ''); $e = [string](Get-AsoLocalSetting 'enforceAppId' '')
-    [pscustomobject]@{ Registered = [bool]($a -and $e); AssessmentAppId = $a; EnforceAppId = $e; AssessmentName = $script:AsoAppDefs[0].Name; EnforceName = $script:AsoAppDefs[1].Name
-        Version = [int](Get-AsoLocalSetting 'appsVersion' 0); NeedsUpdate = [bool](($a -and $e) -and [int](Get-AsoLocalSetting 'appsVersion' 0) -lt $script:AsoAppsVersion); Tenant = [string](Get-AsoLocalSetting 'appsTenantId' ''); RegisteredUtc = [string](Get-AsoLocalSetting 'appsRegisteredUtc' ''); Fallback = (-not ($a -and $e)) }
+    $a = Get-AsoAppId 'Assessment'; $e = Get-AsoAppId 'Enforce'; $local = [bool]([string](Get-AsoLocalSetting 'assessmentAppId' ''))
+    $v = Get-AsoAppsVer
+    [pscustomobject]@{ Registered = [bool]($a -and $e); AssessmentAppId = $a; EnforceAppId = $e; AssessmentName = $script:AsoAppDefs[0].Name; EnforceName = $script:AsoAppDefs[1].Name; Source = $(if ($local) { 'local' } else { 'shipped' })
+        Version = $v; NeedsUpdate = [bool](($a -and $e) -and $local -and $v -lt $script:AsoAppsVersion)
+        Tenant = $(if ($local) { [string](Get-AsoLocalSetting 'appsTenantId' '') } else { [string](Get-AsoConfig).entraApps.tenantId }); RegisteredUtc = [string](Get-AsoLocalSetting 'appsRegisteredUtc' ''); Fallback = (-not ($a -and $e)) }
 }
 
 function New-AsoAppRegistrations {
@@ -70,6 +97,7 @@ function Register-AsoApps {
     $r = New-AsoAppRegistrations -Token $tok.access_token
     if (-not $script:AsoHttpHandler) { Send-AsoMessage 'Waiting for Microsoft Entra to publish the new apps (about 30 seconds)...'; Start-Sleep -Seconds 30 }
     Set-AsoLocalSetting 'assessmentAppId' $r.AssessmentAppId; Set-AsoLocalSetting 'enforceAppId' $r.EnforceAppId; Set-AsoLocalSetting 'appsTenantId' ([string]$id.tid); Set-AsoLocalSetting 'appsVersion' $script:AsoAppsVersion; Set-AsoLocalSetting 'appsRegisteredUtc' ((Get-Date).ToUniversalTime().ToString('o'))
+    Save-AsoAppConfig -AssessmentAppId $r.AssessmentAppId -EnforceAppId $r.EnforceAppId -TenantId ([string]$id.tid) -Version $script:AsoAppsVersion
     Disconnect-AsoAll   # earlier sign-ins belong to the old client id
     Write-AsoLog "ALSecuro apps registered in tenant $($id.tid): $($r.AssessmentAppId), $($r.EnforceAppId). $($r.Notes -join ' | ')"
     $r

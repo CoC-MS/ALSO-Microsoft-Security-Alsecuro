@@ -10,7 +10,7 @@ $script:AsoClients = @{
 }
 function Get-AsoGraphScopeList([string]$Kind) {
     # With ALSecuro's own apps the sign-in asks for everything the app was registered with (.default): the customer approves ONCE, including what the deep scan needs.
-    $own = if ($Kind -eq 'GraphWrite') { [string](Get-AsoLocalSetting 'enforceAppId' '') } else { [string](Get-AsoLocalSetting 'assessmentAppId' '') }
+    $own = if ($Kind -eq 'GraphWrite') { (Get-AsoAppId 'Enforce') } else { (Get-AsoAppId 'Assessment') }
     if ($own) { return @('https://graph.microsoft.com/.default') }
     $null
 }
@@ -18,9 +18,9 @@ function Get-AsoClientId {
     # Own multi-tenant apps ("ALSecuro by ALSO Group Assessment" / "... Enforce/Delete") once registered; until then the Microsoft Graph Command Line Tools client is the fallback.
     param([string]$Kind)
     switch ($Kind) {
-        'Graph' { $a = [string](Get-AsoLocalSetting 'assessmentAppId' ''); if ($a) { return $a }; return $script:AsoClients.Graph }
-        'GraphWrite' { $a = [string](Get-AsoLocalSetting 'enforceAppId' ''); if ($a) { return $a }; return $script:AsoClients.GraphWrite }
-        'Arm' { $x = [string](Get-AsoLocalSetting 'assessmentAppId' ''); if ($x -and [int](Get-AsoLocalSetting 'appsVersion' 0) -ge 2) { return $x }; return $script:AsoClients.Arm }
+        'Graph' { $a = (Get-AsoAppId 'Assessment'); if ($a) { return $a }; return $script:AsoClients.Graph }
+        'GraphWrite' { $a = (Get-AsoAppId 'Enforce'); if ($a) { return $a }; return $script:AsoClients.GraphWrite }
+        'Arm' { $x = (Get-AsoAppId 'Assessment'); if ($x -and (Get-AsoAppsVer) -ge 2) { return $x }; return $script:AsoClients.Arm }
         default { return $script:AsoClients[$Kind] }
     }
 }
