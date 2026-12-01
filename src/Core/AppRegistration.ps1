@@ -8,6 +8,9 @@ $script:AsoAppDefs = @(
     @{ Key = 'Enforce'; Setting = 'enforceAppId'; Name = 'ALSecuro by ALSO Group Enforce/Delete'; Note = 'Delegated Microsoft Graph write permissions used by ALSecuro by ALSO Group to deploy, change and undo policies. Only used when an operator enables changes.' }
 )
 $script:AsoGraphAppId = '00000003-0000-0000-c000-000000000000'
+$script:AsoArmAppId = '797f4846-ba00-4fd7-ba43-dac1f8f63013'          # Azure Service Management API
+$script:AsoArmScopeId = '41094075-9dad-400e-a0bd-54e686782033'         # user_impersonation (delegated)
+$script:AsoAppsVersion = 2
 
 function Get-AsoAppScopesFor([string]$Key) {
     if ($Key -eq 'Assessment') { return @($script:AsoGraphScopes + $script:AsoPartnerScopes | Select-Object -Unique) }
@@ -17,7 +20,7 @@ function Get-AsoAppScopesFor([string]$Key) {
 function Get-AsoAppStatus {
     $a = [string](Get-AsoLocalSetting 'assessmentAppId' ''); $e = [string](Get-AsoLocalSetting 'enforceAppId' '')
     [pscustomobject]@{ Registered = [bool]($a -and $e); AssessmentAppId = $a; EnforceAppId = $e; AssessmentName = $script:AsoAppDefs[0].Name; EnforceName = $script:AsoAppDefs[1].Name
-        Tenant = [string](Get-AsoLocalSetting 'appsTenantId' ''); RegisteredUtc = [string](Get-AsoLocalSetting 'appsRegisteredUtc' ''); Fallback = (-not ($a -and $e)) }
+        Version = [int](Get-AsoLocalSetting 'appsVersion' 0); NeedsUpdate = [bool](($a -and $e) -and [int](Get-AsoLocalSetting 'appsVersion' 0) -lt $script:AsoAppsVersion); Tenant = [string](Get-AsoLocalSetting 'appsTenantId' ''); RegisteredUtc = [string](Get-AsoLocalSetting 'appsRegisteredUtc' ''); Fallback = (-not ($a -and $e)) }
 }
 
 function New-AsoAppRegistrations {
@@ -33,6 +36,7 @@ function New-AsoAppRegistrations {
         if ($missing.Count) { $notes.Add("$($def.Name): not available as delegated Graph permission, skipped: $($missing -join ', ')") }
         $body = @{ displayName = $def.Name; signInAudience = 'AzureADMultipleOrgs'; isFallbackPublicClient = $true; notes = $def.Note; tags = @('ALSecuro')
             publicClient = @{ redirectUris = @('http://localhost') }; requiredResourceAccess = @(@{ resourceAppId = $script:AsoGraphAppId; resourceAccess = $access }) }
+        if ($def.Key -eq 'Assessment') { $body.requiredResourceAccess += @{ resourceAppId = $script:AsoArmAppId; resourceAccess = @(@{ id = $script:AsoArmScopeId; type = 'Scope' }) } }   # Azure sign-in for the Azure baseline: no separate Microsoft app needed
         $q = [uri]::EscapeDataString("displayName eq '$($def.Name -replace "'", "''")'")
         $found = @((Invoke-AsoHttp -Method GET -Uri "$gb/applications?`$filter=$q&`$select=id,appId" -Headers $h).value) | Select-Object -First 1
         if ($found) { [void](Invoke-AsoHttp -Method PATCH -Uri "$gb/applications/$($found.id)" -Headers $h -Body $body); $appId = [string]$found.appId; $notes.Add("$($def.Name): updated") }
@@ -51,13 +55,13 @@ function Register-AsoApps {
     $tok = Invoke-AsoBrowserSignIn -ClientId $script:AsoClients.Graph -Scopes $scopes -Authority 'organizations'
     $id = ConvertFrom-AsoJwt $tok.id_token
     $r = New-AsoAppRegistrations -Token $tok.access_token
-    Set-AsoLocalSetting 'assessmentAppId' $r.AssessmentAppId; Set-AsoLocalSetting 'enforceAppId' $r.EnforceAppId; Set-AsoLocalSetting 'appsTenantId' ([string]$id.tid); Set-AsoLocalSetting 'appsRegisteredUtc' ((Get-Date).ToUniversalTime().ToString('o'))
+    Set-AsoLocalSetting 'assessmentAppId' $r.AssessmentAppId; Set-AsoLocalSetting 'enforceAppId' $r.EnforceAppId; Set-AsoLocalSetting 'appsTenantId' ([string]$id.tid); Set-AsoLocalSetting 'appsVersion' $script:AsoAppsVersion; Set-AsoLocalSetting 'appsRegisteredUtc' ((Get-Date).ToUniversalTime().ToString('o'))
     Disconnect-AsoAll   # earlier sign-ins belong to the old client id
     Write-AsoLog "ALSecuro apps registered in tenant $($id.tid): $($r.AssessmentAppId), $($r.EnforceAppId). $($r.Notes -join ' | ')"
     $r
 }
 
-function Reset-AsoApps { Set-AsoLocalSetting 'assessmentAppId' ''; Set-AsoLocalSetting 'enforceAppId' ''; Disconnect-AsoAll }
+function Reset-AsoApps { Set-AsoLocalSetting 'assessmentAppId' ''; Set-AsoLocalSetting 'enforceAppId' ''; Set-AsoLocalSetting 'appsVersion' 0; Disconnect-AsoAll }
 
 function Get-AsoConsentLinks([string]$TenantId) {
     $st = Get-AsoAppStatus; if (-not $st.Registered) { return @() }

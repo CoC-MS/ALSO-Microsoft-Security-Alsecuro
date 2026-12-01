@@ -14,6 +14,7 @@ function Get-AsoClientId {
     switch ($Kind) {
         'Graph' { $a = [string](Get-AsoLocalSetting 'assessmentAppId' ''); if ($a) { return $a }; return $script:AsoClients.Graph }
         'GraphWrite' { $a = [string](Get-AsoLocalSetting 'enforceAppId' ''); if ($a) { return $a }; return $script:AsoClients.GraphWrite }
+        'Arm' { $x = [string](Get-AsoLocalSetting 'assessmentAppId' ''); if ($x -and [int](Get-AsoLocalSetting 'appsVersion' 0) -ge 2) { return $x }; return $script:AsoClients.Arm }
         default { return $script:AsoClients[$Kind] }
     }
 }

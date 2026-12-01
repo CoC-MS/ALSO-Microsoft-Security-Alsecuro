@@ -83,7 +83,7 @@ The data folder is locked to your Windows account (and SYSTEM). Keep the disk en
 - **ALSecuro by ALSO Group Assessment** – read-only delegated Microsoft Graph permissions (assessments, alerts, reports).
 - **ALSecuro by ALSO Group Enforce/Delete** – delegated write permissions to deploy, change and undo/delete; used only when you enable changes.
 
-No secrets are involved. In every customer tenant they appear as enterprise applications once approved: the customer's Global Administrator approves them once (the *Approval links for customers* button builds the links), or you approve through GDAP with *Grant access*. Until the apps are registered, ALSecuro falls back to the generic *Microsoft Graph Command Line Tools* client. The permissions requested are listed on the Security page; GDAP partners need roles that cover them.
+No secrets are involved. In every customer tenant they appear as enterprise applications once approved: the customer's Global Administrator approves them once (the *Approval links for customers* button builds the links), or you approve through GDAP with *Grant access*. ALSecuro asks you to register the apps the first time you sign in to a customer and does not use the generic *Microsoft Graph Command Line Tools* app for its own sign-ins (the Azure baseline sign-in uses the Assessment app too). The only exception is the deep scan: Microsoft's assessment module signs in with the Microsoft Graph PowerShell app itself. The permissions requested are listed on the Security page; GDAP partners need roles that cover them.
 
 ## Policy library and sync
 
