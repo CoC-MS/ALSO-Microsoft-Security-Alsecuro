@@ -63,7 +63,7 @@ main{padding:20px 22px;max-width:none;width:100%;margin:0;box-sizing:border-box}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:18px;box-shadow:var(--shadow);overflow:hidden}
 table{border-collapse:collapse;width:100%}th,td{padding:6px 8px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}td{max-width:560px}
 th{background:var(--panel2);font-weight:600;font-size:12px;color:var(--muted);white-space:normal;min-width:64px;cursor:pointer;position:sticky;top:0}th.num,td.num{white-space:nowrap}a.cell-link{font-weight:600;white-space:nowrap}tr:hover td{background:var(--panel2)}
-.scroll{max-height:calc(100vh - 260px);min-height:240px;overflow:auto}.num{text-align:right;font-variant-numeric:tabular-nums}
+.card.click{cursor:pointer}.card.click:hover{border-color:var(--accent)}.scroll{max-height:calc(100vh - 260px);min-height:240px;overflow:auto}.num{text-align:right;font-variant-numeric:tabular-nums}
 .badge{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:600;background:var(--infobg);color:var(--info);white-space:nowrap}
 .b-ok{background:var(--okbg);color:var(--ok)}.b-warn{background:var(--warnbg);color:var(--warn)}.b-bad{background:var(--badbg);color:var(--bad)}
 .cell{display:inline-block;min-width:38px;text-align:center;padding:3px 8px;border-radius:8px;font-weight:600;background:var(--panel2);color:var(--muted)}
@@ -198,13 +198,13 @@ function Export-AsoCustomerOverview {
     $js = @'
 document.getElementById('h').textContent=DATA.Customer.Name;document.getElementById('sub').textContent=DATA.Customer.Domain+' | '+DATA.Customer.TenantId;
 var g=document.getElementById('grid');var all=[];var order={Critical:0,High:1,Medium:2,Low:3,Info:4};
-DATA.Assessments.forEach(function(a){var c=el('div','card');var p=el('div');p.style.padding='14px';var h=el('h2','',a.Title);h.style.margin='0 0 8px';p.appendChild(h);p.appendChild(el('div','muted',a.Status+' | '+a.Generated));
+DATA.Assessments.forEach(function(a){var c=el('div','card click');c.title='Open the detailed report';c.onclick=function(ev){if(ev.target.tagName!=='A'){location.href=a.Href;}};var p=el('div');p.style.padding='14px';var h=el('h2','',a.Title);h.style.margin='0 0 8px';p.appendChild(h);p.appendChild(el('div','muted',a.Status+' | '+a.Generated));
 var t=el('div','tiles');t.style.margin='12px 0';(a.Kpis||[]).slice(0,4).forEach(function(x){var d=el('div','tile '+x.Severity);d.appendChild(el('div','v',(x.Value===null?'n/a':x.Value)+(x.Unit||'')));d.appendChild(el('div','l',x.Label));t.appendChild(d);});p.appendChild(t);
 var l=el('a','',"Open detailed report →");l.href=a.Href;p.appendChild(l);(a.PortalLinks||[]).forEach(function(x){if(/^https:\/\/(entra|intune|security|admin|portal)\.(microsoft|azure)\.com\//.test(x.Url)){var q=el('a','',x.Label);q.href=x.Url;q.target='_blank';q.rel='noopener noreferrer';q.style.marginLeft='14px';p.appendChild(q);}});c.appendChild(p);g.appendChild(c);
-(a.Findings||[]).forEach(function(f){all.push({a:a.Title,f:f});});});
+(a.Findings||[]).forEach(function(f){all.push({a:a.Title,h:a.Href,f:f});});});
 all.sort(function(x,y){return order[x.f.Severity]-order[y.f.Severity];});var A=document.getElementById('all');
 if(!all.length){A.appendChild(el('div','find','No findings.'));}
-all.forEach(function(x){var r=el('div','find');r.appendChild(el('span',badgeClass(x.f.Severity),x.f.Severity));var d=el('div');d.appendChild(el('div','t',x.f.Title+(x.f.Count?' ('+x.f.Count+')':'')));d.appendChild(el('div','d',x.a+(x.f.Detail?' - '+x.f.Detail:'')));if(x.f.Recommendation){d.appendChild(el('div','d','Recommendation: '+x.f.Recommendation));}r.appendChild(d);A.appendChild(r);});
+all.forEach(function(x){var r=el('div','find');r.appendChild(el('span',badgeClass(x.f.Severity),x.f.Severity));var d=el('div');var ta=el('a','t',x.f.Title+(x.f.Count?' ('+x.f.Count+')':''));ta.href=x.h;ta.title='Open the detailed report';d.appendChild(ta);d.appendChild(el('div','d',x.a+(x.f.Detail?' - '+x.f.Detail:'')));if(x.f.Recommendation){d.appendChild(el('div','d','Recommendation: '+x.f.Recommendation));}r.appendChild(d);A.appendChild(r);});
 '@
     $html = Get-AsoHtmlShell -Title $Customer.DisplayName -Crumb '<a href="../../dashboard.html">&larr; Dashboard</a>' -BodyHtml $body -DataJson (ConvertTo-AsoSafeJsonForHtml $data 12) -Script $js
     Export-Utf8NoBomFile -Path $Path -Content $html

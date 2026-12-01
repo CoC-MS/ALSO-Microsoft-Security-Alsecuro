@@ -73,3 +73,5 @@ details.ptenant{border:1px solid var(--line);border-radius:14px;padding:6px 12px
 /* wide tables: wrap instead of scrolling sideways */
 th,td{overflow-wrap:anywhere}th{white-space:normal;min-width:64px}td{max-width:520px}td.num,th.num,td.cb,th.cb{white-space:nowrap}.wzscroll{overflow-x:auto}.ptable td{overflow-wrap:anywhere}
 a.cell-link{font-weight:600;white-space:nowrap}
+
+td.clickcell{cursor:pointer}td.clickcell:hover{background:var(--soft)}td.clickcell:hover span{outline:2px solid var(--accent);outline-offset:2px}

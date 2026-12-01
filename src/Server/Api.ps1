@@ -259,7 +259,7 @@ function Invoke-AsoApi {
         # --- assessments / dashboard ---
         'POST assess' { return Api-Assess $Body }
         'POST dashboard' { $p = Export-AsoDashboard; return @{ ok = $true; url = '/reports/dashboard.html' } }   # printable HTML report
-        'POST report' { $c = Get-AsoCustomer ([string]$Body.tenantId); if (-not $c) { return New-AsoErr 'Unknown customer.' }; [void](Export-AsoDashboard); $f = Join-Path (Get-AsoSubDir 'reports') "tenants/$($c.TenantId)/index.html"; if (-not (Test-Path $f)) { return New-AsoErr 'No assessment results for this customer yet - run an assessment first.' }; return @{ ok = $true; url = "/reports/tenants/$($c.TenantId)/index.html" } }
+        'POST report' { $c = Get-AsoCustomer ([string]$Body.tenantId); if (-not $c) { return New-AsoErr 'Unknown customer.' }; [void](Export-AsoDashboard); $f = Join-Path (Get-AsoSubDir 'reports') "tenants/$($c.TenantId)/index.html"; if (-not (Test-Path $f)) { return New-AsoErr 'No assessment results for this customer yet - run an assessment first.' }; $pg = [string]$Body.page; if ($pg -match '^[A-Za-z0-9]+$' -and (Test-Path (Join-Path (Get-AsoSubDir 'reports') "tenants/$($c.TenantId)/$pg.html"))) { return @{ ok = $true; url = "/reports/tenants/$($c.TenantId)/$pg.html" } }; return @{ ok = $true; url = "/reports/tenants/$($c.TenantId)/index.html" } }
         'GET tsettings' { return Api-TSettings $Query }
         'POST tsettings/apply' { return Api-TSettingsApply $Body }
         'POST pkg/import' { return Api-PkgImport $Body }
