@@ -10,7 +10,7 @@ function Get-AsoZtBundleStatus {
     #>
     $root = Get-AsoZtRoot
     $manifestPath = Join-Path $root 'bundle.json'; $psd1 = Join-Path $root 'ZeroTrustAssessment/ZeroTrustAssessment.psd1'
-    $res = [ordered]@{ Ready = $false; Message = ''; Version = ''; BuiltUtc = ''; RequiredPwsh = ''; Files = 0 }
+    $res = [ordered]@{ Ready = $false; Message = ''; Version = ''; BuiltUtc = ''; RequiredPwsh = ''; Files = 0; NeedsPwsh = $false }
     if (-not (Test-Path $manifestPath) -or -not (Test-Path $psd1)) {
         $res.Message = 'The deep-scan components are not part of this copy of ALSecuro (folder vendor/zerotrust). The released package includes them. If you downloaded the source from GitHub, open the repository > Actions > "Build deep-scan bundle" > Run workflow once (it adds the folder automatically), then download ALSecuro again.'
         return [pscustomobject]$res
@@ -18,7 +18,7 @@ function Get-AsoZtBundleStatus {
     $m = Read-AsoJson $manifestPath; $res.Version = [string]$m.moduleVersion; $res.BuiltUtc = [string]$m.builtUtc; $res.Files = @($m.files.PSObject.Properties).Count
     try { $req = (Import-PowerShellDataFile $psd1).PowerShellVersion; $res.RequiredPwsh = [string]$req } catch { }
     if ($res.RequiredPwsh -and -not (Find-AsoPwsh -MinVersion ([version]$res.RequiredPwsh))) {
-        $res.Message = "Deep scans need PowerShell $($res.RequiredPwsh) or newer and this computer has $($PSVersionTable.PSVersion). Use the button below to install the newest PowerShell for your user (no administrator rights needed)."; $res | Add-Member -NotePropertyName NeedsPwsh -NotePropertyValue $true -Force; return [pscustomobject]$res
+        $res.Message = "Deep scans need PowerShell $($res.RequiredPwsh) or newer and this computer has $($PSVersionTable.PSVersion). Use the button below to install the newest PowerShell for your user (no administrator rights needed)."; $res.NeedsPwsh = $true; return [pscustomobject]$res
     }
     if ($script:ZtVerifiedStamp -ne $m.builtUtc) {
         $bad = @()
