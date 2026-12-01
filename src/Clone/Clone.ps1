@@ -318,7 +318,7 @@ function Invoke-AsoCloneApply {
       DSC "Set" for the selected Test rows (Missing / Drifted). Never deletes. Writes a restore point BEFORE finishing (also on error).
       -RestoreOriginalState : (backup restore) create CA policies in their original state instead of report-only.
     #>
-    param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)]$Rows, [Parameter(Mandatory)]$Snapshot, [string[]]$ExcludeGroupIds, [switch]$RestoreOriginalState, [string]$PackageCaState = 'disabled', [switch]$IncludeDrifted, [switch]$WhatIf, [scriptblock]$OnProgress, [hashtable]$StopFlag)
+    param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)]$Rows, [Parameter(Mandatory)]$Snapshot, [string[]]$ExcludeGroupIds, [switch]$RestoreOriginalState, [string]$PackageCaState = 'disabled', [switch]$IncludeDrifted, [switch]$WhatIf, [scriptblock]$OnProgress, [hashtable]$StopFlag, [switch]$SkipExclusionGroups)
     $ts = (Get-Date).ToString('yyyyMMdd-HHmmss'); if (-not $script:AsoRunCreated) { $script:AsoRunCreated = New-Object System.Collections.Generic.List[string] }; $createdIds = $script:AsoRunCreated; $idx = 0
     $rp = [ordered]@{ schema = 'alsecuro.restore-point/1'; tenantId = $Tenant.TenantId; tenantName = $Tenant.DisplayName; createdUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); snapshot = $Snapshot.name; whatIf = [bool]$WhatIf; created = @(); updated = @() }
     $results = New-Object System.Collections.Generic.List[object]
@@ -332,6 +332,18 @@ function Invoke-AsoCloneApply {
         }
     }
     $todo = @($Rows | Where-Object { $_.State -in 'Missing', 'Drifted' -and ($_.State -eq 'Missing' -or -not $isPackage -or ($IncludeDrifted -and $_.State -eq 'Drifted' -and $_.Type -ne 'ConditionalAccessPolicy')) } | Sort-Object @{e = { (Get-AsoCloneType $_.Type).Order } })
+    if ($isPackage -and $SkipExclusionGroups) {
+        # Deploy the Conditional Access policies WITHOUT the per-policy exclusion groups: the package groups are taken out of every policy's excludeGroups and are not created.
+        # Groups a policy still needs (for example include groups) are added again by the dependency step below.
+        $pkgGroupIds = @(@($Snapshot.migration | Where-Object { [string]$_.Type -eq 'Group' }) | ForEach-Object { [string]$_.Id })
+        foreach ($row0 in @($todo | Where-Object Type -eq 'ConditionalAccessPolicy')) {
+            try {
+                $u = $row0.Resource.properties['conditions']['users']
+                if ($u -and $u['excludeGroups']) { $keepG = @(@($u['excludeGroups']) | Where-Object { [string]$_ -notin $pkgGroupIds }); if ($keepG.Count) { $u['excludeGroups'] = $keepG } else { $u.Remove('excludeGroups') } }
+            } catch { }
+        }
+        $todo = @($todo | Where-Object { $_.Type -ne 'Group' })
+    }
     if ($isPackage) {
         # Like IntuneManagement's import: groups / named locations / authentication contexts that a Conditional Access policy refers to are created automatically when the tenant does not have them yet.
         $names = @{}; foreach ($t0 in $todo) { $names["$($t0.Type)|$($t0.Name)"] = $true }; $extra = New-Object System.Collections.Generic.List[object]

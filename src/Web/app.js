@@ -927,7 +927,7 @@ function openDeployWizard(opts) {
     if (W.mode === 'settings') { return { path: 'tsettings/apply', job: dry ? 'Tenant settings preview' : 'Apply tenant settings', body: { tenantIds: chosen(), dry: dry, settings: W.setIds.map(function (i) { return { id: i, option: W.tset.choice(i) }; }) } }; }
     if (W.mode === 'breakglass') { return { path: 'breakglass/setup', job: dry ? 'Break-glass preview' : 'Break-glass setup', body: { tenantIds: chosen(), dry: dry, accounts: W.bgN || 2, createAccounts: W.bgAcc === undefined ? true : W.bgAcc, writeChecked: !!W.writeChecked } }; }
     if (W.mode === 'fixes') { return { path: 'fix/apply', job: dry ? 'Fix preview' : 'Apply fixes', body: { rowIds: W.sel.map(function (r) { return r.id; }), dry: dry, bg: W.bg } }; }
-    return { path: 'pkg/apply', job: dry ? 'Dry run' : 'Apply configuration', body: { rowIds: W.sel.map(function (r) { return r.id; }), dry: dry, bg: W.bg, bgMap: W.bgMap || [], writeChecked: !!W.writeChecked, caState: W.caState, includeDrifted: W.sel.some(function (r) { return r.state === 'Drifted'; }) } };
+    return { path: 'pkg/apply', job: dry ? 'Dry run' : 'Apply configuration', body: { rowIds: W.sel.map(function (r) { return r.id; }), dry: dry, bg: W.bg, bgMap: W.bgMap || [], skipGroups: !!W.skipGroups, writeChecked: !!W.writeChecked, caState: W.caState, includeDrifted: W.sel.some(function (r) { return r.state === 'Drifted'; }) } };
   }
   function runApply(dry, done, onTick) {
     sh.busy = true; var t0 = Date.now(); var rq = applyReq(dry); if (!dry) { rq.body.confirmed = true; }
@@ -956,6 +956,7 @@ function openDeployWizard(opts) {
     }
     var hasCa = !short && W.mode !== 'fixes' && W.sel.some(function (r) { return r.type === 'ConditionalAccessPolicy'; });
     if (hasCa) {
+      var sg = check('Create the policies WITHOUT the per-policy exclusion groups (Entra groups ending in "- Exclude"). Policies that need named locations may fail if those locations cannot be created.', !!W.skipGroups); sg.input.onchange = function () { W.skipGroups = sg.input.checked; }; sh.body.appendChild(sg.el);
       var bgBox = el('div', { class: 'card', style: 'margin-top:12px' }); bgBox.appendChild(el('b', { text: 'Break-glass accounts and Conditional Access' }));
       bgBox.appendChild(el('p', { class: 'muted', text: 'Every ALSO Conditional Access policy should exclude your emergency (break-glass) accounts, otherwise a policy mistake can lock everyone out. ALSecuro excludes the group "ALSO-CA-BreakGlass-Exclude" from all new policies.' }));
       var bgInfo = el('div', { class: 'muted', text: 'Checking the customers...' }); bgBox.appendChild(bgInfo);

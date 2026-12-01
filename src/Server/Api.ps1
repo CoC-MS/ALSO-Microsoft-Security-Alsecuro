@@ -1044,11 +1044,11 @@ function Api-ApplyRows($Body, [string]$Kind) {
     }
     $payload = @($groups | ForEach-Object { $first = $_.Group[0]; $doc = if ($Kind -eq 'pkg') { $sets[$first.TenantId].Docs[$first.Family] } else { $sets[$first.TenantId].Snapshot }; @{ Tenant = (Get-AsoCustomer $first.TenantId); Rows = @($_.Group); Doc = $doc } })
     $script:ApplyStop.stop = $false
-    [void](Add-AsoWebJob -Name $(if ($dry) { 'Dry run' } else { 'Apply configuration' }) -Arguments @{ Groups = $payload; Dry = $dry; Bg = $bg; BgMap = $bgMap; Ca = $caState; Drift = $incDrift; Stop = $script:ApplyStop } -Script {
+    [void](Add-AsoWebJob -Name $(if ($dry) { 'Dry run' } else { 'Apply configuration' }) -Arguments @{ Groups = $payload; Dry = $dry; Bg = $bg; BgMap = $bgMap; SkipGrp = [bool]$Body.skipGroups; Ca = $caState; Drift = $incDrift; Stop = $script:ApplyStop } -Script {
             foreach ($g in @($AsoArgs.Groups)) {
                 $t = $g.Tenant; if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
                 $ex = if ($AsoArgs.BgMap -and $AsoArgs.BgMap.ContainsKey([string]$t.TenantId)) { @($AsoArgs.BgMap[[string]$t.TenantId]) } elseif ($AsoArgs.Bg) { @($AsoArgs.Bg) } else { @() }
-                $r = Invoke-AsoCloneApply -Tenant $t -Rows $g.Rows -Snapshot $g.Doc -ExcludeGroupIds $ex -PackageCaState $AsoArgs.Ca -IncludeDrifted:([bool]$AsoArgs.Drift) -WhatIf:([bool]$AsoArgs.Dry) -StopFlag $AsoArgs.Stop -OnProgress { param($m) Send-AsoMessage $m }
+                $r = Invoke-AsoCloneApply -Tenant $t -Rows $g.Rows -Snapshot $g.Doc -ExcludeGroupIds $ex -PackageCaState $AsoArgs.Ca -IncludeDrifted:([bool]$AsoArgs.Drift) -WhatIf:([bool]$AsoArgs.Dry) -SkipExclusionGroups:([bool]$AsoArgs.SkipGrp) -StopFlag $AsoArgs.Stop -OnProgress { param($m) Send-AsoMessage $m }
                 foreach ($x in $r) { $x | Add-Member -NotePropertyName Tenant -NotePropertyValue $t.DisplayName -Force; Write-AsoLog "Apply $($t.DisplayName): $($x.Type)/$($x.Name) -> $($x.Outcome) $($x.Detail)" }
                 $r
             }
