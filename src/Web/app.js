@@ -135,7 +135,7 @@ function buildNav() {
 }
 function updateChrome() {
   var s = S.state; if (!s) { return; }
-  var n = selIds().length; $('#selchip').textContent = n + ' customer' + (n === 1 ? '' : 's') + ' selected';
+  var n = selIds().length; $('#selchip').textContent = n + ' customer' + (n === 1 ? '' : 's') + ' selected'; Array.prototype.forEach.call(document.querySelectorAll('.selbar-n'), function (x) { x.textContent = n + ' selected'; });
   $('#syncstatus').textContent = s.sync;
   var bn = $('#banner'); var pu = s.policyUpdates || [];
   if (pu.length) { bn.classList.remove('hidden'); bn.textContent = ''; bn.appendChild(el('span', { text: 'Updated policies are available on GitHub: ' + pu.join(', ') + '. ' })); bn.appendChild(btn('Update now', 'sm primary', function () { act('sync', { force: true }); })); } else { bn.classList.add('hidden'); }
@@ -180,7 +180,7 @@ function show(p) {
   if (!PAGES.some(function (x) { return x[0] === p; })) { p = 'home'; }
   S.page = p; saveUi({ page: p }); document.title = 'ALSecuro by ALSO Group';
   Array.prototype.forEach.call(document.querySelectorAll('#nav a'), function (a) { a.classList.toggle('on', a.getAttribute('data-p') === p); });
-  var main = $('#main'); main.textContent = ''; view = {}; S.cache.custSig = null; S.cache.repSig = null; S.cache.dsSig = null; S.cache.dsel2 = null; (pageBuilders[p] || pageBuilders.home)(main); refreshPage();
+  var main = $('#main'); main.textContent = ''; view = {}; S.cache.custSig = null; S.cache.repSig = null; S.cache.dsSig = null; S.cache.dsel2 = null; S.cache.cselSig = null; (pageBuilders[p] || pageBuilders.home)(main); refreshPage();
   if (S.autoAlerts) { clearInterval(S.autoAlerts); S.autoAlerts = null; }
 }
 function refreshPage() { var f = pageRefresh[S.page]; if (f) { try { f(); } catch (e) { console.error(e); } } }
@@ -188,6 +188,63 @@ function refreshPage() { var f = pageRefresh[S.page]; if (f) { try { f(); } catc
 function customerRows() { return (S.state && S.state.customers) || []; }
 var ISO_RE = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)$/;
 function fmtLocal(v) { if (typeof v !== 'string' || !ISO_RE.test(v)) { return v; } var d = new Date(v); if (isNaN(d.getTime())) { return v; } var p = function (n) { return (n < 10 ? '0' : '') + n; }; return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()); }
+function openCustomerPicker() {
+  var rows = customerRows(); var ov = el('div', { class: 'modal' }); var box = el('div', { class: 'modalbox wide' }); ov.appendChild(box);
+  box.appendChild(el('h3', { text: 'Choose customers' })); var q = el('input', { type: 'text', placeholder: 'Search customers...', style: 'width:100%;margin:6px 0' }); box.appendChild(q);
+  var list = el('div', { class: 'pickerlist' }); var cbs = [];
+  rows.forEach(function (c) { var cb = el('input', { type: 'checkbox' }); cb.checked = !!S.selected[c.tenantId]; cbs.push({ cb: cb, c: c, row: null }); var row = el('label', { class: 'pickrow' }, [cb, el('span', { text: c.name }), el('span', { class: 'muted', text: '  ' + c.domain + (c.plan ? ' - ' + c.plan : '') })]); cbs[cbs.length - 1].row = row; list.appendChild(row); });
+  if (!rows.length) { list.appendChild(el('p', { class: 'muted', text: 'No customers yet - add them on the Customers page.' })); }
+  q.oninput = function () { var t = q.value.toLowerCase(); cbs.forEach(function (x) { x.row.style.display = (x.c.name + ' ' + x.c.domain).toLowerCase().indexOf(t) >= 0 ? '' : 'none'; }); };
+  box.appendChild(list);
+  function done() { S.selected = {}; cbs.forEach(function (x) { if (x.cb.checked) { S.selected[x.c.tenantId] = true; } }); persistSelected(); updateChrome(); ov.remove(); refreshPage(); }
+  box.appendChild(el('div', { class: 'mactions' }, [btn('Select all', 'ghost', function () { cbs.forEach(function (x) { if (x.row.style.display !== 'none') { x.cb.checked = true; } }); }), btn('Select none', 'ghost', function () { cbs.forEach(function (x) { x.cb.checked = false; }); }), btn('Done', 'primary', done)]));
+  document.body.appendChild(ov); q.focus();
+}
+function selBar() { var b = el('div', { class: 'selbar' }, [el('span', {}, [document.createTextNode('Customers: '), el('b', { class: 'selbar-n', text: String(selIds().length) + ' selected' })]), btn('Choose customers...', 'sm', openCustomerPicker)]); return b; }
+function makeTSView() {
+  var st = { rows: [], sel: {}, choice: {}, manual: [] }; var wrap = el('div', { class: 'planview' });
+  function draw() {
+    wrap.textContent = '';
+    if (!st.rows.length) { wrap.appendChild(el('div', { class: 'empty', text: 'Loading...' })); return; }
+    var areas = [], by = {}; st.rows.forEach(function (r) { if (!by[r.area]) { by[r.area] = []; areas.push(r.area); } by[r.area].push(r); });
+    areas.forEach(function (a) {
+      var rows = by[a]; var det = el('details', { class: 'psolution' }); det.setAttribute('open', '');
+      var acb = el('input', { type: 'checkbox' }); acb.onclick = function (e) { e.stopPropagation(); }; acb.onchange = function () { rows.forEach(function (r) { if (acb.checked) { st.sel[r.id] = true; } else { delete st.sel[r.id]; } }); draw(); };
+      det.appendChild(el('summary', {}, [acb, el('b', { text: a }), el('span', { class: 'muted', text: '  ' + rows.length + ' setting(s)' })]));
+      var tb = el('table', { class: 'ptable' });
+      rows.forEach(function (r) {
+        var cb = el('input', { type: 'checkbox' }); cb.checked = !!st.sel[r.id]; cb.onchange = function () { if (cb.checked) { st.sel[r.id] = true; } else { delete st.sel[r.id]; } };
+        var sel = el('select', {}, [el('option', { value: 'recommended', text: r.recommended + ' (recommended)' }), el('option', { value: 'alternative', text: r.alternative })]); sel.value = st.choice[r.id] || 'recommended'; sel.onchange = function () { st.choice[r.id] = sel.value; };
+        tb.appendChild(el('tr', {}, [el('td', { class: 'cb' }, [cb]), el('td', { text: r.title }), el('td', {}, [sel]), el('td', { class: 'muted', text: r.state })]));
+      });
+      det.appendChild(tb); wrap.appendChild(det);
+      var n = rows.filter(function (r) { return st.sel[r.id]; }).length; acb.checked = n === rows.length; acb.indeterminate = n > 0 && n < rows.length;
+    });
+    if (st.manual.length) {
+      var md = el('details', { class: 'psolution' }); md.appendChild(el('summary', {}, [el('b', { text: 'Portal-only settings (manual steps)' }), el('span', { class: 'muted', text: '  ' + st.manual.length + ' - Microsoft offers no API for these' })]));
+      var mt = el('table', { class: 'ptable' }); st.manual.forEach(function (x) { mt.appendChild(el('tr', {}, [el('td', { text: x.area }), el('td', {}, [el('b', { text: x.title })]), el('td', { class: 'muted', text: x.how })])); }); md.appendChild(mt); wrap.appendChild(md);
+    }
+  }
+  return { el: wrap, set: function (rows, manual) { st.rows = rows || []; st.manual = manual || []; draw(); }, selected: function () { return Object.keys(st.sel); }, choice: function (id) { return st.choice[id] || 'recommended'; }, selectAll: function () { st.rows.forEach(function (r) { st.sel[r.id] = true; }); draw(); } };
+}
+function openCustomerPickerPlaceholder() { }
+function buildSolutionMenu(rows) {
+  var menu = view.menu; menu.textContent = ''; var fams = {}, order = [];
+  rows.forEach(function (r) { if (!fams[r.family]) { fams[r.family] = { id: r.family, title: r.title, tiers: [] }; order.push(r.family); } fams[r.family].tiers.push({ tier: r.tier, files: r.deployable, version: r.version }); });
+  var groups = [['Identity and access', ['ConditionalAccess']], ['Windows', ['Windows', 'AIWindows11']], ['Apple (macOS, iOS, iPadOS)', ['MacOS', 'iOS']], ['Android', ['Android']], ['Servers and Linux', ['WindowsServer', 'LinuxServer', 'LinuxDesktop']]];
+  var used = {}; groups.forEach(function (g) { g[1].forEach(function (f) { used[f] = true; }); }); var rest = order.filter(function (f) { return !used[f]; }); if (rest.length) { groups.push(['Other', rest]); }
+  groups.forEach(function (g) {
+    var ids = g[1].filter(function (f) { return fams[f]; }); if (!ids.length) { return; }
+    var box = el('div', { class: 'solgroup' }); box.appendChild(el('h3', { text: g[0] })); var grid = el('div', { class: 'solgrid' });
+    ids.forEach(function (f) {
+      var fam = fams[f]; var cur = view.solSel[f] || { on: false, tier: 'auto' }; view.solSel[f] = cur;
+      var cb = el('input', { type: 'checkbox' }); cb.checked = !!cur.on; cb.onchange = function () { cur.on = cb.checked; saveUi({ sol: view.solSel }); };
+      var sel = el('select', {}, [el('option', { value: 'auto', text: 'Tier from licence (recommended)' })].concat(fam.tiers.map(function (t) { return el('option', { value: t.tier, text: 'Tier ' + t.tier + ' - ' + t.files + ' policies' }); }))); sel.value = cur.tier || 'auto'; sel.onchange = function () { cur.tier = sel.value; saveUi({ sol: view.solSel }); };
+      grid.appendChild(el('div', { class: 'solcard' }, [el('label', { class: 'solhead' }, [cb, el('b', { text: fam.title })]), sel]));
+    });
+    box.appendChild(grid); menu.appendChild(box);
+  });
+}
 function planCategory(t) {
   if (t === 'ConditionalAccessPolicy') { return ['1', 'Conditional Access']; }
   if (/Compliance/.test(t)) { return ['2', 'Device compliance']; }
@@ -231,7 +288,7 @@ function makePlanView(o) {
           var tb = el('table', { class: 'ptable' });
           crows.forEach(function (r) {
             var tr = el('tr', {}); var td0 = el('td', { class: 'cb' }); if (planSelectable(r)) { var cb = el('input', { type: 'checkbox' }); cb.checked = !!st.sel[r.id]; cb.onchange = function () { if (cb.checked) { st.sel[r.id] = true; } else { delete st.sel[r.id]; } sync(); changed(); }; boxes.push({ cb: cb, ids: [r.id] }); td0.appendChild(cb); }
-            tr.appendChild(td0); tr.appendChild(el('td', { text: r.name })); tr.appendChild(el('td', {}, [stateBadge(r)])); tr.appendChild(el('td', { class: 'muted', text: r.detail || '' })); var tdp = el('td', {}); rowPortalCell(tdp, r); tr.appendChild(tdp); tb.appendChild(tr);
+            tr.appendChild(td0); tr.appendChild(el('td', { text: r.name })); tr.appendChild(el('td', {}, [stateBadge(r)])); tr.appendChild(el('td', { class: 'muted', text: r.detail || '' })); tb.appendChild(tr);
           });
           cdet.appendChild(tb); fdet.appendChild(cdet);
         });
@@ -308,8 +365,8 @@ function sessionCell(td, r) {
 }
 function ageText(v) { if (v === null || v === undefined || v === '') { return 'never'; } if (v < 2) { return 'just now'; } if (v < 60) { return v + ' min ago'; } if (v < 1440) { return Math.round(v / 60) + ' h ago'; } return Math.round(v / 1440) + ' d ago'; }
 function hot(n, cls) { return function (td, r) { var v = r[n]; if (v === null || v === undefined || v === '') { td.textContent = '-'; return; } td.appendChild(el('span', { class: (v > 0 ? cls : 'zero'), text: String(v) })); }; }
-var CUSTCOLS = [{ k: 'name', l: 'Customer' }, { k: 'domain', l: 'Domain' }, { k: 'source', l: 'Source' }, { k: 'session', l: 'Sign-in', render: sessionCell }, { k: 'plan', l: 'Licence plan' }, { k: 'lastAssessed', l: 'Last assessed' }, { k: 'score', l: 'Score', t: 'score' }, { k: 'critical', l: 'Critical', num: true }, { k: 'high', l: 'High', num: true }, { k: 'tenantId', l: 'Report', render: reportCell }, { k: 'tenantId', l: 'Open in portal', render: portalCell }];
-var DASHCOLS = [{ k: 'name', l: 'Customer' }, { k: 'score', l: 'Score', t: 'score' }, { k: 'critical', l: 'Critical', num: true, render: hot('critical', 'hotc') }, { k: 'high', l: 'High', num: true, render: hot('high', 'hoth') }, { k: 'alertsHigh', l: 'High alerts', num: true, render: hot('alertsHigh', 'hotc') }, { k: 'globalAdmins', l: 'Global admins', num: true, render: hot('globalAdmins', 'hoth') }, { k: 'adminNoPhish', l: 'Admins w/o phishing-resistant MFA', num: true, render: hot('adminNoPhish', 'hotc') }, { k: 'permPriv', l: 'Permanent privileged roles', num: true, render: hot('permPriv', 'hoth') }, { k: 'criticalApps', l: 'Apps with critical permissions', num: true, render: hot('criticalApps', 'hotc') }, { k: 'appsOwners', l: 'Apps with owners', num: true }, { k: 'drift', l: 'Tenant setting drift', num: true }, { k: 'mfaPct', l: 'MFA %', num: true }, { k: 'azure', l: 'Azure' }, { k: 'session', l: 'Sign-in', render: sessionCell }, { k: 'ageMinutes', l: 'Updated', f: function (v) { return ageText(v); } }, { k: 'plan', l: 'Licence plan' }, { k: 'tenantId', l: 'Report', render: reportCell }, { k: 'tenantId', l: 'Open in portal', render: portalCell }];
+var CUSTCOLS = [{ k: 'name', l: 'Customer' }, { k: 'domain', l: 'Domain' }, { k: 'source', l: 'Source' }, { k: 'session', l: 'Sign-in', render: sessionCell }, { k: 'plan', l: 'Licence plan' }, { k: 'lastAssessed', l: 'Last assessed' }, { k: 'score', l: 'Score', t: 'score' }, { k: 'critical', l: 'Critical', num: true }, { k: 'high', l: 'High', num: true }, { k: 'tenantId', l: 'Report', render: reportCell }];
+var DASHCOLS = [{ k: 'name', l: 'Customer' }, { k: 'score', l: 'Score', t: 'score' }, { k: 'critical', l: 'Critical', num: true, render: hot('critical', 'hotc') }, { k: 'high', l: 'High', num: true, render: hot('high', 'hoth') }, { k: 'alertsHigh', l: 'High alerts', num: true, render: hot('alertsHigh', 'hotc') }, { k: 'globalAdmins', l: 'Global admins', num: true, render: hot('globalAdmins', 'hoth') }, { k: 'adminNoPhish', l: 'Admins w/o phishing-resistant MFA', num: true, render: hot('adminNoPhish', 'hotc') }, { k: 'permPriv', l: 'Permanent privileged roles', num: true, render: hot('permPriv', 'hoth') }, { k: 'criticalApps', l: 'Apps with critical permissions', num: true, render: hot('criticalApps', 'hotc') }, { k: 'appsOwners', l: 'Apps with owners', num: true }, { k: 'drift', l: 'Tenant setting drift', num: true }, { k: 'mfaPct', l: 'MFA %', num: true }, { k: 'azure', l: 'Azure' }, { k: 'session', l: 'Sign-in', render: sessionCell }, { k: 'ageMinutes', l: 'Updated', f: function (v) { return ageText(v); } }, { k: 'plan', l: 'Licence plan' }, { k: 'tenantId', l: 'Report', render: reportCell }];
 
 var pageBuilders = {
   home: function (m) {
@@ -357,9 +414,6 @@ var pageBuilders = {
     var lo = uiField('lic', el('input', { type: 'text', placeholder: 'e.g. BP+DefenderSuite' })), to = uiField('tier', el('input', { type: 'text', placeholder: 'e.g. ConditionalAccess:E5,Windows:BP' })); view.lo = lo; view.to = to;
     view.lic = el('div');
     view.recs = makeTable({ key: 'k', columns: [{ k: 'tenant', l: 'Customer' }, { k: 'family', l: 'Package family' }, { k: 'tier', l: 'Tier', t: 'badge' }, { k: 'support', l: 'Support', t: 'badge' }, { k: 'applicable', l: 'Applicable' }, { k: 'devices', l: 'Devices' }, { k: 'evidence', l: 'Matched licence (from guide)' }], empty: 'Select customers and click Detect licences.' });
-    view.lib = makeTable({ key: 'k', select: 'multi', max: 260, columns: [{ k: 'title', l: 'Policy package' }, { k: 'tier', l: 'Tier', t: 'badge' }, { k: 'policies', l: 'Policy files', num: true }, { k: 'deployable', l: 'Deployable', num: true }, { k: 'repo', l: 'GitHub repository' }, { k: 'version', l: 'Version' }, { k: 'synced', l: 'Synced' }], empty: 'Library loading...' });
-    view.libsum = el('p', { class: 'muted' });
-    var rRec = el('input', { type: 'radio', name: 'pmode', checked: true }), rMan = el('input', { type: 'radio', name: 'pmode' }), rImp = el('input', { type: 'radio', name: 'pmode' });
     var impInfo = el('p', { class: 'muted', text: 'No folder imported yet.' }); var impBtn;
     var folderIn = el('input', { type: 'file', webkitdirectory: true, multiple: true, style: 'display:none' });
     folderIn.onchange = function () {
@@ -370,25 +424,22 @@ var pageBuilders = {
       folderIn.value = '';
     };
     impBtn = btn('Choose folder...', '', function () { folderIn.click(); });
-    var impBox = el('div', { style: 'display:none;margin:6px 0 6px 22px' }, [el('p', { class: 'muted', text: 'Download a policy folder (for example a package from the ALSO GitHub repositories, or an exported policy folder) and choose it here. It must contain the export sub-folders such as ConditionalAccess, SettingsCatalog, CompliancePolicies, Groups, NamedLocations with JSON files. Groups and named locations that policies need are created automatically.' }), el('div', { class: 'toolbar' }, [impBtn, folderIn]), impInfo]);
-    var libBox = el('div', { style: 'display:none' }, [view.libsum, view.lib.el]);
-    function setMode() { libBox.style.display = rMan.checked ? '' : 'none'; impBox.style.display = rImp.checked ? '' : 'none'; saveUi({ pmode: rMan.checked ? 'man' : rImp.checked ? 'imp' : 'rec' }); } rRec.onchange = setMode; rMan.onchange = setMode; rImp.onchange = function () { if (rImp.checked) { cc.input.checked = true; } setMode(); };
-    if (S.ui.pmode === 'imp') { rImp.checked = true; rRec.checked = false; impBox.style.display = ''; }
-    if (S.ui.pmode === 'man') { rMan.checked = true; rRec.checked = false; libBox.style.display = ''; }
     var cc = check('Also compare policy content (detect settings that differ from the JSON, not only missing policies)', false);
-    var all = { input: { checked: true }, el: null };
+    var cc2 = check('Also compare policy content (recommended for imports)', true);
+    view.menu = el('div', { class: 'solmenu' });
+    view.solSel = S.ui.sol || {};
     function compare() {
       var s = needSel(); if (!s.length) { return; }
-      var body = { tenantIds: s, tierOverride: to.value.trim(), all: all.input.checked };
-      if (rMan.checked) { var r = view.lib.selected(); if (!r.length) { toast('Tick the packages to compare in the list.', true); return; } var fam = [], ov = []; r.forEach(function (k) { var p = k.split('|'); if (fam.indexOf(p[0]) < 0) { fam.push(p[0]); } ov.push(p[0] + ':' + p[1]); }); body.families = fam; body.tierOverride = ov.join(','); body.all = true; }
-      if (rImp.checked) { if (!S.importId) { toast('Choose a folder to import first.', true); return; } body = { tenantIds: s, importId: S.importId, contentCompare: cc.input.checked }; }
-      else { body.contentCompare = cc.input.checked; }
-      act('pkg/compare', body);
+      var fam = [], ov = [];
+      Object.keys(view.solSel).forEach(function (f) { var x = view.solSel[f]; if (x && x.on) { fam.push(f); if (x.tier && x.tier !== 'auto') { ov.push(f + ':' + x.tier); } } });
+      if (!fam.length) { toast('Tick at least one solution (for example Windows) in the list.', true); return; }
+      act('pkg/compare', { tenantIds: s, families: fam, tierOverride: ov.join(','), all: true, contentCompare: cc.input.checked });
     }
-    m.appendChild(card([el('h2', { text: '1  Compare with ALSO policies' }),
-      el('label', { class: 'radio' }, [rRec, document.createTextNode(' Recommended for each customer’s licence (automatic)')]), el('label', { class: 'radio' }, [rMan, document.createTextNode(' I choose the packages')]), el('label', { class: 'radio' }, [rImp, document.createTextNode(' Import a folder of policy JSON files')]),
-      libBox, impBox, view.lic,
-      el('div', { class: 'toolbar' }, [btn('Compare with ALSO policies', 'primary', compare), cc.el]),
+    function compareImport() { var s = needSel(); if (!s.length) { return; } if (!S.importId) { toast('Choose a folder first.', true); return; } act('pkg/compare', { tenantIds: s, importId: S.importId, contentCompare: cc2.input.checked }); }
+    var impCard = el('details', { class: 'psolution' }, [el('summary', {}, [el('b', { text: 'Import a folder of policy JSON files' }), el('span', { class: 'muted', text: '  your own or a downloaded policy folder' })]), el('p', { class: 'muted', text: 'Download a policy folder (for example a package from the ALSO GitHub repositories, or an exported policy folder) and choose it here. It must contain the export sub-folders such as ConditionalAccess, SettingsCatalog, CompliancePolicies, Groups, NamedLocations with JSON files. Groups and named locations that policies need are created automatically.' }), el('div', { class: 'toolbar' }, [btn('Choose folder...', '', function () { folderIn.click(); }), folderIn, btn('Compare the imported folder', 'primary', compareImport), cc2.el]), impInfo]);
+    m.appendChild(selBar());
+    m.appendChild(card([el('h2', { text: '1  What do you want to deploy?' }), el('p', { class: 'muted', text: 'Pick the solutions the customers need - for example only Windows. The tier is chosen from each customer’s licence unless you pick one.' }), view.menu, view.lic,
+      el('div', { class: 'toolbar' }, [btn('Compare with ALSO policies', 'primary', compare), cc.el]), impCard,
       el('details', {}, [el('summary', { text: 'Licence detection and overrides' }), el('div', { class: 'toolbar' }, [btn('Detect licences', '', function () { var s = needSel(); if (s.length) { act('lic/detect', { tenantIds: s, override: lo.value.trim() }); } }), el('label', {}, [document.createTextNode('Licence override '), lo]), el('label', { style: 'margin-left:12px' }, [document.createTextNode('Tier override '), to])]), view.recs.el])]));
     view.pkg = makePlanView({ empty: 'Click "Compare with ALSO policies" to see every solution (Conditional Access, Windows, macOS, iOS, Android, servers ...) and what is deployed or missing.', onChange: function () { updDeploy(); } });
     view.psum = el('p', { class: 'muted' });
@@ -400,16 +451,15 @@ var pageBuilders = {
       view.pkg.el, el('p', { class: 'muted', text: 'Tick a whole customer, a solution (for example Windows 11) or a group (for example Conditional Access), or single policies. Open sections with the arrow.' })]));
     updDeploy();
 
-    view.tset = makeTable({ key: 'id', select: 'multi', max: 460, columns: [{ k: 'area', l: 'Area' }, { k: 'title', l: 'Setting' }, { k: 'choice', l: 'Set to', render: function (td, r) { var sel = el('select', {}, [el('option', { value: 'recommended', text: r.recommended + ' (recommended)' }), el('option', { value: 'alternative', text: r.alternative })]); sel.value = (view.tchoice[r.id] || 'recommended'); sel.onclick = function (e) { e.stopPropagation(); }; sel.onchange = function () { view.tchoice[r.id] = sel.value; }; td.appendChild(sel); } }, { k: 'state', l: 'Selected customers today' }], empty: 'Loading...' });
-    view.tchoice = {};
-    m.appendChild(card([el('h2', { text: '3  Tenant-wide settings' }), el('p', { class: 'muted', text: 'Tick the settings you want to change, choose the value, and apply them to the customers selected on the Customers page. The previous values are saved, so the change can be undone.' }), view.tset.el,
-      el('div', { class: 'toolbar', style: 'margin-top:8px' }, [btn('Select all', '', function () { view.tset.selectAll(); }), btn('Preview (no changes)', '', function () { tsApply(true); }), btn('Apply to selected customers', 'primary', function () { tsApply(false); }), btn('Undo last change', 'danger', function () { var s = needSel(); if (s.length) { act('undo', { tenantIds: s, dry: false }); } })])]));
-    function tsApply(dry) { var s = needSel(); if (!s.length) { return; } var ids = view.tset.selected(); if (!ids.length) { toast('Tick at least one setting.', true); return; } act('tsettings/apply', { tenantIds: s, dry: dry, settings: ids.map(function (i) { return { id: i, option: view.tchoice[i] || 'recommended' }; }) }); }
+    view.tset = makeTSView();
+    m.appendChild(card([el('h2', { text: '3  Tenant-wide settings' }), el('p', { class: 'muted', text: 'Tick the settings you want to change, choose the value, and apply them to the selected customers. The previous values are saved, so the change can be undone.' }), selBar(), view.tset.el,
+      el('div', { class: 'toolbar', style: 'margin-top:8px' }, [btn('Select all', '', function () { view.tset.selectAll(); }), btn('Preview (no changes)', '', function () { tsApply(true); }), btn('Apply to selected customers', 'primary', function () { tsApply(false); })])]));
+    function tsApply(dry) { var s = needSel(); if (!s.length) { return; } var ids = view.tset.selected(); if (!ids.length) { toast('Tick at least one setting.', true); return; } act('tsettings/apply', { tenantIds: s, dry: dry, settings: ids.map(function (i) { return { id: i, option: view.tset.choice(i) }; }) }); }
     view.hist = makeTable({ key: 'id', select: 'multi', max: 380, columns: [{ k: 'when', l: 'When' }, { k: 'tenant', l: 'Customer' }, { k: 'what', l: 'What' }, { k: 'createdN', l: 'Created', num: true }, { k: 'changedN', l: 'Changed', num: true }, { k: 'status', l: 'Status', t: 'badge' }, { k: 'items', l: 'Policies / settings', pre: true }], empty: 'Nothing deployed yet.' });
     function histUndo(dry) { var ids = view.hist.selected(); if (!ids.length) { toast('Tick the deployments to undo.', true); return; } act('history/undo', { ids: ids, dry: dry }).then(function () { setTimeout(function () { pageRefresh.packages(); }, 3000); }); }
     m.appendChild(card([el('h2', { text: '4  Deployment history and undo' }), el('p', { class: 'muted', text: 'Every deployment and every tenant-wide settings change is listed here. Tick the ones that went to the wrong customer (or should be removed): undoing deletes the policies that deployment created and puts changed settings back to their previous values.' }), view.hist.el,
       el('div', { class: 'toolbar', style: 'margin-top:8px' }, [btn('Preview undo (no changes)', '', function () { histUndo(true); }), btn('Undo selected deployments...', 'danger', function () { histUndo(false); }), btn('Select all', '', function () { view.hist.selectAll(); })])]));
-    view.applog = makeTable({ key: 'k', search: false, max: 320, columns: [{ k: 'outcome', l: 'Result', t: 'badge' }, { k: 'tenant', l: 'Customer' }, { k: 'type', l: 'Type' }, { k: 'name', l: 'Policy' }, { k: 'detail', l: 'Details / error', pre: true }, { k: 'portal', l: 'Portal', render: rowPortalCell }], empty: 'No deployment run yet in this session.' });
+    view.applog = makeTable({ key: 'k', search: false, max: 320, columns: [{ k: 'outcome', l: 'Result', t: 'badge' }, { k: 'tenant', l: 'Customer' }, { k: 'type', l: 'Type' }, { k: 'name', l: 'Policy' }, { k: 'detail', l: 'Details / error', pre: true }], empty: 'No deployment run yet in this session.' });
     m.appendChild(card([el('h2', { text: 'Deployment results (what happened, including full error messages)' }), view.applog.el]));
     var bg = uiField('bg', el('input', { type: 'text', placeholder: 'break-glass group id (GUID, optional)' }));
     view.fix = makeTable({ key: 'id', select: 'multi', max: 520, columns: [{ k: 'tenant', l: 'Customer' }, { k: 'severity', l: 'Severity', t: 'badge' }, { k: 'finding', l: 'Finding' }, { k: 'kind', l: 'Fix', t: 'badge', f: function (v) { return v === 'package' ? 'Automatic' : 'Manual'; } }, { k: 'action', l: 'Recommendation' }, { k: 'policies', l: 'ALSO policies that would be deployed', pre: true }, { k: 'howto', l: 'Manual steps', pre: true }], empty: 'Run assessments, then click Build fix plan.' });
@@ -418,7 +468,7 @@ var pageBuilders = {
   },
   reports: function (m) {
     m.appendChild(heading('REPORTS', 'Customer reports', 'The full report per customer: every assessment with its findings and detailed tables (admins, apps and permissions, MFA, devices, Conditional Access, alerts, tenant settings). Reports are rebuilt from the latest results every time you open one.'));
-    view.rep = makeTable({ key: 'tenantId', select: 'single', max: 260, columns: [{ k: 'name', l: 'Customer' }, { k: 'score', l: 'Score', t: 'score' }, { k: 'critical', l: 'Critical', num: true }, { k: 'high', l: 'High', num: true }, { k: 'lastAssessed', l: 'Last assessed' }, { k: 'tenantId', l: 'Report', render: reportCell }, { k: 'tenantId', l: 'Open in portal', render: portalCell }], empty: 'No customers yet.', onChange: function (ids) { if (ids.length) { showReport(ids[0]); } } });
+    view.rep = makeTable({ key: 'tenantId', select: 'single', max: 260, columns: [{ k: 'name', l: 'Customer' }, { k: 'score', l: 'Score', t: 'score' }, { k: 'critical', l: 'Critical', num: true }, { k: 'high', l: 'High', num: true }, { k: 'lastAssessed', l: 'Last assessed' }, { k: 'tenantId', l: 'Report', render: reportCell }], empty: 'No customers yet.', onChange: function (ids) { if (ids.length) { showReport(ids[0]); } } });
     m.appendChild(view.rep.el);
     view.repbar = el('div', { class: 'toolbar' }); m.appendChild(view.repbar);
     view.repframe = el('iframe', { class: 'iframe tall', title: 'Customer report' }); view.repbox = el('div', { class: 'card flush', style: 'display:none' }, [view.repframe]); m.appendChild(view.repbox);
@@ -434,6 +484,8 @@ var pageBuilders = {
   },
   clone: function (m) {
     m.appendChild(heading('CONFIGURATION AS CODE', 'Clone and backup tenant configuration', 'Snapshot one properly configured tenant (golden), compare any customer against it and apply the difference. Nothing is deleted. New Conditional Access policies are created report-only, Intune policies unassigned, and every apply writes a restore point you can undo. Backups keep an exact copy of a tenant’s own configuration for comparison and restore.'));
+    view.csel = makeTable({ key: 'tenantId', select: 'multi', max: 260, columns: [{ k: 'name', l: 'Customer' }, { k: 'domain', l: 'Domain' }, { k: 'source', l: 'Source' }, { k: 'session', l: 'Sign-in', render: sessionCell }, { k: 'plan', l: 'Licence plan' }], empty: 'No customers yet. Add customers on the Customers page.', onChange: function (ids) { S.selected = {}; ids.forEach(function (i) { S.selected[i] = true; }); persistSelected(); updateChrome(); if (view.bk) { pageRefresh.clone(); } } });
+    m.appendChild(card([el('h2', { text: 'Customers' }), el('p', { class: 'muted', text: 'Tick the customers to snapshot, back up, compare or apply to. A golden snapshot needs exactly one customer ticked.' }), el('div', { class: 'toolbar' }, [btn('Select all', '', function () { view.csel.selectAll(); }), btn('Select none', '', function () { view.csel.setSelected([]); S.selected = {}; persistSelected(); updateChrome(); })]), view.csel.el]));
     var types = el('div', { class: 'checks' }); view.types = {}; view.typeBox = types;
     view.golden = makeTable({ key: 'id', select: 'single', max: 200, columns: [{ k: 'name', l: 'Golden configuration' }, { k: 'source', l: 'Source tenant' }, { k: 'created', l: 'Created' }, { k: 'resources', l: 'Resources', num: true }], empty: 'No golden configurations yet. Select ONE well configured customer and create one.' });
     var file = el('input', { type: 'file', accept: '.json', style: 'display:none' });
@@ -459,15 +511,16 @@ var pageBuilders = {
     m.appendChild(view.own.el);
   },
   deepscan: function (m) {
-    m.appendChild(heading('DEEP SCAN', 'Deeper scans', 'A much deeper, slower scan of a tenant (hundreds of identity, device and data checks). Run it on selected customers or on all of them. Everything it needs is in the ALSecuro folder - nothing to install. Its findings are merged into the Assessment score.'));
+    m.appendChild(heading('DEEP SCAN', 'Deeper scans', 'A much deeper, slower scan of a tenant (hundreds of identity, device and data checks). Run it on selected customers or on all of them. Everything it needs is inside the ALSecuro folder - nothing is installed or downloaded. Its findings are merged into the Assessment score. Assessments never start a deep scan.'));
     view.zst = el('div'); m.appendChild(view.zst);
     view.dsel = makeTable({ key: 'tenantId', select: 'multi', max: 280, columns: [{ k: 'name', l: 'Customer' }, { k: 'domain', l: 'Domain' }, { k: 'source', l: 'Source' }, { k: 'session', l: 'Sign-in', render: sessionCell }], empty: 'No customers yet. Add customers on the Customers page.', onChange: function (ids) { S.selected = {}; ids.forEach(function (i) { S.selected[i] = true; }); persistSelected(); updateChrome(); } });
     m.appendChild(card([el('h2', { text: 'Choose customers' }), el('div', { class: 'toolbar' }, [btn('Select all', '', function () { view.dsel.selectAll(); })]), view.dsel.el]));
     m.appendChild(card([el('h2', { text: 'Run a deep scan' }), el('div', { class: 'toolbar' }, [btn('Deep scan selected customers', 'primary', function () { var s = needSel(); if (s.length) { act('zt/run', { tenantIds: s }); } }), btn('Deep scan all customers', '', function () { act('zt/run', { all: true }); }), btn('Open full report (first selected)', '', function () { var s = needSel(); if (s.length) { window.open('/ztreport/' + encodeURIComponent(s[0]), '_blank', 'noopener'); } })]), el('p', { class: 'muted', text: 'Each customer opens one sign-in window; scans run one after another and the results import automatically.' })]));
-    var subs = uiField('azsubs', el('input', { type: 'text', placeholder: 'Subscription IDs, comma separated (empty = all enabled)', style: 'width:100%;max-width:560px' })), dry = check('Dry run (-WhatIf) for remediation / rollback', true);
-    view.az = el('p', { class: 'muted' });
-    function az(w) { var s = needSel(); if (s.length) { act('azure', { tenantIds: s, what: w, subs: subs.value, whatIf: dry.input.checked }); } }
-    m.appendChild(card([el('h2', { text: 'Azure subscriptions' }), el('p', { class: 'muted', text: 'Customers with Azure subscriptions are detected automatically during every assessment and get the Azure baseline (47 controls) added to their score. Customers without subscriptions are skipped without any prompt.' }), el('div', { class: 'toolbar' }, [btn('Re-check which customers have Azure', '', function () { act('azure/check', { all: true }); })]), el('details', {}, [el('summary', { text: 'Manual Azure audit, remediation and rollback' }), subs, el('div', { style: 'height:10px' }), el('div', { class: 'toolbar' }, [btn('1  Audit', 'primary', function () { az('Audit'); }), btn('Import latest audit', '', function () { var s = needSel(); if (s.length) { act('import', { tenantIds: s, kind: 'azure' }); } }), btn('2  Remediate (interactive)', '', function () { az('Remediate'); }), btn('Rollback', 'danger', function () { az('Rollback'); }), dry.el]), view.az])]));
+    var req = el('div', {}, [
+      el('p', { text: 'To scan a customer the account you sign in with needs:' }),
+      (function () { var ul = el('ul'); ['Microsoft Entra: Global Reader and Security Reader (Global Administrator also works).', 'Permission to consent to the read-only Microsoft Graph permissions the scan asks for - the first time this needs a Global Administrator or Application Administrator (or an admin who has already approved them for the tenant).', 'Azure resources (only if the customer has subscriptions): Reader on the subscriptions, so the Azure checks can read them.', 'Exchange Online and Teams checks: a read-only role such as View-Only Organization Management and Teams Reader (Global Reader covers most of it).', 'For GDAP customers: the GDAP relationship must include Global Reader and Security Reader (and Reader on Azure for the Azure part).', 'On this computer: PowerShell 7.6 or newer (the tool installs it for your user if it is older) and internet access to the customer tenant.'].forEach(function (t) { ul.appendChild(el('li', { text: t })); }); return ul; })(),
+      el('p', { class: 'muted', text: 'The scan is read-only: it never changes anything in the customer tenant. Azure is detected automatically - customers without subscriptions are skipped for the Azure part.' })]);
+    m.appendChild(card([el('h2', { text: 'Requirements' }), req]));
   },
   security: function (m) {
     m.appendChild(heading('SECURITY', 'Security and data locations', 'ALSecuro runs only on this computer. This page shows exactly where data and sign-in tokens are stored, what is kept in memory only, and what ever leaves the PC.'));
@@ -514,9 +567,9 @@ var pageRefresh = {
   },
   packages: function () {
     api('GET', 'history').then(function (r) { if (view.hist) { view.hist.set(r.rows || []); } });
-    api('GET', 'tsettings?tenants=' + encodeURIComponent(selIds().join(','))).then(function (r) { if (view.tset) { view.tset.set(r.rows || []); } });
+    api('GET', 'tsettings?tenants=' + encodeURIComponent(selIds().join(','))).then(function (r) { if (view.tset) { view.tset.set(r.rows || [], r.manual || []); } });
     api('GET', 'applylog').then(function (r) { if (view.applog) { view.applog.set((r.rows || []).map(function (x, i) { x.k = i; return x; })); } });
-    api('GET', 'library').then(function (r) { if (view.lib) { view.lib.set(r.rows || []); if (view.libsum) { view.libsum.textContent = r.text || ''; } } });
+    api('GET', 'library').then(function (r) { if (view.menu) { buildSolutionMenu(r.rows || []); } });
     var s = selIds(); api('GET', 'recs?tenants=' + encodeURIComponent(s.join(','))).then(function (r) { if (!view.recs) { return; } view.recs.set((r.rows || []).map(function (x, i) { x.k = i; return x; })); });
     api('GET', 'licinfo?tenants=' + encodeURIComponent(s.join(','))).then(function (r) { if (!view.lic) { return; } view.lic.textContent = (r.rows || []).forEach ? '' : ''; (r.rows || []).forEach(function (x) { var box = el('div', { class: 'note' + (x.ok ? '' : ' warn') }); box.appendChild(el('b', { text: x.tenant + ': ' })); box.appendChild(document.createTextNode(x.ok ? x.plan + (x.addons ? ' + ' + x.addons : '') : (x.plan || 'not detected'))); if (x.evidence) { box.appendChild(el('div', { class: 'muted', text: 'Detected from: ' + x.evidence })); } if (x.skus) { box.appendChild(el('div', { class: 'muted', text: 'Active SKUs: ' + x.skus })); } view.lic.appendChild(box); }); });
     api('GET', 'pkg').then(function (r) { if (!view.pkg) { return; } view.pkg.set(r.rows || []); if (view.updDeploy) { view.updDeploy(); } var g = function (st) { return (r.rows || []).filter(function (x) { return x.state === st; }).length; }; if (view.psum) view.psum.textContent = 'To deploy (missing): ' + g('Missing') + '  |  Already present: ' + g('InDesiredState') + '  |  Manual (not auto-deployable): ' + g('Unsupported') + '  |  Unreadable: ' + g('Unreadable') + '  -  select rows and Deploy.'; });
@@ -525,6 +578,7 @@ var pageRefresh = {
     api('GET', 'alerts?filter=' + encodeURIComponent(view.af ? view.af.value : 'open')).then(function (r) { if (!view.alerts) { return; } S.cache.alertsHigh = r.high; updateChrome(); view.alerts.set((r.rows || []).map(function (x, i) { x.k = i; return x; })); view.asum.textContent = r.rows && (r.open + ' open alert(s), ' + r.high + ' high severity, across ' + r.customers + ' customer(s). ' + ((S.state && S.state.alertsText) || '')); });
   },
   clone: function () {
+    if (view.csel) { var rows = customerRows(), sg = JSON.stringify(rows.map(function (c) { return c.tenantId + c.session + c.plan; })); if (S.cache.cselSig !== sg) { S.cache.cselSig = sg; view.csel.set(rows); view.csel.setSelected(selIds().filter(function (i) { return rows.some(function (c) { return c.tenantId === i; }); })); } }
     api('GET', 'golden').then(function (r) {
       if (!view.golden) { return; }
       if (!Object.keys(view.types).length) { (r.types || []).forEach(function (t) { var c = check(t.title, true); view.types[t.id] = c.input; view.typeBox.appendChild(c.el); }); }
@@ -535,13 +589,12 @@ var pageRefresh = {
   },
   deepscan: function () {
     if (view.dsel) { var rows = customerRows(), sig = JSON.stringify(rows.map(function (c) { return c.tenantId + c.session; })); if (S.cache.dsSig !== sig) { S.cache.dsSig = sig; view.dsel.set(rows); view.dsel.setSelected(selIds().filter(function (i) { return rows.some(function (c) { return c.tenantId === i; }); })); } }
-    api('GET', 'azure/ready').then(function (r) { if (view.az) { view.az.textContent = r.ready ? 'Remediation and rollback scripts are ready.' : 'Audit is ready. Remediation/rollback also need these files in vendor\\azure: ' + (r.missing || []).join(', '); } });
     api('GET', 'zt/status').then(function (r) {
-      if (!view.zst) { return; } var s = r.status; var prep = S.state && S.state.deepScan && S.state.deepScan.preparing; view.zst.textContent = '';
+      if (!view.zst) { return; } var s = r.status; view.zst.textContent = '';
       var c = card([]); view.zst.appendChild(c);
-      c.appendChild(el('h2', { text: s.Ready ? 'Deep scan is ready' : (prep ? 'Preparing deep scan components...' : 'Deep scan components not ready') }));
-      c.appendChild(note(prep ? 'Downloading the components once (a few minutes). You can keep working.' : s.Message, s.Ready ? '' : 'warn'));
-      if (!s.Ready && !prep) { c.appendChild(el('div', { class: 'toolbar' }, [btn('Prepare now (one time, needs internet)', 'primary', function () { act('zt/build'); })])); }
+      c.appendChild(el('h2', { text: s.Ready ? 'Deep scan is ready' : (s.NeedsPwsh ? 'A newer PowerShell is needed' : 'Deep scan components missing') }));
+      c.appendChild(note(s.Message, s.Ready ? '' : 'warn'));
+      if (s.NeedsPwsh) { c.appendChild(el('div', { class: 'toolbar' }, [btn('Install the newest PowerShell for me (no admin rights)', 'primary', function () { act('zt/pwsh'); })])); }
     });
   },
   assessment: function () {
@@ -580,7 +633,7 @@ var pageRefresh = {
 buildNav();
 $('#themebtn').textContent = document.documentElement.getAttribute('data-theme') === 'dark' ? 'Light mode' : 'Dark mode';
 $('#themebtn').onclick = function () { setTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'); };
-$('#selchip').onclick = function () { location.hash = '#customers'; };
+$('#selchip').onclick = openCustomerPicker;
 window.addEventListener('hashchange', function () { show(location.hash.replace('#', '')); });
 setInterval(function () { if (S.page === 'dashboard' || S.page === 'alerts') { refreshPage(); } }, 15000);
 Promise.all([api('GET', 'state'), api('GET', 'uistate')]).then(function (rs) {

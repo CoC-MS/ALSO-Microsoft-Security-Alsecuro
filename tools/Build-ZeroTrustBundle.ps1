@@ -2,7 +2,7 @@
 .SYNOPSIS
     Builds the self-contained assessment engine bundle (Microsoft's open-source assessment module + dependencies, plus Az modules for the Azure baseline) in vendor/zerotrust (module + every dependency + integrity manifest).
 .DESCRIPTION
-    Run once (needs internet). ALSecuro runs this automatically in the background. Afterwards deep scans run fully from the folder: no Install-Module,
+    Run once (needs internet). Afterwards deep scans run fully from the folder: no Install-Module,
     no downloads at run time, files verified against bundle.json before every run.
     Layout:
       vendor/zerotrust/ZeroTrustAssessment/                         the module (Microsoft, MIT)

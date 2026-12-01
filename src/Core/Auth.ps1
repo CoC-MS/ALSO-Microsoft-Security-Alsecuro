@@ -12,7 +12,7 @@ $script:AsoClients = @{
 $script:AsoWriteScopes = @(
     'Policy.Read.All', 'Policy.ReadWrite.ConditionalAccess', 'Policy.ReadWrite.Authorization', 'Policy.ReadWrite.AuthenticationMethod', 'Policy.ReadWrite.ConsentRequest',
     'Application.Read.All', 'DeviceManagementConfiguration.ReadWrite.All', 'DeviceManagementApps.ReadWrite.All',
-    'DeviceManagementServiceConfig.ReadWrite.All', 'Group.ReadWrite.All'
+    'DeviceManagementServiceConfig.ReadWrite.All', 'Group.ReadWrite.All', 'Policy.ReadWrite.DeviceConfiguration', 'SharePointTenantSettings.ReadWrite.All'
 )
 
 # Read-only scopes used by the assessments (least privilege). Stage-1 enforcement uses its own elevated sign-in.

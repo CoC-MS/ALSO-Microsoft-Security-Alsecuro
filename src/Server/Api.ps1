@@ -65,7 +65,7 @@ function Invoke-AsoTick {
 
 
 # ---------- scheduler: keeps data fresh without the operator asking ----------
-$script:NewAlerts = New-Object System.Collections.Generic.List[object]; $script:AlertSeq = 0; $script:AlertsText = ''
+$script:AutoAssessed = @{}; $script:NewCustTick = [datetime]::MinValue; $script:NewAlerts = New-Object System.Collections.Generic.List[object]; $script:AlertSeq = 0; $script:AlertsText = ''
 function Get-AsoLiveTenants { @(Get-AsoCustomers | Where-Object { $_.Source -ne 'Demo' -and (Get-AsoSessionState $_) -eq 'signed-in' }) }
 function Test-AsoJobRunning([string]$Name) { @($script:ActiveJobs | Where-Object { $_.Name -eq $Name }).Count -gt 0 }
 
@@ -95,8 +95,16 @@ function Invoke-AsoScheduler {
                 } -OnDone { param($s) Save-AsoTokenCache; '' })
         }
     }
-    # 0) Deep-scan components: prepare automatically in the background (once, after start)
-    if ($cfg.deepScan.enabled -ne $false -and $cfg.deepScan.autoPrepare -ne $false -and ($now - $script:AppStart).TotalSeconds -ge 45) { Start-AsoZtPrepare }
+    # 2b) New customers: assess them as soon as they are signed in (read-only, no deep scan). Once per customer per run; a few at a time.
+    if (($now - $script:NewCustTick).TotalSeconds -ge 8 -and -not @($script:ActiveJobs | Where-Object { $_.Name -like 'Assessment*' }).Count) {
+        $script:NewCustTick = $now
+        $cand = @(Get-AsoCustomers | Where-Object { -not $script:AutoAssessed.ContainsKey($_.TenantId) -and ($_.Source -eq 'Demo' -or (Get-AsoSessionState $_) -eq 'signed-in') -and -not (Get-AsoResult $_.TenantId 'TenantSettings') } | Select-Object -First 5)
+        if ($cand.Count) {
+            foreach ($c in $cand) { $script:AutoAssessed[$c.TenantId] = $true }
+            Write-AsoLog "New customer(s) - assessing automatically: $(($cand | ForEach-Object { $_.DisplayName }) -join ', ')"
+            [void](Api-Assess @{ tenantIds = @($cand | ForEach-Object { $_.TenantId }); ids = @(Get-AsoAssessmentCatalog | ForEach-Object { $_.Id }); skipSignedOut = $true })
+        }
+    }
     # 3) Assessments: refresh tenants whose last assessment is older than N hours (default 6), one tenant batch at a time, never while you are working.
     $ah = if ($r.assessmentHours) { [double]$r.assessmentHours } else { 6 }
     if ($ah -gt 0 -and ($now - $script:AssessTick).TotalMinutes -ge 15 -and @($script:ActiveJobs).Count -eq 0 -and -not $script:ConsoleProc -and $script:ConsoleQueue.Count -eq 0) {
@@ -249,7 +257,7 @@ function Invoke-AsoApi {
         'GET secassess' { return Api-SecAssess }
         'GET licinfo' { return Api-LicInfo $Query }
         'GET fix/export' { $md = ConvertTo-AsoFixMarkdown @($script:LastFix); Send-AsoBytes $Ctx ([Text.Encoding]::UTF8.GetBytes($md)) 'text/markdown; charset=utf-8' 200 $script:CspApp 'ALSecuro-remediation-plan.md'; return [pscustomobject]@{ __sent = $true } }
-        'POST zt/build' { Start-AsoZtPrepare -Force; return @{ ok = $true; message = 'Preparing the deep-scan components in the background (needs internet once).' } }
+        'POST zt/pwsh' { [void](Add-AsoWebJob -Name 'Install newer PowerShell' -Script { Install-AsoNewPwsh } -OnDone { param($s) $script:ZtVerifiedStamp = $null; 'PowerShell installed for your user.' }); return @{ ok = $true } }
         # --- clone / backup ---
         'GET golden' { return @{ ok = $true; items = @(Get-AsoGoldenSnapshots | ForEach-Object { [pscustomobject]@{ id = [IO.Path]::GetFileName($_.File); name = $_.Name; source = $_.Source; created = $_.Created; resources = $_.Resources } }); types = @(Get-AsoCloneTypes | ForEach-Object { [pscustomobject]@{ id = $_.Id; title = $_.Title } }) } }
         'POST golden/create' { return Api-GoldenCreate $Body }
@@ -299,7 +307,7 @@ function Api-Security {
     @{
         ok = $true; dataDir = $d; remember = $remember; canRemember = [bool]$IsWindows; locations = $locs
         memoryOnly = @('Access tokens (about 1 hour, never written to disk)', 'Write-access sign-ins used to deploy policies (never stored, ask again each session)', 'Azure management sign-ins (never stored)')
-        leaves = @('login.microsoftonline.com - Microsoft sign-in', 'graph.microsoft.com - reading (and, only when you deploy, changing) customer tenant settings', 'management.azure.com - Azure subscriptions and the Azure baseline (only if you run it)', 'github.com / codeload.github.com - one-way download of ALSO policies and licensing guides (nothing is uploaded)', 'DNS queries for the verified domains of your customers - email authentication (SPF / DMARC / DKIM) checks', 'powershellgallery.com - only when the deep-scan components are prepared')
+        leaves = @('login.microsoftonline.com - Microsoft sign-in', 'graph.microsoft.com - reading (and, only when you deploy, changing) customer tenant settings', 'management.azure.com - Azure subscriptions and the Azure baseline (only if you run it)', 'github.com / codeload.github.com - one-way download of ALSO policies and licensing guides (nothing is uploaded)', 'DNS queries for the verified domains of your customers - email authentication (SPF / DMARC / DKIM) checks', 'github.com (PowerShell releases) - only if you let the tool install PowerShell 7 for your user (Start.cmd or the Deep scan page)')
         network = 'The console listens on 127.0.0.1 only (this computer), on a random port, protected by a one-time secret; it stops after 30 idle minutes.'
         scopes = @($script:AsoGraphScopes)
     }
@@ -313,7 +321,7 @@ function Get-AsoApiState {
         assessments = @(Get-AsoAssessmentCatalog | ForEach-Object { [pscustomobject]@{ id = $_.Id; title = $_.Title } })
         busy = ($script:ActiveJobs.Count -gt 0)
         policyUpdates = @($script:PolicyUpdates); alertSeq = $script:AlertSeq; newAlerts = @($script:NewAlerts.ToArray() | Select-Object -Last 5); alertsText = $script:AlertsText
-        deepScan = @{ enabled = ((Get-AsoConfig).deepScan.enabled -ne $false); preparing = $script:ZtPreparing }
+        deepScan = @{ enabled = ((Get-AsoConfig).deepScan.enabled -ne $false) }
     }
 }
 
@@ -353,8 +361,8 @@ function Api-Assess($Body) {
             if ($pc -and -not $s.Failed -and @($pc.tenants).Count) {
                 $azure = @{}; foreach ($o in @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['AzureCheck'] })) { $azure[[string]$o.AzureCheck] = $o }
                 $azMissing = @(Test-AsoAzureModules); $withAz = @($azure.Values | Where-Object { $_.Count -gt 0 })
-                if ($withAz.Count -and $azMissing.Count) { $notes += 'Azure baseline waiting for its components to finish preparing.'; Start-AsoZtPrepare }
-                $ztReady = $true; if ($pc.deep) { $ztReady = (Get-AsoZtBundleStatus).Ready; if (-not $ztReady) { $notes += 'Deep scan components are still being prepared - deep scan skipped for now.'; Start-AsoZtPrepare } }
+                if ($withAz.Count -and $azMissing.Count) { $notes += 'Azure baseline skipped: its components (vendor/zerotrust) are not part of this copy of ALSecuro.' }
+                $ztReady = $true; if ($pc.deep) { $ztReady = (Get-AsoZtBundleStatus).Ready; if (-not $ztReady) { $notes += 'Deep scan skipped: its components are not part of this copy of ALSecuro.' } }
                 foreach ($c in @($pc.tenants)) {
                     $t = $c
                     if ($pc.deep -and $ztReady) { $sb = { Start-AsoZeroTrustRun -Tenant $t }.GetNewClosure(); $ex = { [void](Import-AsoZeroTrustReport -Tenant $t) }.GetNewClosure(); Add-AsoConsoleTask "Deep scan - $($t.DisplayName)" $sb $ex; $n++ }
@@ -476,7 +484,7 @@ function Api-TSettings($Query) {
         [pscustomobject]@{ id = [string]$s.id; area = [string]$s.area; title = [string]$s.title; recommended = [string]$s.options.recommended.label; alternative = [string]$s.options.alternative.label
             state = $(if (-not $st.Count -or ($ok -eq 0 -and $drift -eq 0)) { 'Not assessed' } elseif ($drift) { "$drift of $($st.Count) differ from the recommendation" } else { "All $ok follow the recommendation" }) }
     }
-    @{ ok = $true; rows = @($rows) }
+    @{ ok = $true; rows = @($rows); manual = @((Read-AsoJson (Join-Path (Get-AsoRoot) 'config/tenant-settings-apply.json')).manual | ForEach-Object { [pscustomobject]@{ area = [string]$_.area; title = [string]$_.title; how = [string]$_.how } }) }
 }
 
 function Api-TSettingsApply($Body) {
@@ -640,9 +648,8 @@ function Api-ZeroTrust($Body) {
     $demo = @($t | Where-Object { $_.Source -eq 'Demo' }); $real = @($t | Where-Object { $_.Source -ne 'Demo' })
     foreach ($d in $demo) { Set-AsoDemoTenant $d; try { New-AsoDemoSecurityReports -Tenant $d -Engine -Azure } catch { Write-AsoLog "Demo reports: $($_.Exception.Message)" 'WARN' } }
     $n = 0; $st = Get-AsoZtBundleStatus
-    if (-not $st.Ready -and $real.Count) { Start-AsoZtPrepare -Force }
     if ($st.Ready) { foreach ($c in $real) { $tt = $c; $sb = { Start-AsoZeroTrustRun -Tenant $tt }.GetNewClosure(); $ex = { [void](Import-AsoZeroTrustReport -Tenant $tt) }.GetNewClosure(); Add-AsoConsoleTask "Assessment engine - $($tt.DisplayName)" $sb $ex; $n++ } }
-    @{ ok = $true; message = ((@("$n console check(s) queued.") + $(if ($demo.Count) { 'Demo customers updated.' }) + $(if (-not $st.Ready -and $real.Count) { "Deep scan components are being prepared in the background now (one-time download) - run the deep scan again in a few minutes." })) -join ' ') }
+    @{ ok = $true; message = ((@("$n console check(s) queued.") + $(if ($demo.Count) { 'Demo customers updated.' }) + $(if (-not $st.Ready -and $real.Count) { "$($st.Message)" })) -join ' ') }
 }
 
 function Api-SecAssess {

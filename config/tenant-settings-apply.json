@@ -274,6 +274,199 @@
      }
     }
    }
+  },
+  {
+   "id": "TS-SECDEF",
+   "area": "Sign-in",
+   "title": "Security defaults",
+   "key": "TS-SECDEF",
+   "path": "/policies/identitySecurityDefaultsEnforcementPolicy",
+   "options": {
+    "recommended": {
+     "label": "Off (Conditional Access is used instead)",
+     "body": {
+      "isEnabled": false
+     }
+    },
+    "alternative": {
+     "label": "On (only for tenants without Conditional Access)",
+     "body": {
+      "isEnabled": true
+     }
+    }
+   }
+  },
+  {
+   "id": "TS-DEVMFA",
+   "area": "Devices",
+   "title": "Require multifactor authentication to register or join devices",
+   "key": "TS-DEVMFA",
+   "path": "/policies/deviceRegistrationPolicy",
+   "options": {
+    "recommended": {
+     "label": "Required",
+     "body": {
+      "multiFactorAuthConfiguration": "required"
+     }
+    },
+    "alternative": {
+     "label": "Not required",
+     "body": {
+      "multiFactorAuthConfiguration": "notRequired"
+     }
+    }
+   }
+  },
+  {
+   "id": "TS-LAPS",
+   "area": "Devices",
+   "title": "Windows LAPS (local admin passwords stored in Entra)",
+   "key": "TS-LAPS",
+   "path": "/policies/deviceRegistrationPolicy",
+   "options": {
+    "recommended": {
+     "label": "Enabled",
+     "body": {
+      "localAdminPassword": {
+       "isEnabled": true
+      }
+     }
+    },
+    "alternative": {
+     "label": "Disabled",
+     "body": {
+      "localAdminPassword": {
+       "isEnabled": false
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "TS-SPO-SHARING",
+   "area": "SharePoint and OneDrive",
+   "title": "External sharing level",
+   "key": "TS-SPO-SHARING",
+   "path": "/admin/sharepoint/settings",
+   "options": {
+    "recommended": {
+     "label": "New and existing guests only",
+     "body": {
+      "sharingCapability": "externalUserSharingOnly"
+     }
+    },
+    "alternative": {
+     "label": "Anyone (anonymous links)",
+     "body": {
+      "sharingCapability": "externalUserAndGuestSharing"
+     }
+    }
+   }
+  },
+  {
+   "id": "TS-SPO-RESHARE",
+   "area": "SharePoint and OneDrive",
+   "title": "Guests can re-share items they do not own",
+   "key": "TS-SPO-RESHARE",
+   "path": "/admin/sharepoint/settings",
+   "options": {
+    "recommended": {
+     "label": "Blocked",
+     "body": {
+      "isResharingByExternalUsersEnabled": false
+     }
+    },
+    "alternative": {
+     "label": "Allowed",
+     "body": {
+      "isResharingByExternalUsersEnabled": true
+     }
+    }
+   }
+  },
+  {
+   "id": "TS-SPO-LEGACY",
+   "area": "SharePoint and OneDrive",
+   "title": "Legacy authentication protocols",
+   "key": "TS-SPO-LEGACY",
+   "path": "/admin/sharepoint/settings",
+   "options": {
+    "recommended": {
+     "label": "Blocked",
+     "body": {
+      "isLegacyAuthProtocolsEnabled": false
+     }
+    },
+    "alternative": {
+     "label": "Allowed",
+     "body": {
+      "isLegacyAuthProtocolsEnabled": true
+     }
+    }
+   }
+  },
+  {
+   "id": "TS-SPO-INVITEMATCH",
+   "area": "SharePoint and OneDrive",
+   "title": "Guest must sign in with the invited email address",
+   "key": "TS-SPO-INVITEMATCH",
+   "path": "/admin/sharepoint/settings",
+   "options": {
+    "recommended": {
+     "label": "Required",
+     "body": {
+      "isRequireAcceptingUserToMatchInvitedUserEnabled": true
+     }
+    },
+    "alternative": {
+     "label": "Not required",
+     "body": {
+      "isRequireAcceptingUserToMatchInvitedUserEnabled": false
+     }
+    }
+   }
+  }
+ ],
+ "manual": [
+  {
+   "title": "Break-glass (emergency access) accounts",
+   "area": "Sign-in",
+   "how": "Create two cloud-only Global Administrator accounts named svr_ea_01 and svr_ea_02 with long random passwords stored offline, exclude them from Conditional Access (the ALSO CA packages use the break-glass exclusion group), and alert on their sign-ins."
+  },
+  {
+   "title": "Unified audit log",
+   "area": "Compliance",
+   "how": "Microsoft Purview portal > Audit > Start recording user and admin activity. On new tenants run Enable-OrganizationCustomization first (Exchange Online PowerShell), wait, then enable the audit log."
+  },
+  {
+   "title": "Restrict access to the Microsoft Entra admin center",
+   "area": "Users",
+   "how": "Entra admin center > Identity > Users > User settings > Restrict access to Microsoft Entra admin center = Yes. (No public API.)"
+  },
+  {
+   "title": "LinkedIn account connections and Keep me signed in",
+   "area": "Users",
+   "how": "Entra admin center > Users > User settings: turn LinkedIn account connections off and Show keep user signed in off. (No public API.)"
+  },
+  {
+   "title": "Teams third-party and custom apps",
+   "area": "Teams",
+   "how": "Teams admin center > Teams apps > Manage apps > Org-wide app settings: block third-party apps and custom app uploads by default."
+  },
+  {
+   "title": "Admin consent workflow",
+   "area": "Applications",
+   "how": "Entra admin center > Enterprise applications > Consent and permissions > Admin consent settings: enable the workflow and name reviewers (reviewers are required, so this cannot be switched on automatically)."
+  },
+  {
+   "title": "Defender for Office 365 preset security policies",
+   "area": "Email",
+   "how": "Defender portal > Email and collaboration > Policies and rules > Threat policies > Preset security policies: turn on Standard (or Strict) protection for all recipients."
+  },
+  {
+   "title": "Defender XDR / Defender for Endpoint advanced settings",
+   "area": "Endpoint",
+   "how": "Defender portal > Settings > Endpoints > Advanced features: enable Microsoft Intune connection, EDR in block mode and automated investigation. (Portal only.)"
   }
  ]
 }

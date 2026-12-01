@@ -115,8 +115,33 @@ function Get-AsoHealthScore($Findings) {
     [int][math]::Max(0, [math]::Round(100 - $pen))
 }
 
+function Get-AsoReportPortalLinks {
+    <# Links to the admin portals of THIS customer's tenant so the operator can verify what a report says. Only used inside reports. #>
+    param([string]$TenantId, [string]$ResultId)
+    $e = "https://entra.microsoft.com/$TenantId/#view/"; $i = "https://intune.microsoft.com/$TenantId/#view/"; $d = "https://security.microsoft.com/?tid=$TenantId"; $l = @()
+    $add = { param($Label, $Url) $script:__l += , @{ Label = $Label; Url = $Url } }; $script:__l = @()
+    switch ($ResultId) {
+        'EnterpriseApps' { & $add 'Entra: Enterprise applications' "${e}Microsoft_AAD_IAM/StartboardApplicationsMenuBlade/~/AppAppsPreview"; & $add 'Entra: App registrations' "${e}Microsoft_AAD_RegisteredApps/ApplicationsListBlade/quickStartType~/null/sourceType/Microsoft_AAD_IAM" }
+        'Roles' { & $add 'Entra: Roles and administrators' "${e}Microsoft_AAD_IAM/RolesManagementMenuBlade/~/AllRoles"; & $add 'Entra: PIM' "https://entra.microsoft.com/$TenantId/#view/Microsoft_Azure_PIMCommon/CommonMenuBlade/~/quickStart" }
+        'AuthMethods' { & $add 'Entra: Authentication methods' "${e}Microsoft_AAD_IAM/AuthenticationMethodsMenuBlade/~/AdminAuthMethods"; & $add 'Entra: User registration details' "${e}Microsoft_AAD_IAM/AuthenticationMethodsMenuBlade/~/UserRegistrationDetails" }
+        'InactiveUsers' { & $add 'Entra: Users' "${e}Microsoft_AAD_UsersAndTenants/UserManagementMenuBlade/~/AllUsers" }
+        'SitesGroups' { & $add 'Microsoft 365 admin: Active sites' 'https://admin.microsoft.com/sharepoint'; & $add 'Microsoft 365 admin: Groups' 'https://admin.microsoft.com/Adminportal/Home#/groups' }
+        'Devices' { & $add 'Intune: Devices' "${i}Microsoft_Intune_Devices/DevicesMenu/~/overview"; & $add 'Entra: Devices' "${e}Microsoft_AAD_Devices/DevicesMenuBlade/~/Devices" }
+        'ConditionalAccess' { & $add 'Entra: Conditional Access policies' "${e}Microsoft_AAD_ConditionalAccess/ConditionalAccessBlade/~/Policies"; & $add 'Entra: Named locations' "${e}Microsoft_AAD_ConditionalAccess/NamedLocationsBlade" }
+        'SecurityAlerts' { & $add 'Defender: Incidents' "https://security.microsoft.com/incidents?tid=$TenantId"; & $add 'Defender: Alerts' "https://security.microsoft.com/alerts?tid=$TenantId" }
+        'TenantSettings' { & $add 'Entra: User settings' "${e}Microsoft_AAD_UsersAndTenants/UserManagementMenuBlade/~/UserSettings"; & $add 'Entra: External collaboration' "${e}Microsoft_AAD_IAM/AllowlistPolicyBlade"; & $add 'Entra: Authentication methods' "${e}Microsoft_AAD_IAM/AuthenticationMethodsMenuBlade/~/AdminAuthMethods"; & $add 'SharePoint admin: Sharing' 'https://admin.microsoft.com/sharepoint?page=sharing&modal=sharing' }
+        'Licensing' { & $add 'Microsoft 365 admin: Licenses' 'https://admin.microsoft.com/Adminportal/Home#/licenses' }
+        'AzureBaseline' { & $add 'Azure portal' "https://portal.azure.com/$TenantId"; & $add 'Defender for Cloud' "https://portal.azure.com/$TenantId/#view/Microsoft_Azure_Security/SecurityMenuBlade/~/0" }
+        'SecurityAssessment' { & $add 'Entra overview' "https://entra.microsoft.com/$TenantId"; & $add 'Defender portal' $d }
+        'ZeroTrust' { & $add 'Entra overview' "https://entra.microsoft.com/$TenantId" }
+        default { & $add 'Entra' "https://entra.microsoft.com/$TenantId" }
+    }
+    $out = @($script:__l); $script:__l = @(); $out
+}
+
 function Export-AsoDetailReport {
     param([Parameter(Mandatory)]$Result, [Parameter(Mandatory)][string]$Path, [string]$BackHref = 'index.html')
+    $Result = $Result | Select-Object *, @{ n = 'PortalLinks'; e = { @(Get-AsoReportPortalLinks -TenantId $Result.TenantId -ResultId $Result.Id) } }
     $json = ConvertTo-AsoSafeJsonForHtml $Result 14
     $title = "$($Result.Title) - $($Result.TenantName)"
     $body = @'
@@ -129,6 +154,7 @@ var R=DATA,cur=0,sortKey=null,sortDir=1,limit=500;
 document.getElementById('h').textContent=R.Title;document.getElementById('sub').textContent=R.TenantName+' | generated '+R.GeneratedUtc+' | status: '+R.Status;
 var k=document.getElementById('kpis');(R.Kpis||[]).forEach(function(x){var t=el('div','tile '+x.Severity);t.appendChild(el('div','v',(x.Value===null||x.Value===undefined?'n/a':x.Value)+(x.Unit||'')));t.appendChild(el('div','l',x.Label));k.appendChild(t);});
 (R.Notes||[]).forEach(function(n){document.getElementById('notes').appendChild(el('div','note',n));});
+if((R.PortalLinks||[]).length){var pl=el('div','note');pl.appendChild(el('b','','Verify in the portal: '));R.PortalLinks.forEach(function(x){if(/^https:\/\/(entra|intune|security|admin|portal)\.(microsoft|azure)\.com\//.test(x.Url)){var a=el('a','',x.Label);a.href=x.Url;a.target='_blank';a.rel='noopener noreferrer';a.style.marginRight='14px';pl.appendChild(a);}});document.getElementById('notes').appendChild(pl);}
 var F=document.getElementById('findings');var order={Critical:0,High:1,Medium:2,Low:3,Info:4};
 var fs=(R.Findings||[]).slice().sort(function(a,b){return order[a.Severity]-order[b.Severity];});
 if(!fs.length){F.appendChild(el('div','find','No findings. 🎉'));}
@@ -160,7 +186,7 @@ function Export-AsoCustomerOverview {
     param([Parameter(Mandatory)]$Customer, [Parameter(Mandatory)][object[]]$Results, [Parameter(Mandatory)][string]$Path)
     $data = [pscustomobject]@{
         Customer = [pscustomobject]@{ Name = $Customer.DisplayName; Domain = $Customer.DefaultDomain; TenantId = $Customer.TenantId }
-        Assessments = @($Results | ForEach-Object { [pscustomobject]@{ Id = $_.Id; Title = $_.Title; Status = $_.Status; Generated = $_.GeneratedUtc; Kpis = $_.Kpis; Findings = $_.Findings; Href = "$(ConvertTo-AsoSlug $_.Id).html" } })
+        Assessments = @($Results | ForEach-Object { [pscustomobject]@{ Id = $_.Id; Title = $_.Title; Status = $_.Status; Generated = $_.GeneratedUtc; Kpis = $_.Kpis; Findings = $_.Findings; Href = "$(ConvertTo-AsoSlug $_.Id).html"; PortalLinks = @(Get-AsoReportPortalLinks -TenantId $Customer.TenantId -ResultId $_.Id) } })
     }
     $body = '<h1 id="h"></h1><div class="sub" id="sub"></div><h2>Assessments</h2><div class="grid2" id="grid"></div><h2>All findings</h2><div class="card" id="all"></div>'
     $js = @'
@@ -168,7 +194,7 @@ document.getElementById('h').textContent=DATA.Customer.Name;document.getElementB
 var g=document.getElementById('grid');var all=[];var order={Critical:0,High:1,Medium:2,Low:3,Info:4};
 DATA.Assessments.forEach(function(a){var c=el('div','card');var p=el('div');p.style.padding='14px';var h=el('h2','',a.Title);h.style.margin='0 0 8px';p.appendChild(h);p.appendChild(el('div','muted',a.Status+' | '+a.Generated));
 var t=el('div','tiles');t.style.margin='12px 0';(a.Kpis||[]).slice(0,4).forEach(function(x){var d=el('div','tile '+x.Severity);d.appendChild(el('div','v',(x.Value===null?'n/a':x.Value)+(x.Unit||'')));d.appendChild(el('div','l',x.Label));t.appendChild(d);});p.appendChild(t);
-var l=el('a','',"Open detailed report →");l.href=a.Href;p.appendChild(l);c.appendChild(p);g.appendChild(c);
+var l=el('a','',"Open detailed report →");l.href=a.Href;p.appendChild(l);(a.PortalLinks||[]).forEach(function(x){if(/^https:\/\/(entra|intune|security|admin|portal)\.(microsoft|azure)\.com\//.test(x.Url)){var q=el('a','',x.Label);q.href=x.Url;q.target='_blank';q.rel='noopener noreferrer';q.style.marginLeft='14px';p.appendChild(q);}});c.appendChild(p);g.appendChild(c);
 (a.Findings||[]).forEach(function(f){all.push({a:a.Title,f:f});});});
 all.sort(function(x,y){return order[x.f.Severity]-order[y.f.Severity];});var A=document.getElementById('all');
 if(!all.length){A.appendChild(el('div','find','No findings.'));}

@@ -119,7 +119,6 @@
   },
   "deepScan": {
     "enabled": true,
-    "autoPrepare": false,
     "days": 30
   },
   "refresh": {

@@ -1,8 +1,14 @@
-name: Build assessment engine bundle
-# Creates / refreshes vendor/zerotrust (the bundled assessment engine: Microsoft ZeroTrustAssessment + pinned dependencies + integrity manifest) and commits it,
-# so the tool works offline with nothing to install. Run manually, or monthly to pick up new Microsoft releases.
+name: Build deep-scan bundle
+# Creates vendor/zerotrust (Microsoft's open-source assessment module + pinned dependencies + Az modules + integrity manifest) and commits it,
+# so ALSecuro ships with everything it needs and nothing is installed or downloaded on the PC.
+# Runs automatically when it is missing (after a push to main), manually on demand, and monthly to pick up new Microsoft releases.
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/zerotrust-bundle.yml'
+      - 'tools/Build-ZeroTrustBundle.ps1'
   schedule:
     - cron: '17 4 1 * *'
 permissions:
@@ -12,20 +18,28 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install latest stable PowerShell (the engine needs 7.6+)
+      - name: Skip when the bundle already exists (push events only)
+        id: chk
+        shell: pwsh
+        run: |
+          if ('${{ github.event_name }}' -eq 'push' -and (Test-Path vendor/zerotrust/bundle.json)) { 'skip=true' | Out-File $env:GITHUB_OUTPUT -Append } else { 'skip=false' | Out-File $env:GITHUB_OUTPUT -Append }
+      - name: Install latest stable PowerShell
+        if: steps.chk.outputs.skip == 'false'
         shell: powershell
         run: |
           iex "& { $(irm https://aka.ms/install-powershell.ps1) } -UseMSI -Quiet"
           echo "C:\Program Files\PowerShell\7" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
       - name: Build bundle
+        if: steps.chk.outputs.skip == 'false'
         shell: pwsh
         run: |
           $PSVersionTable.PSVersion
           ./tools/Build-ZeroTrustBundle.ps1
       - name: Commit bundle
+        if: steps.chk.outputs.skip == 'false'
         shell: pwsh
         run: |
           git config user.name  "alsecuro-bot"
           git config user.email "alsecuro-bot@users.noreply.github.com"
           git add -A vendor/zerotrust
-          if (git status --porcelain vendor/zerotrust) { git commit -m "Update assessment engine bundle"; git push } else { "No changes" }
+          if (git status --porcelain vendor/zerotrust) { git commit -m "Update deep-scan bundle"; git pull --rebase; git push } else { "No changes" }

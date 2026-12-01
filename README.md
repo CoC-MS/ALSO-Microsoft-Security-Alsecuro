@@ -18,6 +18,7 @@ Everything you set up is remembered when you close and re-open the window (selec
 | | |
 |---|---|
 | **Dashboard** | One wide page: critical and high Defender alerts first, then findings sorted critical → high, then every customer sorted by risk (score, critical/high, alerts, apps with owners, tenant-setting drift, MFA, Azure, freshness). Updates itself. |
+| **Customer picker** | The "N customers selected" button in the header opens a list on any page; Clone & Backup and Deep scan also show the customers directly. |
 | **Customers** | Sign-in state per customer. **Re-authenticate** button for direct customers whose sign-in expired (GDAP customers use your partner sign-in and never need it). |
 | **Assessment** | One score per customer from tenant-wide settings (incl. SPF/DMARC/DKIM), enterprise apps and permissions, who owns which apps, admin roles, MFA methods, inactive users/guests, sites and groups, devices, Conditional Access, licences and Defender alerts. Azure is checked automatically for customers that have subscriptions and skipped for those that do not. |
 | **Alerts** | Defender XDR alerts from all customers, fetched incrementally about every 90 seconds. New high/critical alerts pop up and can raise desktop notifications. |
@@ -26,7 +27,7 @@ Everything you set up is remembered when you close and re-open the window (selec
 | **Tenant-wide settings** (Policies & Fixes) | Tick settings such as user app registration, guest access, consent, passkeys, SMS/voice, choose the value and apply to the selected customers; previous values are saved for undo. |
 | **Documentation** (Settings) | Documents every policy and tenant-wide setting of chosen customers as a Word file and a print-ready page (Save as PDF). Read-only. |
 | **Clone & Backup** | Snapshot a well-configured tenant, compare other tenants to it and apply the difference; back up and restore a tenant's own configuration. |
-| **Deep scan** | A slower, much deeper scan on selected or all customers. Everything it needs ships in the folder (downloaded once, only when you first run a deep scan, then fully offline). |
+| **Deep scan** | A slower, much deeper scan on selected or all customers, only when you start it (assessments never do). Everything it needs is inside the ALSecuro folder (`vendor/zerotrust`); nothing is installed or downloaded on the PC. The page lists the roles and consents the account needs. |
 
 Changes to a customer tenant are always: dry run first, Conditional Access policies created **off**, Intune policies unassigned, nothing deleted, restore point written, **undo** available. Changes need a separate admin sign-in per customer, which the tool opens automatically the first time you deploy or change something.
 
@@ -64,7 +65,6 @@ The data folder is locked to your Windows account (and SYSTEM). Keep the disk en
 - `management.azure.com` – Azure subscriptions and the Azure baseline
 - `github.com` / `codeload.github.com` – one-way download of ALSO policies and licensing guides (nothing is uploaded)
 - DNS lookups of your customers' verified domains (SPF / DMARC / DKIM)
-- `powershellgallery.com` – only once, to prepare the deep-scan components
 
 **How the local server is protected**
 
@@ -100,7 +100,7 @@ src/Packages     licence detection, policy packages, remediation plan
 src/Clone        snapshot / compare / apply / undo engine
 src/Integrations policy sync, Azure baseline, deep scan
 vendor/azure     Azure audit / remediation / rollback scripts
-vendor/zerotrust deep-scan components (created automatically, hash-verified)
+vendor/zerotrust deep-scan components (committed by the GitHub Action, hash-verified)
 config           thresholds, licence map, package map, remediation map
 tests            Test-Offline.ps1, Test-Packages.ps1
 ```
@@ -109,7 +109,7 @@ tests            Test-Offline.ps1, Test-Packages.ps1
 
 - Azure **remediation and rollback** need `lib\*.ps1`, `handlers\RemediationHandlers.ps1` and `config\remediation.json` next to the scripts in `vendor/azure/` (the Deep scan page shows what is missing). The audit works without them.
 - Sign-in activity needs Entra ID P1/P2, PIM data needs P2/Governance, Intune data needs Intune; sections degrade with a note.
-- Deep scans need PowerShell 7.6+ (the module's requirement) and a one-time internet download of its components. `tools/Build-ZeroTrustBundle.ps1` (or the GitHub Action) can prepare the folder ahead of time for offline PCs.
+- Deep scans need PowerShell 7.6+ (the tool offers to install it for your user if older). The deep-scan components (`vendor/zerotrust`, Microsoft's module plus dependencies) are created by the GitHub Action *Build deep-scan bundle*, which runs automatically after the first push and monthly and commits the folder; if you run from a copy without that folder, run the Action once (Actions > Build deep-scan bundle > Run workflow) and download again.
 - Remembered sign-ins use Windows DPAPI; on other operating systems sign-ins stay in memory only.
 - Tested against a fake Graph and the real policy content (`tests/`) and by driving the UI in a browser. **Not yet verified against live tenants on Windows**: treat first use as a smoke test.
 

@@ -12,13 +12,13 @@ function Get-AsoZtBundleStatus {
     $manifestPath = Join-Path $root 'bundle.json'; $psd1 = Join-Path $root 'ZeroTrustAssessment/ZeroTrustAssessment.psd1'
     $res = [ordered]@{ Ready = $false; Message = ''; Version = ''; BuiltUtc = ''; RequiredPwsh = ''; Files = 0 }
     if (-not (Test-Path $manifestPath) -or -not (Test-Path $psd1)) {
-        $res.Message = 'The deep-scan components are not in vendor/zerotrust yet. ALSecuro prepares them automatically in the background (one-time download, needs internet); afterwards deep scans run fully from the folder.'
+        $res.Message = 'The deep-scan components are not part of this copy of ALSecuro (folder vendor/zerotrust). The released package includes them. If you downloaded the source from GitHub, open the repository > Actions > "Build deep-scan bundle" > Run workflow once (it adds the folder automatically), then download ALSecuro again.'
         return [pscustomobject]$res
     }
     $m = Read-AsoJson $manifestPath; $res.Version = [string]$m.moduleVersion; $res.BuiltUtc = [string]$m.builtUtc; $res.Files = @($m.files.PSObject.Properties).Count
     try { $req = (Import-PowerShellDataFile $psd1).PowerShellVersion; $res.RequiredPwsh = [string]$req } catch { }
-    if ($res.RequiredPwsh -and $PSVersionTable.PSVersion -lt [version]$res.RequiredPwsh) {
-        $res.Message = "Deep scans need PowerShell $($res.RequiredPwsh) or newer (this is $($PSVersionTable.PSVersion)). Install it with: winget install --id Microsoft.PowerShell"; return [pscustomobject]$res
+    if ($res.RequiredPwsh -and -not (Find-AsoPwsh -MinVersion ([version]$res.RequiredPwsh))) {
+        $res.Message = "Deep scans need PowerShell $($res.RequiredPwsh) or newer and this computer has $($PSVersionTable.PSVersion). Use the button below to install the newest PowerShell for your user (no administrator rights needed)."; $res | Add-Member -NotePropertyName NeedsPwsh -NotePropertyValue $true -Force; return [pscustomobject]$res
     }
     if ($script:ZtVerifiedStamp -ne $m.builtUtc) {
         $bad = @()
@@ -51,25 +51,15 @@ Import-Module $(ConvertTo-AsoPsLiteral (Join-Path $root 'ZeroTrustAssessment/Zer
 Connect-ZtAssessment -TenantId $(ConvertTo-AsoPsLiteral $Tenant.TenantId)
 Invoke-ZtAssessment -Path $(ConvertTo-AsoPsLiteral $out) -Days $days -DisableTelemetry
 "@
-    Start-AsoConsole -Title "ALSecuro - deep scan - $($Tenant.DisplayName)" -Command ($cmd -replace "`r?`n", '; ') -WorkingDirectory $out
+    Start-AsoConsole -Title "ALSecuro - deep scan - $($Tenant.DisplayName)" -Command ($cmd -replace "`r?`n", '; ') -WorkingDirectory $out -MinPwsh $(if ($st.RequiredPwsh) { [version]$st.RequiredPwsh } else { [version]'7.0' })
 }
 
-$script:ZtPreparing = $false; $script:ZtPrepareTried = [datetime]::MinValue
-function Start-AsoZtPrepare {
-    <# Downloads and assembles the deep-scan components in the background (one time). No console window; progress shows in the job list. Retries at most every 6 hours unless -Force. #>
-    param([switch]$Force)
-    if ((Get-AsoConfig).deepScan.enabled -eq $false -or $script:ZtPreparing) { return }
-    if (-not $Force -and ((Get-Date) - $script:ZtPrepareTried).TotalHours -lt 6) { return }
-    $st = Get-AsoZtBundleStatus; if ($st.Ready -and -not $Force) { return }
-    $script = Join-Path (Get-AsoRoot) 'tools/Build-ZeroTrustBundle.ps1'; if (-not (Test-Path $script)) { return }
-    $script:ZtPreparing = $true; $script:ZtPrepareTried = Get-Date
-    [void](Add-AsoWebJob -Name 'Prepare deep-scan components' -Arguments @{ S = $script } -Script { Send-AsoMessage 'Preparing deep-scan components (one-time download)...'; & $AsoArgs.S 6>&1 | ForEach-Object { Send-AsoMessage ([string]$_) } } -OnDone { param($s)
-            $script:ZtPreparing = $false; $script:ZtVerifiedStamp = $null
-            if ($s.Failed) { return 'Could not prepare the deep-scan components (internet access to powershellgallery.com needed): ' + $s.Error }
-            'Deep-scan components are ready.' })
+function Install-AsoNewPwsh {
+    # Only needed when this PC has a PowerShell older than the deep scan requires: installs the newest one for the current user (no admin).
+    $script = Join-Path (Get-AsoRoot) 'tools/Install-PowerShell.ps1'
+    if (-not $IsWindows -or -not (Test-Path $script)) { throw 'Automatic PowerShell installation is only available on Windows.' }
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script 2>&1 | ForEach-Object { Send-AsoMessage ([string]$_) }
 }
-
-function Start-AsoZtBundleBuild { Start-AsoZtPrepare -Force }
 
 function Get-AsoZeroTrustReportHtml($Tenant) {
     $p = Join-Path (Join-Path (Get-AsoTenantDir $Tenant.TenantId) 'zerotrust') 'ZeroTrustAssessmentReport.html'
