@@ -9,27 +9,49 @@ function Invoke-AsoSitesGroupsAssessment {
 
     Add-AsoSafe $res 'SharePoint site usage' { $ctx.sites = @(Get-AsoGraphCsvReport -Tenant $Tenant -Path "/reports/getSharePointSiteUsageDetail(period='D180')") }
     Add-AsoSafe $res 'Group activity report' { $ctx.gAct = @(Get-AsoGraphCsvReport -Tenant $Tenant -Path "/reports/getOffice365GroupsActivityDetail(period='D180')") }
-    Add-AsoSafe $res 'Groups' { $ctx.groups = @(Invoke-AsoGraph -Tenant $Tenant -Uri '/groups?$select=id,displayName,groupTypes,mail,mailEnabled,securityEnabled,visibility,createdDateTime,renewedDateTime,resourceProvisioningOptions,membershipRule,onPremisesSyncEnabled&$expand=owners($select=id,displayName,userPrincipalName,accountEnabled,userType)&$top=100') }
+    Add-AsoSafe $res 'Groups' { $ctx.groups = @(Invoke-AsoGraph -Tenant $Tenant -Uri '/groups?$select=id,displayName,groupTypes,mail,mailNickname,mailEnabled,securityEnabled,visibility,createdDateTime,renewedDateTime,resourceProvisioningOptions,membershipRule,onPremisesSyncEnabled&$top=999') }
+    # Owners: $expand=owners is capped at 20 objects by Graph, so read them with $batch (20 groups per call, all owners of each group).
+    Add-AsoSafe $res 'Group owners' {
+        $need = @($ctx.groups | Where-Object { -not $_.PSObject.Properties['owners'] -and (@($_.groupTypes) -contains 'Unified' -or ($_.securityEnabled -and -not $_.onPremisesSyncEnabled)) })
+        if ($need.Count) {
+            $reqs = @($need | ForEach-Object { @{ id = [string]$_.id; url = "/groups/$($_.id)/owners?`$select=id,displayName,userPrincipalName,accountEnabled,userType&`$top=100" } })
+            $ob = Invoke-AsoGraphBatch -Tenant $Tenant -Requests $reqs
+            foreach ($g in $need) { $b = $ob[[string]$g.id]; $g | Add-Member -NotePropertyName owners -NotePropertyValue @($b.value) -Force; if ($null -eq $b) { $g | Add-Member -NotePropertyName ownersUnknown -NotePropertyValue $true -Force } }
+        }
+    }
 
     # --- sites ---
+    $byAlias = @{}; foreach ($g in $ctx.groups) { if ($g.mailNickname -and (@($g.groupTypes) -contains 'Unified')) { $byAlias[([string]$g.mailNickname).ToLowerInvariant()] = $g } }
+    $systemRx = '(?i)/(portals/|search$|search/|sites/contentTypeHub|sites/appcatalog|sites/CompliancePolicyCenter|sites/Search)|-my\.sharepoint\.com'
+    $refresh = ''
     $siteRows = New-Object System.Collections.Generic.List[object]
     $concealed = $false
     foreach ($s in $ctx.sites) {
         if ($s.'Is Deleted' -eq 'True') { continue }
+        if (-not $refresh -and $s.'Report Refresh Date') { $refresh = [string]$s.'Report Refresh Date' }
+        if ([string]$s.'Site URL' -match $systemRx) { continue }
         $lastRaw = [string]$s.'Last Activity Date'
         $last = $null; if ($lastRaw) { try { $last = ([datetime]$lastRaw).ToUniversalTime() } catch { } }
         $days = if ($last) { [int]($now - $last).TotalDays } else { $null }
         $owner = [string]$s.'Owner Display Name'; $upn = [string]$s.'Owner Principal Name'
-        if ($owner -match '^[0-9A-F]{32}$') { $concealed = $true }
+        $hidden = ($owner -match '^[0-9A-F]{32}$') -or ($upn -match '^[0-9A-F]{32}$'); if ($hidden) { $concealed = $true; $owner = ''; $upn = '' }
+        # Group-connected sites (Teams, M365 groups): the real owners are the group owners, matched by the site URL alias = group mail nickname.
+        $alias = ''; if ([string]$s.'Site URL' -match '(?i)/(sites|teams)/([^/]+)') { $alias = $Matches[2].ToLowerInvariant() }
+        $ownerSource = 'Site owner'; $grp = $null; if ($alias -and $byAlias.ContainsKey($alias)) { $grp = $byAlias[$alias] }
+        if ($grp -and -not $grp.ownersUnknown) {
+            $go = @($grp.owners); $ownerSource = 'Group owners'
+            $owner = (@($go | ForEach-Object { if ($_.displayName) { $_.displayName } else { $_.userPrincipalName } }) -join '; '); $upn = (@($go | ForEach-Object { $_.userPrincipalName } | Where-Object { $_ }) -join '; ')
+        }
         $inactive = (-not $last) -or ($days -ge [int]$t.inactiveSiteDays)
-        $noOwner = [string]::IsNullOrWhiteSpace($owner) -and [string]::IsNullOrWhiteSpace($upn)
+        $noOwner = [string]::IsNullOrWhiteSpace($owner) -and [string]::IsNullOrWhiteSpace($upn) -and -not $hidden
         $storageMb = if ($s.'Storage Used (Byte)') { [math]::Round([double]$s.'Storage Used (Byte)' / 1MB, 1) } else { 0 }
         $siteRows.Add([pscustomobject]@{
-                Url = [string]$s.'Site URL'; Template = [string]$s.'Root Web Template'; Owner = $owner; OwnerUpn = $upn; LastActivity = if ($last) { $last.ToString('yyyy-MM-dd') } else { '' }
+                Url = [string]$s.'Site URL'; Template = [string]$s.'Root Web Template'; Owner = $(if ($hidden) { '(names hidden by Microsoft 365 privacy setting)' } else { $owner }); OwnerSource = $(if ($hidden) { 'Hidden' } else { $ownerSource }); OwnerUpn = $upn; LastActivity = if ($last) { $last.ToString('yyyy-MM-dd') } else { '' }
                 DaysInactive = $days; Files = [int]$s.'File Count'; ActiveFiles = [int]$s.'Active File Count'; StorageMB = $storageMb
                 Inactive = $inactive; NoOwner = $noOwner; Flags = ((@(if ($inactive) { 'Inactive' }; if ($noOwner) { 'No owner' })) -join ', ')
             })
     }
+    if ($refresh) { $res.Notes.Add("SharePoint activity comes from the Microsoft 365 usage report, last refreshed by Microsoft on $refresh (it lags 2-3 days). System sites (hubs, search, app catalog, OneDrive) are excluded.") }
     if ($concealed) { $res.Notes.Add('Microsoft 365 "conceal user, group and site names" is on: owner names in usage reports are hashed. Turn it off in the M365 admin center > Settings > Reports to see real owner names.') }
 
     # --- groups ---
@@ -87,7 +109,7 @@ function Invoke-AsoSitesGroupsAssessment {
     if ($gInactive.Count) { $res.Findings.Add((New-AsoFinding -Severity Low -Title 'Inactive Microsoft 365 groups' -Count $gInactive.Count -Recommendation 'Enable group expiration policy.')) }
 
     $res.Tables.Add((New-AsoTable 'sites' 'SharePoint sites' @(
-                (New-AsoCol Url 'Site URL'), (New-AsoCol Flags 'Flags' badge), (New-AsoCol Owner 'Owner'), (New-AsoCol OwnerUpn 'Owner UPN'), (New-AsoCol LastActivity 'Last activity' date), (New-AsoCol DaysInactive 'Days inactive' number),
+                (New-AsoCol Url 'Site URL'), (New-AsoCol Flags 'Flags' badge), (New-AsoCol Owner 'Owner(s)'), (New-AsoCol OwnerUpn 'Owner UPN'), (New-AsoCol OwnerSource 'Owner source'), (New-AsoCol LastActivity 'Last activity' date), (New-AsoCol DaysInactive 'Days inactive' number),
                 (New-AsoCol Files 'Files' number), (New-AsoCol ActiveFiles 'Active files' number), (New-AsoCol StorageMB 'Storage (MB)' number), (New-AsoCol Template 'Template')
             ) @($siteRows | Sort-Object @{e = { -not $_.Flags } }, @{e = { -[int]$_.DaysInactive } })))
     $res.Tables.Add((New-AsoTable 'groups' 'Groups and teams' @(
