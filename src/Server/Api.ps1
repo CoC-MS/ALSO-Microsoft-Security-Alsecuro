@@ -104,7 +104,7 @@ function Invoke-AsoScheduler {
         if ($cand.Count) {
             foreach ($c in $cand) { $script:AutoAssessed[$c.TenantId] = $true }
             Write-AsoLog "New customer(s) - assessing automatically: $(($cand | ForEach-Object { $_.DisplayName }) -join ', ')"
-            [void](Api-Assess @{ tenantIds = @($cand | ForEach-Object { $_.TenantId }); ids = @(Get-AsoAssessmentCatalog | ForEach-Object { $_.Id }); skipSignedOut = $true })
+            [void](Api-Assess @{ tenantIds = @($cand | ForEach-Object { $_.TenantId }); ids = @(Get-AsoAssessmentCatalog | ForEach-Object { $_.Id }); skipSignedOut = $true; limitToGranted = $true })
         }
     }
     # 3) Assessments: refresh tenants whose last assessment is older than N hours (default 6), one tenant batch at a time, never while you are working.
@@ -294,6 +294,9 @@ function Invoke-AsoApi {
         'GET azure/ready' { $r = Get-AsoAzureRemediationReadiness; return @{ ok = $true; ready = $r.Ready; missing = @($r.Missing) } }
         'POST azure' { return Api-Azure $Body }
         'GET zt/status' { return @{ ok = $true; status = (Get-AsoZtBundleStatus) } }
+        'POST zt/vcredist' {
+            if (-not $Body.confirmed) { return New-AsoNeedConfirm 'Download the Microsoft Visual C++ Redistributable from Microsoft and install it? Windows will ask for administrator approval. Only the installer signed by Microsoft is run.' }
+            [void](Add-AsoWebJob -Name 'Install Visual C++ Redistributable' -Script { Install-AsoVcRedist | Out-Null } -OnDone { param($s) 'Visual C++ Redistributable installed - you can start the deep scan now.' }); return @{ ok = $true } }
         'POST zt/run' { if ((Get-AsoConfig).deepScan.enabled -eq $false) { return New-AsoErr 'Deep scans are switched off in config/app.json.' }; return Api-ZeroTrust $Body }
         'GET secassess' { return Api-SecAssess }
         'GET licinfo' { return Api-LicInfo $Query }
@@ -380,7 +383,7 @@ function Api-Assess($Body) {
     if ($need.Count) { if ($skip) { $targets = @($targets | Where-Object { $_.DisplayName -notin $need }); if (-not $targets.Count) { return @{ ok = $true } } } else { return New-AsoErr ("These customers need a sign-in first: " + ($need -join ', ')) } }
     # Permissions on demand: manual runs ask for the missing permissions; automatic runs only use what is already granted.
     $idsBy = @{}
-    if (-not ($skip -or [bool]$Body.limitToGranted)) { $ns = New-AsoNeedScopes $targets $ids; if ($ns) { return $ns } }
+    if (-not ($auto -or [bool]$Body.limitToGranted)) { $ns = New-AsoNeedScopes $targets $ids; if ($ns) { return $ns } }
     else {
         $keepT = @()
         foreach ($t in $targets) {
@@ -619,7 +622,7 @@ function Api-Vulns {
         $r = Get-AsoResult $c.TenantId 'Vulnerabilities'
         if (-not $r) { $cust.Add([pscustomobject]@{ tenantId = $c.TenantId; name = $c.DisplayName; state = 'Not assessed yet'; critical = $null; high = $null; medium = $null; exploitable = $null; exposedDevices = $null; devicesCritical = $null; updated = '' }); continue }
         $k = Get-AsoKpiMap $r
-        if ($r.Status -eq 'Unavailable') { $cust.Add([pscustomobject]@{ tenantId = $c.TenantId; name = $c.DisplayName; state = 'No Defender vulnerability data (skipped)'; critical = $null; high = $null; medium = $null; exploitable = $null; exposedDevices = $null; devicesCritical = $null; updated = $r.GeneratedUtc }); continue }
+        if ($r.Status -eq 'Unavailable') { $cust.Add([pscustomobject]@{ tenantId = $c.TenantId; name = $c.DisplayName; state = $(if (@($r.Notes).Count) { [string]@($r.Notes)[0] } else { 'No Defender vulnerability data (skipped)' }); critical = $null; high = $null; medium = $null; exploitable = $null; exposedDevices = $null; devicesCritical = $null; updated = $r.GeneratedUtc }); continue }
         $cust.Add([pscustomobject]@{ tenantId = $c.TenantId; name = $c.DisplayName; state = 'OK'; critical = $k['critical']; high = $k['high']; medium = $k['medium']; exploitable = $k['exploitable']; exposedDevices = $k['exposedDevices']; devicesCritical = $k['devicesCritical']; updated = $r.GeneratedUtc })
         foreach ($t in @($r.Tables)) {
             foreach ($row in @($t.Rows)) {
@@ -736,6 +739,7 @@ function Api-ZeroTrust($Body) {
     $demo = @($t | Where-Object { $_.Source -eq 'Demo' }); $real = @($t | Where-Object { $_.Source -ne 'Demo' })
     foreach ($d in $demo) { Set-AsoDemoTenant $d; try { New-AsoDemoSecurityReports -Tenant $d -Engine -Azure } catch { Write-AsoLog "Demo reports: $($_.Exception.Message)" 'WARN' } }
     $n = 0; $st = Get-AsoZtBundleStatus
+    if ($real.Count -and -not (Test-AsoVcRedist)) { return @{ ok = $false; needsVcRedist = $true; error = 'The deep scan needs the Microsoft Visual C++ Redistributable, which is not installed on this computer.' } }
     if ($st.Ready) { foreach ($c in $real) { $tt = $c; $sb = { Start-AsoZeroTrustRun -Tenant $tt }.GetNewClosure(); $ex = { [void](Import-AsoZeroTrustReport -Tenant $tt) }.GetNewClosure(); Add-AsoConsoleTask "Deep scan - $($tt.DisplayName)" $sb $ex; $n++; if ([int]$tt.AzureSubCount -gt 0 -and -not @(Test-AsoAzureModules).Count) { $sb2 = { Start-AsoAzureAudit -Tenant $tt }.GetNewClosure(); $ex2 = { [void](Import-AsoAzureReport -Tenant $tt) }.GetNewClosure(); Add-AsoConsoleTask "Azure full baseline (47 controls) - $($tt.DisplayName)" $sb2 $ex2; $n++ } } }
     @{ ok = $true; message = ((@("$n console check(s) queued.") + $(if ($demo.Count) { 'Demo customers updated.' }) + $(if (-not $st.Ready -and $real.Count) { "$($st.Message)" })) -join ' ') }
 }

@@ -130,3 +130,23 @@ function Import-AsoZeroTrustReport {
     [void](Update-AsoSecurityAssessment -Tenant $Tenant)
     $res
 }
+
+
+function Test-AsoVcRedist {
+    <# The deep scan's local database engine needs the Microsoft Visual C++ Redistributable (x64). Windows only; $true elsewhere. #>
+    if (-not $IsWindows) { return $true }
+    try { $k = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\X64' -ErrorAction Stop; return ([int]$k.Installed -eq 1) } catch { }
+    try { return [bool](Test-Path (Join-Path $env:SystemRoot 'System32\vcruntime140.dll')) -and [bool](Test-Path (Join-Path $env:SystemRoot 'System32\msvcp140.dll')) } catch { return $false }
+}
+function Install-AsoVcRedist {
+    <# Downloads Microsoft's installer, checks that it is signed by Microsoft, then runs it elevated (Windows shows its normal admin prompt). #>
+    $f = Join-Path (Get-AsoSubDir 'tokens') 'vc_redist.x64.exe'
+    Invoke-WebRequest -Uri 'https://aka.ms/vs/17/release/vc_redist.x64.exe' -OutFile $f -UseBasicParsing
+    $sig = Get-AuthenticodeSignature -FilePath $f
+    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { Remove-Item $f -Force -ErrorAction SilentlyContinue; throw 'The downloaded installer is not signed by Microsoft - not run.' }
+    $p = Start-Process -FilePath $f -ArgumentList '/install', '/quiet', '/norestart' -Verb RunAs -Wait -PassThru
+    Remove-Item $f -Force -ErrorAction SilentlyContinue
+    if ($p.ExitCode -notin 0, 1638, 3010) { throw "The installer ended with code $($p.ExitCode)." }
+    Write-AsoLog "Visual C++ Redistributable installed (exit code $($p.ExitCode))"
+    $p.ExitCode
+}

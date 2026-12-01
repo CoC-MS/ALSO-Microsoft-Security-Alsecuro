@@ -101,6 +101,12 @@ function act(path, body) {
         return new Promise(function (resolve) { var t0 = Date.now(); (function wait() { api('GET', 'state').then(function (s) { var rows = (s.customers || []).filter(function (c) { return r.tenantIds.indexOf(c.tenantId) >= 0; }); if (rows.length && rows.every(function (c) { return c.azureWrite; })) { resolve(true); } else if (Date.now() - t0 > 300000) { resolve(false); } else { setTimeout(wait, 1500); } }); })(); });
       }).then(function (ok) { return ok ? act(path, body) : null; });
     }
+    if (r && r.needsVcRedist) {
+      return modal('One more component is needed', 'The deep scan needs the Microsoft Visual C++ Redistributable (a standard Microsoft runtime). ALSecuro can download it from Microsoft, check its signature and install it. Windows will ask for administrator approval once. After that, start the deep scan again.', { ok: 'Install now', cancel: 'Not now' }).then(function (ok) {
+        if (!ok) { return null; } toast('Installing - approve the Windows administrator prompt.');
+        return api('POST', 'zt/vcredist', { confirmed: true }).then(function () { return waitJobs('Install Visual C++').then(function () { return api('GET', 'state').then(function (s) { var j = (s.jobs || []).filter(function (x) { return x.name.indexOf('Install Visual C++') === 0; })[0]; if (j && j.state === 'failed') { toast('Install failed: ' + j.error, true); return null; } toast('Installed. Starting the deep scan...'); return act(path, body); }); }); });
+      });
+    }
     if (r && r.needsScopes) {
       return ensureScopes(r).then(function (ok) {
         if (ok) { return act(path, body); }
@@ -534,6 +540,7 @@ var pageBuilders = {
       act('pkg/compare', { tenantIds: s, families: fam, tierOverride: ov.join(','), all: true, contentCompare: cc.input.checked });
     }
     function compareImport() { var s = needSel(); if (!s.length) { return; } if (!S.importId) { toast('Choose a folder first.', true); return; } act('pkg/compare', { tenantIds: s, importId: S.importId, contentCompare: cc2.input.checked }); }
+    m.appendChild(card([el('h2', { text: 'Guided deployment' }), el('p', { class: 'muted', text: 'The easiest way: choose customers, choose what to deploy, review, preview and deploy - step by step with Next / Back and status messages.' }), el('div', { class: 'toolbar' }, [btn('Start guided deployment', 'primary', openDeployWizard), btn('Undo a deployment', '', function () { showPolicyTab('delete'); })])]));
     m.appendChild(selBar());
     var ccM = check('Also compare policy content (detect settings that differ from the JSON, not only missing policies)', false);
     function compareAuto() { var s = needSel(); if (!s.length) { return; } act('pkg/compare', { tenantIds: s, tierOverride: to.value.trim(), all: true, contentCompare: cc.input.checked }); }
@@ -783,4 +790,173 @@ Promise.all([api('GET', 'state'), api('GET', 'uistate')]).then(function (rs) {
   var start = location.hash.replace('#', '') || ((r.customers || []).length ? S.ui.page : '') || 'home';
   show(start); updateChrome(); poll();
 });
+
+/* ---------- ALSO policy templates: guided deployment (Next / Back wizard) ---------- */
+function wzWaitJob(namePrefix, t0, onTick) {
+  return new Promise(function (resolve) {
+    var seen = false, start = Date.now();
+    (function wait() {
+      api('GET', 'state').then(function (s) {
+        S.state = s; var js = (s.jobs || []).filter(function (j) { return j.name.indexOf(namePrefix) === 0 && Date.parse(j.started) >= t0 - 3000; });
+        var run = js.filter(function (j) { return j.state === 'running'; })[0]; if (run) { seen = true; }
+        if (onTick) { onTick(run, s.progress || {}); }
+        if (!run && (seen || Date.now() - start > 6000)) { resolve(js.sort(function (a, b) { return b.id - a.id; })[0] || null); }
+        else if (Date.now() - start > 900000) { resolve(null); } else { setTimeout(wait, 1200); }
+      });
+    })();
+  });
+}
+function openDeployWizard() {
+  var W = { step: 0, cust: {}, mode: 'auto', rows: [], plan: null, caState: 'off', bg: '', busy: false, dryDone: false, result: null };
+  selIds().forEach(function (i) { W.cust[i] = true; });
+  var STEPS = ['Customers', 'What to deploy', 'Check tenants', 'Review', 'Preview', 'Deploy', 'Result'];
+  var ov = el('div', { class: 'modal' }); var box = el('div', { class: 'modalbox wizard' }); ov.appendChild(box);
+  var head = el('div', { class: 'wzsteps' }), body = el('div', { class: 'wzbody' }), foot = el('div', { class: 'mactions' }), status = el('div', { class: 'wzstatus' });
+  box.appendChild(el('h3', { text: 'Deploy ALSO policy templates' })); box.appendChild(head); box.appendChild(body); box.appendChild(status); box.appendChild(foot); document.body.appendChild(ov);
+  var libLoaded = false, importInfo = el('p', { class: 'muted', text: S.importId ? 'A folder is already imported - you can compare it, or choose another.' : 'No folder chosen yet.' });
+  function close() { ov.remove(); persistSelected(); refreshPage(); }
+  function setStatus(t, cls) { status.textContent = ''; if (t) { status.appendChild(el('div', { class: 'note ' + (cls || '') }, [cls === 'busy' ? el('span', { class: 'spin' }) : null, document.createTextNode(t)])); } }
+  function chosen() { return Object.keys(W.cust).filter(function (k) { return W.cust[k]; }); }
+  function drawHead() { head.textContent = ''; STEPS.forEach(function (n, i) { head.appendChild(el('div', { class: 'wzstep' + (i === W.step ? ' on' : '') + (i < W.step ? ' done' : '') }, [el('span', { class: 'wzn', text: i < W.step ? '✓' : String(i + 1) }), el('span', { text: n })])); }); }
+  function nav(back, next, nextLabel, nextDisabled, cancelLabel) {
+    foot.textContent = '';
+    foot.appendChild(btn(cancelLabel || 'Cancel', 'ghost', function () { if (W.busy && !confirm('A job is still running. Close this window anyway? The job continues in the background.')) { return; } close(); }));
+    if (back) { foot.appendChild(btn('Back', '', back)); }
+    if (next) { var b = btn(nextLabel || 'Next', 'primary', next); b.disabled = !!nextDisabled; foot.appendChild(b); return b; }
+  }
+  function go(n) { W.step = n; draw(); }
+  function drawCustomers() {
+    body.appendChild(el('h4', { text: 'Step 1 - Which customers?' })); body.appendChild(el('p', { class: 'muted', text: 'Tick the customers that should receive the policies. Nothing changes in a tenant until the last step.' }));
+    var q = el('input', { type: 'text', placeholder: 'Search customers...', style: 'width:100%;margin:6px 0' }); body.appendChild(q);
+    var list = el('div', { class: 'pickerlist' }); var rows = customerRows(); var items = [];
+    rows.forEach(function (c) {
+      var cb = el('input', { type: 'checkbox' }); cb.checked = !!W.cust[c.tenantId]; cb.onchange = function () { W.cust[c.tenantId] = cb.checked; upd(); };
+      var row = el('label', { class: 'pickrow' }, [cb, el('span', { text: c.name }), el('span', { class: 'muted', text: '  ' + (c.domain || '') }), el('span', { class: 'badge', text: c.session || '' })]);
+      list.appendChild(row); items.push({ c: c, row: row, cb: cb });
+    });
+    if (!rows.length) { list.appendChild(el('p', { class: 'muted', text: 'No customers yet - add them on the Customers page first.' })); }
+    q.oninput = function () { var t = q.value.toLowerCase(); items.forEach(function (x) { x.row.style.display = (x.c.name + ' ' + (x.c.domain || '')).toLowerCase().indexOf(t) >= 0 ? '' : 'none'; }); };
+    body.appendChild(list);
+    body.appendChild(el('div', { class: 'toolbar' }, [btn('Select all', 'sm', function () { items.forEach(function (x) { if (x.row.style.display !== 'none') { x.cb.checked = true; W.cust[x.c.tenantId] = true; } }); upd(); }), btn('Select none', 'sm', function () { items.forEach(function (x) { x.cb.checked = false; W.cust[x.c.tenantId] = false; }); upd(); }), el('span', { class: 'muted', id: 'wzcount' })]));
+    var nb = nav(null, function () { go(1); }, 'Next', true);
+    function upd() { var n = chosen().length; $('#wzcount').textContent = n + ' selected'; nb.disabled = !n; }
+    upd();
+  }
+  function drawWhat() {
+    body.appendChild(el('h4', { text: 'Step 2 - What should be deployed?' }));
+    var modes = [['auto', 'Automatic - by licence', 'ALSecuro reads each customer’s licences and picks the matching ALSO tier for every solution.'], ['manual', 'I choose the solutions', 'Pick exactly what the customers need, for example only Windows or only Conditional Access.'], ['import', 'Import a folder of JSON files', 'Use a policy folder you downloaded (Conditional Access, Settings catalog, Compliance ... sub-folders).']];
+    var cards = el('div', { class: 'wzmodes' });
+    modes.forEach(function (m) { var c = el('div', { class: 'wzmode' + (W.mode === m[0] ? ' on' : ''), onclick: function () { W.mode = m[0]; draw(); } }, [el('b', { text: m[1] }), el('span', { class: 'muted', text: m[2] })]); cards.appendChild(c); });
+    body.appendChild(cards);
+    var cc = check(W.mode === 'import' ? 'Also compare policy content (recommended for imports)' : 'Also compare policy content (find settings that differ, not only missing policies)', W.content === undefined ? W.mode === 'import' : W.content); cc.input.onchange = function () { W.content = cc.input.checked; };
+    if (W.mode === 'manual') {
+      var menu = el('div', { class: 'solmenu' }); body.appendChild(menu); view.solSel = view.solSel || S.ui.sol || {};
+      var fill = function (rows) { var saved = view.menu; view.menu = menu; try { buildSolutionMenu(rows); } finally { view.menu = saved; } };
+      if (W.lib) { fill(W.lib); } else { menu.appendChild(el('p', { class: 'muted', text: 'Loading the list of solutions...' })); api('GET', 'library').then(function (r) { W.lib = r.rows || []; menu.textContent = ''; fill(W.lib); }); }
+    }
+    if (W.mode === 'import') {
+      var folderIn = el('input', { type: 'file', webkitdirectory: true, multiple: true, style: 'display:none' });
+      folderIn.onchange = function () {
+        var fl = Array.prototype.filter.call(folderIn.files, function (f) { return /\.json$/i.test(f.name); }); if (!fl.length) { toast('No JSON files in that folder.', true); return; }
+        var name = (fl[0].webkitRelativePath || '').split('/')[0] || 'folder'; var out = [], done = 0, total = 0; fl.forEach(function (f) { total += f.size; }); if (total > 38 * 1024 * 1024) { toast('That folder is too large (over 38 MB).', true); return; }
+        importInfo.textContent = 'Reading ' + fl.length + ' file(s)...';
+        fl.forEach(function (f) { var rd = new FileReader(); rd.onload = function () { out.push({ path: f.webkitRelativePath || f.name, content: String(rd.result) }); if (++done === fl.length) { api('POST', 'pkg/import', { name: name, files: out }).then(function (r) { if (r && r.ok) { S.importId = r.importId; importInfo.textContent = 'Imported "' + name + '": ' + r.summary; } else { importInfo.textContent = (r && r.error) || 'Import failed.'; toast(importInfo.textContent, true); } draw2(); }); } }; rd.readAsText(f); });
+        folderIn.value = '';
+      };
+      body.appendChild(el('div', { class: 'toolbar' }, [btn('Choose folder...', '', function () { folderIn.click(); }), folderIn])); body.appendChild(importInfo);
+    }
+    body.appendChild(cc.el);
+    var nb = nav(function () { go(0); }, function () { if (W.mode === 'manual' && !manualFams().length) { toast('Tick at least one solution.', true); return; } if (W.mode === 'import' && !S.importId) { toast('Choose a folder first.', true); return; } go(2); }, 'Next: check the customers');
+    function draw2() { if (W.step === 1) { draw(); } }
+  }
+  function manualFams() { var f = []; Object.keys(view.solSel || {}).forEach(function (k) { if (view.solSel[k] && view.solSel[k].on) { f.push(k); } }); return f; }
+  function drawCheck() {
+    body.appendChild(el('h4', { text: 'Step 3 - Reading the customers' }));
+    var info = el('p', { class: 'muted', text: 'ALSecuro compares ' + chosen().length + ' customer(s) with the ALSO templates. This only reads - nothing is changed.' }); body.appendChild(info);
+    var bar = el('div', { class: 'wzbar' }, [el('div', { class: 'wzfill' })]); body.appendChild(bar);
+    var fill = bar.firstChild; fill.style.width = '8%';
+    W.busy = true; nav(function () { go(1); }, null, null, true); foot.firstChild.disabled = false;
+    var req = { tenantIds: chosen() };
+    if (W.mode === 'import') { req.importId = S.importId; req.contentCompare = W.content === undefined ? true : W.content; }
+    else { req.all = true; req.contentCompare = !!W.content; if (W.mode === 'manual') { var fam = [], ov2 = []; Object.keys(view.solSel).forEach(function (f) { var x = view.solSel[f]; if (x && x.on) { fam.push(f); if (x.tier && x.tier !== 'auto') { ov2.push(f + ':' + x.tier); } } }); req.families = fam; req.tierOverride = ov2.join(','); } else { req.tierOverride = ''; } }
+    var t0 = Date.now(); setStatus('Starting...', 'busy');
+    act('pkg/compare', req).then(function (r) {
+      if (!r || r.ok === false) { W.busy = false; setStatus((r && r.error) || 'The comparison did not start. Go back and try again.', 'warn'); nav(function () { go(1); }, function () { go(2); }, 'Try again'); return; }
+      return wzWaitJob('Compare', t0, function (run, pr) { var v = pr.value > 0 ? pr.value : 30; fill.style.width = Math.max(8, v) + '%'; setStatus(pr.text || 'Reading the tenants...', 'busy'); }).then(function (job) {
+        W.busy = false; fill.style.width = '100%';
+        if (job && job.state === 'failed') { setStatus('The comparison failed: ' + (job.error || 'unknown error'), 'warn'); nav(function () { go(1); }, function () { go(2); }, 'Try again'); return; }
+        api('GET', 'pkg').then(function (p) { W.rows = p.rows || []; setStatus(''); go(3); });
+      });
+    });
+  }
+  function selectable(r) { return r.state === 'Missing' || (r.state === 'Drifted' && r.type !== 'ConditionalAccessPolicy'); }
+  function drawReview() {
+    body.appendChild(el('h4', { text: 'Step 4 - Review and choose the policies' }));
+    var miss = W.rows.filter(function (r) { return r.state === 'Missing'; }).length, have = W.rows.filter(function (r) { return r.state === 'InDesiredState'; }).length, diff = W.rows.filter(function (r) { return r.state === 'Drifted'; }).length;
+    body.appendChild(el('p', {}, [el('span', { class: 'badge b-warn', text: miss + ' not deployed' }), document.createTextNode(' '), el('span', { class: 'badge b-ok', text: have + ' already in tenant' }), document.createTextNode(' '), diff ? el('span', { class: 'badge', text: diff + ' differ from the JSON' }) : null]));
+    if (!W.rows.length) { body.appendChild(note('Nothing was found to deploy for this selection. Go back and choose other solutions or customers.', 'warn')); nav(function () { go(1); }, null); return; }
+    var cnt = el('b', { text: '' });
+    W.plan = makePlanView({ empty: 'Nothing to show.', onChange: function () { upd(); } }); W.plan.set(W.rows);
+    W.plan.selectWhere(function (r) { return r.state === 'Missing'; });
+    body.appendChild(el('div', { class: 'toolbar' }, [btn('Select all missing', 'sm', function () { W.plan.selectWhere(function (r) { return r.state === 'Missing'; }); upd(); }), btn('Missing + differing', 'sm', function () { W.plan.selectWhere(selectable); upd(); }), btn('Select none', 'sm', function () { W.plan.setSelected([]); upd(); }), el('span', {}, [cnt, document.createTextNode(' selected')])]));
+    var scroll = el('div', { class: 'wzscroll' }, [W.plan.el]); body.appendChild(scroll);
+    var nb = nav(function () { go(1); }, function () { W.sel = W.plan.selectedRows().filter(selectable); W.dryDone = false; go(4); }, 'Next: options and preview', true);
+    function upd() { var n = W.plan.selectedRows().filter(selectable).length; cnt.textContent = String(n); if (nb) { nb.disabled = !n; } }
+    upd();
+  }
+  function resultTable(rows) {
+    var t = makeTable({ key: 'k', search: false, max: 260, columns: [{ k: 'outcome', l: 'Result', t: 'badge' }, { k: 'tenant', l: 'Customer' }, { k: 'type', l: 'Type' }, { k: 'name', l: 'Policy' }, { k: 'detail', l: 'Details / error', pre: true }], empty: 'No results.' });
+    t.set((rows || []).map(function (x, i) { x.k = i; return x; })); return t;
+  }
+  function counts(rows) { var c = {}; (rows || []).forEach(function (r) { c[r.outcome] = (c[r.outcome] || 0) + 1; }); return Object.keys(c).map(function (k) { return c[k] + ' ' + k.toLowerCase(); }).join(', '); }
+  function runApply(dry, done) {
+    W.busy = true; var t0 = Date.now(); setStatus(dry ? 'Preparing the preview...' : 'Deploying...', 'busy'); foot.querySelectorAll('button').forEach(function (b) { if (b.textContent !== 'Cancel') { b.disabled = true; } });
+    var body0 = { rowIds: W.sel.map(function (r) { return r.id; }), dry: dry, bg: W.bg, caState: W.caState, includeDrifted: W.sel.some(function (r) { return r.state === 'Drifted'; }) }; if (!dry) { body0.confirmed = true; }
+    return act('pkg/apply', body0).then(function (r) {
+      if (!r || r.ok === false) { W.busy = false; setStatus((r && r.error) || 'Cancelled before anything was changed.', r && r.error ? 'warn' : ''); if (W.step === 5) { go(4); } else { draw(); } return; }
+      return wzWaitJob(dry ? 'Dry run' : 'Apply configuration', t0, function (run, pr) { setStatus((dry ? 'Preview: ' : 'Deploying: ') + (pr.text || 'working...'), 'busy'); }).then(function (job) {
+        W.busy = false; return api('GET', 'applylog').then(function (a) { done(job, a.rows || []); });
+      });
+    });
+  }
+  function drawOptions() {
+    body.appendChild(el('h4', { text: 'Step 5 - Options and preview' }));
+    var by = {}; W.sel.forEach(function (r) { (by[r.tenantId] = by[r.tenantId] || { name: r.tenant, rows: [] }).rows.push(r); });
+    var cust = {}; customerRows().forEach(function (c) { cust[c.tenantId] = c; });
+    var t = el('table', { class: 'kvt' });
+    Object.keys(by).forEach(function (id) { var g = by[id]; var ca = g.rows.filter(function (r) { return r.type === 'ConditionalAccessPolicy'; }).length; var oth = g.rows.length - ca; var c = cust[id] || {}; t.appendChild(el('tr', {}, [el('th', { text: g.name }), el('td', { text: g.rows.length + ' item(s): ' + ca + ' Conditional Access, ' + oth + ' Intune / groups / other' }), el('td', {}, [el('span', { class: 'badge ' + (c.write ? 'b-ok' : ''), text: c.write ? 'Sign-in ready' : 'You will be asked to approve the write permission' })])])); });
+    body.appendChild(t);
+    body.appendChild(note('Conditional Access policies are created OFF (or report-only). Intune policies are created unassigned. Nothing is deleted. Groups and named locations the policies need are created automatically. A restore point is saved so the whole deployment can be undone.'));
+    var caSel = el('select', {}, [el('option', { value: 'off', text: 'Conditional Access policies: create OFF (recommended)' }), el('option', { value: 'report', text: 'Conditional Access policies: create in report-only' })]); caSel.value = W.caState; caSel.onchange = function () { W.caState = caSel.value; };
+    var bgIn = uiField('bg', el('input', { type: 'text', placeholder: 'Break-glass group id (GUID) to exclude from new Conditional Access policies - optional', style: 'width:100%;margin-top:10px' })); bgIn.addEventListener('change', function () { W.bg = bgIn.value.trim(); }); W.bg = bgIn.value.trim();
+    body.appendChild(caSel); body.appendChild(bgIn);
+    var pv = el('div', { class: 'wzpreview' }); body.appendChild(pv);
+    if (W.preview) { pv.appendChild(el('p', { class: 'muted', text: 'Preview result: ' + counts(W.preview) + '. Nothing was changed.' })); pv.appendChild(resultTable(W.preview).el); }
+    var nb = nav(function () { go(3); }, function () { W.bg = bgIn.value.trim(); W.caState = caSel.value; if (confirm('Deploy ' + W.sel.length + ' item(s) to ' + Object.keys(by).length + ' customer(s) now?')) { go(5); } }, 'Deploy now');
+    foot.insertBefore(btn('Preview (no changes)', '', function () { W.bg = bgIn.value.trim(); W.caState = caSel.value; runApply(true, function (job, rows) { W.preview = rows; draw(); setStatus(job && job.state === 'failed' ? 'The preview failed: ' + job.error : 'Preview finished - nothing was changed.', job && job.state === 'failed' ? 'warn' : 'ok'); }); }), nb);
+  }
+  function drawDeploy() {
+    body.appendChild(el('h4', { text: 'Step 6 - Deploying' })); body.appendChild(el('p', { class: 'muted', text: 'Please keep this window open. If Microsoft asks for a sign-in or permission, approve it in the browser window that opens.' }));
+    var bar = el('div', { class: 'wzbar' }, [el('div', { class: 'wzfill' })]); body.appendChild(bar); bar.firstChild.style.width = '10%'; nav(null, null);
+    runApply(false, function (job, rows) { W.result = { job: job, rows: rows }; go(6); });
+    var iv = setInterval(function () { if (!document.body.contains(ov) || W.step !== 5) { clearInterval(iv); return; } var pr = (S.state && S.state.progress) || {}; bar.firstChild.style.width = Math.max(10, pr.value || 30) + '%'; }, 1500);
+  }
+  function drawResult() {
+    var r = W.result || { rows: [] }; var failed = r.rows.filter(function (x) { return x.outcome === 'Failed'; }), okc = r.rows.filter(function (x) { return /Created|Updated/.test(x.outcome); }).length;
+    body.appendChild(el('h4', { text: 'Done' }));
+    body.appendChild(note((failed.length ? okc + ' deployed, ' + failed.length + ' failed.' : 'All ' + okc + ' item(s) were deployed.') + ' (' + counts(r.rows) + ')', failed.length ? 'warn' : 'ok'));
+    if (failed.length) { body.appendChild(note('Failed items are listed below with the reason. Fix the cause (often a missing permission or role) and run the deployment again: items that already exist are skipped automatically.', 'warn')); }
+    body.appendChild(resultTable(r.rows).el);
+    body.appendChild(el('p', { class: 'muted', text: 'Everything created can be removed again under Delete / undo.' }));
+    nav(null, function () { close(); showPolicyTab('delete'); }, 'Open Delete / undo', false, 'Close');
+    if (failed.length) { foot.insertBefore(btn('Deploy again', '', function () { W.rows = []; go(2); }), foot.lastChild); }
+    setStatus('');
+  }
+  function draw() {
+    body.textContent = ''; drawHead();
+    [drawCustomers, drawWhat, drawCheck, drawReview, drawOptions, drawDeploy, drawResult][W.step === 6 ? 6 : W.step]();
+  }
+  draw();
+}
+function showPolicyTab(n) { var b = document.querySelectorAll('.ptab'); var map = { auto: 0, manual: 1, import: 2, settings: 3, fixes: 4, delete: 5 }; if (b[map[n]]) { b[map[n]].click(); } }
 })();

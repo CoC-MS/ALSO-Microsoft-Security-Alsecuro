@@ -75,6 +75,17 @@ $script:AsoWriteScopeByType = @{
     IntuneDeviceConfiguration = @('DeviceManagementConfiguration.ReadWrite.All', 'Group.ReadWrite.All')
     AppProtectionIos          = @('DeviceManagementApps.ReadWrite.All', 'Group.ReadWrite.All')
     AppProtectionAndroid      = @('DeviceManagementApps.ReadWrite.All', 'Group.ReadWrite.All')
+    AppProtection             = @('DeviceManagementApps.ReadWrite.All', 'Group.ReadWrite.All')
+    IntuneComplianceV2        = @('DeviceManagementConfiguration.ReadWrite.All', 'Group.ReadWrite.All')
+    AutopilotProfile          = @('DeviceManagementServiceConfig.ReadWrite.All')
+    EnrollmentConfiguration   = @('DeviceManagementServiceConfig.ReadWrite.All')
+    NotificationTemplate      = @('DeviceManagementServiceConfig.ReadWrite.All')
+    PlatformScript            = @('DeviceManagementConfiguration.ReadWrite.All')
+    HealthScript              = @('DeviceManagementConfiguration.ReadWrite.All')
+    DriverUpdateProfile       = @('DeviceManagementConfiguration.ReadWrite.All')
+    UpdateRing                = @('DeviceManagementConfiguration.ReadWrite.All')
+    Group                     = @('Group.ReadWrite.All')
+    AuthenticationContext     = @('Policy.Read.All', 'Policy.ReadWrite.ConditionalAccess')
     SharePointSettings        = @('SharePointTenantSettings.ReadWrite.All')
     DeviceRegistration        = @('Policy.Read.All', 'Policy.ReadWrite.DeviceConfiguration')
     SecurityDefaults          = @('Policy.Read.All', 'Policy.ReadWrite.ConditionalAccess')
@@ -85,8 +96,12 @@ function Get-AsoWriteTypeForPath([string]$Path) {
 }
 function Get-AsoReadScopesFor([string[]]$Sections) { @($script:AsoBaseScopes + ($Sections | ForEach-Object { $script:AsoSectionScopes[$_] }) | Where-Object { $_ } | Select-Object -Unique) }
 function Get-AsoWriteScopesFor([string[]]$Types) {
-    $l = @($Types | Where-Object { $_ } | ForEach-Object { $script:AsoWriteScopeByType[[string]$_] } | Where-Object { $_ } | Select-Object -Unique)
-    if (-not $l.Count) { $l = @($script:AsoWriteScopes) }   # unknown type: be safe
+    $l = @(); $unknown = $false
+    foreach ($t in @($Types | Where-Object { $_ })) { $m = $script:AsoWriteScopeByType[[string]$t]; if ($m) { $l += $m } else { $unknown = $true } }
+    # a type this table does not know (for example a new package folder): ask for the Intune write set as well, so nothing fails with 403
+    if (-not @($Types | Where-Object { $_ }).Count) { return @($script:AsoWriteScopes) }
+    if ($unknown -or -not $l.Count) { $l += @('DeviceManagementConfiguration.ReadWrite.All', 'DeviceManagementApps.ReadWrite.All', 'DeviceManagementServiceConfig.ReadWrite.All', 'Group.ReadWrite.All') }
+    $l = @($l | Select-Object -Unique)
     @($l | Select-Object -Unique)
 }
 function Get-AsoGrantedScopes {
