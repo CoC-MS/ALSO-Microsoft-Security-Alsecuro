@@ -30,6 +30,9 @@ function Get-AsoLicenseProfile {
         if (-not $hit -and $a.servicePlansAny) { foreach ($sp in $a.servicePlansAny) { if (@($plans | Where-Object { $_ -like $sp }).Count) { $hit = $true; break } } }
         if ($hit) { $addons.Add($a.id) }
     }
+    $evidence = New-Object System.Collections.Generic.List[string]
+    if ($base) { $bsk = @($active | Where-Object { Test-AsoAnyLike ([string]$_.skuPartNumber) $base.skuPatterns } | ForEach-Object { [string]$_.skuPartNumber }); $evidence.Add($(if ($bsk.Count) { "$($base.label): SKU $($bsk -join ', ')" } else { "$($base.label): inferred from service plans" })) }
+    foreach ($a in $addons) { $am = $map.addons | Where-Object { $_.id -eq $a } | Select-Object -First 1; $ask = @($active | Where-Object { Test-AsoAnyLike ([string]$_.skuPartNumber) $am.skuPatterns } | ForEach-Object { [string]$_.skuPartNumber }); $evidence.Add("$($am.label): SKU $($ask -join ', ')") }
     $caps = @($map.capabilities.PSObject.Properties | Where-Object { $c = $_; @($c.Value | Where-Object { $plans.Contains($_) }).Count -gt 0 } | ForEach-Object { $_.Name })
     $override = [string]$Tenant.LicenseOverride
     $overridden = $false
@@ -40,7 +43,7 @@ function Get-AsoLicenseProfile {
     }
     [pscustomobject]@{
         Base = $(if ($base) { [string]$base.id } else { '' }); BaseLabel = $(if ($base) { [string]$base.label } else { 'None detected' }); BaseRank = $(if ($base) { [int]$base.rank } else { 0 })
-        Addons = @($addons); Capabilities = $caps; Overridden = $overridden; Inferred = $inferred; Unmatched = $unmatched; ActiveSkus = @($active | ForEach-Object { [string]$_.skuPartNumber })
+        Version = [int]$map.version; Evidence = @($evidence); Addons = @($addons); Capabilities = $caps; Overridden = $overridden; Inferred = $inferred; Unmatched = $unmatched; ActiveSkus = @($active | ForEach-Object { [string]$_.skuPartNumber })
         Skus = @($skus | ForEach-Object { [pscustomobject]@{ Sku = [string]$_.skuPartNumber; Status = [string]$_.capabilityStatus; Purchased = [int]$_.prepaidUnits.enabled; Assigned = [int]$_.consumedUnits } })
     }
 }
@@ -148,12 +151,13 @@ function Invoke-AsoLicensingAssessment {
     $p = $ctx.p; if (-not $p) { return $res }
     $recs = @(Get-AsoPackageRecommendations -Tenant $Tenant -Profile $p)
     $eligible = @($recs | Where-Object Eligible)
-    $res | Add-Member -NotePropertyName Profile -NotePropertyValue ([pscustomobject]@{ Base = $p.Base; BaseLabel = $p.BaseLabel; BaseRank = $p.BaseRank; Addons = @($p.Addons); Capabilities = @($p.Capabilities); Overridden = $p.Overridden }) -Force
+    $res | Add-Member -NotePropertyName Profile -NotePropertyValue ([pscustomobject]@{ Version = $p.Version; Base = $p.Base; BaseLabel = $p.BaseLabel; BaseRank = $p.BaseRank; Addons = @($p.Addons); Capabilities = @($p.Capabilities); Overridden = $p.Overridden; Inferred = $p.Inferred; Evidence = @($p.Evidence); ActiveSkus = @($p.ActiveSkus) }) -Force
     $res.Kpis.Add((New-AsoKpi 'plan' 'Detected plan' $p.BaseLabel $(if ($p.Base) { 'info' } else { 'warn' })))
     $res.Kpis.Add((New-AsoKpi 'addons' 'Add-ons detected' (@($p.Addons).Count) 'info'))
     $res.Kpis.Add((New-AsoKpi 'packagesEligible' 'Policy packages applicable' $eligible.Count 'info'))
     if ($p.Unmatched.Count) { $res.Notes.Add("SKUs not recognised as a base plan or add-on (check config/license-map.json): $($p.Unmatched -join ', ')") }
     if (-not $p.Base) { $res.Notes.Add("No base plan could be determined. Active SKUs: $($p.ActiveSkus -join ', '). Set the licence override on the Packages page.") }
+    foreach ($e in @($p.Evidence)) { $res.Notes.Add("Evidence - $e") }
     $res.Notes.Add("Detected: $($p.BaseLabel)$(if (@($p.Addons).Count) { ' + ' + (@($p.Addons) -join ' + ') })$(if ($p.Overridden) { ' (manual override)' })$(if ($p.Inferred) { ' (inferred from service plans - verify)' }). Detection is best-effort - verify against the customer's real licences. Capabilities: $($p.Capabilities -join ', ')")
     if (-not $p.Base) { $res.Findings.Add((New-AsoFinding -Severity Info -Title 'No Microsoft 365 base plan recognised' -Recommendation 'Set the licence profile manually for this customer (Packages page).')) }
     $res.Tables.Add((New-AsoTable 'recommendations' 'Recommended policy packages (from the licensing guides)' @((New-AsoCol Title 'Package family'), (New-AsoCol Tier 'Recommended tier' badge), (New-AsoCol Support 'Support' badge), (New-AsoCol Eligible 'Applicable'), (New-AsoCol Applies 'Devices'), (New-AsoCol Evidence 'Matched licence row'), (New-AsoCol Reason 'Note')) `

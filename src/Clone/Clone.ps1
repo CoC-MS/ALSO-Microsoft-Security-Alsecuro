@@ -40,23 +40,39 @@ function Get-AsoAllCloneTypes {
 }
 function Get-AsoCloneType([string]$Id) { Get-AsoAllCloneTypes | Where-Object { $_.Id -eq $Id } | Select-Object -First 1 }
 
+function Get-AsoErrText($Err) {
+    # Turns 'HTTP 403 POST https://graph.microsoft.com/v1.0/groups {json}' into a readable one-liner and adds a hint for the usual causes.
+    $m = [string]$Err.Exception.Message; $code = ''; $msg = ''
+    $i = $m.IndexOf('{'); if ($i -ge 0) { try { $j = $m.Substring($i) | ConvertFrom-Json; $code = [string]$j.error.code; $msg = [string]$j.error.message } catch { } }
+    $http = [regex]::Match($m, '^HTTP (\d+) (\w+) (\S+)')
+    $head = if ($http.Success) { "HTTP $($http.Groups[1].Value) on $($http.Groups[2].Value) $($http.Groups[3].Value -replace '^https://graph.microsoft.com/', '')" } else { '' }
+    $txt = if ($msg) { "$head - ${code}: $msg" } else { $m }
+    $hint = ''
+    if ($m -match 'HTTP 40[13]|Authorization_RequestDenied|Forbidden|Insufficient privileges|Forbidden') { $hint = ' | Hint: a permission is missing for this change. Click "Enable changes" again for this customer and approve the new permissions (an admin of the customer must consent).' }
+    elseif ($m -match 'NotSignedIn|NeedsReauth') { $hint = ' | Hint: sign in again with "Enable changes".' }
+    elseif ($m -match 'HTTP 400') { $hint = ' | Hint: Microsoft rejected the policy content. Open the Activity log in Settings for the full response.' }
+    elseif ($m -match 'HTTP 409') { $hint = ' | Hint: an object with this name already exists.' }
+    if ($txt.Length -gt 900) { $txt = $txt.Substring(0, 900) + '...' }
+    $txt + $hint
+}
+
 # ---------- normalisation ----------
 function ConvertTo-AsoCleanBody {
-    param($Node, [bool]$Top = $true)
+    param($Node, [bool]$Top = $true, [string]$ParentKey = '')
     $dropTop = 'id', 'createdDateTime', 'lastModifiedDateTime', 'modifiedDateTime', 'version', 'isAssigned', 'deployedAppCount', 'settingCount', 'assignments', 'apps', 'creationSource',
     'deviceStatuses', 'userStatuses', 'deviceStatusOverview', 'userStatusOverview', 'deviceStatusSummary', 'userStatusSummary', 'deviceSettingStateSummaries', 'scheduledActionsForRule@odata.context', 'supportsScopeTags'
     if ($null -eq $Node) { return $null }
     if ($Node -is [string] -or $Node -is [ValueType]) { return $Node }
-    if ($Node -is [System.Collections.IEnumerable] -and $Node -isnot [System.Collections.IDictionary]) { return , @(foreach ($i in $Node) { ConvertTo-AsoCleanBody $i $false }) }
+    if ($Node -is [System.Collections.IEnumerable] -and $Node -isnot [System.Collections.IDictionary]) { return , @(foreach ($i in $Node) { ConvertTo-AsoCleanBody $i $false $ParentKey }) }
     $h = [ordered]@{}
     foreach ($p in $Node.PSObject.Properties) {
         $k = [string]$p.Name; $v = $p.Value
         if ($k -like '*@odata.*' -and $k -ne '@odata.type') { continue }
         if ($k -like '#microsoft.graph.*') { continue }
         if ($Top -and $k -in $dropTop) { continue }
-        if (-not $Top -and $k -eq 'id' -and "$v" -match '^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$') { continue }
+        if (-not $Top -and $k -eq 'id' -and $ParentKey -notin 'authenticationStrength' -and "$v" -match '^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$') { continue }
         if ($null -eq $v) { continue }
-        $h[$k] = ConvertTo-AsoCleanBody $v $false
+        $h[$k] = ConvertTo-AsoCleanBody $v $false $k
     }
     $h
 }
@@ -107,13 +123,13 @@ function ConvertTo-AsoPortableCa {
 # ---------- export ----------
 function Get-AsoCloneResources {
     <# Reads one type from a tenant. Returns raw objects (id included). #>
-    param($Tenant, $Type)
+    param($Tenant, $Type, [switch]$NoSettings)
     $beta = [bool]$Type.Beta
     if ($Type.Kind -eq 'singleton') { $r = Invoke-AsoGraph -Tenant $Tenant -Uri $Type.List -Beta:$beta; return @($r) }
     $uri = $Type.List
     if ($Type.ListProp) { $r = Invoke-AsoGraph -Tenant $Tenant -Uri $uri -Beta:$beta; return @($r.$($Type.ListProp)) }
     $items = @(Invoke-AsoGraph -Tenant $Tenant -Uri $uri -Beta:$beta)
-    if ($Type.Settings) { foreach ($i in $items) { $i | Add-Member -NotePropertyName settings -NotePropertyValue @(Invoke-AsoGraph -Tenant $Tenant -Uri "$($Type.List)/$($i.id)/settings" -Beta:$beta) -Force } }
+    if ($Type.Settings -and -not $NoSettings) { foreach ($i in $items) { $i | Add-Member -NotePropertyName settings -NotePropertyValue @(Invoke-AsoGraph -Tenant $Tenant -Uri "$($Type.List)/$($i.id)/settings" -Beta:$beta) -Force } }
     $items
 }
 
@@ -181,8 +197,8 @@ function Test-AsoTenantAgainstSnapshot {
     $typeIds = @($Snapshot.resources | ForEach-Object { ([string]$_.type).Split('/')[-1] } | Select-Object -Unique)
     foreach ($d in (Get-AsoAllCloneTypes | Where-Object { $typeIds -contains $_.Id -and -not $_.Unsupported } | Sort-Object Order)) {
         if ($OnProgress) { & $OnProgress "Comparing $($d.Title) in $($Tenant.DisplayName)..." }
-        try { $cache[$d.Id] = @(Get-AsoCloneResources -Tenant $Tenant -Type $d) }
-        catch { foreach ($r in @($Snapshot.resources | Where-Object { $_.type -eq "ALSO.Tenant/$($d.Id)" })) { $out.Add([pscustomobject]@{ Tenant = $Tenant.DisplayName; TenantId = $Tenant.TenantId; Type = $d.Id; Name = $r.key; State = 'Unreadable'; Detail = $_.Exception.Message; Diff = @(); Risk = $d.Risk; Resource = $r; CurrentId = '' }) }; continue }
+        try { $cache[$d.Id] = @(Get-AsoCloneResources -Tenant $Tenant -Type $d -NoSettings:($Snapshot.mode -eq 'Package')) }
+        catch { foreach ($r in @($Snapshot.resources | Where-Object { $_.type -eq "ALSO.Tenant/$($d.Id)" })) { $out.Add([pscustomobject]@{ Tenant = $Tenant.DisplayName; TenantId = $Tenant.TenantId; Type = $d.Id; Name = $r.key; State = 'Unreadable'; Detail = (Get-AsoErrText $_); Diff = @(); Risk = $d.Risk; Resource = $r; CurrentId = '' }) }; continue }
         if ($d.Id -eq 'NamedLocation') { foreach ($l in $cache[$d.Id]) { $locNames[[string]$l.id] = [string]$l.displayName } }
     }
     foreach ($r in @($Snapshot.resources)) {
@@ -307,6 +323,14 @@ function Invoke-AsoCloneApply {
                     $json = $rz.Json
                 }
                 $body = $json | ConvertFrom-Json -AsHashtable
+                if ($d.Id -eq 'ConditionalAccessPolicy' -and $body['grantControls'] -and $body['grantControls']['authenticationStrength']) {
+                    $as = $body['grantControls']['authenticationStrength']; $asId = [string]$as['id']; $asName = [string]$as['displayName']
+                    if ($asId -notmatch '^00000000-0000-0000-0000-00000000000\d$') {
+                        if (-not $script:AsStrengthCache -or $script:AsStrengthFor -ne $Tenant.TenantId) { $script:AsStrengthCache = @{}; $script:AsStrengthFor = $Tenant.TenantId; try { foreach ($x in @(Invoke-AsoGraph -Tenant $Tenant -Uri '/policies/authenticationStrengthPolicies')) { $script:AsStrengthCache[[string]$x.displayName] = [string]$x.id } } catch { } }
+                        if ($asName -and $script:AsStrengthCache.ContainsKey($asName)) { $asId = $script:AsStrengthCache[$asName] } else { throw "Custom authentication strength '$asName' does not exist in this tenant. Create it first (Entra > Protection > Authentication methods > Authentication strengths) or use the built-in phishing-resistant strength." }
+                    }
+                    $body['grantControls']['authenticationStrength'] = @{ id = $asId }
+                }
                 if ($isPackage -and $d.Id -eq 'Group' -and -not $body.ContainsKey('mailNickname')) { $body['mailNickname'] = 'also-' + [guid]::NewGuid().ToString('N').Substring(0, 12) }
                 if ($d.Id -eq 'ConditionalAccessPolicy') {
                     if ($Snapshot.mode -eq 'Portable') { $miss = Resolve-AsoCaLocationTokens -Body $body -TargetLocIds $targetLoc; if ($miss) { throw "Named location(s) not found in target: $($miss -join ', ')" } }
@@ -341,7 +365,7 @@ function Invoke-AsoCloneApply {
                         $r.Outcome = 'Updated'; $r.Detail = "Updated $($row.Diff.Count) propert$(if ($row.Diff.Count -eq 1) { 'y' } else { 'ies' })"
                     }
                 }
-            } catch { $r.Outcome = 'Failed'; $r.Detail = $_.Exception.Message; Write-AsoLog "Clone apply $($d.Id)/$($row.Name) failed: $($_.Exception.Message)" 'ERROR' }
+            } catch { $r.Outcome = 'Failed'; $r.Detail = Get-AsoErrText $_; Write-AsoLog "Clone apply $($d.Id)/$($row.Name) failed: $($_.Exception.Message)" 'ERROR' }
             $results.Add([pscustomobject]$r)
         }
     } finally {

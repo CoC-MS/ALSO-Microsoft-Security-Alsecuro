@@ -7,7 +7,7 @@ $script:JobQueue = $null
 $script:Progress = @{ value = 0; text = '' }
 $script:ConsoleQueue = New-Object System.Collections.Queue
 $script:ConsoleProc = $null; $script:ConsoleOnExit = $null; $script:QueueText = 'No console running.'
-$script:SyncText = 'Policies: not checked yet'; $script:PolicyUpdates = @(); $script:SyncTick = [datetime]::MinValue
+$script:SyncText = 'Policies: not checked yet'; $script:PolicyUpdates = @(); $script:LastApply = @(); $script:SyncTick = [datetime]::MinValue
 $script:RowIndex = @{}; $script:PkgSets = @{}; $script:CloneSets = @{}; $script:PendingSbd = @()
 $script:LastResultSummary = @{ pkg = ''; clone = '' }; $script:LastFix = New-Object System.Collections.Generic.List[object]
 
@@ -221,8 +221,10 @@ function Invoke-AsoApi {
         'POST assess' { return Api-Assess $Body }
         'POST dashboard' { $p = Export-AsoDashboard; return @{ ok = $true; url = '/reports/dashboard.html' } }   # printable HTML report
         'POST report' { $c = Get-AsoCustomer ([string]$Body.tenantId); if (-not $c) { return New-AsoErr 'Unknown customer.' }; [void](Export-AsoDashboard); $f = Join-Path (Get-AsoSubDir 'reports') "tenants/$($c.TenantId)/index.html"; if (-not (Test-Path $f)) { return New-AsoErr 'No assessment results for this customer yet - run an assessment first.' }; return @{ ok = $true; url = "/reports/tenants/$($c.TenantId)/index.html" } }
+        'GET applylog' { return @{ ok = $true; rows = @($script:LastApply | ForEach-Object { [pscustomobject]@{ tenant = $_.Tenant; type = $_.Type; name = $_.Name; outcome = $_.Outcome; detail = $_.Detail } }) } }
         'GET dashboard' { return Api-Dashboard }
         'GET owners' { return Api-Owners }
+        'GET drill' { return Api-Drill $Query }
         'GET library' { return Api-Library }
         'POST azure/check' { return Api-AzureCheck $Body }
         'GET alerts' { return Api-Alerts $Query }
@@ -386,6 +388,29 @@ function Api-Dashboard {
         totals = @{ customers = $rows.Count; assessed = $assessed.Count; avgScore = $(if ($assessed.Count) { [int][math]::Round(($assessed | Measure-Object score -Average).Average) } else { $null }); critical = [int](($rows | Measure-Object critical -Sum).Sum); high = [int](($rows | Measure-Object high -Sum).Sum)
             alertsHigh = $alerts.Count; keyRisks = @{ globalAdmins = [int](($matrix | Measure-Object globalAdmins -Sum).Sum); permPriv = [int](($matrix | Measure-Object permPriv -Sum).Sum); adminNoPhish = [int](($matrix | Measure-Object adminNoPhish -Sum).Sum); adminNoMfa = [int](($matrix | Measure-Object adminNoMfa -Sum).Sum); criticalApps = [int](($matrix | Measure-Object criticalApps -Sum).Sum); dangerousApps = [int](($matrix | Measure-Object dangerousApps -Sum).Sum); expiredCreds = [int](($matrix | Measure-Object expiredCreds -Sum).Sum); caGaps = [int](($matrix | Measure-Object caGaps -Sum).Sum) }; reauth = @($rows | Where-Object { $_.action }).Count; stale = @($matrix | Where-Object stale).Count }
         customers = @($matrix | Sort-Object @{e = { if ($null -eq $_.score) { -1 } else { $_.score } } }); attention = $attSorted; alerts = $alertSorted }
+}
+
+
+function Api-Drill($Query) {
+    $defs = @{
+        globalAdmins  = @{ Title = 'Global administrators (active)'; R = 'Roles'; T = 'entra'; F = { $_.Role -eq 'Global Administrator' -and $_.State -like 'Active*' -and $_.Type -in 'User', 'Guest' }; C = 'Principal', 'Upn', 'Type', 'State', 'Via' }
+        permPriv      = @{ Title = 'Permanent privileged roles (no PIM)'; R = 'Roles'; T = 'entra'; F = { $_.Privileged -and $_.State -in 'Active (permanent)', 'Active' -and $_.Via -eq 'Direct' -and $_.Type -in 'User', 'Guest' }; C = 'Role', 'Principal', 'Upn', 'State' }
+        adminNoPhish  = @{ Title = 'Admins without a phishing-resistant method'; R = 'AuthMethods'; T = 'users'; F = { $_.Admin -and $_.Strength -ne 'Phishing-resistant' }; C = 'User', 'Upn', 'Strength', 'Methods' }
+        adminNoMfa    = @{ Title = 'Admins without any MFA'; R = 'AuthMethods'; T = 'users'; F = { $_.Admin -and $_.Strength -in 'None', 'No MFA' }; C = 'User', 'Upn', 'Strength' }
+        criticalApps  = @{ Title = 'Apps with critical permissions'; R = 'EnterpriseApps'; T = 'apps'; F = { $_.Risk -eq 'Critical' }; C = 'Name', 'Risk', 'DangerousPerms', 'Owners', 'Publisher' }
+        dangerousApps = @{ Title = 'Apps with dangerous application permissions'; R = 'EnterpriseApps'; T = 'apps'; F = { [int]$_.DangerousPerms -gt 0 }; C = 'Name', 'Risk', 'DangerousPerms', 'Owners', 'Publisher' }
+        expiredCreds  = @{ Title = 'Apps with expired credentials'; R = 'EnterpriseApps'; T = 'apps'; F = { [int]$_.ExpiredCreds -gt 0 }; C = 'Name', 'ExpiredCreds', 'Owners', 'Publisher' }
+        caGaps        = @{ Title = 'Conditional Access gaps'; R = 'ConditionalAccess'; T = 'gaps'; F = { $_.Status -notin 'Covered', 'OK', 'Pass' }; C = 'Check', 'Severity', 'Status', 'Detail' }
+    }
+    $d = $defs[[string]$Query['metric']]; if (-not $d) { return New-AsoErr 'Unknown metric.' }
+    $rows = New-Object System.Collections.Generic.List[object]; $cols = $null
+    foreach ($c in Get-AsoCustomers) {
+        $r = Get-AsoResult $c.TenantId $d.R; if (-not $r) { continue }
+        $t = @($r.Tables | Where-Object { $_.Id -eq $d.T })[0]; if (-not $t) { continue }
+        if (-not $cols) { $cols = @($d.C | ForEach-Object { $k = $_; $lab = @($t.Columns | Where-Object { $_.key -eq $k })[0]; @{ k = $k; l = $(if ($lab) { [string]$lab.label } else { $k }) } }) }
+        foreach ($row in @($t.Rows | Where-Object $d.F)) { $o = [ordered]@{ tenant = $c.DisplayName; tenantId = $c.TenantId }; foreach ($k in $d.C) { $v = $row.$k; $o[$k] = $(if ($v -is [array]) { $v -join ', ' } else { $v }) }; $rows.Add([pscustomobject]$o) }
+    }
+    @{ ok = $true; title = $d.Title; columns = @($cols); rows = $rows.ToArray() }
 }
 
 function Api-Owners {
@@ -569,10 +594,10 @@ function Api-ApplyRows($Body, [string]$Kind) {
                 $t = $g.Tenant; if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
                 $ex = if ($AsoArgs.Bg) { @($AsoArgs.Bg) } else { @() }
                 $r = Invoke-AsoCloneApply -Tenant $t -Rows $g.Rows -Snapshot $g.Doc -ExcludeGroupIds $ex -PackageCaState $AsoArgs.Ca -WhatIf:([bool]$AsoArgs.Dry) -OnProgress { param($m) Send-AsoMessage $m }
-                foreach ($x in $r) { Write-AsoLog "Apply $($t.DisplayName): $($x.Type)/$($x.Name) -> $($x.Outcome) $($x.Detail)" }
+                foreach ($x in $r) { $x | Add-Member -NotePropertyName Tenant -NotePropertyValue $t.DisplayName -Force; Write-AsoLog "Apply $($t.DisplayName): $($x.Type)/$($x.Name) -> $($x.Outcome) $($x.Detail)" }
                 $r
             }
-            Stop-AsoDemo } -OnDone { param($s) Format-AsoOutcomeSummary @($s.Output) 'Result:' })
+            Stop-AsoDemo } -OnDone { param($s) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); Format-AsoOutcomeSummary @($s.Output) 'Result:' })
     @{ ok = $true }
 }
 
@@ -613,7 +638,7 @@ function Api-LicInfo($Query) {
         if (-not $r) { $out.Add([pscustomobject]@{ tenant = $c.DisplayName; plan = ''; addons = ''; caps = ''; skus = ''; notes = 'Not detected yet - click Detect licences.'; ok = $false }); continue }
         $p = $r.Profile
         $out.Add([pscustomobject]@{ tenant = $c.DisplayName; plan = $(if ($p) { [string]$p.BaseLabel + $(if ($p.Inferred) { ' (inferred from service plans)' }) + $(if ($p.Overridden) { ' (manual override)' }) } else { 'not detected' }); addons = $(if ($p) { @($p.Addons) -join ', ' } else { '' }); caps = $(if ($p) { @($p.Capabilities) -join ', ' } else { '' })
-                skus = $(if ($p) { @($p.ActiveSkus) -join ', ' } else { '' }); notes = (@($r.Notes) -join ' | '); ok = [bool]($p -and $p.Base) })
+                skus = $(if ($p) { @($p.ActiveSkus) -join ', ' } else { '' }); notes = (@($r.Notes) -join ' | ') + $(if ($p -and [int]$p.Version -lt [int](Get-AsoLicMap).version) { ' | Detected with older rules - click Detect licences to refresh.' } else { '' }); evidence = $(if ($p) { @($p.Evidence) -join '; ' } else { '' }); ok = [bool]($p -and $p.Base -and [int]$p.Version -ge [int](Get-AsoLicMap).version) })
     }
     @{ ok = $true; rows = $out.ToArray() }
 }

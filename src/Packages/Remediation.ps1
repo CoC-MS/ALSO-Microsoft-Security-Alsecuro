@@ -120,7 +120,8 @@ function Select-AsoPackageRows {
 
 function Get-AsoTenantProfileFromResult($Tenant) {
     $l = Get-AsoResult $Tenant.TenantId 'Licensing'
-    if ($l -and $l.Profile) { return $l.Profile }
+    # Results detected with older detection rules are ignored so every screen uses the same, current profile.
+    if ($l -and $l.Profile -and [int]$l.Profile.Version -ge [int](Get-AsoLicMap).version) { return $l.Profile }
     $null
 }
 

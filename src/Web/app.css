@@ -51,3 +51,4 @@ h3{margin:14px 0 4px}
 .tile.small{min-width:150px;padding:10px 14px}.tile.small .v{font-size:26px}.tile.bad .v{color:var(--bad)}.iframe.tall{width:100%;height:78vh;border:0}
 .banner{background:var(--warnbg);color:var(--text);padding:8px 22px;border-bottom:1px solid var(--line);font-weight:600}.banner.hidden{display:none}.banner .btn{margin:0 0 0 10px}
 header.top{flex-wrap:wrap}#nav a{padding-left:10px;padding-right:10px}
+.tile.click{cursor:pointer;position:relative;transition:transform .08s,box-shadow .08s}.tile.click:hover,.tile.click:focus{transform:translateY(-2px);outline:2px solid var(--accent)}.tile .hint{font-size:11px;color:var(--muted);margin-top:2px}.tile.first .hint{color:#fff;opacity:.8}.detailhead{display:flex;justify-content:space-between;align-items:center}.card.detail:empty{display:none}

@@ -11,7 +11,8 @@ $script:AsoClients = @{
 # Write scopes are requested ONLY when the operator explicitly enables changes for a tenant.
 $script:AsoWriteScopes = @(
     'Policy.Read.All', 'Policy.ReadWrite.ConditionalAccess', 'Policy.ReadWrite.Authorization', 'Policy.ReadWrite.AuthenticationMethod', 'Policy.ReadWrite.ConsentRequest',
-    'Application.Read.All', 'DeviceManagementConfiguration.ReadWrite.All', 'DeviceManagementApps.ReadWrite.All'
+    'Application.Read.All', 'DeviceManagementConfiguration.ReadWrite.All', 'DeviceManagementApps.ReadWrite.All',
+    'DeviceManagementServiceConfig.ReadWrite.All', 'Group.ReadWrite.All'
 )
 
 # Read-only scopes used by the assessments (least privilege). Stage-1 enforcement uses its own elevated sign-in.
@@ -22,7 +23,7 @@ $script:AsoGraphScopes = @(
     'PrivilegedEligibilitySchedule.Read.AzureADGroup', 'PrivilegedAssignmentSchedule.Read.AzureADGroup',
     'AuditLog.Read.All', 'Reports.Read.All', 'UserAuthenticationMethod.Read.All',
     'Policy.Read.All', 'Sites.Read.All', 'Device.Read.All',
-    'DeviceManagementManagedDevices.Read.All', 'DeviceManagementConfiguration.Read.All', 'DeviceManagementApps.Read.All',
+    'DeviceManagementManagedDevices.Read.All', 'DeviceManagementConfiguration.Read.All', 'DeviceManagementApps.Read.All', 'DeviceManagementServiceConfig.Read.All',
     'SecurityAlert.Read.All', 'SecurityIncident.Read.All', 'SharePointTenantSettings.Read.All'
 )
 $script:AsoPartnerScopes = @('DelegatedAdminRelationship.Read.All', 'Organization.Read.All')
