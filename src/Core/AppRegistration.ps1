@@ -24,7 +24,9 @@ function Get-AsoAppScopesFor([string]$Key) {
     @($script:AsoWriteScopes | Select-Object -Unique)
 }
 
+function Test-AsoOwnAppsEnabled { $e = (Get-AsoConfig).entraApps; [bool]($e -and $e.enabled -eq $true) }   # own Entra apps are OFF by default: ALSecuro signs in with the Microsoft Graph Command Line Tools client
 function Get-AsoAppId([string]$Key) {
+    if (-not (Test-AsoOwnAppsEnabled)) { return '' }
     # this PC's own registration first, otherwise the IDs shipped in config/app.json (registered once by the publisher)
     $name = if ($Key -eq 'Enforce') { 'enforceAppId' } else { 'assessmentAppId' }
     $l = [string](Get-AsoLocalSetting $name ''); if ($l) { return $l }
@@ -32,6 +34,7 @@ function Get-AsoAppId([string]$Key) {
     ''
 }
 function Get-AsoAppsVer {
+    if (-not (Test-AsoOwnAppsEnabled)) { return 0 }
     $l = [int](Get-AsoLocalSetting 'appsVersion' 0); if ($l -and [string](Get-AsoLocalSetting 'assessmentAppId' '')) { return $l }
     $e = (Get-AsoConfig).entraApps; if ($e -and $e.appsVersion) { return [int]$e.appsVersion }
     0

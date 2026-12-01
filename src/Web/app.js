@@ -41,20 +41,31 @@ function modal(title, text, opts) {
     $('#mok').onclick = function () { done(inp ? inp.value : true); }; $('#mcancel').onclick = function () { done(inp ? null : false); };
   });
 }
-function ensureWrite(ids) {
+function waitJobs(prefix, minMs) {
+  return new Promise(function (resolve) {
+    var t0 = Date.now(), seen = false;
+    (function wait() {
+      api('GET', 'state').then(function (s) {
+        S.state = s; var run = (s.jobs || []).filter(function (j) { return j.name.indexOf(prefix) === 0 && j.state === 'running'; }).length;
+        if (run) { seen = true; }
+        if ((!run && (seen || Date.now() - t0 > (minMs || 4000))) || Date.now() - t0 > 300000) { resolve(!run); } else { setTimeout(wait, 1500); }
+      });
+    })();
+  });
+}
+function ensureWrite(ids, scopes) {
   toast('A Microsoft sign-in window opens - sign in with an admin of the customer to allow this change.');
-  return api('POST', 'writesignin', { tenantIds: ids, confirmed: true }).then(function () {
-    return new Promise(function (resolve) {
-      var t0 = Date.now();
-      (function wait() {
-        api('GET', 'state').then(function (s) {
-          S.state = s; var rows = (s.customers || []).filter(function (c) { return ids.indexOf(c.tenantId) >= 0; });
-          if (rows.length && rows.every(function (c) { return c.write; })) { resolve(true); }
-          else if (Date.now() - t0 > 300000) { resolve(false); }
-          else { setTimeout(wait, 1500); }
-        });
-      })();
+  return api('POST', 'writesignin', { tenantIds: ids, scopes: scopes || [], confirmed: true }).then(function () {
+    return waitJobs('Enable changes').then(function () {
+      return api('GET', 'state').then(function (s) { S.state = s; return (s.customers || []).filter(function (c) { return ids.indexOf(c.tenantId) >= 0; }).every(function (c) { return c.write; }); });
     });
+  });
+}
+function ensureScopes(r) {
+  var msg = 'To read ' + (r.sections || []).join(', ') + ' for ' + (r.names || []).join(', ') + ', ALSecuro needs these additional read-only permissions. They are requested only now, because this section needs them:\n\n' + (r.scopes || []).join('\n') + '\n\nA Microsoft sign-in window opens - an admin of the customer approves them once.';
+  return modal('More permissions needed', msg, { ok: 'Approve permissions', cancel: 'Not now' }).then(function (ok) {
+    if (!ok) { return false; }
+    return api('POST', 'extend', { tenantIds: r.tenantIds, scopes: r.scopes }).then(function () { return waitJobs('More permissions'); }).then(function () { return true; });
   });
 }
 function act(path, body) {
@@ -90,8 +101,15 @@ function act(path, body) {
         return new Promise(function (resolve) { var t0 = Date.now(); (function wait() { api('GET', 'state').then(function (s) { var rows = (s.customers || []).filter(function (c) { return r.tenantIds.indexOf(c.tenantId) >= 0; }); if (rows.length && rows.every(function (c) { return c.azureWrite; })) { resolve(true); } else if (Date.now() - t0 > 300000) { resolve(false); } else { setTimeout(wait, 1500); } }); })(); });
       }).then(function (ok) { return ok ? act(path, body) : null; });
     }
-    if (r && r.needsWrite) { return ensureWrite(r.tenantIds).then(function (ok) { if (!ok) { toast('The sign-in was not completed.', true); return null; } return act(path, body); }); }
-    if (r && r.needsConfirm) { return modal('Please confirm', r.message).then(function (ok) { if (!ok) { return null; } body.confirmed = true; return api('POST', path, body).then(function (r2) { if (r2 && r2.needsWrite) { return ensureWrite(r2.tenantIds).then(function (ok) { return ok ? act(path, body) : null; }); } return handle(r2); }); }); }
+    if (r && r.needsScopes) {
+      return ensureScopes(r).then(function (ok) {
+        if (ok) { return act(path, body); }
+        if (path === 'assess' && !body.limitToGranted) { body.limitToGranted = true; toast('Sections that need more permissions are skipped.'); return act(path, body); }
+        return null;
+      });
+    }
+    if (r && r.needsWrite) { return ensureWrite(r.tenantIds, r.scopes).then(function (ok) { if (!ok) { toast('The sign-in was not completed.', true); return null; } return act(path, body); }); }
+    if (r && r.needsConfirm) { return modal('Please confirm', r.message).then(function (ok) { if (!ok) { return null; } body.confirmed = true; return api('POST', path, body).then(function (r2) { if (r2 && r2.needsWrite) { return ensureWrite(r2.tenantIds, r2.scopes).then(function (ok) { return ok ? act(path, body) : null; }); } return handle(r2); }); }); }
     return handle(r);
   });
 }
@@ -638,7 +656,7 @@ var pageBuilders = {
       el('p', { class: 'muted', text: 'The scan is read-only: it never changes anything in the customer tenant. Azure is detected automatically - customers without subscriptions are skipped for the Azure part.' })]);
     var azDry = check('Preview only (-WhatIf): change nothing', true);
     function azAct(w) { var s = needSel(); if (s.length) { act('azure', { tenantIds: s, what: w, whatIf: azDry.input.checked }); } }
-    m.appendChild(el('details', { class: 'card' }, [el('summary', { text: 'Azure remediation and rollback (changes Azure resources)' }), el('p', { class: 'muted', text: 'Azure baseline findings are detected automatically during every assessment. Remediation fixes them interactively per finding and writes a rollback snapshot; it asks for a separate sign-in with the "ALSecuro by ALSO Group Enforce/Delete" app. You need Contributor or Owner on the subscriptions. Run the Azure part of an assessment first.' }), el('div', { class: 'toolbar' }, [btn('Remediate (interactive)', '', function () { azAct('Remediate'); }), btn('Rollback last remediation', 'danger', function () { azAct('Rollback'); }), azDry.el])]));
+    m.appendChild(el('details', { class: 'card' }, [el('summary', { text: 'Azure remediation and rollback (changes Azure resources)' }), el('p', { class: 'muted', text: 'Azure baseline findings are detected automatically during every assessment. Remediation fixes them interactively per finding and writes a rollback snapshot; it asks for a separate Azure sign-in. You need Contributor or Owner on the subscriptions. Run the Azure part of an assessment first.' }), el('div', { class: 'toolbar' }, [btn('Remediate (interactive)', '', function () { azAct('Remediate'); }), btn('Rollback last remediation', 'danger', function () { azAct('Rollback'); }), azDry.el])]));
     m.appendChild(card([el('h2', { text: 'Requirements' }), req]));
   },
   security: function (m) {
@@ -737,14 +755,14 @@ var pageRefresh = {
       c.appendChild(el('h3', { text: 'Only in memory (never written to disk)' })); var ul = el('ul'); r.memoryOnly.forEach(function (x) { ul.appendChild(el('li', { text: x })); }); c.appendChild(ul);
       c.appendChild(el('h3', { text: 'What leaves this computer' })); var ul2 = el('ul'); r.leaves.forEach(function (x) { ul2.appendChild(el('li', { text: x })); }); c.appendChild(ul2);
       c.appendChild(el('p', { class: 'muted', text: r.network }));
-      c.appendChild(el('details', {}, [el('summary', { text: 'Permissions requested from Microsoft (read-only unless you enable changes)' }), el('p', { class: 'pre', text: (r.scopes || []).join('\n') })]));
+      c.appendChild(el('details', {}, [el('summary', { text: 'Permissions requested from Microsoft - only when the section needs them' }), el('p', { class: 'muted', text: 'Sign-in asks only for: ' + (r.scopes || []).join(', ') + '. Each section asks for its own read-only permissions the first time you use it; changes ask for the write permission of that kind of policy only.' }), el('p', { class: 'pre', text: (r.sectionScopes || []).map(function (x) { return x.section + ': ' + x.scopes.join(', '); }).join('\n') + '\n\nWhen deploying or changing:\n' + (r.writeScopes || []).map(function (x) { return x.type + ': ' + x.scopes.join(', '); }).join('\n') })]));
     });
   },
   settings: function () {
     api('GET', 'sources').then(function (r) { if (view.src) { view.src.set(r.sources || []); view.sinfo.textContent = '  ' + r.text; } });
     api('GET', 'settings').then(function (r) {
       if (!view.set) { return; } view.set.textContent = '';
-      var ap = r.apps || {}; view.set.appendChild(el('div', { class: 'kv' }, [el('b', { text: 'Data folder' }), el('span', { text: r.dataDir }), el('b', { text: 'PowerShell' }), el('span', { text: r.pwsh }), el('b', { text: 'Sign-in app (read)' }), el('span', { text: ap.AssessmentAppId ? (ap.AssessmentName + ' - ' + ap.AssessmentAppId) : 'not set yet - the first sign-in registers it' }), el('b', { text: 'Sign-in app (changes)' }), el('span', { text: ap.EnforceAppId ? (ap.EnforceName + ' - ' + ap.EnforceAppId) : 'not set yet' })]));
+      var ap = r.apps || {}; view.set.appendChild(el('div', { class: 'kv' }, [el('b', { text: 'Data folder' }), el('span', { text: r.dataDir }), el('b', { text: 'PowerShell' }), el('span', { text: r.pwsh })]));
       view.set.appendChild(el('div', { class: 'toolbar' }, [btn('Edit thresholds and refresh intervals (config\\app.json)', '', function () { api('POST', 'openconfig', {}); }), btn('Quit ALSecuro', 'danger', function () { modal('Quit ALSecuro', 'Stop the local server and close the tool? Running jobs will be cancelled.', { ok: 'Quit' }).then(function (ok) { if (ok) { api('POST', 'quit', {}).then(function () { document.body.textContent = 'ALSecuro has stopped. You can close this tab.'; }); } }); })]));
     });
     api('GET', 'log?pos=0').then(function (r) { var b = $('#logbox'); if (b) { b.textContent = r.text; b.scrollTop = b.scrollHeight; S.logPos = r.pos; } });

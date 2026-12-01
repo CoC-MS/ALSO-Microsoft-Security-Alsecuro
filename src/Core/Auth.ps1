@@ -11,7 +11,7 @@ $script:AsoClients = @{
 function Get-AsoGraphScopeList([string]$Kind) {
     # With ALSecuro's own apps the sign-in asks for everything the app was registered with (.default): the customer approves ONCE, including what the deep scan needs.
     $own = if ($Kind -eq 'GraphWrite') { (Get-AsoAppId 'Enforce') } else { (Get-AsoAppId 'Assessment') }
-    if ($own) { return @('https://graph.microsoft.com/.default') }
+    if ($own) { return @('https://graph.microsoft.com/.default') }   # only when entraApps.enabled = true
     $null
 }
 function Get-AsoClientId {
@@ -44,6 +44,67 @@ $script:AsoGraphScopes = @(
     'SecurityAlert.Read.All', 'SecurityIncident.Read.All', 'SharePointTenantSettings.Read.All', 'SecurityEvents.Read.All', 'ThreatHunting.Read.All'
 )
 $script:AsoPartnerScopes = @('DelegatedAdminRelationship.Read.All', 'Organization.Read.All')
+
+# ---- Permissions on demand: sign-in asks only for the base scopes; every section asks for what IT needs when it is first used. ----
+$script:AsoBaseScopes = @('Organization.Read.All', 'Directory.Read.All')
+$script:AsoSectionScopes = @{
+    EnterpriseApps    = @('Application.Read.All', 'DelegatedPermissionGrant.Read.All')
+    Roles             = @('User.Read.All', 'RoleManagement.Read.Directory', 'RoleEligibilitySchedule.Read.Directory', 'RoleAssignmentSchedule.Read.Directory', 'PrivilegedEligibilitySchedule.Read.AzureADGroup', 'PrivilegedAssignmentSchedule.Read.AzureADGroup')
+    AuthMethods       = @('User.Read.All', 'Reports.Read.All', 'UserAuthenticationMethod.Read.All', 'Policy.Read.All')
+    InactiveUsers     = @('User.Read.All', 'AuditLog.Read.All')
+    SitesGroups       = @('User.Read.All', 'Group.Read.All', 'GroupMember.Read.All', 'Sites.Read.All')
+    Devices           = @('Device.Read.All', 'DeviceManagementManagedDevices.Read.All')
+    ConditionalAccess = @('Policy.Read.All', 'Application.Read.All', 'Group.Read.All')
+    TenantSettings    = @('Policy.Read.All', 'Application.Read.All', 'SharePointTenantSettings.Read.All', 'DeviceManagementServiceConfig.Read.All', 'DeviceManagementConfiguration.Read.All', 'DeviceManagementApps.Read.All')
+    Licensing         = @('User.Read.All')
+    SecurityAlerts    = @('SecurityAlert.Read.All', 'SecurityIncident.Read.All')
+    SecureScore       = @('SecurityEvents.Read.All')
+    Vulnerabilities   = @('ThreatHunting.Read.All')
+    # policy compare / deploy preview (reads what is deployed)
+    PolicyRead        = @('Policy.Read.All', 'Application.Read.All', 'Group.Read.All', 'DeviceManagementConfiguration.Read.All', 'DeviceManagementApps.Read.All', 'DeviceManagementServiceConfig.Read.All')
+}
+# Write permissions per kind of policy: asked only when that kind is actually deployed, changed or undone.
+$script:AsoWriteScopeByType = @{
+    ConditionalAccessPolicy   = @('Policy.Read.All', 'Policy.ReadWrite.ConditionalAccess', 'Application.Read.All', 'Group.ReadWrite.All')
+    NamedLocation             = @('Policy.Read.All', 'Policy.ReadWrite.ConditionalAccess')
+    AuthorizationPolicy       = @('Policy.Read.All', 'Policy.ReadWrite.Authorization')
+    AuthMethodConfig          = @('Policy.Read.All', 'Policy.ReadWrite.AuthenticationMethod')
+    AdminConsentRequestPolicy = @('Policy.Read.All', 'Policy.ReadWrite.ConsentRequest')
+    IntuneCompliancePolicy    = @('DeviceManagementConfiguration.ReadWrite.All', 'Group.ReadWrite.All')
+    IntuneSettingsCatalog     = @('DeviceManagementConfiguration.ReadWrite.All', 'Group.ReadWrite.All')
+    IntuneDeviceConfiguration = @('DeviceManagementConfiguration.ReadWrite.All', 'Group.ReadWrite.All')
+    AppProtectionIos          = @('DeviceManagementApps.ReadWrite.All', 'Group.ReadWrite.All')
+    AppProtectionAndroid      = @('DeviceManagementApps.ReadWrite.All', 'Group.ReadWrite.All')
+    SharePointSettings        = @('SharePointTenantSettings.ReadWrite.All')
+    DeviceRegistration        = @('Policy.Read.All', 'Policy.ReadWrite.DeviceConfiguration')
+    SecurityDefaults          = @('Policy.Read.All', 'Policy.ReadWrite.ConditionalAccess')
+    TenantSetting             = @('Policy.Read.All', 'Policy.ReadWrite.Authorization', 'Policy.ReadWrite.AuthenticationMethod', 'Policy.ReadWrite.ConsentRequest', 'Policy.ReadWrite.DeviceConfiguration', 'Policy.ReadWrite.ConditionalAccess', 'SharePointTenantSettings.ReadWrite.All')
+}
+function Get-AsoWriteTypeForPath([string]$Path) {
+    switch -Wildcard ($Path) { '*authorizationPolicy*' { 'AuthorizationPolicy' } '*authenticationMethods*' { 'AuthMethodConfig' } '*adminConsentRequest*' { 'AdminConsentRequestPolicy' } '*deviceRegistration*' { 'DeviceRegistration' } '*SecurityDefaults*' { 'SecurityDefaults' } '/admin/sharepoint*' { 'SharePointSettings' } default { 'TenantSetting' } }
+}
+function Get-AsoReadScopesFor([string[]]$Sections) { @($script:AsoBaseScopes + ($Sections | ForEach-Object { $script:AsoSectionScopes[$_] }) | Where-Object { $_ } | Select-Object -Unique) }
+function Get-AsoWriteScopesFor([string[]]$Types) {
+    $l = @($Types | Where-Object { $_ } | ForEach-Object { $script:AsoWriteScopeByType[[string]$_] } | Where-Object { $_ } | Select-Object -Unique)
+    if (-not $l.Count) { $l = @($script:AsoWriteScopes) }   # unknown type: be safe
+    @($l | Select-Object -Unique)
+}
+function Get-AsoGrantedScopes {
+    <# Scopes this tenant's sign-in already has (decoded from the access token). $null = could not be determined. #>
+    param([Parameter(Mandatory)]$Tenant, [ValidateSet('graph', 'graphwrite')][string]$Resource = 'graph')
+    if ($script:AsoHttpHandler) { return @('*') }
+    try { $tok = Get-AsoToken -Tenant $Tenant -Resource $Resource } catch { return $null }
+    $c = ConvertFrom-AsoJwt $tok; if (-not $c -or -not $c.scp) { return $null }
+    @(([string]$c.scp) -split ' ' | Where-Object { $_ })
+}
+function Get-AsoMissingScopes {
+    param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)][string[]]$Needed, [ValidateSet('graph', 'graphwrite')][string]$Resource = 'graph')
+    $g = Get-AsoGrantedScopes -Tenant $Tenant -Resource $Resource
+    if ($null -eq $g) { return @() }     # cannot tell: do not nag, the call itself reports a 403
+    if ($g -contains '*') { return @() }
+    $have = @($g | ForEach-Object { $_.ToLowerInvariant() })
+    @($Needed | Where-Object { $_.ToLowerInvariant() -notin $have -and -not ($_ -like '*.Read.*' -and ($_ -replace '\.Read\.', '.ReadWrite.').ToLowerInvariant() -in $have) })
+}
 
 function New-AsoAuthState {
     [hashtable]::Synchronized(@{
@@ -129,14 +190,14 @@ function Connect-AsoTenant {
       Direct sign-in to one customer tenant (operator signs in with an admin account of that tenant, or a guest/GDAP identity).
       Registers the tenant in the customer list.
     #>
-    param([string]$TenantHint = 'organizations', [string]$LoginHint = '')
+    param([string]$TenantHint = 'organizations', [string]$LoginHint = '', [string[]]$Scopes = @())
     $state = Get-AsoAuthState
-    $scopes = Get-AsoGraphScopeList 'Graph'; if (-not $scopes) { $scopes = $script:AsoGraphScopes | ForEach-Object { "https://graph.microsoft.com/$_" } }
+    $scopes = Get-AsoGraphScopeList 'Graph'; if (-not $scopes) { $scopes = @($script:AsoBaseScopes + $Scopes | Select-Object -Unique) | ForEach-Object { "https://graph.microsoft.com/$_" } }
     $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Graph') -Scopes $scopes -Authority $TenantHint -LoginHint $LoginHint
     $id = ConvertFrom-AsoJwt $tok.id_token
     if (-not $id.tid) { throw 'Sign-in did not return a tenant id.' }
     $tid = $id.tid.ToLowerInvariant()
-    $state.Sessions["Graph|$tid"] = @{ RefreshToken = $tok.refresh_token; Account = [string]$id.preferred_username; HomeTenantId = $tid }
+    $state.Sessions["Graph|$tid"] = @{ RefreshToken = $tok.refresh_token; Account = [string]$id.preferred_username; HomeTenantId = $tid; Scopes = @(([string]$tok.scope) -split ' ' | Where-Object { $_ -and $_ -notin 'openid', 'profile', 'offline_access', 'email' }) }
     $state.Tokens["Graph|$tid|graph"] = @{ AccessToken = $tok.access_token; Expires = (Get-Date).AddSeconds([int]$tok.expires_in - 120) }
     $state.NeedsReauth.Remove("Graph|$tid"); Save-AsoTokenCache
     $org = (Invoke-RestMethod -Uri 'https://graph.microsoft.com/v1.0/organization?$select=id,displayName,verifiedDomains' -Headers @{ Authorization = "Bearer $($tok.access_token)" }).value | Select-Object -First 1
@@ -153,7 +214,7 @@ function Connect-AsoPartner {
     #>
     param([string]$LoginHint = '')
     $state = Get-AsoAuthState
-    $scopes = Get-AsoGraphScopeList 'Graph'; if (-not $scopes) { $scopes = ($script:AsoGraphScopes + $script:AsoPartnerScopes | Select-Object -Unique) | ForEach-Object { "https://graph.microsoft.com/$_" } }
+    $scopes = Get-AsoGraphScopeList 'Graph'; if (-not $scopes) { $scopes = ($script:AsoPartnerScopes | Select-Object -Unique) | ForEach-Object { "https://graph.microsoft.com/$_" } }
     $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Graph') -Scopes $scopes -Authority 'organizations' -LoginHint $LoginHint
     $id = ConvertFrom-AsoJwt $tok.id_token
     $ptid = $id.tid.ToLowerInvariant()
@@ -177,10 +238,10 @@ function Connect-AsoPartner {
 
 function Connect-AsoTenantWrite {
     <# Separate sign-in with write scopes for ONE tenant (needed to apply a golden config or restore a backup). #>
-    param([Parameter(Mandatory)][string]$TenantId)
+    param([Parameter(Mandatory)][string]$TenantId, [string[]]$Scopes = @(), [string]$LoginHint = '')
     $state = Get-AsoAuthState
-    $scopes = Get-AsoGraphScopeList 'GraphWrite'; if (-not $scopes) { $scopes = $script:AsoWriteScopes | ForEach-Object { "https://graph.microsoft.com/$_" } }
-    $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'GraphWrite') -Scopes $scopes -Authority $TenantId
+    $scopes = Get-AsoGraphScopeList 'GraphWrite'; if (-not $scopes) { $w = if ($Scopes.Count) { $Scopes } else { $script:AsoWriteScopes }; $scopes = @($w | Select-Object -Unique) | ForEach-Object { "https://graph.microsoft.com/$_" } }
+    $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'GraphWrite') -Scopes $scopes -Authority $TenantId -LoginHint $LoginHint
     $id = ConvertFrom-AsoJwt $tok.id_token
     $tid = $TenantId.ToLowerInvariant()
     $state.Sessions["GraphWrite|$tid"] = @{ RefreshToken = $tok.refresh_token; Account = [string]$id.preferred_username; HomeTenantId = [string]$id.tid }
@@ -305,9 +366,9 @@ function Get-AsoSessionState {
 
 function Grant-AsoConsent {
     <# Interactive sign-in INTO one customer tenant with the ALSecuro app and the consent prompt forced - for GDAP customers (the partner admin approves the app for the customer) and for customers whose admin has not approved yet. #>
-    param([Parameter(Mandatory)]$Tenant, [ValidateSet('Graph', 'GraphWrite')][string]$Kind = 'Graph')
+    param([Parameter(Mandatory)]$Tenant, [ValidateSet('Graph', 'GraphWrite')][string]$Kind = 'Graph', [string[]]$Scopes = @())
     $state = Get-AsoAuthState; $tid = ([string]$Tenant.TenantId).ToLowerInvariant()
-    $scopes = Get-AsoGraphScopeList $Kind; if (-not $scopes) { $list = if ($Kind -eq 'Graph') { $script:AsoGraphScopes } else { $script:AsoWriteScopes }; $scopes = $list | ForEach-Object { "https://graph.microsoft.com/$_" } }
+    $scopes = Get-AsoGraphScopeList $Kind; if (-not $scopes) { $list = if ($Scopes.Count) { @($script:AsoBaseScopes + $Scopes | Select-Object -Unique) } elseif ($Kind -eq 'Graph') { $script:AsoBaseScopes } else { $script:AsoWriteScopes }; $scopes = $list | ForEach-Object { "https://graph.microsoft.com/$_" } }
     $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId $Kind) -Scopes $scopes -Authority $tid -LoginHint ([string]$Tenant.SignedInAs) -Prompt 'consent'
     $id = ConvertFrom-AsoJwt $tok.id_token
     $res = if ($Kind -eq 'Graph') { 'graph' } else { 'graphwrite' }

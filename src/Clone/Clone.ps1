@@ -425,7 +425,7 @@ function Get-AsoRestorePoints($Tenant) {
     Get-ChildItem (Get-AsoBackupDir $Tenant) -Filter 'restorepoint-*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | ForEach-Object {
         $d = Read-AsoJson $_.FullName
         $items = @(@($d.created | ForEach-Object { "Created: $($_.type) $($_.name)" }) + @($d.updated | ForEach-Object { "Changed: $($_.type) $($_.name)" }))
-        [pscustomobject]@{ File = $_.FullName; Name = $_.Name; CreatedUtc = ([datetime]$d.createdUtc).ToUniversalTime().ToString('o'); Created = ([datetime]$d.createdUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm'); Snapshot = [string]$d.snapshot; Created_n = @($d.created).Count; Updated_n = @($d.updated).Count; Undone = [bool]$d.undoneUtc; Items = $items }
+        [pscustomobject]@{ File = $_.FullName; Name = $_.Name; CreatedUtc = ([datetime]$d.createdUtc).ToUniversalTime().ToString('o'); Created = ([datetime]$d.createdUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm'); Snapshot = [string]$d.snapshot; Created_n = @($d.created).Count; Updated_n = @($d.updated).Count; Undone = [bool]$d.undoneUtc; Items = $items; Types = @(@($d.created) + @($d.updated) | ForEach-Object { [string]$_.type } | Where-Object { $_ } | Select-Object -Unique) }
     }
 }
 

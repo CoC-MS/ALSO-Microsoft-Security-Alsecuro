@@ -76,7 +76,7 @@ function Invoke-AsoScheduler {
     # 1) Defender alerts: incremental pull every N seconds (default 90). Only changed alerts are fetched, so this is cheap.
     $as = if ($r.alertsSeconds) { [int]$r.alertsSeconds } else { 90 }; if ($as -lt 30) { $as = 30 }
     if (($now - $script:AlertsTick).TotalSeconds -ge $as -and -not (Test-AsoJobRunning 'Alerts (auto)')) {
-        $script:AlertsTick = $now; $t = @(Get-AsoLiveTenants)
+        $script:AlertsTick = $now; $t = @(Get-AsoLiveTenants | Where-Object { $_.Source -eq 'Demo' -or -not @(Get-AsoMissingScopes -Tenant $_ -Needed (Get-AsoReadScopesFor @('SecurityAlerts'))).Count })
         if ($t.Count) {
             [void](Add-AsoWebJob -Quiet -Name 'Alerts (auto)' -Arguments @{ Tenants = @($t) } -Script {
                     $cfg = Get-AsoConfig
@@ -161,9 +161,24 @@ function Get-AsoTenantsFromBody($Body, [switch]$AllIfEmpty) {
     @($ids | ForEach-Object { Get-AsoCustomer ([string]$_) } | Where-Object { $_ })
 }
 function Test-AsoNeedSignIn($Tenants) { @($Tenants | Where-Object { $_.Source -ne 'Demo' -and -not (Test-AsoSignedIn -Tenant $_) } | ForEach-Object { $_.DisplayName }) }
-function New-AsoNeedWrite($Tenants) { $n = @($Tenants | Where-Object { $_.Source -ne 'Demo' -and -not (Test-AsoSignedIn -Tenant $_ -Client GraphWrite) }); if ($n.Count) { @{ ok = $false; needsWrite = $true; tenantIds = @($n | ForEach-Object { $_.TenantId }); names = @($n | ForEach-Object { $_.DisplayName }); error = "Sign in again to allow changes for: $(($n | ForEach-Object { $_.DisplayName }) -join ', ')" } } else { $null } }
+function New-AsoNeedWrite($Tenants, [string[]]$Types = @()) {
+    $sc = @(Get-AsoWriteScopesFor $Types)
+    $n = @($Tenants | Where-Object { $_.Source -ne 'Demo' -and ((-not (Test-AsoSignedIn -Tenant $_ -Client GraphWrite)) -or @(Get-AsoMissingScopes -Tenant $_ -Needed $sc -Resource graphwrite).Count) })
+    if ($n.Count) { @{ ok = $false; needsWrite = $true; tenantIds = @($n | ForEach-Object { $_.TenantId }); names = @($n | ForEach-Object { $_.DisplayName }); scopes = $sc; error = "Sign in again to allow changes for: $(($n | ForEach-Object { $_.DisplayName }) -join ', ')" } } else { $null }
+}
 function Test-AsoNeedWrite($Tenants) { @($Tenants | Where-Object { $_.Source -ne 'Demo' -and -not (Test-AsoSignedIn -Tenant $_ -Client GraphWrite) } | ForEach-Object { $_.DisplayName }) }
-function New-AsoNeedApps { if ((Get-AsoConfig).auth.allowGenericSignIn -eq $true) { return $null }; $st0 = Get-AsoAppStatus; if ($st0.Registered -and -not $st0.NeedsUpdate) { return $null }; @{ ok = $false; needsApps = $true; error = 'ALSecuro has to register its own Microsoft Entra apps first (one time).' } }
+function Get-AsoSectionTitle([string]$Id) { $c = Get-AsoAssessmentCatalog | Where-Object Id -eq $Id; if ($c) { [string]$c.Title } elseif ($Id -eq 'PolicyRead') { 'Policy compare' } else { $Id } }
+function New-AsoNeedScopes($Tenants, [string[]]$Sections) {
+    # Read permissions are asked per section, only when that section is used. Returns $null when everything needed is already granted.
+    $need = @(); $scopes = @{}; $secs = @{}
+    foreach ($t in @($Tenants | Where-Object { $_.Source -ne 'Demo' })) {
+        $m = @(); foreach ($sid in $Sections) { $x = @(Get-AsoMissingScopes -Tenant $t -Needed (Get-AsoReadScopesFor @($sid))); if ($x.Count) { $m += $x; $secs[$sid] = $true } }
+        if ($m.Count) { $need += $t; foreach ($x in $m) { $scopes[$x] = $true } }
+    }
+    if (-not $need.Count) { return $null }
+    @{ ok = $false; needsScopes = $true; tenantIds = @($need | ForEach-Object { $_.TenantId }); names = @($need | ForEach-Object { $_.DisplayName }); scopes = @($scopes.Keys | Sort-Object); sections = @($secs.Keys | ForEach-Object { Get-AsoSectionTitle $_ }); error = "More permissions are needed for: $(($secs.Keys | ForEach-Object { Get-AsoSectionTitle $_ }) -join ', ')" }
+}
+function New-AsoNeedApps { if (-not (Test-AsoOwnAppsEnabled)) { return $null }; if ((Get-AsoConfig).auth.allowGenericSignIn -eq $true) { return $null }; $st0 = Get-AsoAppStatus; if ($st0.Registered -and -not $st0.NeedsUpdate) { return $null }; @{ ok = $false; needsApps = $true; error = 'ALSecuro has to register its own Microsoft Entra apps first (one time).' } }
 function New-AsoErr([string]$Msg) { @{ ok = $false; error = $Msg } }
 function New-AsoNeedConfirm([string]$Msg) { @{ ok = $false; needsConfirm = $true; message = $Msg } }
 
@@ -201,10 +216,20 @@ function Invoke-AsoApi {
         'GET security' { return Api-Security }
         'POST security/remember' { Set-AsoLocalSetting 'rememberSignIns' ([bool]$Body.enabled); if ($Body.enabled) { Save-AsoTokenCache } else { Clear-AsoTokenCache }; return @{ ok = $true; message = $(if ($Body.enabled) { 'Sign-ins are remembered (encrypted for your Windows account).' } else { 'Sign-ins are no longer remembered; the stored file was deleted.' }) } }
         'POST security/forget' { if (-not $Body.confirmed) { return New-AsoNeedConfirm 'Sign out of every customer and delete the remembered sign-ins? You will need to sign in again.' }; Disconnect-AsoAll; return @{ ok = $true; message = 'All sign-ins removed.' } }
+        'POST extend' {
+            $t = @(Get-AsoTenantsFromBody $Body | Where-Object { $_.Source -ne 'Demo' }); if (-not $t.Count) { return @{ ok = $true } }
+            $sc = @($Body.scopes | Where-Object { $_ -match '^[A-Za-z0-9\.]+$' }); if (-not $sc.Count) { return New-AsoErr 'No permissions given.' }
+            foreach ($c in $t) {
+                $have = @(Get-AsoGrantedScopes -Tenant $c); $all = @($have + $sc | Where-Object { $_ -and $_ -ne '*' } | Select-Object -Unique)
+                [void](Add-AsoWebJob -Name "More permissions $($c.DisplayName)" -Arguments @{ T = $c; S = $all } -Script { if ($AsoArgs.T.Source -eq 'GDAP') { Grant-AsoConsent -Tenant $AsoArgs.T -Kind Graph -Scopes $AsoArgs.S } else { Connect-AsoTenant -TenantHint $AsoArgs.T.TenantId -LoginHint ([string]$AsoArgs.T.SignedInAs) -Scopes $AsoArgs.S | Out-Null } } -OnDone { param($s) 'Permissions added.' })
+            }
+            return @{ ok = $true; message = 'A browser window opens: approve the additional permissions.' }
+        }
         'POST reauth' { $na = New-AsoNeedApps; if ($na) { return $na };
             $c = Get-AsoCustomer ([string]$Body.tenantId); if (-not $c) { return New-AsoErr 'Unknown customer.' }
             if ($c.Source -eq 'GDAP') { return New-AsoErr 'GDAP customers use the partner sign-in - use Partner sign-in.' }
-            [void](Add-AsoWebJob -Name "Re-authenticate $($c.DisplayName)" -Arguments @{ T = $c.TenantId; U = [string]$c.SignedInAs } -Script { Connect-AsoTenant -TenantHint $AsoArgs.T -LoginHint $AsoArgs.U | Out-Null } -OnDone { param($s) 'Signed in again.' })
+            $keep = @(); $ss = (Get-AsoAuthState).Sessions["Graph|$($c.TenantId.ToLowerInvariant())"]; if ($ss -and $ss.Scopes) { $keep = @($ss.Scopes) }
+            [void](Add-AsoWebJob -Name "Re-authenticate $($c.DisplayName)" -Arguments @{ T = $c.TenantId; U = [string]$c.SignedInAs; S = $keep } -Script { Connect-AsoTenant -TenantHint $AsoArgs.T -LoginHint $AsoArgs.U -Scopes $AsoArgs.S | Out-Null } -OnDone { param($s) 'Signed in again.' })
             return @{ ok = $true; message = 'A browser window opens for the sign-in.' }
         }
         'GET settings' { return @{ ok = $true; apps = (Get-AsoAppStatus); dataDir = (Get-AsoDataDir); version = '1.0'; pwsh = $PSVersionTable.PSVersion.ToString(); config = (Get-AsoConfig).thresholds } }
@@ -226,8 +251,9 @@ function Invoke-AsoApi {
         'POST azuresignin' { $na = New-AsoNeedApps; if ($na) { return $na }; foreach ($c in (Get-AsoTenantsFromBody $Body)) { [void](Add-AsoWebJob -Name "Azure sign-in $($c.DisplayName)" -Arguments @{ T = $c.TenantId } -Script { Connect-AsoAzure -TenantId $AsoArgs.T | Out-Null } -OnDone { param($s) 'Azure sign-in complete.' }) }; return @{ ok = $true } }
         'POST writesignin' { $na = New-AsoNeedApps; if ($na) { return $na };
             $t = @(Get-AsoTenantsFromBody $Body | Where-Object { $_.Source -ne 'Demo' }); if (-not $t.Count) { return @{ ok = $true; message = 'Demo customers need no write sign-in.' } }
-            if (-not $Body.confirmed) { return New-AsoNeedConfirm 'This asks for WRITE permissions (Conditional Access, authentication methods, Intune policies, groups) for the selected customers. Sign in with an admin of each customer. Continue?' }
-            foreach ($c in $t) { [void](Add-AsoWebJob -Name "Enable changes $($c.DisplayName)" -Arguments @{ T = $c.TenantId } -Script { Connect-AsoTenantWrite -TenantId $AsoArgs.T | Out-Null } -OnDone { param($s) 'Changes enabled for this session.' }) }; return @{ ok = $true }
+            if (-not $Body.confirmed) { return New-AsoNeedConfirm 'This asks for the WRITE permission needed for this change only, for the selected customers. Sign in with an admin of each customer. Continue?' }
+            $wsc = @($Body.scopes | Where-Object { $_ -match '^[A-Za-z0-9\.]+$' })
+            foreach ($c in $t) { [void](Add-AsoWebJob -Name "Enable changes $($c.DisplayName)" -Arguments @{ T = $c.TenantId; S = $wsc; U = [string]$c.SignedInAs } -Script { Connect-AsoTenantWrite -TenantId $AsoArgs.T -Scopes $AsoArgs.S -LoginHint $AsoArgs.U | Out-Null } -OnDone { param($s) 'Changes enabled for this session.' }) }; return @{ ok = $true }
         }
         # --- assessments / dashboard ---
         'POST assess' { return Api-Assess $Body }
@@ -324,7 +350,7 @@ function Api-Security {
         memoryOnly = @('Access tokens (about 1 hour, never written to disk)', 'Write-access sign-ins used to deploy policies (never stored, ask again each session)', 'Azure management sign-ins (never stored; when the Azure audit window opens, its short-lived tokens are handed over in a file in the locked data folder\tokens that the window deletes within seconds)')
         leaves = @('login.microsoftonline.com - Microsoft sign-in', 'graph.microsoft.com - reading (and, only when you deploy, changing) customer tenant settings', 'management.azure.com - Azure subscriptions and the Azure baseline (only if you run it)', 'github.com / codeload.github.com - one-way download of ALSO policies and licensing guides (nothing is uploaded)', 'DNS queries for the verified domains of your customers - email authentication (SPF / DMARC / DKIM) checks', 'github.com (PowerShell releases) - only if you let the tool install PowerShell 7 for your user (Start.cmd or the Deep scan page)')
         network = 'The console listens on 127.0.0.1 only (this computer), on a random port, protected by a one-time secret; it stops after 30 idle minutes.'
-        scopes = @($script:AsoGraphScopes); apps = (Get-AsoAppStatus)
+        scopes = @($script:AsoBaseScopes); sectionScopes = @($script:AsoSectionScopes.Keys | Sort-Object | ForEach-Object { [pscustomobject]@{ section = (Get-AsoSectionTitle $_); scopes = @($script:AsoSectionScopes[$_]) } }); writeScopes = @($script:AsoWriteScopeByType.Keys | Sort-Object | ForEach-Object { [pscustomobject]@{ type = $_; scopes = @($script:AsoWriteScopeByType[$_]) } }); apps = (Get-AsoAppStatus)
     }
 }
 
@@ -352,16 +378,28 @@ function Api-Assess($Body) {
     $auto = [bool]$Body.auto; $skip = $auto -or [bool]$Body.skipSignedOut
     $need = Test-AsoNeedSignIn $targets
     if ($need.Count) { if ($skip) { $targets = @($targets | Where-Object { $_.DisplayName -notin $need }); if (-not $targets.Count) { return @{ ok = $true } } } else { return New-AsoErr ("These customers need a sign-in first: " + ($need -join ', ')) } }
+    # Permissions on demand: manual runs ask for the missing permissions; automatic runs only use what is already granted.
+    $idsBy = @{}
+    if (-not ($skip -or [bool]$Body.limitToGranted)) { $ns = New-AsoNeedScopes $targets $ids; if ($ns) { return $ns } }
+    else {
+        $keepT = @()
+        foreach ($t in $targets) {
+            if ($t.Source -eq 'Demo') { $idsBy[$t.TenantId] = @($ids); $keepT += $t; continue }
+            $ok = @($ids | Where-Object { @(Get-AsoMissingScopes -Tenant $t -Needed (Get-AsoReadScopesFor @($_))).Count -eq 0 })
+            if ($ok.Count) { $idsBy[$t.TenantId] = $ok; $keepT += $t }
+        }
+        $targets = @($keepT); if (-not $targets.Count) { return @{ ok = $true } }
+    }
     if (-not $auto) { $script:Progress.value = 0 }
     $deepOn = $false   # assessments never start deep scans; those only run from the Deep scan page
     $script:PendingConsole = @{ deep = $deepOn; tenants = @($targets | Where-Object { $_.Source -ne 'Demo' }); auto = $auto }
-    [void](Add-AsoWebJob -Quiet:$auto -Name $(if ($auto) { 'Assessment (auto-refresh)' } else { 'Assessment' }) -Arguments @{ Tenants = @($targets); Ids = @($ids); Deep = $deepOn; Auto = $auto } -Script {
+    [void](Add-AsoWebJob -Quiet:$auto -Name $(if ($auto) { 'Assessment (auto-refresh)' } else { 'Assessment' }) -Arguments @{ Tenants = @($targets); Ids = @($ids); IdsBy = $idsBy; Deep = $deepOn; Auto = $auto } -Script {
             $cfg = Get-AsoConfig; $n = @($AsoArgs.Tenants).Count; $i = 0
             foreach ($t in @($AsoArgs.Tenants)) {
                 $i++
                 if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
                 if (-not $AsoArgs.Auto) { Send-AsoMessage ("PROGRESS|{0}|Assessing {1} ({2}/{3})" -f [int](100 * ($i - 1) / $n), $t.DisplayName, $i, $n) }
-                try { [void](Invoke-AsoTenantAssessment -Tenant $t -Assessments @($AsoArgs.Ids) -Config $cfg) } catch { Write-AsoLog "Assessment failed for $($t.DisplayName): $($_.Exception.Message)" 'ERROR' }
+                try { $tids = if ($AsoArgs.IdsBy -and $AsoArgs.IdsBy.ContainsKey($t.TenantId)) { @($AsoArgs.IdsBy[$t.TenantId]) } else { @($AsoArgs.Ids) }; [void](Invoke-AsoTenantAssessment -Tenant $t -Assessments $tids -Config $cfg) } catch { Write-AsoLog "Assessment failed for $($t.DisplayName): $($_.Exception.Message)" 'ERROR' }
                 # Azure: pre-check for subscriptions. None -> skipped silently (re-checked weekly). Some -> baseline queued.
                 if ($t.Source -eq 'Demo') {
                     [void](Set-AsoCustomer -TenantId $t.TenantId -AzureCheckedUtc (Get-Date).ToUniversalTime().ToString('o') -AzureSubCount $(if ((Get-AsoDemoConfig).HasAzure) { 2 } else { 0 }))
@@ -513,7 +551,7 @@ function Api-TSettingsApply($Body) {
     $choices = @{}; foreach ($c in @($Body.settings)) { if ($c.id -and $c.option -in 'recommended', 'alternative') { $choices[[string]$c.id] = [string]$c.option } }
     if (-not $choices.Count) { return New-AsoErr 'Tick at least one setting.' }
     $dry = [bool]$Body.dry
-    if (-not $dry) { $nw = New-AsoNeedWrite $t; if ($nw) { return $nw }
+    if (-not $dry) { $wt = @(Get-AsoTSettingRegistry | Where-Object { $choices.ContainsKey([string]$_.id) } | ForEach-Object { Get-AsoWriteTypeForPath ([string]$_.path) }); $nw = New-AsoNeedWrite $t $wt; if ($nw) { return $nw }
         if (-not $Body.confirmed) { return New-AsoNeedConfirm "Change $($choices.Count) tenant-wide setting(s) in $($t.Count) customer(s)? The previous values are saved so you can undo." } }
     [void](Add-AsoWebJob -Name $(if ($dry) { 'Tenant settings preview' } else { 'Apply tenant settings' }) -Arguments @{ Tenants = @($t); Choices = $choices; Dry = $dry } -Script {
             $reg = Get-AsoTSettingRegistry
@@ -557,7 +595,7 @@ function Api-HistoryUndo($Body) {
     $sel = @($Body.ids | ForEach-Object { $script:HistIndex[[string]$_] } | Where-Object { $_ -and -not $_.Rp.Undone }); if (-not $sel.Count) { return New-AsoErr 'Select deployments that are still active.' }
     $dry = [bool]$Body.dry; $tenants = @($sel | ForEach-Object { $_.Tenant } | Group-Object TenantId | ForEach-Object { $_.Group[0] })
     if (-not $dry) {
-        $nw = New-AsoNeedWrite $tenants; if ($nw) { return $nw }
+        $nw = New-AsoNeedWrite $tenants @($sel | ForEach-Object { $_.Rp.Types } | Select-Object -Unique); if ($nw) { return $nw }
         $cr = ($sel | ForEach-Object { $_.Rp.Created_n } | Measure-Object -Sum).Sum; $up = ($sel | ForEach-Object { $_.Rp.Updated_n } | Measure-Object -Sum).Sum
         if (-not $Body.confirmed) { return New-AsoNeedConfirm "Undo $($sel.Count) deployment(s) for $($tenants.Count) customer(s)? $cr created policy / object(s) will be DELETED from the customer tenant and $up changed one(s) reverted to their previous values. Anything changed or assigned in the meantime on those objects is lost." }
     }
@@ -652,7 +690,7 @@ function Api-Alerts($Query) {
 }
 
 function Api-AlertsRefresh($Body) {
-    $t = @(Get-AsoTenantsFromBody $Body -AllIfEmpty | Where-Object { $_.Source -eq 'Demo' -or (Test-AsoSignedIn -Tenant $_) }); if (-not $t.Count) { return New-AsoErr 'No signed-in customers.' }
+    $t = @(Get-AsoTenantsFromBody $Body -AllIfEmpty | Where-Object { $_.Source -eq 'Demo' -or (Test-AsoSignedIn -Tenant $_) } | Where-Object { $_.Source -eq 'Demo' -or -not @(Get-AsoMissingScopes -Tenant $_ -Needed (Get-AsoReadScopesFor @('SecurityAlerts'))).Count }); if (-not $t.Count) { return New-AsoErr 'No signed-in customers with the Defender alerts permission (run an assessment and approve the permissions first).' }
     [void](Add-AsoWebJob -Name 'Refresh Defender alerts' -Arguments @{ Tenants = @($t) } -Script {
             $cfg = Get-AsoConfig
             foreach ($t in @($AsoArgs.Tenants)) {
@@ -733,6 +771,7 @@ function Api-CloneCompare($Body) {
     $t = @(Get-AsoTenantsFromBody $Body); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
     $gf = Resolve-AsoSafePath (Get-AsoGoldenDir) ([string]$Body.golden); if (-not $gf) { return New-AsoErr 'Select a golden configuration.' }
     $need = Test-AsoNeedSignIn $t; if ($need.Count) { return New-AsoErr "Sign in first: $($need -join ', ')" }
+    $ns = New-AsoNeedScopes $t @('PolicyRead'); if ($ns) { return $ns }
     $golden = Read-AsoJson $gf; $script:CloneSets = @{}
     [void](Add-AsoWebJob -Name 'Compare with golden' -Arguments @{ Tenants = @($t); Golden = $golden } -Script {
             foreach ($t in @($AsoArgs.Tenants)) {
@@ -782,7 +821,7 @@ function Api-ApplyRows($Body, [string]$Kind) {
     $groups = @($rows | Group-Object TenantId, Family)
     $tenants = @($rows | Group-Object TenantId | ForEach-Object { Get-AsoCustomer $_.Name })
     if (-not $dry) {
-        $nw = New-AsoNeedWrite $tenants; if ($nw) { return $nw }
+        $nw = New-AsoNeedWrite $tenants @($rows | ForEach-Object { [string]$_.Type } | Select-Object -Unique); if ($nw) { return $nw }
         if (-not $Body.confirmed) { return New-AsoNeedConfirm "APPLY $($rows.Count) change(s) to $($tenants.Count) customer(s)? Conditional Access policies are created $(if ($Kind -eq 'pkg') { if ($caState -eq 'disabled') { 'OFF' } else { 'REPORT-ONLY' } } else { 'REPORT-ONLY' }), Intune policies unassigned, nothing is deleted, and a restore point is written (you can undo)." }
     }
     $payload = @($groups | ForEach-Object { $first = $_.Group[0]; $doc = if ($Kind -eq 'pkg') { $sets[$first.TenantId].Docs[$first.Family] } else { $sets[$first.TenantId].Snapshot }; @{ Tenant = (Get-AsoCustomer $first.TenantId); Rows = @($_.Group); Doc = $doc } })
@@ -803,7 +842,7 @@ function Api-Undo($Body) {
     $rp = @(Get-AsoRestorePoints $t[0] | Where-Object { -not $_.Undone }) | Select-Object -First 1; if (-not $rp) { return New-AsoErr 'No deployment to undo for this customer.' }
     $dry = [bool]$Body.dry
     if (-not $dry) {
-        $nw = New-AsoNeedWrite $t; if ($nw) { return $nw }
+        $nw = New-AsoNeedWrite $t @($rp.Types); if ($nw) { return $nw }
         if (-not $Body.confirmed) { return New-AsoNeedConfirm "Undo the apply from $($rp.Created)? $($rp.Created_n) created object(s) are DELETED, $($rp.Updated_n) updated one(s) are reverted." }
     }
     [void](Add-AsoWebJob -Name 'Undo apply' -Arguments @{ T = $t[0]; F = $rp.File; Dry = $dry } -Script {
@@ -855,6 +894,7 @@ function ConvertFrom-AsoTierOverride([string]$Text) { $h = @{}; foreach ($p in (
 function Api-PkgCompare($Body) {
     $t = @(Get-AsoTenantsFromBody $Body); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
     $need = Test-AsoNeedSignIn $t; if ($need.Count) { return New-AsoErr "Sign in first: $($need -join ', ')" }
+    $ns = New-AsoNeedScopes $t @('PolicyRead'); if ($ns) { return $ns }
     $ov = ConvertFrom-AsoTierOverride ([string]$Body.tierOverride); $only = -not [bool]$Body.all; $script:PkgSets = @{}
     $fam = @($Body.families | Where-Object { $_ -match '^[A-Za-z0-9]+$' })
     if ($Body.importId) {
@@ -894,7 +934,7 @@ function Api-FixApply($Body) {
     $dry = [bool]$Body.dry; $bg = [string]$Body.bg; if (-not (Test-AsoGuid $bg)) { return New-AsoErr 'Break-glass group id must be a GUID.' }
     $manual = @($rows | Where-Object Kind -eq 'manual'); $pkg = @($rows | Where-Object Kind -eq 'package')
     if (-not $dry -and $pkg.Count) {
-        $nw = New-AsoNeedWrite @($pkg | Group-Object TenantId | ForEach-Object { Get-AsoCustomer $_.Name }); if ($nw) { return $nw }
+        $nw = New-AsoNeedWrite @($pkg | Group-Object TenantId | ForEach-Object { Get-AsoCustomer $_.Name }) @($pkg | ForEach-Object { [string]$_.Type } | Select-Object -Unique); if ($nw) { return $nw }
     }
     if (-not $dry -and $pkg.Count -and -not $Body.confirmed) { return New-AsoNeedConfirm "APPLY $($pkg.Count) package fix(es)? Conditional Access policies are created OFF, Intune policies unassigned, nothing is deleted, and a restore point is written (you can undo). Manual items are not changed." }
     if ($pkg.Count) {

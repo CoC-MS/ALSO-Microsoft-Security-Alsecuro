@@ -127,6 +127,7 @@
     "signInCheckMinutes": 60
   },
   "entraApps": {
+    "enabled": false,
     "_comment": "IDs of the multi-tenant apps 'ALSecuro by ALSO Group Assessment' and 'ALSecuro by ALSO Group Enforce/Delete'. The publisher (ALSO) registers them ONCE and commits these IDs, so every installation signs in with the ALSecuro apps and nobody ever sees the generic Microsoft Graph Command Line Tools app.",
     "assessmentAppId": "",
     "enforceAppId": "",
