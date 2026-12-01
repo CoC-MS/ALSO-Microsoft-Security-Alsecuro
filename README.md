@@ -47,7 +47,7 @@ Configurable in `config/app.json` → `refresh`:
 |---|---|---|
 | Sign-in tokens (access tokens) | memory only | ~1 hour, never written to disk |
 | Remembered sign-ins | `tokens\graph-sessions.dpapi` | **Read-only** Microsoft Graph refresh tokens, encrypted with Windows DPAPI: only your Windows account on this PC can decrypt them. Switch off or **Forget all sign-ins** on the Security page. |
-| Write sign-ins (deployments), Azure sign-ins | memory only | Never stored; you sign in again each session when you want to change something. |
+| Write sign-ins (deployments), Azure sign-ins | memory only | Never stored; you sign in again each session when you want to change something. For the Azure audit window only, short-lived (about 1 hour) tokens are handed over in a file in the locked `tokens\` folder that the window deletes within seconds (leftovers are removed after 3 minutes). |
 | Customer list | `store\` | Names, tenant IDs, domains, notes. |
 | Assessment results, backups, restore points | `tenants\<tenant-id>\` | JSON. Sensitive: treat like customer data. |
 | Reports | `reports\` | Generated HTML. |

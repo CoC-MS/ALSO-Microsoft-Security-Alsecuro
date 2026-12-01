@@ -307,7 +307,7 @@ function Api-Security {
     )
     @{
         ok = $true; dataDir = $d; remember = $remember; canRemember = [bool]$IsWindows; locations = $locs
-        memoryOnly = @('Access tokens (about 1 hour, never written to disk)', 'Write-access sign-ins used to deploy policies (never stored, ask again each session)', 'Azure management sign-ins (never stored)')
+        memoryOnly = @('Access tokens (about 1 hour, never written to disk)', 'Write-access sign-ins used to deploy policies (never stored, ask again each session)', 'Azure management sign-ins (never stored; when the Azure audit window opens, its short-lived tokens are handed over in a file in the locked data folder\tokens that the window deletes within seconds)')
         leaves = @('login.microsoftonline.com - Microsoft sign-in', 'graph.microsoft.com - reading (and, only when you deploy, changing) customer tenant settings', 'management.azure.com - Azure subscriptions and the Azure baseline (only if you run it)', 'github.com / codeload.github.com - one-way download of ALSO policies and licensing guides (nothing is uploaded)', 'DNS queries for the verified domains of your customers - email authentication (SPF / DMARC / DKIM) checks', 'github.com (PowerShell releases) - only if you let the tool install PowerShell 7 for your user (Start.cmd or the Deep scan page)')
         network = 'The console listens on 127.0.0.1 only (this computer), on a random port, protected by a one-time secret; it stops after 30 idle minutes.'
         scopes = @($script:AsoGraphScopes)
