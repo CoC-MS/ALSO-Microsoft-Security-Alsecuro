@@ -44,11 +44,18 @@ function Invoke-AsoSitesGroupsAssessment {
         }
         $inactive = (-not $last) -or ($days -ge [int]$t.inactiveSiteDays)
         $noOwner = [string]::IsNullOrWhiteSpace($owner) -and [string]::IsNullOrWhiteSpace($upn) -and -not $hidden
-        $storageMb = if ($s.'Storage Used (Byte)') { [math]::Round([double]$s.'Storage Used (Byte)' / 1MB, 1) } else { 0 }
+        $storageGb = if ($s.'Storage Used (Byte)') { [math]::Round([double]$s.'Storage Used (Byte)' / 1GB, 2) } else { 0 }
+        $tpl = [string]$s.'Root Web Template'
+        $type = if ($grp) { if (@($grp.resourceProvisioningOptions) -contains 'Team') { 'Microsoft Teams team site' } else { 'Microsoft 365 group site' } } elseif ($tpl -match '(?i)communication') { 'Communication site' } elseif ($tpl) { $tpl } else { 'Site' }
+        $name = ''; if ([string]$s.'Site URL' -match '(?i)/(sites|teams)/([^/]+)') { $name = $Matches[2] } else { $name = ([string]$s.'Site URL' -replace '^https://', '').TrimEnd('/') }
+        if ($grp -and $grp.displayName) { $name = [string]$grp.displayName }
+        $status = if ($inactive -and $noOwner) { 'Inactive, no owner' } elseif ($inactive) { 'Inactive' } elseif ($noOwner) { 'No owner' } else { 'OK' }
+        $action = switch ($status) { 'Inactive, no owner' { 'Archive or delete: nobody owns it and nobody uses it' } 'Inactive' { 'Ask the owner, then archive or delete' } 'No owner' { 'Assign at least two owners' } default { '' } }
+        $ownerCount = if ($grp -and -not $grp.ownersUnknown) { @($grp.owners).Count } elseif ($noOwner -or $hidden) { if ($hidden) { $null } else { 0 } } else { 1 }
         $siteRows.Add([pscustomobject]@{
-                Url = [string]$s.'Site URL'; Template = [string]$s.'Root Web Template'; Owner = $(if ($hidden) { '(names hidden by Microsoft 365 privacy setting)' } else { $owner }); OwnerSource = $(if ($hidden) { 'Hidden' } else { $ownerSource }); OwnerUpn = $upn; LastActivity = if ($last) { $last.ToString('yyyy-MM-dd') } else { '' }
-                DaysInactive = $days; Files = [int]$s.'File Count'; ActiveFiles = [int]$s.'Active File Count'; StorageMB = $storageMb
-                Inactive = $inactive; NoOwner = $noOwner; Flags = ((@(if ($inactive) { 'Inactive' }; if ($noOwner) { 'No owner' })) -join ', ')
+                Site = $name; Url = [string]$s.'Site URL'; Type = $type; Status = $status; Owner = $(if ($hidden) { '(names hidden by Microsoft 365 privacy setting)' } elseif ($noOwner) { '(none)' } else { $owner }); OwnerUpn = $upn; OwnerCount = $ownerCount
+                LastActivity = if ($last) { $last.ToString('yyyy-MM-dd') } else { '' }; DaysInactive = $days; Files = [int]$s.'File Count'; ActiveFiles = [int]$s.'Active File Count'; PageViews = [int]$s.'Page View Count'; StorageGB = $storageGb
+                Inactive = $inactive; NoOwner = $noOwner; Action = $action; OwnerSource = $(if ($hidden) { 'Hidden' } else { $ownerSource })
             })
     }
     if ($refresh) { $res.Notes.Add("SharePoint activity comes from the Microsoft 365 usage report, last refreshed by Microsoft on $refresh (it lags 2-3 days). System sites (hubs, search, app catalog, OneDrive) are excluded.") }
@@ -96,6 +103,8 @@ function Invoke-AsoSitesGroupsAssessment {
     $sNoOwner = @($siteRows | Where-Object NoOwner)
 
     $res.Kpis.Add((New-AsoKpi 'sites' 'SharePoint sites' $siteRows.Count 'info'))
+    $res.Kpis.Add((New-AsoKpi 'sitesStorageGB' 'SharePoint storage used (GB)' ([math]::Round(($siteRows | Measure-Object StorageGB -Sum).Sum, 1)) 'info'))
+    $res.Kpis.Add((New-AsoKpi 'sitesInactiveNoOwner' 'Inactive sites with no owner' @($siteRows | Where-Object { $_.Status -eq 'Inactive, no owner' }).Count $(if (@($siteRows | Where-Object { $_.Status -eq 'Inactive, no owner' }).Count) { 'bad' } else { 'ok' })))
     $res.Kpis.Add((New-AsoKpi 'inactiveSites' "Inactive sites (>= $($t.inactiveSiteDays)d)" $sInactive.Count $(if ($sInactive.Count) { 'warn' } else { 'ok' })))
     $res.Kpis.Add((New-AsoKpi 'sitesNoOwner' 'Sites without owner' $sNoOwner.Count $(if ($sNoOwner.Count) { 'warn' } else { 'ok' })))
     $res.Kpis.Add((New-AsoKpi 'groups' 'Groups and teams' $gRows.Count 'info'))
@@ -105,13 +114,17 @@ function Invoke-AsoSitesGroupsAssessment {
     $res.Kpis.Add((New-AsoKpi 'emptyGroups' 'Empty M365 groups' $gEmpty.Count $(if ($gEmpty.Count) { 'warn' } else { 'ok' })))
     if ($m365NoOwner.Count) { $res.Findings.Add((New-AsoFinding -Severity High -Title 'Microsoft 365 groups / Teams without owners' -Count $m365NoOwner.Count -Recommendation 'Assign owners (ownerless groups cannot be governed, expire or be access-reviewed).')) }
     if ($sNoOwner.Count) { $res.Findings.Add((New-AsoFinding -Severity Medium -Title 'SharePoint sites without an owner' -Count $sNoOwner.Count -Recommendation 'Assign site owners or archive the site.')) }
-    if ($sInactive.Count) { $res.Findings.Add((New-AsoFinding -Severity Low -Title 'Inactive SharePoint sites' -Count $sInactive.Count -Recommendation 'Archive or delete after owner confirmation; consider site lifecycle policies.')) }
+    $sBoth = @($siteRows | Where-Object { $_.Status -eq 'Inactive, no owner' })
+    if ($sBoth.Count) { $res.Findings.Add((New-AsoFinding -Severity Medium -Title 'SharePoint sites that are inactive AND have no owner' -Detail ((@($sBoth | Select-Object -First 8 -ExpandProperty Site)) -join ', ') -Count $sBoth.Count -Recommendation 'Safe first candidates to archive or delete.')) }
+    if ($sInactive.Count) { $res.Findings.Add((New-AsoFinding -Severity Low -Title "Inactive SharePoint sites (no activity for $($t.inactiveSiteDays)+ days)" -Detail ((@($sInactive | Select-Object -First 8 -ExpandProperty Site)) -join ', ') -Count $sInactive.Count -Recommendation 'Archive or delete after owner confirmation; consider site lifecycle policies.')) }
     if ($gInactive.Count) { $res.Findings.Add((New-AsoFinding -Severity Low -Title 'Inactive Microsoft 365 groups' -Count $gInactive.Count -Recommendation 'Enable group expiration policy.')) }
 
-    $res.Tables.Add((New-AsoTable 'sites' 'SharePoint sites' @(
-                (New-AsoCol Url 'Site URL'), (New-AsoCol Flags 'Flags' badge), (New-AsoCol Owner 'Owner(s)'), (New-AsoCol OwnerUpn 'Owner UPN'), (New-AsoCol OwnerSource 'Owner source'), (New-AsoCol LastActivity 'Last activity' date), (New-AsoCol DaysInactive 'Days inactive' number),
-                (New-AsoCol Files 'Files' number), (New-AsoCol ActiveFiles 'Active files' number), (New-AsoCol StorageMB 'Storage (MB)' number), (New-AsoCol Template 'Template')
-            ) @($siteRows | Sort-Object @{e = { -not $_.Flags } }, @{e = { -[int]$_.DaysInactive } })))
+    $res.Tables.Add((New-AsoTable 'sites' 'SharePoint sites - what needs action first' @(
+                (New-AsoCol Site 'Site'), (New-AsoCol Status 'Status' badge), (New-AsoCol Type 'Type'), (New-AsoCol Owner 'Owner(s)'), (New-AsoCol OwnerCount 'Owners' number), (New-AsoCol LastActivity 'Last activity' date), (New-AsoCol DaysInactive 'Days inactive' number),
+                (New-AsoCol StorageGB 'Storage (GB)' number), (New-AsoCol Files 'Files' number), (New-AsoCol Action 'Recommended action'), (New-AsoCol Url 'Address')
+            ) @($siteRows | Sort-Object @{e = { switch ($_.Status) { 'Inactive, no owner' { 0 } 'No owner' { 1 } 'Inactive' { 2 } default { 3 } } } }, @{e = { -[int]$_.StorageGB } })))
+    $byType = @($siteRows | Group-Object Type | Sort-Object Count -Descending | ForEach-Object { $g = $_.Group; [pscustomobject]@{ Type = $_.Name; Sites = $_.Count; Inactive = @($g | Where-Object Inactive).Count; NoOwner = @($g | Where-Object NoOwner).Count; StorageGB = [math]::Round(($g | Measure-Object StorageGB -Sum).Sum, 1) } })
+    $res.Tables.Add((New-AsoTable 'sitetypes' 'SharePoint sites by type' @((New-AsoCol Type 'Type'), (New-AsoCol Sites 'Sites' number), (New-AsoCol Inactive 'Inactive' number), (New-AsoCol NoOwner 'No owner' number), (New-AsoCol StorageGB 'Storage (GB)' number)) $byType))
     $res.Tables.Add((New-AsoTable 'groups' 'Groups and teams' @(
                 (New-AsoCol Name 'Name'), (New-AsoCol Type 'Type'), (New-AsoCol Flags 'Flags' badge), (New-AsoCol Owners 'Owners'), (New-AsoCol OwnerCount 'Owner #' number), (New-AsoCol Members 'Members' number), (New-AsoCol ExternalMembers 'Guests' number),
                 (New-AsoCol Visibility 'Visibility'), (New-AsoCol LastActivity 'Last activity' date), (New-AsoCol Created 'Created' date), (New-AsoCol Dynamic 'Dynamic'), (New-AsoCol Synced 'Synced from AD')

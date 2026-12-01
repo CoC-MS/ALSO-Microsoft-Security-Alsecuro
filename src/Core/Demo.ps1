@@ -169,8 +169,9 @@ function Invoke-AsoDemoHandler {
             $v += @{ id = 'g1'; principalId = $d.groupId; roleDefinitionId = 'def-ex'; directoryScopeId = '/'; principal = @{ '@odata.type' = '#microsoft.graph.group'; id = $d.groupId; displayName = 'Role-Exchange-Admins' } }
             $out = @{ value = $v }
         }
-        '/roleEligibilityScheduleInstances' { $out = @{ value = @(@{ principalId = $d.users[3].id; roleDefinitionId = 'def-ga'; directoryScopeId = '/'; endDateTime = $null; principal = @{ '@odata.type' = '#microsoft.graph.user'; id = $d.users[3].id; displayName = $d.users[3].displayName; userPrincipalName = $d.users[3].userPrincipalName; userType = 'Member'; accountEnabled = $true } }) } }
-        '/roleAssignmentScheduleInstances' { $out = @{ value = @(@{ principalId = $d.users[1].id; roleDefinitionId = 'def-ga'; directoryScopeId = '/'; assignmentType = 'Activated'; endDateTime = (New-DemoDate -1) }) } }
+        '/roleManagement/directory/roleEligibilitySchedules' { $out = @{ value = @() } }
+        '/roleManagement/directory/roleEligibilityScheduleInstances' { $out = @{ value = @(@{ principalId = $d.users[3].id; roleDefinitionId = 'def-ga'; directoryScopeId = '/'; endDateTime = $null; principal = @{ '@odata.type' = '#microsoft.graph.user'; id = $d.users[3].id; displayName = $d.users[3].displayName; userPrincipalName = $d.users[3].userPrincipalName; userType = 'Member'; accountEnabled = $true } }) } }
+        '/roleManagement/directory/roleAssignmentScheduleInstances' { $out = @{ value = @(@{ principalId = $d.users[1].id; roleDefinitionId = 'def-ga'; directoryScopeId = '/'; assignmentType = 'Activated'; endDateTime = (New-DemoDate -1) }) } }
         '/groups/[^/]+/transitiveMembers/\$count' { $out = 7 }
         '/groups/([^/]+)/transitiveMembers(?!/\$count)' { $out = @{ value = @($d.users[4], $d.users[5] | ForEach-Object { @{ id = $_.id; displayName = $_.displayName; userPrincipalName = $_.userPrincipalName; userType = $_.userType; accountEnabled = $true } }) } }
         '/identityGovernance/privilegedAccess/group/eligibilityScheduleInstances' { $out = @{ value = @(@{ principalId = $d.users[7].id; accessId = 'member'; endDateTime = $null; principal = @{ '@odata.type' = '#microsoft.graph.user'; id = $d.users[7].id; displayName = $d.users[7].displayName; userPrincipalName = $d.users[7].userPrincipalName; userType = 'Member'; accountEnabled = $true } }) } }
@@ -210,8 +211,8 @@ function Invoke-AsoDemoHandler {
         '^/subscriptions\?' { $out = @{ value = @(@{ subscriptionId = 'sub-1'; displayName = 'Prod'; state = 'Enabled' }) } }
         'roleDefinitions\?api' { $out = @{ value = @(@{ id = '/x/roleDefinitions/owner-id'; properties = @{ roleName = 'Owner' } }, @{ id = '/x/roleDefinitions/reader-id'; properties = @{ roleName = 'Reader' } }) } }
         'providers/Microsoft.Authorization/roleAssignments\?' { $out = @{ value = @(@{ properties = @{ principalId = $d.users[0].id; roleDefinitionId = '/x/roleDefinitions/owner-id'; scope = '/subscriptions/sub-1'; principalType = 'User' } }, @{ properties = @{ principalId = $d.users[8].id; roleDefinitionId = '/x/roleDefinitions/reader-id'; scope = '/subscriptions/sub-1/resourceGroups/rg1'; principalType = 'User' } }) } }
-        'roleEligibilityScheduleInstances' { $out = @{ value = @(@{ properties = @{ principalId = $d.users[1].id; roleDefinitionId = '/x/roleDefinitions/owner-id'; scope = '/subscriptions/sub-1' } }) } }
-        'roleAssignmentScheduleInstances' { $out = @{ value = @() } }
+        'providers/Microsoft.Authorization/roleEligibilityScheduleInstances' { $out = @{ value = @(@{ properties = @{ principalId = $d.users[1].id; roleDefinitionId = '/x/roleDefinitions/owner-id'; scope = '/subscriptions/sub-1' } }) } }
+        'providers/Microsoft.Authorization/roleAssignmentScheduleInstances' { $out = @{ value = @() } }
         '/policies/authorizationPolicy' { $out = (Get-AsoDemoConfig).authz }
         '/policies/adminConsentRequestPolicy' { $out = (Get-AsoDemoConfig).consent }
         '/deviceManagement/deviceCompliancePolicies' { $out = @{ value = @((Get-AsoDemoConfig).compliance) } }

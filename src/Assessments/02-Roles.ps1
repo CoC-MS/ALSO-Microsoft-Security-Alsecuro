@@ -23,7 +23,18 @@ function Invoke-AsoRolesAssessment {
     $defById = @{}; foreach ($d in $ctx.defs) { $defById[[string]$d.id] = $d }
     Add-AsoSafe $res 'Active role assignments' { $ctx.active = @(Invoke-AsoGraph -Tenant $Tenant -Uri '/roleManagement/directory/roleAssignments?$expand=principal') }
     try { $ctx.eligible = @(Invoke-AsoGraph -Tenant $Tenant -Uri '/roleManagement/directory/roleEligibilityScheduleInstances?$expand=principal') }
-    catch { $ctx.pimOk = $false; $res.Notes.Add('Eligible (PIM) role assignments could not be read - tenant may lack Entra ID P2 / Governance, or the PIM read permission was not consented.') }
+    catch {
+        $firstErr = $_.Exception.Message
+        try { $ctx.eligible = @(Invoke-AsoGraph -Tenant $Tenant -Uri '/roleManagement/directory/roleEligibilitySchedules?$expand=principal') }
+        catch { $ctx.pimOk = $false; $res.Notes.Add("Eligible (PIM) role assignments could not be read - the tenant may lack Entra ID P2 / Governance, or the PIM read permission was not consented. Microsoft said: $(($firstErr -replace '\s+', ' ').Substring(0, [math]::Min(220, $firstErr.Length)))") }
+    }
+    # Also read the eligibility SCHEDULES (instances only list what is effective right now; schedules also include assignments that start later) and merge.
+    if ($ctx.pimOk) {
+        try {
+            $have = @{}; foreach ($e in $ctx.eligible) { $have["$($e.principalId)|$($e.roleDefinitionId)|$($e.directoryScopeId)"] = $true }
+            foreach ($e in @(Invoke-AsoGraph -Tenant $Tenant -Uri '/roleManagement/directory/roleEligibilitySchedules?$expand=principal')) { $k = "$($e.principalId)|$($e.roleDefinitionId)|$($e.directoryScopeId)"; if (-not $have.ContainsKey($k)) { $have[$k] = $true; $ctx.eligible += $e } }
+        } catch { }
+    }
     try { $ctx.instances = @(Invoke-AsoGraph -Tenant $Tenant -Uri '/roleManagement/directory/roleAssignmentScheduleInstances') } catch { }
 
     $instKey = @{}
@@ -74,8 +85,9 @@ function Invoke-AsoRolesAssessment {
             }
             # PIM for Groups: eligible / active members & owners of those role-assignable groups
             foreach ($kind in @(@{ P = 'eligibilityScheduleInstances'; S = 'Eligible' }, @{ P = 'assignmentScheduleInstances'; S = 'Active' })) {
-                $reqs = @($gids | ForEach-Object { @{ id = "p$_"; url = "/identityGovernance/privilegedAccess/group/$($kind.P)?`$filter=groupId eq '$_'&`$expand=principal" } })
-                try { $pb = Invoke-AsoGraphBatch -Tenant $Tenant -Requests $reqs } catch { $pb = @{}; continue }
+                $reqs = @($gids | ForEach-Object { @{ id = "p$_"; url = "/identityGovernance/privilegedAccess/group/$($kind.P)?`$filter=groupId%20eq%20'$_'&`$expand=principal" } })
+                try { $pb = Invoke-AsoGraphBatch -Tenant $Tenant -Requests $reqs } catch { $pb = @{}; $res.Notes.Add('PIM for Groups could not be read (needs Entra ID P2 / Governance and the PIM group read permissions).'); continue }
+                if (@($gids | Where-Object { $null -ne $pb["p$_"] }).Count -eq 0) { $res.Notes.Add("PIM for Groups ($($kind.S.ToLower()) memberships) could not be read for the role-assigned groups - check Entra ID P2 and consent to the PIM group read permissions.") }
                 foreach ($gid in $gids) {
                     foreach ($i in @($pb["p$gid"].value)) {
                         foreach ($ga in $groupPrincipals[$gid]) {
@@ -147,24 +159,37 @@ function Invoke-AsoRolesAssessment {
     $azOwnerPerm = @($azRows | Where-Object { $_.Role -in 'Owner', 'User Access Administrator' -and $_.State -eq 'Active (permanent)' -and $_.Type -in 'User', 'Guest' })
 
     $res.Kpis.Add((New-AsoKpi 'gaActive' 'Global Administrators (active)' $gaActive.Count $(if ($gaActive.Count -gt [int]$t.maxGlobalAdmins -or $gaActive.Count -lt [int]$t.minGlobalAdmins) { 'bad' } else { 'ok' })))
+    $gaEligRows = @($rows | Where-Object { $_.Role -eq 'Global Administrator' -and $_.State -like 'Eligible*' -and $_.Type -in 'User', 'Guest' })
+    $gaElig = @($gaEligRows | Select-Object -ExpandProperty PrincipalId -Unique)
+    $gaEligGroup = @($gaEligRows | Where-Object { $_.Via -ne 'Direct' } | Select-Object -ExpandProperty PrincipalId -Unique)
+    $gaEligDirect = @($gaEligRows | Where-Object { $_.Via -eq 'Direct' } | Select-Object -ExpandProperty PrincipalId -Unique)
+    $gaAll = @(@($gaActive) + @($gaElig) | Select-Object -Unique)
+    $res.Kpis.Add((New-AsoKpi 'gaEligible' 'Global Administrators (eligible via PIM)' $gaElig.Count 'info'))
+    $res.Kpis.Add((New-AsoKpi 'gaEligibleDirect' 'Eligible directly' $gaEligDirect.Count 'info'))
+    $res.Kpis.Add((New-AsoKpi 'gaEligibleViaGroup' 'Eligible via PIM groups' $gaEligGroup.Count 'info'))
+    $res.Kpis.Add((New-AsoKpi 'gaTotal' 'Global Administrators (active + eligible)' $gaAll.Count 'info'))
     $res.Kpis.Add((New-AsoKpi 'entraActive' 'Entra active assignments' $entraActive.Count 'info'))
     $res.Kpis.Add((New-AsoKpi 'entraEligible' 'Entra eligible assignments' $eligible.Count 'info'))
     $res.Kpis.Add((New-AsoKpi 'permanentPriv' 'Permanent privileged (no PIM)' $permPriv.Count $(if ($permPriv.Count -gt 2) { 'bad' } elseif ($permPriv.Count) { 'warn' } else { 'ok' })))
     $res.Kpis.Add((New-AsoKpi 'guestPriv' 'Guests in privileged roles' $guestRoles.Count $(if ($guestRoles.Count) { 'bad' } else { 'ok' })))
     $res.Kpis.Add((New-AsoKpi 'spPriv' 'Service principals in privileged roles' $spRoles.Count $(if ($spRoles.Count) { 'warn' } else { 'ok' })))
     $res.Kpis.Add((New-AsoKpi 'viaGroups' 'Role assignments via groups / PIM groups' $viaGroups.Count 'info'))
+    $res.Notes.Add("Read $($eligible.Count) eligible (PIM) role assignment(s), including $($gaElig.Count) Global Administrator(s) ($($gaEligDirect.Count) direct, $($gaEligGroup.Count) via PIM groups).")
     $res.Kpis.Add((New-AsoKpi 'azureActive' 'Azure active role assignments' @($azRows | Where-Object { $_.State -like 'Active*' }).Count 'info'))
     $res.Kpis.Add((New-AsoKpi 'azureEligible' 'Azure eligible role assignments' @($azRows | Where-Object { $_.State -eq 'Eligible' }).Count 'info'))
     $res.Kpis.Add((New-AsoKpi 'azureStandingOwner' 'Azure standing Owner / UAA (users)' $azOwnerPerm.Count $(if ($azOwnerPerm.Count -gt 2) { 'bad' } elseif ($azOwnerPerm.Count) { 'warn' } else { 'ok' })))
 
     if ($gaActive.Count -gt [int]$t.maxGlobalAdmins) { $res.Findings.Add((New-AsoFinding -Severity High -Title "Too many Global Administrators ($($gaActive.Count))" -Count $gaActive.Count -Recommendation "Reduce to at most $($t.maxGlobalAdmins); use least-privileged roles and PIM.")) }
     if ($gaActive.Count -lt [int]$t.minGlobalAdmins) { $res.Findings.Add((New-AsoFinding -Severity High -Title "Fewer than $($t.minGlobalAdmins) Global Administrators" -Count $gaActive.Count -Recommendation 'Ensure redundancy and emergency access accounts.')) }
+    if ($ctx.pimOk) { $res.Findings.Add((New-AsoFinding -Severity Info -Title "Global Administrators: $($gaActive.Count) active, $($gaElig.Count) eligible via PIM ($($gaEligDirect.Count) direct, $($gaEligGroup.Count) via PIM groups)" -Detail ((@($gaEligRows | Select-Object -ExpandProperty Upn -Unique | Select-Object -First 10)) -join ', ') -Count $gaAll.Count -Recommendation 'Eligible admins can elevate themselves: review them like active admins and require MFA, justification and approval on activation.')) }
     if ($permPriv.Count) { $res.Findings.Add((New-AsoFinding -Severity High -Title 'Privileged roles assigned permanently (not eligible via PIM)' -Count $permPriv.Count -Recommendation 'Convert to eligible assignments with approval / MFA on activation.')) }
     if ($guestRoles.Count) { $res.Findings.Add((New-AsoFinding -Severity Critical -Title 'Guest accounts hold privileged roles' -Count $guestRoles.Count -Recommendation 'Remove guest admins or replace with managed internal admin accounts.')) }
     if ($disabled.Count) { $res.Findings.Add((New-AsoFinding -Severity Medium -Title 'Disabled accounts still hold privileged roles' -Count $disabled.Count -Recommendation 'Remove role assignments from disabled accounts.')) }
     if ($spRoles.Count) { $res.Findings.Add((New-AsoFinding -Severity Medium -Title 'Service principals hold privileged Entra roles' -Count $spRoles.Count -Recommendation 'Validate each workload identity needs the role; prefer scoped Graph application permissions.')) }
     if ($azOwnerPerm.Count -gt 2) { $res.Findings.Add((New-AsoFinding -Severity High -Title 'Standing Owner / User Access Administrator on Azure' -Count $azOwnerPerm.Count -Recommendation 'Use PIM eligible assignments for Azure roles.')) }
 
+    $gaRows = @($rows | Where-Object { $_.Role -eq 'Global Administrator' -and $_.Type -in 'User', 'Guest' } | Sort-Object @{e = { if ($_.State -like 'Eligible*') { 1 } else { 0 } } }, Principal | ForEach-Object { [pscustomobject]@{ Principal = $_.Principal; Upn = $_.Upn; Type = $_.Type; Access = $_.State; Via = $_.Via; Duration = $_.Duration; Enabled = $_.Enabled } })
+    $res.Tables.Add((New-AsoTable 'globaladmins' 'Global Administrators (active and eligible, direct and via PIM groups)' @((New-AsoCol Principal 'Administrator'), (New-AsoCol Upn 'UPN'), (New-AsoCol Type 'Type' badge), (New-AsoCol Access 'Access'), (New-AsoCol Via 'Assigned via'), (New-AsoCol Duration 'Duration'), (New-AsoCol Enabled 'Account enabled')) $gaRows))
     $res.Tables.Add((New-AsoTable 'entra' 'Entra ID roles (active, eligible, via groups)' @(
                 (New-AsoCol Role 'Role'), (New-AsoCol Privileged 'Privileged'), (New-AsoCol Principal 'Principal'), (New-AsoCol Type 'Type' badge), (New-AsoCol Upn 'UPN'), (New-AsoCol State 'State'), (New-AsoCol Duration 'Duration'),
                 (New-AsoCol Via 'Assigned via'), (New-AsoCol Scope 'Scope'), (New-AsoCol Enabled 'Account enabled')
