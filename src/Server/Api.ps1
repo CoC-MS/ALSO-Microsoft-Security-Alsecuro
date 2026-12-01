@@ -230,7 +230,7 @@ function Invoke-AsoApi {
             $c = Get-AsoCustomer ([string]$Body.tenantId); if (-not $c) { return New-AsoErr 'Unknown customer.' }
             if ($c.Source -eq 'GDAP') { return New-AsoErr 'GDAP customers use the partner sign-in - use Partner sign-in.' }
             $keep = @(); $ss = (Get-AsoAuthState).Sessions["Graph|$($c.TenantId.ToLowerInvariant())"]; if ($ss -and $ss.Scopes) { $keep = @($ss.Scopes) }
-            [void](Add-AsoWebJob -Name "Re-authenticate $($c.DisplayName)" -Arguments @{ T = $c.TenantId; U = [string]$c.SignedInAs; S = $keep } -Script { Connect-AsoTenant -TenantHint $AsoArgs.T -LoginHint $AsoArgs.U -Scopes $AsoArgs.S | Out-Null; try { [void](Connect-AsoAzure -TenantId $AsoArgs.T -LoginHint $AsoArgs.U -Silent) } catch { } } -OnDone { param($s) 'Signed in again.' })
+            [void](Add-AsoWebJob -Name "Re-authenticate $($c.DisplayName)" -Arguments @{ T = $c.TenantId; U = [string]$c.SignedInAs; S = $keep } -Script { Connect-AsoTenant -TenantHint $AsoArgs.T -LoginHint $AsoArgs.U -Scopes $AsoArgs.S -AzureFollows | Out-Null; try { [void](Connect-AsoAzure -TenantId $AsoArgs.T -LoginHint $AsoArgs.U -Silent) } catch { } } -OnDone { param($s) 'Signed in again.' })
             return @{ ok = $true; message = 'A browser window opens for the sign-in.' }
         }
         'GET settings' { return @{ ok = $true; apps = (Get-AsoAppStatus); dataDir = (Get-AsoDataDir); version = '1.0'; pwsh = $PSVersionTable.PSVersion.ToString(); config = (Get-AsoConfig).thresholds } }
@@ -240,7 +240,7 @@ function Invoke-AsoApi {
         }
         'POST openconfig' { Start-Process (Join-Path (Get-AsoRoot) 'config/app.json'); return @{ ok = $true } }
         # --- customers & sign-in ---
-        'POST signin' { $na = New-AsoNeedApps; if ($na) { return $na }; [void](Add-AsoWebJob -Name 'Customer sign-in (browser)' -Script { $c = Connect-AsoTenant; try { if ($c -and $c.Source -ne 'GDAP') { [void](Connect-AsoAzure -TenantId $c.TenantId -LoginHint ([string]$c.SignedInAs) -Silent) } } catch { } } -OnDone { param($s) 'Signed in.' }); return @{ ok = $true } }
+        'POST signin' { $na = New-AsoNeedApps; if ($na) { return $na }; [void](Add-AsoWebJob -Name 'Customer sign-in (browser)' -Script { $c = Connect-AsoTenant -AzureFollows; try { if ($c -and $c.Source -ne 'GDAP') { [void](Connect-AsoAzure -TenantId $c.TenantId -LoginHint ([string]$c.SignedInAs) -Silent) } } catch { } } -OnDone { param($s) 'Signed in.' }); return @{ ok = $true } }
         'POST partner' { $na = New-AsoNeedApps; if ($na) { return $na }; [void](Add-AsoWebJob -Name 'Partner sign-in (GDAP import)' -Script { $c = Connect-AsoPartner; Send-AsoMessage "Imported $(@($c).Count) GDAP customer(s)" } -OnDone { param($s) 'GDAP customers imported.' }); return @{ ok = $true } }
         'POST demo' { Initialize-AsoDemo -RegisterCustomers; Stop-AsoDemo; return @{ ok = $true; message = 'Demo customers loaded (fake data).' } }
         'POST remove' {

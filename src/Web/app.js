@@ -219,6 +219,7 @@ function poll() {
       if (S.first) { return; }
       finished = true;
       toast(j.name + ': ' + (j.state === 'failed' ? 'failed - ' + j.error : (j.summary || 'finished')), j.state === 'failed');
+      if (j.state !== 'failed' && /^(Customer sign-in|Partner sign-in)/.test(j.name) && S.page !== 'customers') { modal('Customer onboarded', 'Done. You will find your customers and their sign-in status on the Customers page. The first assessment starts automatically; results appear on the Dashboard.', { ok: 'Open Customers', cancel: 'Stay here' }).then(function (go) { if (go) { location.hash = '#customers'; } }); }
     });
     S.first = false; updateChrome();
     if (r.alertSeq !== undefined) {
@@ -454,6 +455,7 @@ var pageBuilders = {
       el('p', { class: 'sub', text: 'Add your customers, then work through three steps. Everything runs on this computer.' }),
       el('h2', { class: 'homeh', text: 'Add customers' }),
       el('div', { class: 'toolbar' }, [btn('Onboard with GDAP (partner sign-in)', 'primary big', function () { act('partner'); }), btn('Sign in directly to a customer', 'big', function () { act('signin'); }), el('a', { href: '#customers', class: 'muted homelink', text: 'Customer overview' }), btn('Try with demo data', 'sm', function () { act('demo').then(function () { location.hash = '#customers'; }); })]),
+      el('p', { class: 'muted', text: 'What happens next: a Microsoft sign-in window opens (for a direct sign-in a short second step for Azure follows by itself). When it says you are done, come back here - you will find your customers and their sign-in status on the Customers page, and the first assessment starts automatically.' }),
       el('p', { class: 'muted', id: 'homestatus' })]);
     m.appendChild(hero);
     var steps = el('div', { class: 'grid3' });

@@ -154,7 +154,9 @@ function Invoke-AsoBrowserSignIn {
         [string]$Authority = 'organizations',           # tenant id / domain / organizations
         [string]$LoginHint = '',
         [string]$Prompt = 'select_account',
-        [int]$TimeoutSeconds = 300
+        [int]$TimeoutSeconds = 300,
+        [string]$StepTitle = 'Sign-in complete',    # shown on the page the browser lands on after the sign-in
+        [string]$StepText = 'You can close this tab and go back to ALSecuro. Your customers and their status are on the Customers page.'
     )
     $b64 = { param([byte[]]$b) [Convert]::ToBase64String($b).TrimEnd('=').Replace('+', '-').Replace('/', '_') }
     $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
@@ -189,10 +191,14 @@ function Invoke-AsoBrowserSignIn {
             $qs = $ctx.Request.QueryString
             $ok = [bool]$qs['code']
             $isAuth = $ok -or $qs['error']
-            $html = if (-not $isAuth) { '' } elseif ($ok) { '<h2>ALSecuro</h2><p>Sign-in complete. You can close this tab and return to the application.</p>' } else { '<h2>ALSecuro</h2><p>Sign-in failed. Return to the application for details.</p>' }
-            $bytes = [Text.Encoding]::UTF8.GetBytes("<html><head><title>ALSecuro</title></head><body style='font-family:Segoe UI;margin:3em'>$html</body></html>")
+            $enc = { param($t) [Net.WebUtility]::HtmlEncode([string]$t) }
+            $card = if (-not $isAuth) { '' } elseif ($ok) { "<div class=ic>&#10003;</div><h1>$(& $enc $StepTitle)</h1><p>$(& $enc $StepText)</p><p class=m>You can close this tab.</p>" }
+                    elseif ($Prompt -eq 'none') { "<div class=ic>&#8987;</div><h1>Azure was not connected silently</h1><p>That is fine: ALSecuro asks again, with one click, when an Azure check needs it. You can close this tab and go back to ALSecuro.</p>" }
+                    else { "<div class=ic style='background:#c0392b'>!</div><h1>Sign-in was not completed</h1><p>Go back to ALSecuro for details.</p>" }
+            $page = "<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><meta name=color-scheme content='dark light'><title>ALSecuro</title><style>html,body{margin:0;height:100%}body{background:#0f172a;color:#e8edf7;font-family:Segoe UI,system-ui,Arial,sans-serif;display:grid;place-items:center}.c{max-width:560px;padding:32px;text-align:center}.ic{width:64px;height:64px;border-radius:50%;background:#12805c;color:#fff;font-size:34px;line-height:64px;margin:0 auto 18px}h1{font-size:24px;margin:0 0 10px}p{font-size:16px;line-height:1.5;margin:6px 0}.m{color:#9aa9c6;font-size:14px}.b{font-weight:800;font-size:22px;margin-bottom:22px;letter-spacing:-.4px}</style></head><body><div class=c><div class=b>ALSecuro <span style='font-weight:400;font-size:13px;color:#9aa9c6'>by ALSO Group</span></div>$card</div></body></html>"
+            $bytes = [Text.Encoding]::UTF8.GetBytes($page)
             $ctx.Response.StatusCode = if ($isAuth) { 200 } else { 404 }
-            $ctx.Response.ContentType = 'text/html; charset=utf-8'
+            $ctx.Response.ContentType = 'text/html; charset=utf-8'; $ctx.Response.ContentLength64 = $bytes.Length
             $ctx.Response.OutputStream.Write($bytes, 0, $bytes.Length); $ctx.Response.Close()
             if ($isAuth) { $resp = $qs }
         }
@@ -215,10 +221,10 @@ function Connect-AsoTenant {
       Direct sign-in to one customer tenant (operator signs in with an admin account of that tenant, or a guest/GDAP identity).
       Registers the tenant in the customer list.
     #>
-    param([string]$TenantHint = 'organizations', [string]$LoginHint = '', [string[]]$Scopes = @())
+    param([string]$TenantHint = 'organizations', [string]$LoginHint = '', [string[]]$Scopes = @(), [switch]$AzureFollows)
     $state = Get-AsoAuthState
     $scopes = Get-AsoGraphScopeList 'Graph'; if (-not $scopes) { $scopes = @($script:AsoBaseScopes + $Scopes | Select-Object -Unique) | ForEach-Object { "https://graph.microsoft.com/$_" } }
-    $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Graph') -Scopes $scopes -Authority $TenantHint -LoginHint $LoginHint
+    $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Graph') -Scopes $scopes -Authority $TenantHint -LoginHint $LoginHint -StepTitle $(if ($AzureFollows) { 'Step 1 of 2 complete' } else { 'Sign-in complete' }) -StepText $(if ($AzureFollows) { 'Microsoft 365 / Entra is connected. A second tab for Azure opens in a moment and closes by itself - please keep ALSecuro open. After it, everything is done: go back to ALSecuro, where your customers and their status are on the Customers page.' } else { 'You are signed in. Go back to ALSecuro.' })
     $id = ConvertFrom-AsoJwt $tok.id_token
     if (-not $id.tid) { throw 'Sign-in did not return a tenant id.' }
     $tid = $id.tid.ToLowerInvariant()
@@ -285,7 +291,7 @@ function Connect-AsoAzure {
     $state = Get-AsoAuthState
     $scopes = @('https://management.azure.com/user_impersonation'); $tok = $null
     if ($LoginHint) {
-        try { $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Arm') -Scopes $scopes -Authority $TenantId -LoginHint $LoginHint -Prompt 'none' -TimeoutSeconds 45 }
+        try { $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Arm') -Scopes $scopes -Authority $TenantId -LoginHint $LoginHint -Prompt 'none' -TimeoutSeconds 45 -StepTitle 'Step 2 of 2 complete - all done' -StepText 'Azure is connected too. Close this tab and go back to ALSecuro: the customer is ready, and you will find it and its status on the Customers page.' }
         catch { if ([string]$_.Exception.Message -notmatch '^InteractionRequired|Timed out') { throw } }
     }
     if (-not $tok) {
