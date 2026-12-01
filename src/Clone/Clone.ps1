@@ -38,7 +38,9 @@ function Get-AsoAllCloneTypes {
     }
     $all.ToArray()
 }
-function Get-AsoInventoryTypes { @(Get-AsoAllCloneTypes | Where-Object { $_.Kind -eq 'collection' -and $_.Create -and -not $_.NoCreate -and -not $_.Unsupported -and $_.Id -notin 'Group', 'AuthenticationContext', 'UpdateRing', 'AuthMethodConfig' }) }
+function Get-AsoInventoryTypes { @((Read-AsoJson (Join-Path (Get-AsoRoot) 'config/tenant-inventory.json')).types) }   # what the Delete window can list and delete
+function Get-AsoInventoryType([string]$Id) { Get-AsoInventoryTypes | Where-Object { $_.id -eq $Id } | Select-Object -First 1 }
+function Get-AsoInventoryBase($T) { ([string]$T.list -split '\?')[0] }
 function Get-AsoCloneType([string]$Id) { Get-AsoAllCloneTypes | Where-Object { $_.Id -eq $Id } | Select-Object -First 1 }
 
 function Get-AsoPortalUrl([string]$TenantId, [string]$Type, [string]$Id) {
@@ -463,11 +465,15 @@ function Undo-AsoCloneApply {
         $out.Add([pscustomobject]$o)
     }
     foreach ($dl in @($rp.deleted)) {
-        $o = [ordered]@{ Action = 'Recreate deleted'; Type = $dl.type; Name = $dl.name; Outcome = ''; Detail = '' }
+        $o = [ordered]@{ Action = 'Restore deleted'; Type = $dl.type; Name = $dl.name; Outcome = ''; Detail = '' }
         try {
-            if ($WhatIf) { $o.Outcome = 'WhatIf' } else {
+            if ($WhatIf) { $o.Outcome = 'WhatIf' }
+            elseif ([string]$dl.restore -eq 'none') { $o.Outcome = 'Skipped'; $o.Detail = 'This kind of object cannot be restored by Undo (only recreated by hand).' }
+            elseif ([string]$dl.restore -eq 'bin') {
+                [void](Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri "/directory/deletedItems/$($dl.id)/restore" -Body @{} -Write); $o.Outcome = 'Created'; $o.Detail = 'Restored from the Entra recycle bin (kept for 30 days)'
+            } else {
                 $body = $dl.body | ConvertTo-Json -Depth 40 | ConvertFrom-Json -AsHashtable
-                [void](Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri ([string]$dl.create) -Body $body -Write -Beta:([bool]$dl.beta)); $o.Outcome = 'Created'; $o.Detail = 'Recreated from the saved copy (new object id; assignments are not restored)'
+                [void](Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri ([string]$dl.create) -Body $body -Write -Beta:([bool]$dl.beta)); $o.Outcome = 'Created'; $o.Detail = 'Recreated from the saved copy (new object id; assignments and members are not restored)'
             }
         } catch { $o.Outcome = 'Failed'; $o.Detail = Get-AsoErrText $_ }
         $out.Add([pscustomobject]$o)

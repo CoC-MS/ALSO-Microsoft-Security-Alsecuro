@@ -57,4 +57,13 @@ $bgDry = @(Invoke-AsoBreakGlassSetup -Tenant $bgT -WhatIf); $bgRun = @(Invoke-As
 $bgPw = @($bgRun | Where-Object { $_.PSObject.Properties['Secret'] })
 Write-Host ("Break-glass: dry={0} rows, created={1}, accounts with password={2}" -f $bgDry.Count, @($bgRun | Where-Object Outcome -eq 'Created').Count, $bgPw.Count)
 if ($bgPw.Count -ne 2 -or @($bgPw | Where-Object { $_.Secret.Length -ne 32 }).Count -or @($bgRun | Where-Object Outcome -eq 'Failed').Count) { Write-Host '  break-glass setup incomplete' -ForegroundColor Red; $fail++ }
+# ---- Purview command builders + inventory table ----
+$pvDir = Join-Path (Get-AsoSubDir 'sources') 'purview/content/Purview'; New-Item -ItemType Directory -Path $pvDir -Force | Out-Null; Set-Content -Path (Join-Path $pvDir 'Deploy-PurviewBestPractice.ps1') -Value '# test stub'
+$pvT = [pscustomobject]@{ TenantId = '99999999-aaaa-4aaa-8aaa-000000000009'; DisplayName = 'PV Test'; Source = 'Direct'; DefaultDomain = 'pv.onmicrosoft.com' }; [void](Set-AsoCustomer -TenantId $pvT.TenantId -DisplayName 'PV Test' -DefaultDomain 'pv.onmicrosoft.com' -Source Direct -SignedInAs 'admin@pv.onmicrosoft.com')
+$pvC = New-AsoPurviewDeployCommand -Tenant $pvT -Options @{ skipAi = $true; bpOnly = $true } -WhatIf $true
+$pvOk = ($pvC.Command -match 'Deploy-PurviewBestPractice\.ps1') -and ($pvC.Command -match '-WhatIf') -and ($pvC.Command -match '-TenantAdminUpn ''admin@pv.onmicrosoft.com''') -and ($pvC.Command -match '-SkipAIControls') -and ($pvC.Command -match '-BPOnly')
+$pvL = New-AsoPurviewListCommand -Tenant $pvT -OutFile (Join-Path $pvDir 'x.json'); $pvR = New-AsoPurviewRemoveCommand -Tenant $pvT -InFile 'a.json' -ResultFile 'b.json' -BackupFile 'c.json' -WhatIf $true
+$invTypes = @(Get-AsoInventoryTypes); $secs = @($invTypes | Select-Object -ExpandProperty section -Unique)
+Write-Host ("Purview: deploy command ok={0}, list/remove commands built={1}; inventory: {2} types in {3} sections" -f $pvOk, ($pvL.Command -match 'Get-DlpCompliancePolicy' -and $pvR.Command -match 'Remove-DlpCompliancePolicy'), $invTypes.Count, $secs.Count)
+if (-not $pvOk -or $secs.Count -lt 6 -or -not ($pvL.Command -match 'Get-Label') -or -not ($pvR.Command -match 'WhatIf')) { Write-Host '  purview / inventory check failed' -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }
