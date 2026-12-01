@@ -61,11 +61,24 @@ function act(path, body) {
   body = body || {};
   return api('POST', path, body).then(function (r) {
     if (r && r.needsApps) {
-      return modal('One-time setup', 'ALSecuro now signs in with its own apps in Microsoft Entra ("ALSecuro by ALSO Group Assessment" and "ALSecuro by ALSO Group Enforce/Delete") instead of the generic Microsoft Graph Command Line Tools app. They are registered once, in your own tenant: a browser window asks you to sign in with an Application Administrator or Global Administrator of your tenant. After that your original action continues.', { ok: 'Register the apps now' }).then(function (ok) {
-        if (!ok) { return null; }
-        return api('POST', 'apps/register', { confirmed: true }).then(function () {
-          return new Promise(function (resolve) { var t0 = Date.now(); (function wait() { api('GET', 'apps').then(function (s) { if (s && s.status && s.status.Registered) { resolve(true); } else if (Date.now() - t0 > 300000) { resolve(false); } else { setTimeout(wait, 2000); } }); })(); });
-        }).then(function (done) { if (!done) { toast('The apps were not registered.', true); return null; } toast('Apps registered.'); return act(path, body); });
+      toast('Setting up the ALSecuro apps in your Microsoft Entra tenant - sign in with an admin of your own tenant in the browser window.');
+      return api('POST', 'apps/register', { confirmed: true }).then(function () {
+        return new Promise(function (resolve) {
+          var t0 = Date.now();
+          (function wait() {
+            Promise.all([api('GET', 'apps'), api('GET', 'state')]).then(function (x) {
+              var st = x[0] && x[0].status, jobs = (x[1] && x[1].jobs) || [];
+              var job = jobs.filter(function (j) { return j.name === 'Register ALSecuro apps'; })[0];
+              if (job && job.state === 'failed') { resolve({ error: job.error || 'unknown error' }); }
+              else if (st && st.Registered && !st.NeedsUpdate && (!job || job.state !== 'running')) { resolve({ ok: true }); }
+              else if (Date.now() - t0 > 420000) { resolve({ error: 'Timed out waiting for the registration.' }); }
+              else { setTimeout(wait, 2000); }
+            });
+          })();
+        });
+      }).then(function (res) {
+        if (res.error) { return modal('Registering the ALSecuro apps failed', res.error, { ok: 'Close', noCancel: true }).then(function () { return null; }); }
+        toast('ALSecuro apps registered - continuing.'); return act(path, body);
       });
     }
     if (r && r.needsWrite) { return ensureWrite(r.tenantIds).then(function (ok) { if (!ok) { toast('The sign-in was not completed.', true); return null; } return act(path, body); }); }

@@ -50,7 +50,12 @@ function New-AsoAppRegistrations {
         else { $new = Invoke-AsoHttp -Method POST -Uri "$gb/applications" -Headers $h -Body $body; $appId = [string]$new.appId; $notes.Add("$($def.Name): created") }
         # the enterprise application (service principal) in this tenant
         $spf = @((Invoke-AsoHttp -Method GET -Uri "$gb/servicePrincipals?`$filter=appId eq '$appId'&`$select=id" -Headers $h).value) | Select-Object -First 1
-        if (-not $spf) { try { [void](Invoke-AsoHttp -Method POST -Uri "$gb/servicePrincipals" -Headers $h -Body @{ appId = $appId; tags = @('ALSecuro') }) } catch { $notes.Add("$($def.Name): enterprise application could not be created yet ($($_.Exception.Message))") } }
+        if (-not $spf) {
+            # a brand-new app needs a few seconds before its enterprise application can be created
+            $ok = $false
+            foreach ($try in 1..6) { try { [void](Invoke-AsoHttp -Method POST -Uri "$gb/servicePrincipals" -Headers $h -Body @{ appId = $appId; tags = @('ALSecuro') }); $ok = $true; break } catch { if ($script:AsoHttpHandler) { break }; Start-Sleep -Seconds (5 * $try) } }
+            if (-not $ok -and -not $script:AsoHttpHandler) { $notes.Add("$($def.Name): enterprise application could not be created yet - it is created automatically at the first sign-in") }
+        }
         $out[$def.Key] = $appId
     }
     [pscustomobject]@{ AssessmentAppId = $out['Assessment']; EnforceAppId = $out['Enforce']; Notes = $notes.ToArray() }
@@ -61,7 +66,9 @@ function Register-AsoApps {
     $scopes = @('https://graph.microsoft.com/Application.ReadWrite.All')
     $tok = Invoke-AsoBrowserSignIn -ClientId $script:AsoClients.Graph -Scopes $scopes -Authority 'organizations'
     $id = ConvertFrom-AsoJwt $tok.id_token
+    Send-AsoMessage 'Registering the ALSecuro apps in Microsoft Entra...'
     $r = New-AsoAppRegistrations -Token $tok.access_token
+    if (-not $script:AsoHttpHandler) { Send-AsoMessage 'Waiting for Microsoft Entra to publish the new apps (about 30 seconds)...'; Start-Sleep -Seconds 30 }
     Set-AsoLocalSetting 'assessmentAppId' $r.AssessmentAppId; Set-AsoLocalSetting 'enforceAppId' $r.EnforceAppId; Set-AsoLocalSetting 'appsTenantId' ([string]$id.tid); Set-AsoLocalSetting 'appsVersion' $script:AsoAppsVersion; Set-AsoLocalSetting 'appsRegisteredUtc' ((Get-Date).ToUniversalTime().ToString('o'))
     Disconnect-AsoAll   # earlier sign-ins belong to the old client id
     Write-AsoLog "ALSecuro apps registered in tenant $($id.tid): $($r.AssessmentAppId), $($r.EnforceAppId). $($r.Notes -join ' | ')"
