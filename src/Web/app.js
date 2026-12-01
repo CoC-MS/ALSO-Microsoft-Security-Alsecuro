@@ -405,6 +405,10 @@ var pageBuilders = {
     m.appendChild(card([el('h2', { text: '3  Tenant-wide settings' }), el('p', { class: 'muted', text: 'Tick the settings you want to change, choose the value, and apply them to the customers selected on the Customers page. The previous values are saved, so the change can be undone.' }), view.tset.el,
       el('div', { class: 'toolbar', style: 'margin-top:8px' }, [btn('Select all', '', function () { view.tset.selectAll(); }), btn('Preview (no changes)', '', function () { tsApply(true); }), btn('Apply to selected customers', 'primary', function () { tsApply(false); }), btn('Undo last change', 'danger', function () { var s = needSel(); if (s.length) { act('undo', { tenantIds: s, dry: false }); } })])]));
     function tsApply(dry) { var s = needSel(); if (!s.length) { return; } var ids = view.tset.selected(); if (!ids.length) { toast('Tick at least one setting.', true); return; } act('tsettings/apply', { tenantIds: s, dry: dry, settings: ids.map(function (i) { return { id: i, option: view.tchoice[i] || 'recommended' }; }) }); }
+    view.hist = makeTable({ key: 'id', select: 'multi', max: 380, columns: [{ k: 'when', l: 'When' }, { k: 'tenant', l: 'Customer' }, { k: 'what', l: 'What' }, { k: 'createdN', l: 'Created', num: true }, { k: 'changedN', l: 'Changed', num: true }, { k: 'status', l: 'Status', t: 'badge' }, { k: 'items', l: 'Policies / settings', pre: true }], empty: 'Nothing deployed yet.' });
+    function histUndo(dry) { var ids = view.hist.selected(); if (!ids.length) { toast('Tick the deployments to undo.', true); return; } act('history/undo', { ids: ids, dry: dry }).then(function () { setTimeout(function () { pageRefresh.packages(); }, 3000); }); }
+    m.appendChild(card([el('h2', { text: '4  Deployment history and undo' }), el('p', { class: 'muted', text: 'Every deployment and every tenant-wide settings change is listed here. Tick the ones that went to the wrong customer (or should be removed): undoing deletes the policies that deployment created and puts changed settings back to their previous values.' }), view.hist.el,
+      el('div', { class: 'toolbar', style: 'margin-top:8px' }, [btn('Preview undo (no changes)', '', function () { histUndo(true); }), btn('Undo selected deployments...', 'danger', function () { histUndo(false); }), btn('Select all', '', function () { view.hist.selectAll(); })])]));
     view.applog = makeTable({ key: 'k', search: false, max: 320, columns: [{ k: 'outcome', l: 'Result', t: 'badge' }, { k: 'tenant', l: 'Customer' }, { k: 'type', l: 'Type' }, { k: 'name', l: 'Policy' }, { k: 'detail', l: 'Details / error', pre: true }, { k: 'portal', l: 'Portal', render: rowPortalCell }], empty: 'No deployment run yet in this session.' });
     m.appendChild(card([el('h2', { text: 'Deployment results (what happened, including full error messages)' }), view.applog.el]));
     var bg = uiField('bg', el('input', { type: 'text', placeholder: 'break-glass group id (GUID, optional)' }));
@@ -509,6 +513,7 @@ var pageRefresh = {
     });
   },
   packages: function () {
+    api('GET', 'history').then(function (r) { if (view.hist) { view.hist.set(r.rows || []); } });
     api('GET', 'tsettings?tenants=' + encodeURIComponent(selIds().join(','))).then(function (r) { if (view.tset) { view.tset.set(r.rows || []); } });
     api('GET', 'applylog').then(function (r) { if (view.applog) { view.applog.set((r.rows || []).map(function (x, i) { x.k = i; return x; })); } });
     api('GET', 'library').then(function (r) { if (view.lib) { view.lib.set(r.rows || []); if (view.libsum) { view.libsum.textContent = r.text || ''; } } });

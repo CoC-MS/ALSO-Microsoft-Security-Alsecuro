@@ -423,7 +423,9 @@ function Invoke-AsoCloneApply {
 
 function Get-AsoRestorePoints($Tenant) {
     Get-ChildItem (Get-AsoBackupDir $Tenant) -Filter 'restorepoint-*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | ForEach-Object {
-        $d = Read-AsoJson $_.FullName; [pscustomobject]@{ File = $_.FullName; Created = ([datetime]$d.createdUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm'); Snapshot = $d.snapshot; Created_n = @($d.created).Count; Updated_n = @($d.updated).Count }
+        $d = Read-AsoJson $_.FullName
+        $items = @(@($d.created | ForEach-Object { "Created: $($_.type) $($_.name)" }) + @($d.updated | ForEach-Object { "Changed: $($_.type) $($_.name)" }))
+        [pscustomobject]@{ File = $_.FullName; Name = $_.Name; CreatedUtc = ([datetime]$d.createdUtc).ToUniversalTime().ToString('o'); Created = ([datetime]$d.createdUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm'); Snapshot = [string]$d.snapshot; Created_n = @($d.created).Count; Updated_n = @($d.updated).Count; Undone = [bool]$d.undoneUtc; Items = $items }
     }
 }
 
@@ -454,6 +456,7 @@ function Undo-AsoCloneApply {
         } catch { $o.Outcome = 'Failed'; $o.Detail = $_.Exception.Message }
         $out.Add([pscustomobject]$o)
     }
+    if (-not $WhatIf -and @($out | Where-Object Outcome -eq 'Failed').Count -eq 0) { $rp | Add-Member -NotePropertyName undoneUtc -NotePropertyValue (Get-Date).ToUniversalTime().ToString('o') -Force; Save-AsoJson -Object $rp -Path $RestorePointFile -Depth 40 }
     $out.ToArray()
 }
 

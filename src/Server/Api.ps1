@@ -7,7 +7,7 @@ $script:JobQueue = $null
 $script:Progress = @{ value = 0; text = '' }
 $script:ConsoleQueue = New-Object System.Collections.Queue
 $script:ConsoleProc = $null; $script:ConsoleOnExit = $null; $script:QueueText = 'No console running.'
-$script:SyncText = 'Policies: not checked yet'; $script:PolicyUpdates = @(); $script:LastApply = @(); $script:ImportDocs = @{}; $script:SyncTick = [datetime]::MinValue
+$script:SyncText = 'Policies: not checked yet'; $script:PolicyUpdates = @(); $script:LastApply = @(); $script:ImportDocs = @{}; $script:HistIndex = @{}; $script:SyncTick = [datetime]::MinValue
 $script:RowIndex = @{}; $script:PkgSets = @{}; $script:CloneSets = @{}; $script:PendingSbd = @()
 $script:LastResultSummary = @{ pkg = ''; clone = '' }; $script:LastFix = New-Object System.Collections.Generic.List[object]
 
@@ -225,6 +225,8 @@ function Invoke-AsoApi {
         'GET tsettings' { return Api-TSettings $Query }
         'POST tsettings/apply' { return Api-TSettingsApply $Body }
         'POST pkg/import' { return Api-PkgImport $Body }
+        'GET history' { return Api-History }
+        'POST history/undo' { return Api-HistoryUndo $Body }
         'GET applylog' { return @{ ok = $true; rows = @($script:LastApply | ForEach-Object { [pscustomobject]@{ tenant = $_.Tenant; type = $_.Type; name = $_.Name; outcome = $_.Outcome; detail = $_.Detail; portal = $(if ($_.Outcome -in 'Created', 'Updated') { Get-AsoPortalUrl $_.TenantId $_.Type $_.Id } else { '' }) } }) } }
         'POST docs/build' { return Api-DocsBuild $Body }
         'GET docs' { return Api-DocsList }
@@ -513,6 +515,33 @@ function Api-TSettingsApply($Body) {
     @{ ok = $true }
 }
 
+
+function Api-History {
+    $rows = foreach ($c in Get-AsoCustomers) { foreach ($rp in @(Get-AsoRestorePoints $c)) {
+            $sha = [Security.Cryptography.SHA1]::Create(); $id = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("$($c.TenantId)|$($rp.Name)")) | ForEach-Object { $_.ToString('x2') }); $script:HistIndex[$id] = @{ Tenant = $c; File = $rp.File; Rp = $rp }
+            [pscustomobject]@{ id = $id; tenant = $c.DisplayName; tenantId = $c.TenantId; when = $rp.CreatedUtc; what = $(if ($rp.Snapshot) { [string]$rp.Snapshot } else { 'Deployment' }); createdN = $rp.Created_n; changedN = $rp.Updated_n; status = $(if ($rp.Undone) { 'Undone' } else { 'Active' })
+                items = (@($rp.Items | Select-Object -First 8) -join '; ') + $(if (@($rp.Items).Count -gt 8) { "; ... +$(@($rp.Items).Count - 8) more" } else { '' }) } } }
+    @{ ok = $true; rows = @($rows | Sort-Object when -Descending) }
+}
+
+function Api-HistoryUndo($Body) {
+    $sel = @($Body.ids | ForEach-Object { $script:HistIndex[[string]$_] } | Where-Object { $_ -and -not $_.Rp.Undone }); if (-not $sel.Count) { return New-AsoErr 'Select deployments that are still active.' }
+    $dry = [bool]$Body.dry; $tenants = @($sel | ForEach-Object { $_.Tenant } | Group-Object TenantId | ForEach-Object { $_.Group[0] })
+    if (-not $dry) {
+        $nw = New-AsoNeedWrite $tenants; if ($nw) { return $nw }
+        $cr = ($sel | ForEach-Object { $_.Rp.Created_n } | Measure-Object -Sum).Sum; $up = ($sel | ForEach-Object { $_.Rp.Updated_n } | Measure-Object -Sum).Sum
+        if (-not $Body.confirmed) { return New-AsoNeedConfirm "Undo $($sel.Count) deployment(s) for $($tenants.Count) customer(s)? $cr created policy / object(s) will be DELETED from the customer tenant and $up changed one(s) reverted to their previous values. Anything changed or assigned in the meantime on those objects is lost." }
+    }
+    [void](Add-AsoWebJob -Name $(if ($dry) { 'Undo preview' } else { 'Undo deployments' }) -Arguments @{ Sel = @($sel | ForEach-Object { @{ T = $_.Tenant; F = $_.File } }); Dry = $dry } -Script {
+            foreach ($x in @($AsoArgs.Sel)) {
+                $t = $x.T; if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
+                try { foreach ($r in @(Undo-AsoCloneApply -Tenant $t -RestorePointFile $x.F -WhatIf:([bool]$AsoArgs.Dry))) { $r | Add-Member -NotePropertyName Tenant -NotePropertyValue $t.DisplayName -Force; $r | Add-Member -NotePropertyName TenantId -NotePropertyValue $t.TenantId -Force; $r } }
+                catch { [pscustomobject]@{ Type = 'Undo'; Name = [IO.Path]::GetFileName($x.F); Outcome = 'Failed'; Detail = (Get-AsoErrText $_); Tenant = $t.DisplayName; TenantId = $t.TenantId } }
+            }
+            Stop-AsoDemo } -OnDone { param($s) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); Format-AsoOutcomeSummary @($s.Output) 'Undo:' })
+    @{ ok = $true }
+}
+
 function Api-Owners {
     # Who owns which enterprise app, across customers (apps WITH owners first-class: this is what an MSP needs to know).
     $out = New-Object System.Collections.Generic.List[object]
@@ -717,7 +746,7 @@ function Api-ApplyRows($Body, [string]$Kind) {
 
 function Api-Undo($Body) {
     $t = @(Get-AsoTenantsFromBody $Body); if ($t.Count -ne 1) { return New-AsoErr 'Select exactly one customer.' }
-    $rp = @(Get-AsoRestorePoints $t[0]) | Select-Object -First 1; if (-not $rp) { return New-AsoErr 'No restore point for this customer.' }
+    $rp = @(Get-AsoRestorePoints $t[0] | Where-Object { -not $_.Undone }) | Select-Object -First 1; if (-not $rp) { return New-AsoErr 'No deployment to undo for this customer.' }
     $dry = [bool]$Body.dry
     if (-not $dry) {
         $nw = New-AsoNeedWrite $t; if ($nw) { return $nw }
