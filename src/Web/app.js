@@ -498,7 +498,7 @@ var pageBuilders = {
     m.appendChild(el('div', { class: 'bigbtns' }, [
       big('Guided deployment', 'Step by step: choose customers, choose what to deploy (by licence, by solution, tenant-wide settings or fixes from findings), review, preview, deploy.', function () { openDeployWizard(); }),
       big('Manual deployment (JSON files)', 'Choose a folder of policy JSON files, compare it with the customers and deploy what is missing.', function () { openDeployWizard({ mode: 'import' }); }),
-      big('Undo deployment', 'Remove what a deployment created and put changed settings back, with a preview first.', function () { openUndoWizard(); })]));
+      big('Undo / Delete', 'Undo the last deployment, or delete selected policies in a customer tenant - everything that is there, whether it came from the ALSO templates or not.', function () { openUndoDeleteChooser(); })]));
     m.appendChild(el('p', { class: 'muted', text: 'Policies come from the ALSO GitHub repositories (see the status line at the bottom for the last sync).' }));
   },
   reports: function (m) {
@@ -790,7 +790,7 @@ function openDeployWizard(opts) {
   function dWhat() {
     var isImport = opts.mode === 'import';
     sh.body.appendChild(el('h4', { text: isImport ? 'Choose the folder with the JSON files' : 'What should be deployed?' }));
-    if (!isImport) {
+    if (!isImport && !opts.lock) {
       var modes = [['auto', 'Automatic - by licence', 'Picks the matching ALSO tier for every solution from each customer’s licences.'], ['manual', 'Choose solutions', 'Pick exactly what is needed, for example only Windows or only Conditional Access.'], ['settings', 'Tenant-wide settings', 'Tick settings such as guest access, consent or passkeys and apply them.'], ['fixes', 'Fixes from findings', 'Deploy the ALSO policies that close the gaps found by the assessment.'], ['breakglass', 'Break-glass accounts', 'Create two emergency Global Administrator accounts and the group that all ALSO Conditional Access policies exclude. Works for every tenant, no licence needed.']];
       var cards = el('div', { class: 'wzmodes' });
       modes.forEach(function (m) { cards.appendChild(el('div', { class: 'wzmode' + (W.mode === m[0] ? ' on' : ''), onclick: function () { W.mode = m[0]; draw(); } }, [el('b', { text: m[1] }), el('span', { class: 'muted', text: m[2] })])); });
@@ -992,20 +992,20 @@ function openDeployWizard(opts) {
 }
 
 /* ----- undo wizard ----- */
-function openUndoWizard() {
-  var W = { sel: [], rows: [], preview: null, result: null };
+function openUndoWizard(opts) {
+  opts = opts || {}; var W = { sel: [], rows: [], preview: null, result: null };
   var sh = wzShell('Undo deployment'); var cur = 'pick';
   var STEPS = [['pick', 'Choose'], ['preview', 'Preview'], ['undo', 'Undo'], ['result', 'Result']];
   function go(n) { cur = n; draw(); }
   function draw() { sh.steps = STEPS; sh.idx = STEPS.map(function (x) { return x[0]; }).indexOf(cur); sh.drawHead(); sh.body.textContent = ''; ({ pick: dPick, preview: dPreview, undo: dUndo, result: dResult })[cur](); }
   function dPick() {
-    sh.body.appendChild(el('h4', { text: 'Which deployments should be undone?' }));
+    sh.body.appendChild(el('h4', { text: opts.last ? 'Undo the last deployment' : 'Which deployments should be undone?' }));
     sh.body.appendChild(el('p', { class: 'muted', text: 'Every deployment and tenant-wide change is listed. Undoing deletes the policies that deployment created and puts changed settings back to their previous values. Tick the ones that went to the wrong customer or should be removed.' }));
-    var tb = makeTable({ key: 'id', select: 'multi', max: 380, columns: [{ k: 'when', l: 'When' }, { k: 'tenant', l: 'Customer' }, { k: 'what', l: 'What' }, { k: 'createdN', l: 'Created', num: true }, { k: 'changedN', l: 'Changed', num: true }, { k: 'status', l: 'Status', t: 'badge' }, { k: 'items', l: 'Policies / settings', pre: true }], empty: 'Nothing deployed yet.', onChange: function () { upd(); } });
+    var tb = makeTable({ key: 'id', select: 'multi', max: 380, columns: [{ k: 'when', l: 'When' }, { k: 'tenant', l: 'Customer' }, { k: 'what', l: 'What' }, { k: 'createdN', l: 'Created', num: true }, { k: 'changedN', l: 'Changed', num: true }, { k: 'deletedN', l: 'Deleted', num: true }, { k: 'status', l: 'Status', t: 'badge' }, { k: 'items', l: 'Policies / settings', pre: true }], empty: 'Nothing deployed yet.', onChange: function () { upd(); } });
     sh.body.appendChild(el('div', { class: 'wzscroll' }, [tb.el])); sh.body.appendChild(el('div', { class: 'toolbar' }, [btn('Select all', 'sm', function () { tb.selectAll(); upd(); })]));
     var nb = sh.nav(null, function () { W.sel = tb.selected(); W.preview = null; go('preview'); }, 'Next: preview', true);
     function upd() { nb.disabled = !tb.selected().length; }
-    api('GET', 'history').then(function (r) { if (sh.alive()) { tb.set(r.rows || []); } });
+    api('GET', 'history').then(function (r) { if (!sh.alive()) { return; } var rows = r.rows || []; tb.set(rows); if (opts.last) { var seen = {}, pre = []; rows.forEach(function (x) { if (x.status === 'Active' && !seen[x.tenantId]) { seen[x.tenantId] = 1; pre.push(x.id); } }); if (pre.length) { tb.setSelected(pre); upd(); } } });
   }
   function run(dry, done) {
     sh.busy = true; var t0 = Date.now(); sh.setStatus(dry ? 'Preparing the preview...' : 'Undoing...', 'busy'); sh.foot.querySelectorAll('button').forEach(function (b) { if (b.textContent !== 'Cancel') { b.disabled = true; } });
@@ -1032,6 +1032,93 @@ function openUndoWizard() {
     sh.body.appendChild(el('h4', { text: 'Done' })); sh.body.appendChild(note(failed ? failed + ' item(s) could not be undone.  (' + wzCounts(r.rows) + ')' : 'Undone.  (' + wzCounts(r.rows) + ')', failed ? 'warn' : 'ok'));
     if (r.job && r.job.state === 'failed') { sh.body.appendChild(note('The job reported an error: ' + r.job.error, 'warn')); }
     sh.body.appendChild(wzResultTable(r.rows).el); sh.nav(null, function () { sh.close(); }, 'Close', false, 'Close'); sh.foot.firstChild.style.display = 'none'; sh.setStatus('');
+  }
+  draw();
+}
+
+
+/* ----- undo / delete chooser and delete wizard ----- */
+function openUndoDeleteChooser() {
+  var ov = el('div', { class: 'modal' }), box = el('div', { class: 'modalbox wide' }); ov.appendChild(box);
+  box.appendChild(el('h3', { text: 'Undo / Delete' }));
+  function big(title, text, fn) { return el('button', { class: 'bigbtn', type: 'button', onclick: function () { ov.remove(); fn(); } }, [el('b', { text: title }), el('span', { text: text })]); }
+  box.appendChild(el('div', { class: 'bigbtns' }, [
+    big('Undo', 'Undo the last deployment: removes what ALSecuro created and puts changed settings back. A preview comes first.', function () { openUndoWizard({ last: true }); }),
+    big('Delete', 'Delete selected policies in a customer tenant. Shows everything that is there - whether it came from the ALSO templates or not. A copy is saved so Undo can recreate it.', function () { openDeleteWizard(); })]));
+  box.appendChild(el('div', { class: 'mactions' }, [btn('Cancel', 'ghost', function () { ov.remove(); })]));
+  document.body.appendChild(ov);
+}
+function openDeleteWizard() {
+  var W = { cust: {}, rows: [], sel: [], preview: null, result: null };
+  selIds().forEach(function (i) { W.cust[i] = true; });
+  var sh = wzShell('Delete policies in a customer tenant');
+  var STEPS = [['customers', 'Customers'], ['read', 'Read tenants'], ['choose', 'Choose'], ['preview', 'Preview'], ['delete', 'Delete'], ['result', 'Result']]; var cur = 'customers';
+  function chosen() { return Object.keys(W.cust).filter(function (k) { return W.cust[k]; }); }
+  function go(n) { cur = n; draw(); }
+  function draw() { sh.steps = STEPS; sh.idx = STEPS.map(function (x) { return x[0]; }).indexOf(cur); sh.drawHead(); sh.body.textContent = ''; ({ customers: dCust, read: dRead, choose: dChoose, preview: dPreview, delete: dDelete, result: dResult })[cur](); }
+  function dCust() {
+    wzCustomerStep(sh, W, function () { go('read'); });
+    sh.body.appendChild(el('div', { class: 'toolbar' }, [btn('Change tenant-wide settings instead...', 'sm', function () { sh.close(); openDeployWizard({ mode: 'settings', lock: true, title: 'Change tenant-wide settings' }); })]));
+  }
+  function dRead() {
+    sh.body.appendChild(el('h4', { text: 'Reading what is in the tenants' })); sh.body.appendChild(el('p', { class: 'muted', text: 'ALSecuro lists every Conditional Access policy, named location, Intune policy and profile in ' + chosen().length + ' customer(s). This only reads.' }));
+    var bar = el('div', { class: 'wzbar' }, [el('div', { class: 'wzfill' })]); sh.body.appendChild(bar); var fillEl = bar.firstChild; fillEl.style.width = '8%';
+    sh.busy = true; sh.nav(function () { go('customers'); }, null); var t0 = Date.now(); sh.setStatus('Starting...', 'busy');
+    function fail(m) { sh.busy = false; sh.setStatus(m, 'warn'); sh.nav(function () { go('customers'); }, function () { go('read'); }, 'Try again'); }
+    act('tenant/inventory', { tenantIds: chosen() }).then(function (r) {
+      if (!r || r.ok === false) { fail((r && r.error) || 'Could not start reading the tenants.'); return; }
+      return wzWaitJob('Read tenant policies', t0, function (run, pr, ms) { fillEl.style.width = Math.max(8, pr.value > 0 ? pr.value : 40) + '%'; sh.setStatus((pr.text || 'Reading...') + '  (' + Math.round(ms / 1000) + ' s)', 'busy'); }).then(function (job) {
+        if (job && job.state === 'failed') { fail('Reading failed: ' + (job.error || 'unknown error')); return; }
+        api('GET', 'tenant/policies').then(function (p) { sh.busy = false; W.rows = p.rows || []; sh.setStatus(''); go('choose'); });
+      });
+    });
+  }
+  function dChoose() {
+    sh.body.appendChild(el('h4', { text: 'Choose what to delete' }));
+    sh.body.appendChild(el('p', { class: 'muted', text: 'Everything found in the tenant is listed - ALSO templates and anything else. Tick the policies to delete. Names starting with ALSO / BP-ALSO are marked as ALSO templates.' }));
+    if (!W.rows.length) { sh.body.appendChild(note('Nothing was found, or the tenants could not be read.', 'warn')); sh.nav(function () { go('customers'); }, null); return; }
+    var cnt = el('b', { text: '0' }), nb = null;
+    var tb = makeTable({ key: 'id', select: 'multi', max: 420, columns: [{ k: 'tenant', l: 'Customer' }, { k: 'typeTitle', l: 'Type' }, { k: 'name', l: 'Name' }, { k: 'source', l: 'Source', t: 'badge' }, { k: 'modified', l: 'Last modified' }, { k: 'portal', l: 'Portal', t: 'link' }], empty: 'Nothing found.', onChange: function () { upd(); } });
+    tb.set(W.rows);
+    sh.body.appendChild(el('div', { class: 'toolbar' }, [btn('Select all ALSO templates', 'sm', function () { var ids = W.rows.filter(function (r) { return r.source === 'ALSO template'; }).map(function (r) { return r.id; }); tb.setSelected(ids); upd(); }), btn('Select none', 'sm', function () { tb.setSelected([]); upd(); }), el('span', {}, [cnt, document.createTextNode(' selected')])]));
+    sh.body.appendChild(el('div', { class: 'wzscroll' }, [tb.el]));
+    nb = sh.nav(function () { go('customers'); }, function () { W.sel = tb.selected(); W.preview = null; go('preview'); }, 'Next: preview', true);
+    function upd() { var n = tb.selected().length; cnt.textContent = String(n); if (nb) { nb.disabled = !n; } }
+  }
+  function run(dry, done) {
+    sh.busy = true; var t0 = Date.now(); sh.setStatus(dry ? 'Preparing the preview...' : 'Deleting...', 'busy'); sh.foot.querySelectorAll('button').forEach(function (b) { if (b.textContent !== 'Cancel') { b.disabled = true; } });
+    var body = { rowIds: W.sel, dry: dry }; if (!dry) { body.confirmed = true; }
+    return act('tenant/delete', body).then(function (r) {
+      if (!r || r.ok === false) { sh.busy = false; sh.setStatus((r && r.error) || 'Cancelled before anything was changed.', r && r.error ? 'warn' : ''); go(dry ? 'choose' : 'preview'); return; }
+      return wzWaitJob(dry ? 'Delete preview' : 'Delete policies', t0, function (run2, pr, ms) { sh.setStatus((dry ? 'Preview: ' : 'Deleting: ') + (pr.text || 'working...') + '  (' + Math.round(ms / 1000) + ' s)', 'busy'); }).then(function (job) { sh.busy = false; return api('GET', 'applylog').then(function (a) { done(job, a.rows || []); }); });
+    });
+  }
+  function dPreview() {
+    sh.body.appendChild(el('h4', { text: 'Preview - nothing is deleted yet' })); sh.body.appendChild(note(W.sel.length + ' policy / object(s) selected. A copy of each is saved before it is deleted, so Undo can recreate it (assignments are not restored).'));
+    var pv = el('div', { class: 'wzpreview' }); sh.body.appendChild(pv);
+    if (W.preview) { pv.appendChild(el('p', { class: 'muted', text: 'This would happen: ' + wzCounts(W.preview) + '.' })); pv.appendChild(wzResultTable(W.preview).el); }
+    var nb = sh.nav(function () { go('choose'); }, function () { if (confirm('DELETE ' + W.sel.length + ' item(s) from the customer tenant(s) now?')) { go('delete'); } }, 'Delete now');
+    nb.className = 'btn danger'; sh.foot.insertBefore(btn('Preview (no changes)', '', function () { run(true, function (job, rows) { W.preview = rows; draw(); sh.setStatus(job && job.state === 'failed' ? 'The preview failed: ' + job.error : 'Preview finished - nothing was deleted.', job && job.state === 'failed' ? 'warn' : 'ok'); }); }), nb);
+  }
+  function dDelete() {
+    sh.body.appendChild(el('h4', { text: 'Deleting' })); sh.body.appendChild(el('p', { class: 'muted', text: 'Please keep this window open. If Microsoft asks for a sign-in or permission, approve it in the browser window that opens.' }));
+    var bar = el('div', { class: 'wzbar' }, [el('div', { class: 'wzfill' })]); sh.body.appendChild(bar); bar.firstChild.style.width = '10%'; sh.nav(null, null);
+    var types = {}; W.rows.forEach(function (r) { if (W.sel.indexOf(r.id) >= 0) { types[r.type] = 1; } });
+    api('GET', 'writeneed?tenants=' + encodeURIComponent(chosen().join(',')) + '&types=' + encodeURIComponent(Object.keys(types).join(','))).then(function (r) {
+      if (r && r.needsWrite) { sh.setStatus('Sign in once to allow the deletion...', 'busy'); sh.signingIn = true; return ensureWrite(r.tenantIds, r.scopes).then(function (ok) { sh.signingIn = false; return ok && !sh.closed; }); }
+      return true;
+    }).then(function (ok) {
+      if (sh.closed) { return; }
+      if (!ok) { sh.setStatus('The sign-in was cancelled or not completed - nothing was deleted.', 'warn'); go('preview'); return; }
+      run(false, function (job, rows) { W.result = { job: job, rows: rows }; go('result'); });
+    });
+  }
+  function dResult() {
+    var r = W.result || { rows: [] }; var failed = r.rows.filter(function (x) { return x.outcome === 'Failed'; }).length, del = r.rows.filter(function (x) { return x.outcome === 'Deleted'; }).length;
+    sh.body.appendChild(el('h4', { text: 'Done' })); sh.body.appendChild(note(del + ' deleted' + (failed ? ', ' + failed + ' failed' : '') + '.  (' + wzCounts(r.rows) + ')', failed ? 'warn' : 'ok'));
+    if (r.job && r.job.state === 'failed') { sh.body.appendChild(note('The job reported an error: ' + r.job.error, 'warn')); }
+    sh.body.appendChild(wzResultTable(r.rows).el); sh.body.appendChild(el('p', { class: 'muted', text: 'Changed your mind? Open Undo / Delete > Undo: the deleted policies are recreated from the saved copy.' }));
+    sh.nav(null, function () { sh.close(); }, 'Close', false, 'Close'); sh.foot.firstChild.style.display = 'none'; sh.setStatus('');
   }
   draw();
 }

@@ -299,6 +299,9 @@ function Invoke-AsoApi {
         'GET writeneed' {
             $ids = @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' }); $ty = @(([string]$Query['types']) -split ',' | Where-Object { $_ -match '^[A-Za-z0-9]+$' })
             $tn = @($ids | ForEach-Object { Get-AsoCustomer $_ } | Where-Object { $_ }); $nw = New-AsoNeedWrite $tn $ty; if ($nw) { return $nw }; return @{ ok = $true } }
+        'POST tenant/inventory' { return Api-TenantInventory $Body }
+        'GET tenant/policies' { return @{ ok = $true; rows = @($script:InvUi) } }
+        'POST tenant/delete' { return Api-TenantDelete $Body }
         'GET breakglass' { return Api-BreakGlassState $Query }
         'POST breakglass/setup' { return Api-BreakGlassSetup $Body }
         'GET breakglass/credentials' { $c = @($script:BgCreds); $script:BgCreds = @(); return @{ ok = $true; rows = $c } }
@@ -603,7 +606,7 @@ function Api-TSettingsApply($Body) {
 function Api-History {
     $rows = foreach ($c in Get-AsoCustomers) { foreach ($rp in @(Get-AsoRestorePoints $c)) {
             $sha = [Security.Cryptography.SHA1]::Create(); $id = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("$($c.TenantId)|$($rp.Name)")) | ForEach-Object { $_.ToString('x2') }); $script:HistIndex[$id] = @{ Tenant = $c; File = $rp.File; Rp = $rp }
-            [pscustomobject]@{ id = $id; tenant = $c.DisplayName; tenantId = $c.TenantId; when = $rp.CreatedUtc; what = $(if ($rp.Snapshot) { [string]$rp.Snapshot } else { 'Deployment' }); createdN = $rp.Created_n; changedN = $rp.Updated_n; status = $(if ($rp.Undone) { 'Undone' } else { 'Active' })
+            [pscustomobject]@{ id = $id; tenant = $c.DisplayName; tenantId = $c.TenantId; when = $rp.CreatedUtc; what = $(if ($rp.Snapshot) { [string]$rp.Snapshot } else { 'Deployment' }); createdN = $rp.Created_n; changedN = $rp.Updated_n; deletedN = $rp.Deleted_n; status = $(if ($rp.Undone) { 'Undone' } else { 'Active' })
                 items = (@($rp.Items | Select-Object -First 8) -join '; ') + $(if (@($rp.Items).Count -gt 8) { "; ... +$(@($rp.Items).Count - 8) more" } else { '' }) } } }
     @{ ok = $true; rows = @($rows | Sort-Object when -Descending) }
 }
@@ -857,6 +860,75 @@ function Api-BreakGlassSetup($Body) {
             foreach ($x in @($all | Where-Object { $_.PSObject.Properties['Secret'] })) { $script:BgCreds += [pscustomobject]@{ tenant = $x.Tenant; upn = $x.Upn; password = $x.Secret } }
             $script:LastApply = @($all | ForEach-Object { $_ | Select-Object * -ExcludeProperty Secret })
             Format-AsoOutcomeSummary $script:LastApply 'Break-glass:' })
+    @{ ok = $true }
+}
+
+$script:InvUi = @()
+function Api-TenantInventory($Body) {
+    $t = @(Get-AsoTenantsFromBody $Body); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
+    $need = Test-AsoNeedSignIn $t; if ($need.Count) { return New-AsoErr "Sign in first: $($need -join ', ')" }
+    $ns = New-AsoNeedScopes $t @('PolicyRead'); if ($ns) { return $ns }
+    $script:InvUi = @()
+    [void](Add-AsoWebJob -Name 'Read tenant policies' -Arguments @{ Tenants = @($t) } -Script {
+            $types = Get-AsoInventoryTypes
+            foreach ($t in @($AsoArgs.Tenants)) {
+                if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
+                foreach ($d in $types) {
+                    Send-AsoMessage "Reading $($d.Title) in $($t.DisplayName)"
+                    try { $items = @(Invoke-AsoGraph -Tenant $t -Uri $d.List -Beta:([bool]$d.Beta)) } catch { continue }
+                    foreach ($i in $items) {
+                        $nm = [string]$i.($d.Key); if (-not $nm) { $nm = [string]$i.displayName }; if (-not $nm) { $nm = [string]$i.name }; if (-not $nm) { $nm = [string]$i.id }
+                        $mod = [string]$(if ($i.lastModifiedDateTime) { $i.lastModifiedDateTime } elseif ($i.modifiedDateTime) { $i.modifiedDateTime } else { $i.createdDateTime })
+                        [pscustomobject]@{ Tenant = $t.DisplayName; TenantId = $t.TenantId; State = 'Present'; Type = $d.Id; TypeTitle = [string]$d.Title; Name = $nm; CurrentId = [string]$i.id; Detail = $mod; Risk = [string]$d.Risk; Family = '' ; Tier = '' }
+                    }
+                }
+            }
+            Stop-AsoDemo } -OnDone { param($s)
+            $ui = New-Object System.Collections.Generic.List[object]
+            foreach ($r in @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['CurrentId'] })) {
+                $u = Register-AsoRow $r 'inv'; $u | Add-Member -NotePropertyName typeTitle -NotePropertyValue $r.TypeTitle -Force; $u | Add-Member -NotePropertyName source -NotePropertyValue $(if ($r.Name -match 'ALSO') { 'ALSO template' } else { 'Other' }) -Force; $u | Add-Member -NotePropertyName modified -NotePropertyValue $(if ($r.Detail -match '^\d{4}-\d\d-\d\d') { $r.Detail.Substring(0, 10) } else { '' }) -Force; $ui.Add($u)
+            }
+            $script:InvUi = @($ui.ToArray() | Sort-Object tenant, typeTitle, name)
+            "Found $($script:InvUi.Count) policies / objects." })
+    @{ ok = $true }
+}
+function Api-TenantDelete($Body) {
+    $rows = @(Get-AsoRowsByIds $Body.rowIds | Where-Object { $_.State -eq 'Present' }); if (-not $rows.Count) { return New-AsoErr 'Select policies to delete first.' }
+    $dry = [bool]$Body.dry; $tenants = @($rows | Group-Object TenantId | ForEach-Object { Get-AsoCustomer $_.Name })
+    if (-not $dry) {
+        $nw = New-AsoNeedWrite $tenants @($rows | ForEach-Object { [string]$_.Type } | Select-Object -Unique); if ($nw) { return $nw }
+        if (-not $Body.confirmed) { return New-AsoNeedConfirm "DELETE $($rows.Count) polic$(if ($rows.Count -eq 1) { 'y' } else { 'ies' }) from $($tenants.Count) customer tenant(s)? A copy is saved so Undo can recreate them (assignments are not restored). Deleted Conditional Access policies stop protecting immediately." }
+    }
+    $payload = @($rows | Group-Object TenantId | ForEach-Object { @{ Tenant = (Get-AsoCustomer $_.Name); Rows = @($_.Group) } })
+    [void](Add-AsoWebJob -Name $(if ($dry) { 'Delete preview' } else { 'Delete policies' }) -Arguments @{ Groups = $payload; Dry = $dry } -Script {
+            foreach ($g in @($AsoArgs.Groups)) {
+                $t = $g.Tenant; if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
+                $rp = [ordered]@{ schema = 'alsecuro.restore-point/1'; tenantId = $t.TenantId; tenantName = $t.DisplayName; createdUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); snapshot = 'Deleted policies'; whatIf = [bool]$AsoArgs.Dry; created = @(); updated = @(); deleted = @() }
+                $i = 0
+                try {
+                    foreach ($r in @($g.Rows)) {
+                        $i++; $d = Get-AsoCloneType $r.Type; $o = [ordered]@{ Type = $r.Type; Name = $r.Name; Action = "DELETE $($d.List)/$($r.CurrentId)"; Outcome = ''; Detail = ''; Tenant = $t.DisplayName; TenantId = $t.TenantId; Id = $r.CurrentId }
+                        Send-AsoMessage ("PROGRESS|{0}|{1} {2}/{3}: {4}" -f [int](100 * ($i - 1) / [math]::Max(1, @($g.Rows).Count)), $(if ($AsoArgs.Dry) { 'Checking' } else { 'Deleting' }), $i, @($g.Rows).Count, $r.Name)
+                        try {
+                            if ($AsoArgs.Dry) { $o.Outcome = 'WhatIf'; $o.Detail = 'Would delete' }
+                            else {
+                                $cur = Invoke-AsoGraph -Tenant $t -Uri "$($d.List)/$($r.CurrentId)" -Beta:([bool]$d.Beta)
+                                if ($cur -is [array]) { $cur = @($cur | Where-Object { [string]$_.id -eq [string]$r.CurrentId })[0] }
+                                if (-not $cur) { throw 'The policy could not be read before deleting (nothing was deleted).' }
+                                $body = ConvertTo-AsoCleanBody $cur
+                                if ($d.Settings) { $body['settings'] = ConvertTo-AsoCleanBody @(Invoke-AsoGraph -Tenant $t -Uri "$($d.List)/$($r.CurrentId)/settings") $false }
+                                $rp.deleted += [ordered]@{ type = $d.Id; name = $r.Name; id = $r.CurrentId; create = [string]$d.Create; beta = [bool]$d.Beta; body = $body }
+                                [void](Invoke-AsoGraph -Tenant $t -Method DELETE -Uri "$($d.List)/$($r.CurrentId)" -Write -Beta:([bool]$d.Beta))
+                                $o.Outcome = 'Deleted'; $o.Detail = 'Deleted (a copy is saved for Undo)'
+                            }
+                        } catch { $o.Outcome = 'Failed'; $o.Detail = Get-AsoErrText $_ }
+                        [pscustomobject]$o
+                    }
+                } finally {
+                    if (-not $AsoArgs.Dry -and $rp.deleted.Count) { $f = Join-Path (Get-AsoBackupDir $t) ("restorepoint-{0}.json" -f (Get-Date).ToString('yyyyMMdd-HHmmss')); Save-AsoJson -Object $rp -Path $f -Depth 40 }
+                }
+            }
+            Stop-AsoDemo } -OnDone { param($s) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); Format-AsoOutcomeSummary @($s.Output) 'Delete:' })
     @{ ok = $true }
 }
 

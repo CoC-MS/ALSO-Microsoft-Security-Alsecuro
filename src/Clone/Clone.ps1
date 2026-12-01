@@ -38,6 +38,7 @@ function Get-AsoAllCloneTypes {
     }
     $all.ToArray()
 }
+function Get-AsoInventoryTypes { @(Get-AsoAllCloneTypes | Where-Object { $_.Kind -eq 'collection' -and $_.Create -and -not $_.NoCreate -and -not $_.Unsupported -and $_.Id -notin 'Group', 'AuthenticationContext', 'UpdateRing', 'AuthMethodConfig' }) }
 function Get-AsoCloneType([string]$Id) { Get-AsoAllCloneTypes | Where-Object { $_.Id -eq $Id } | Select-Object -First 1 }
 
 function Get-AsoPortalUrl([string]$TenantId, [string]$Type, [string]$Id) {
@@ -429,8 +430,8 @@ function Invoke-AsoCloneApply {
 function Get-AsoRestorePoints($Tenant) {
     Get-ChildItem (Get-AsoBackupDir $Tenant) -Filter 'restorepoint-*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | ForEach-Object {
         $d = Read-AsoJson $_.FullName
-        $items = @(@($d.created | ForEach-Object { "Created: $($_.type) $($_.name)" }) + @($d.updated | ForEach-Object { "Changed: $($_.type) $($_.name)" }))
-        [pscustomobject]@{ File = $_.FullName; Name = $_.Name; CreatedUtc = ([datetime]$d.createdUtc).ToUniversalTime().ToString('o'); Created = ([datetime]$d.createdUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm'); Snapshot = [string]$d.snapshot; Created_n = @($d.created).Count; Updated_n = @($d.updated).Count; Undone = [bool]$d.undoneUtc; Items = $items; Types = @(@($d.created) + @($d.updated) | ForEach-Object { [string]$_.type } | Where-Object { $_ } | Select-Object -Unique) }
+        $items = @(@($d.created | ForEach-Object { "Created: $($_.type) $($_.name)" }) + @($d.updated | ForEach-Object { "Changed: $($_.type) $($_.name)" }) + @($d.deleted | ForEach-Object { "Deleted: $($_.type) $($_.name)" }))
+        [pscustomobject]@{ File = $_.FullName; Name = $_.Name; CreatedUtc = ([datetime]$d.createdUtc).ToUniversalTime().ToString('o'); Created = ([datetime]$d.createdUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm'); Snapshot = [string]$d.snapshot; Created_n = @($d.created).Count; Updated_n = @($d.updated).Count; Deleted_n = @($d.deleted).Count; Undone = [bool]$d.undoneUtc; Items = $items; Types = @(@($d.created) + @($d.updated) + @($d.deleted) | ForEach-Object { [string]$_.type } | Where-Object { $_ } | Select-Object -Unique) }
     }
 }
 
@@ -459,6 +460,16 @@ function Undo-AsoCloneApply {
                 catch { if ((Get-AsoStatusCode $_) -eq 404) { $o.Outcome = 'AlreadyGone' } else { throw } }
             }
         } catch { $o.Outcome = 'Failed'; $o.Detail = $_.Exception.Message }
+        $out.Add([pscustomobject]$o)
+    }
+    foreach ($dl in @($rp.deleted)) {
+        $o = [ordered]@{ Action = 'Recreate deleted'; Type = $dl.type; Name = $dl.name; Outcome = ''; Detail = '' }
+        try {
+            if ($WhatIf) { $o.Outcome = 'WhatIf' } else {
+                $body = $dl.body | ConvertTo-Json -Depth 40 | ConvertFrom-Json -AsHashtable
+                [void](Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri ([string]$dl.create) -Body $body -Write -Beta:([bool]$dl.beta)); $o.Outcome = 'Created'; $o.Detail = 'Recreated from the saved copy (new object id; assignments are not restored)'
+            }
+        } catch { $o.Outcome = 'Failed'; $o.Detail = Get-AsoErrText $_ }
         $out.Add([pscustomobject]$o)
     }
     if (-not $WhatIf -and @($out | Where-Object Outcome -eq 'Failed').Count -eq 0) { $rp | Add-Member -NotePropertyName undoneUtc -NotePropertyValue (Get-Date).ToUniversalTime().ToString('o') -Force; Save-AsoJson -Object $rp -Path $RestorePointFile -Depth 40 }
