@@ -370,19 +370,21 @@ var DASHCOLS = [{ k: 'name', l: 'Customer' }, { k: 'score', l: 'Score', t: 'scor
 
 var pageBuilders = {
   home: function (m) {
-    var hero = el('div', { class: 'hero' }, [
-      el('div', { class: 'eyebrow', text: 'MSP security console' }), el('h1', { text: 'Secure every customer tenant. Prove it.' }),
-      el('p', { class: 'sub', text: 'Sign in once per customer (or as a GDAP partner), run read-only assessments across all tenants, see one dashboard, and roll out the ALSO baseline policies guided and with your approval. Everything runs locally on this computer.' }),
-      el('div', { class: 'toolbar' }, [btn('Sign in to a customer', 'primary', function () { act('signin'); }), btn('Sign in as partner (GDAP)', '', function () { act('partner'); }), btn('Try with demo data', '', function () { act('demo').then(function () { location.hash = '#customers'; }); })]),
-      el('div', { class: 'tiles', id: 'hometiles' })]);
+    var hero = el('div', { class: 'hero homehero' }, [
+      el('div', { class: 'eyebrow', text: 'MSP security console' }), el('h1', { text: 'Secure every customer tenant.' }),
+      el('p', { class: 'sub', text: 'Add your customers, then work through three steps. Everything runs on this computer.' }),
+      el('h2', { class: 'homeh', text: 'Add customers' }),
+      el('div', { class: 'toolbar' }, [btn('Onboard with GDAP (partner sign-in)', 'primary big', function () { act('partner'); }), btn('Sign in directly to a customer', 'big', function () { act('signin'); }), el('a', { href: '#customers', class: 'muted homelink', text: 'Customer overview' }), btn('Try with demo data', 'sm', function () { act('demo').then(function () { location.hash = '#customers'; }); })]),
+      el('p', { class: 'muted', id: 'homestatus' })]);
     m.appendChild(hero);
-    var pillars = el('div', { class: 'grid3' });
-    [['Detect', 'See the real state of every customer tenant: security assessment (tenant-wide settings and Azure baseline), apps and permissions, admin roles, MFA methods, inactive users, devices, licences, Defender alerts and Conditional Access gaps.', 'Run assessment', '#customers'],
-     ['Defend', 'Put the ALSO baseline in place: the right policy package from your ALSO repositories for each customer\u2019s licence (Conditional Access, Windows, macOS, iOS, Android, AI security, servers), recommended from what the assessment found.', 'Deploy baselines', '#packages'],
-     ['Remediate', 'Turn findings into fixes: recommended policies deployed automatically, step-by-step manual guidance where automation is not possible, a golden tenant to clone, backups and restore. Always dry-run first, always with undo.', 'Fix findings', '#packages']].forEach(function (x) {
-      pillars.appendChild(el('div', { class: 'card pillar' }, [el('h2', { text: x[0] }), el('p', { class: 'muted', text: x[1] }), el('a', { class: 'btn primary', href: x[3], text: x[2] })]));
+    var steps = el('div', { class: 'grid3' });
+    [['1', 'Assess', 'Scan your tenants. New customers are assessed automatically, and everything refreshes in the background.', [['Assess all customers', 'primary', function () { act('assess', { all: true, skipSignedOut: true }); }], ['Open assessment', '', '#assessment']]],
+     ['2', 'Defend', 'Read the results and monitor: critical findings first, Defender alerts across all customers, one report per customer.', [['Open dashboard', 'primary', '#dashboard'], ['Alerts', '', '#alerts'], ['Reports', '', '#reports']]],
+     ['3', 'Remediate', 'Fix the gaps: deploy the ALSO policies and tenant-wide settings, with a preview first and undo for every change.', [['Fix gaps', 'primary', '#packages'], ['Clone and backup', '', '#clone']]]].forEach(function (x) {
+      var btns = x[3].map(function (b) { return typeof b[2] === 'string' ? el('a', { class: 'btn ' + b[1], href: b[2], text: b[0] }) : btn(b[0], b[1], b[2]); });
+      steps.appendChild(el('div', { class: 'card pillar step' }, [el('div', { class: 'stepno', text: x[0] }), el('h2', { text: x[1] }), el('p', { class: 'muted', text: x[2] }), el('div', { class: 'toolbar' }, btns)]));
     });
-    m.appendChild(pillars);
+    m.appendChild(steps);
   },
   customers: function (m) {
     m.appendChild(heading('CUSTOMERS', 'Customers', 'Select the customers the other pages work on. Sign-ins are remembered encrypted on this PC (read-only) - see Settings for exactly where.'));
@@ -542,10 +544,9 @@ var pageBuilders = {
 
 var pageRefresh = {
   home: function () {
-    var rows = customerRows(); var assessed = rows.filter(function (r) { return r.score !== null && r.score !== undefined; });
-    var avg = assessed.length ? Math.round(assessed.reduce(function (a, r) { return a + r.score; }, 0) / assessed.length) : 'n/a';
-    var crit = rows.reduce(function (a, r) { return a + (r.critical || 0); }, 0); var t = $('#hometiles'); if (!t) { return; } t.textContent = '';
-    [['Customers', rows.length, true], ['Assessed', assessed.length], ['Average health score', avg], ['Critical findings', crit]].forEach(function (x) { t.appendChild(el('div', { class: 'tile' + (x[2] ? ' first' : '') }, [el('div', { class: 'v', text: String(x[1]) }), el('div', { class: 'l', text: x[0] })])); });
+    var rows = customerRows(); var t = $('#homestatus'); if (!t) { return; }
+    var assessed = rows.filter(function (r) { return r.score !== null && r.score !== undefined; }); var crit = rows.reduce(function (a, r) { return a + (r.critical || 0); }, 0);
+    t.textContent = rows.length ? rows.length + ' customer' + (rows.length === 1 ? '' : 's') + ' - ' + assessed.length + ' assessed - ' + crit + ' critical finding' + (crit === 1 ? '' : 's') : 'No customers yet - onboard your first customer above.';
   },
   reports: function () { if (view.rep && S.cache.repSig !== JSON.stringify(customerRows())) { S.cache.repSig = JSON.stringify(customerRows()); view.rep.set(customerRows()); } },
   customers: function () { var rows = customerRows(), sig = JSON.stringify(rows); if (view.tbl && S.cache.custSig !== sig) { S.cache.custSig = sig; S.cache.custInit = true; view.tbl.set(rows); view.tbl.setSelected(selIds().filter(function (i) { return rows.some(function (c) { return c.tenantId === i; }); })); } },
