@@ -28,6 +28,7 @@ function Add-AsoWebJob {
     $job = Start-AsoJob -Name $Name -Script $Script -Arguments $Arguments -Queue $script:JobQueue
     $script:JobSeq++
     $info = [pscustomobject]@{ id = $script:JobSeq; name = $Name; state = 'running'; summary = ''; error = ''; started = (Get-Date).ToUniversalTime().ToString('o'); finished = ''; quiet = [bool]$Quiet }
+    $script:Progress.text = 'Starting...'
     $job | Add-Member -NotePropertyName OnDone -NotePropertyValue $OnDone -Force
     $job | Add-Member -NotePropertyName Info -NotePropertyValue $info -Force
     [void]$script:ActiveJobs.Add($job)
@@ -294,6 +295,7 @@ function Invoke-AsoApi {
         'GET azure/ready' { $r = Get-AsoAzureRemediationReadiness; return @{ ok = $true; ready = $r.Ready; missing = @($r.Missing) } }
         'POST azure' { return Api-Azure $Body }
         'GET zt/status' { return @{ ok = $true; status = (Get-AsoZtBundleStatus) } }
+        'POST signin/cancel' { (Get-AsoAuthState).CancelSignIn = $true; return @{ ok = $true } }
         'GET writeneed' {
             $ids = @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' }); $ty = @(([string]$Query['types']) -split ',' | Where-Object { $_ -match '^[A-Za-z0-9]+$' })
             $tn = @($ids | ForEach-Object { Get-AsoCustomer $_ } | Where-Object { $_ }); $nw = New-AsoNeedWrite $tn $ty; if ($nw) { return $nw }; return @{ ok = $true } }

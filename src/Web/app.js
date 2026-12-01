@@ -200,7 +200,7 @@ function updateChrome() {
   var pr = s.progress || {}; var running = (s.jobs || []).filter(function (j) { return j.state === 'running'; });
   $('#progressfill').style.width = running.length ? (pr.value > 0 ? pr.value : 35) + '%' : '0';
   var tray = $('#jobtray'); tray.textContent = '';
-  running.forEach(function (j) { tray.appendChild(el('div', { class: 'job' }, [el('b', {}, [el('span', { class: 'spin' }), document.createTextNode(j.name)]), el('span', { class: 'muted', text: pr.text || 'working...' })])); });
+  running.forEach(function (j) { var kids = [el('b', {}, [el('span', { class: 'spin' }), document.createTextNode(j.name)]), el('span', { class: 'muted', text: pr.text || 'working...' })]; if (/sign-in|Enable changes|More permissions|Re-authenticate|Grant access/i.test(j.name)) { kids.push(btn('Cancel sign-in', 'sm', function () { api('POST', 'signin/cancel', {}); toast('Sign-in cancelled.'); })); } tray.appendChild(el('div', { class: 'job' }, kids)); });
   if (s.queue && /^(Running|Queued)/.test(s.queue)) { tray.appendChild(el('div', { class: 'job' }, [el('b', { text: 'Console queue' }), el('span', { class: 'muted', text: s.queue })])); }
   var al = S.cache.alertsHigh; $$nav('alerts', al ? 'Alerts (' + al + ')' : 'Alerts');
 }
@@ -718,7 +718,8 @@ function wzShell(title) {
   sh.head = el('div', { class: 'wzsteps' }); sh.body = el('div', { class: 'wzbody' }); sh.foot = el('div', { class: 'mactions' }); sh.statusEl = el('div', { class: 'wzstatus' });
   box.appendChild(el('h3', { text: title })); box.appendChild(sh.head); box.appendChild(sh.body); box.appendChild(sh.statusEl); box.appendChild(sh.foot); document.body.appendChild(ov);
   sh.alive = function () { return document.body.contains(ov); };
-  sh.close = function () { ov.remove(); persistSelected(); refreshPage(); };
+  sh.closed = false;
+  sh.close = function () { sh.closed = true; if (sh.busy || sh.signingIn) { api('POST', 'signin/cancel', {}); } ov.remove(); persistSelected(); refreshPage(); };
   sh.setStatus = function (t, cls) { sh.statusEl.textContent = ''; if (t) { sh.statusEl.appendChild(el('div', { class: 'note ' + (cls || '') }, [cls === 'busy' ? el('span', { class: 'spin' }) : null, document.createTextNode(t)])); } };
   sh.drawHead = function () { sh.head.textContent = ''; sh.steps.forEach(function (n, i) { sh.head.appendChild(el('div', { class: 'wzstep' + (i === sh.idx ? ' on' : '') + (i < sh.idx ? ' done' : '') }, [el('span', { class: 'wzn', text: i < sh.idx ? '✓' : String(i + 1) }), el('span', { text: n[1] })])); }); };
   sh.nav = function (back, next, nextLabel, nextDisabled, cancelLabel) {
@@ -943,6 +944,7 @@ function openDeployWizard(opts) {
       if (!missing.length || choice === 'exclude') { mapNow(rows); sh.busy = false; return true; }
       var t0 = Date.now(); sh.setStatus('Creating the break-glass group' + (choice === 'create' ? ' and emergency accounts' : '') + '...', 'busy');
       return act('breakglass/setup', { tenantIds: missing, dry: false, accounts: 2, createAccounts: choice === 'create', confirmed: true }).then(function (r2) {
+        if (sh.closed) { return false; }
         if (!r2 || r2.ok === false) { sh.setStatus((r2 && r2.error) || 'Cancelled.', r2 && r2.error ? 'warn' : ''); return false; }
         return wzWaitJob('Break-glass setup', t0, function (run, pr, ms) { sh.setStatus('Break-glass: ' + (pr.text || 'working...') + '  (' + Math.round(ms / 1000) + ' s)', 'busy'); }).then(function (job) {
           return api('GET', 'breakglass/credentials').then(function (c) {
@@ -957,20 +959,21 @@ function openDeployWizard(opts) {
     sh.body.appendChild(el('h4', { text: 'Deploying' })); sh.body.appendChild(el('p', { class: 'muted', text: 'Please keep this window open. If Microsoft asks for a sign-in or permission, approve it in the browser window that opens. Each policy takes a few seconds.' }));
     var bar = el('div', { class: 'wzbar' }, [el('div', { class: 'wzfill' })]); sh.body.appendChild(bar); bar.firstChild.style.width = '6%';
     var canStop = W.mode !== 'settings' && W.mode !== 'fixes'; var stopped = false;
-    sh.nav(null, null); if (canStop) { var sb = btn('Stop after the current policy', 'danger', function () { stopped = true; sb.disabled = true; api('POST', 'pkg/stop', {}); sh.setStatus('Stopping after the current policy...', 'busy'); }); sh.foot.insertBefore(sb, sh.foot.firstChild); }
+    sh.nav(null, null); if (canStop) { var sb = btn('Stop after the current policy', 'danger', function () { stopped = true; sb.disabled = true; api('POST', 'pkg/stop', {}); if (sh.signingIn) { api('POST', 'signin/cancel', {}); } sh.setStatus('Stopping after the current policy...', 'busy'); }); sh.foot.insertBefore(sb, sh.foot.firstChild); }
     var ensureAll = function () {
       var types = {}; W.sel.forEach(function (r) { types[r.type] = 1; });
       if (W.mode === 'breakglass' || ((W.bgChoice === 'create' || W.bgChoice === 'group') && W.sel.some(function (r) { return r.type === 'ConditionalAccessPolicy'; }))) { types.BreakGlassUser = 1; }
       if (W.mode === 'settings' || W.mode === 'fixes' || !Object.keys(types).length) { return Promise.resolve(true); }
       return api('GET', 'writeneed?tenants=' + encodeURIComponent(chosen().join(',')) + '&types=' + encodeURIComponent(Object.keys(types).join(','))).then(function (r) {
-        if (r && r.needsWrite) { sh.setStatus('Sign in once to allow all changes of this deployment...', 'busy'); return ensureWrite(r.tenantIds, r.scopes); }
+        if (r && r.needsWrite) { sh.setStatus('Sign in once to allow all changes of this deployment...', 'busy'); sh.signingIn = true; return ensureWrite(r.tenantIds, r.scopes).then(function (ok) { sh.signingIn = false; return ok && !sh.closed; }); }
         return true;
       });
     };
     var prep = ensureAll();
     if (W.mode !== 'settings' && W.mode !== 'fixes' && W.mode !== 'breakglass' && W.sel.some(function (r) { return r.type === 'ConditionalAccessPolicy'; })) { prep = prep.then(function (ok) { return ok ? prepareBg() : false; }); }
     prep.then(function (ok) {
-      if (!ok) { sh.busy = false; go('options'); return; }
+      if (sh.closed) { return; }
+      if (!ok) { sh.busy = false; sh.setStatus('The sign-in was cancelled or not completed - nothing was changed.', 'warn'); go('options'); return; }
       runApply(false, function (job, rows) { W.result = { job: job, rows: rows, stopped: stopped }; go('result'); }, function (pr) { var v = pr.value > 0 ? pr.value : 10; bar.firstChild.style.width = Math.max(6, v) + '%'; });
     });
   }

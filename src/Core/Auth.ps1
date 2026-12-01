@@ -129,6 +129,7 @@ function New-AsoAuthState {
             Sessions = [hashtable]::Synchronized(@{})   # "<client>|<tenantKey>" -> @{ RefreshToken; Account; HomeTenantId }
             Tokens   = [hashtable]::Synchronized(@{})   # "<client>|<tenantId>|<resource>" -> @{ AccessToken; Expires }
             NeedsReauth = [hashtable]::Synchronized(@{}) # session key -> reason (refresh token rejected / expired)
+            CancelSignIn = $false                        # set by the UI (Cancel) to stop a browser sign-in that is waiting
             NeedsConsent = [hashtable]::Synchronized(@{}) # customer tenant id -> reason (the ALSecuro app is not approved in that tenant yet)
         })
 }
@@ -170,6 +171,8 @@ function Invoke-AsoBrowserSignIn {
     if ($LoginHint) { $q += "&login_hint=$([uri]::EscapeDataString($LoginHint))" }
     $authUrl = "https://login.microsoftonline.com/$Authority/oauth2/v2.0/authorize?$q"
 
+    $AsoCancelState = Get-AsoAuthState; $AsoCancelState.CancelSignIn = $false
+    if (Get-Command Send-AsoMessage -ErrorAction SilentlyContinue) { Send-AsoMessage 'Waiting for you to sign in in the browser window (press Cancel to stop)...' }
     $listener = New-Object Net.HttpListener
     $listener.Prefixes.Add($redirect)
     $listener.Start()
@@ -179,7 +182,8 @@ function Invoke-AsoBrowserSignIn {
         $resp = $null
         while (-not $resp -and (Get-Date) -lt $deadline) {
             $task = $listener.GetContextAsync()
-            while (-not $task.Wait(500)) { if ((Get-Date) -gt $deadline) { break } }
+            while (-not $task.Wait(500)) { if ((Get-Date) -gt $deadline -or $AsoCancelState.CancelSignIn) { break } }
+            if ($AsoCancelState.CancelSignIn) { throw 'Sign-in cancelled.' }
             if (-not $task.IsCompleted) { break }
             $ctx = $task.Result
             $qs = $ctx.Request.QueryString
