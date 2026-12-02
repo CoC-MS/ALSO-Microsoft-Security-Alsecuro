@@ -131,11 +131,13 @@ function Start-AsoWebApp {
         while ($script:Web.Running) {
             $task = $listener.GetContextAsync()
             while (-not $task.Wait(400)) {
-                try { Invoke-AsoTick } catch { Write-AsoLog "Tick error: $($_.Exception.Message)" 'ERROR' }
+                $script:LastTickAt = Get-Date; try { Invoke-AsoTick } catch { Write-AsoLog "Tick error: $($_.Exception.Message)" 'ERROR' }
                 if (((Get-Date) - $script:Web.LastPing).TotalMinutes -gt 30 -and $script:ActiveJobs.Count -eq 0 -and $script:ConsoleQueue.Count -eq 0) { $script:Web.Running = $false; Write-AsoLog 'Idle timeout - shutting down'; break }
                 if (-not $script:Web.Running) { break }
             }
             if ($task.IsCompleted -and -not $task.IsFaulted) { Handle-AsoRequest $task.Result }
+            # busy UI (several tabs polling): still let jobs finish and progress move at least every 400 ms
+            if (-not $script:LastTickAt -or ((Get-Date) - $script:LastTickAt).TotalMilliseconds -ge 400) { $script:LastTickAt = Get-Date; try { Invoke-AsoTick } catch { Write-AsoLog "Tick error: $($_.Exception.Message)" 'ERROR' } }
         }
     } finally { try { $listener.Stop(); $listener.Close() } catch { }; Write-AsoLog 'ALSecuro stopped' }
 }

@@ -62,7 +62,7 @@ $script:AsoSectionScopes = @{
     Vulnerabilities   = @('ThreatHunting.Read.All')
     InvIntune         = @('DeviceManagementConfiguration.Read.All', 'DeviceManagementApps.Read.All', 'DeviceManagementServiceConfig.Read.All')
     InvConditionalAccess = @('Policy.Read.All', 'Application.Read.All')
-    PurviewLabels     = @('InformationProtectionPolicy.Read.All', 'RecordsManagement.Read.All')
+    PurviewLabels     = @('InformationProtectionPolicy.Read', 'RecordsManagement.Read.All')
     PimPolicy         = @('RoleManagementPolicy.Read.Directory', 'Policy.Read.All')
     InvGroups         = @('Group.Read.All')
     InvUsers          = @('User.Read.All')
@@ -73,7 +73,7 @@ $script:AsoSectionScopes = @{
 }
 function Get-AsoAllReadScopes {
     <# Every READ-ONLY scope ALSecuro uses (all assessments, inventory, compare / preview). Asked ONCE at onboarding so no section interrupts the operator later. Never contains a write scope. #>
-    @($script:AsoBaseScopes + @($script:AsoSectionScopes.Values | ForEach-Object { $_ }) | Where-Object { $_ -and $_ -notlike '*ReadWrite*' } | Select-Object -Unique)
+    @($script:AsoBaseScopes + @($script:AsoSectionScopes.Values | ForEach-Object { $_ }) | Where-Object { $_ -and $_ -notlike '*ReadWrite*' -and -not ($script:AsoBadScopes -and $script:AsoBadScopes[$_.ToLowerInvariant()]) } | Select-Object -Unique)
 }
 function Get-AsoAuthErrorHelp {
     <# Plain-language explanation of a Microsoft sign-in / consent error, with what to do about it. Returns '' when the error is not recognised. #>
@@ -143,7 +143,7 @@ $script:AsoWriteScopeByType = @{
 function Get-AsoWriteTypeForPath([string]$Path) {
     switch -Wildcard ($Path) { '*lifecyclePolicies*' { 'AgentLifecycle' } '*authorizationPolicy*' { 'AuthorizationPolicy' } '*authenticationMethods*' { 'AuthMethodConfig' } '*adminConsentRequest*' { 'AdminConsentRequestPolicy' } '*deviceRegistration*' { 'DeviceRegistration' } '*SecurityDefaults*' { 'SecurityDefaults' } '/admin/sharepoint*' { 'SharePointSettings' } '*defaultAppManagementPolicy*' { 'AppManagementPolicy' } '*authenticationFlowsPolicy*' { 'AuthFlowsPolicy' } '*deviceEnrollmentConfigurations*' { 'EnrollmentConfiguration' } default { 'TenantSetting' } }
 }
-function Get-AsoReadScopesFor([string[]]$Sections) { @($script:AsoBaseScopes + ($Sections | ForEach-Object { $script:AsoSectionScopes[$_] }) | Where-Object { $_ } | Select-Object -Unique) }
+function Get-AsoReadScopesFor([string[]]$Sections) { @($script:AsoBaseScopes + ($Sections | ForEach-Object { $script:AsoSectionScopes[$_] }) | Where-Object { $_ -and -not ($script:AsoBadScopes -and $script:AsoBadScopes[$_.ToLowerInvariant()]) } | Select-Object -Unique) }
 function Get-AsoWriteScopesFor([string[]]$Types) {
     $l = @(); $unknown = $false
     foreach ($t in @($Types | Where-Object { $_ })) { $m = $script:AsoWriteScopeByType[[string]$t]; if ($m) { $l += $m } else { $unknown = $true } }
@@ -268,6 +268,14 @@ function Invoke-AsoBrowserSignIn {
         }
         if (-not $resp) { throw "Timed out waiting for browser sign-in ($TimeoutSeconds s)." }
         if ($resp['error']) {
+            # one unknown permission must never block the whole sign-in: drop it, remember it, and ask again without it
+            if ([string]$resp['error_description'] -match "asked for scope '([^']+)' that doesn't exist" -and -not $script:AsoScopeRetry) {
+                $bad = $Matches[1]; if (-not $script:AsoBadScopes) { $script:AsoBadScopes = @{} }; $script:AsoBadScopes[$bad.ToLowerInvariant()] = $true
+                Write-AsoLog "Microsoft does not know the permission '$bad' - it is left out and the sign-in is repeated" 'WARN'
+                $script:AsoScopeRetry = $true
+                try { return Invoke-AsoBrowserSignIn -ClientId $ClientId -Scopes @($Scopes | Where-Object { ($_ -replace '^https://graph\.microsoft\.com/', '') -ine $bad }) -Authority $Authority -LoginHint $LoginHint -Prompt $Prompt -TimeoutSeconds $TimeoutSeconds -StepTitle $StepTitle -StepText $StepText -RedirectNoSlash:$RedirectNoSlash }
+                finally { $script:AsoScopeRetry = $false }
+            }
             if ($Prompt -in 'none', '' -and ($resp['error'] -in 'login_required', 'interaction_required', 'consent_required', 'account_selection_required' -or [string]$resp['error_description'] -match 'AADSTS(65001|90094|50058|50076|50079)')) { throw "InteractionRequired: $($resp['error'])" }
             $raw = "$($resp['error']): $($resp['error_description'])"; $help = Get-AsoAuthErrorHelp $raw
             if ($help) { throw "$help (Microsoft said: $(([string]$resp['error_description'] -split "`n")[0]))" }

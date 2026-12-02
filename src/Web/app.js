@@ -162,7 +162,7 @@ function act(path, body) {
       if (body._wr > 1) { delete body._wr; toast('Microsoft did not grant the permission' + (r.missing && r.missing.length ? 's ' + r.missing.join(', ') : '') + '. An admin of the customer has to approve it (Global Administrator or the matching admin role). Nothing was changed.', true); return null; }
       return ensureWrite(r.tenantIds, r.scopes).then(function (ok) { if (!ok) { delete body._wr; toast(writeFailText(), true); return null; } return act(path, body); });
     }
-    if (r && r.needsConfirm) { var ask = r.typed ? typedConfirm(r.typed, 'Please confirm', r.message).then(function (v) { if (v) { body.typed = v; } return !!v; }) : modal('Please confirm', r.message); return ask.then(function (ok) { if (!ok) { return null; } body.confirmed = true; return api('POST', path, body).then(function (r2) { if (r2 && r2.needsWrite) { return ensureWrite(r2.tenantIds, r2.scopes).then(function (ok) { return ok ? act(path, body) : null; }); } return handle(r2); }); }); }
+    if (r && r.needsConfirm) { var ask = r.typed ? typedConfirm(r.typed, 'Please confirm', r.message).then(function (v) { if (v) { body.typed = v; } return !!v; }) : modal('Please confirm', r.message); return ask.then(function (ok) { if (!ok) { return null; } body.confirmed = true; body._cf = (body._cf || 0) + 1; if (body._cf > 3) { return null; } return act(path, body); }); }
     return handle(r);
   });
 }
@@ -1003,9 +1003,9 @@ function wzWaitJob(namePrefix, t0, onTick) {
 function purviewLogBox(kind, tids, onFinish) {
   // Live output of the hidden Purview run (no console window): polls the log until it is finished.
   var box = el('div', { class: 'card' }), status = el('div', { class: 'muted', text: 'Starting in the background...' }), pre = el('pre', { class: 'log', style: 'max-height:260px;overflow:auto;display:none' }); box.appendChild(status); box.appendChild(pre);
-  var t0 = Date.now(), stopped = false, fin = false;
+  var t0 = Date.now(), stopped = false, fin = false, attached = false;
   (function poll() {
-    if (stopped || !document.body.contains(box)) { return; }
+    if (stopped) { return; } if (!document.body.contains(box)) { if (!attached && Date.now() - t0 < 10000) { setTimeout(poll, 300); } return; } attached = true;
     api('GET', 'purview/log?kind=' + kind + '&tenants=' + encodeURIComponent(tids.join(','))).then(function (r) {
       var logs = (r && r.logs) || []; var txt = logs.map(function (l) { return (logs.length > 1 ? '== ' + l.name + ' ==\n' : '') + (l.text || '(waiting for output...)'); }).join('\n\n');
       var has = logs.some(function (l) { return (l.text || '').trim(); }); pre.style.display = has ? '' : 'none'; pre.textContent = has ? txt : ''; pre.scrollTop = pre.scrollHeight;
