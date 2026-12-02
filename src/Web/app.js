@@ -774,9 +774,9 @@ var pageBuilders = {
     m.appendChild(heading('POLICIES', 'Remediation / Deployment', 'Deploy the ALSO baseline to your customers safely: Conditional Access policies are created OFF and Intune policies unassigned, so nothing is switched on or assigned until you do it. Every deployment can be undone.'));
     function big(title, text, fn) { return el('button', { class: 'bigbtn', type: 'button', onclick: fn }, [el('b', { text: title }), el('span', { text: text })]); }
     m.appendChild(el('div', { class: 'bigbtns' }, [
-      big('Guided deployment/remediation', 'Step by step: choose customers, choose what to deploy (by licence, by solution, tenant-wide settings or fixes from findings), review, preview, deploy.', function () { openDeployWizard(); }),
-      big('Manual deployment (JSON files)', 'Choose a folder of policy JSON files, compare it with the customers and deploy what is missing.', function () { openDeployWizard({ mode: 'import' }); }),
-      big('Undo / Delete', 'Undo the last deployment, or delete selected policies in a customer tenant - everything that is there, whether it came from the ALSO templates or not.', function () { openUndoDeleteChooser(); })]));
+      big('Guided deployment/remediation', 'All solutions and platforms - Conditional Access, Intune, Defender, Purview and Azure: choose customers, choose what to deploy or remediate, review, preview, deploy.', function () { openDeployWizard(); }),
+      big('Manual deployment (JSON files)', 'Conditional Access, Intune and Defender only: choose a folder of policy JSON files, compare it with the customers and deploy what is missing.', function () { openDeployWizard({ mode: 'import' }); }),
+      big('Undo / Delete', 'All solutions and platforms - Conditional Access, Intune, Defender, Purview and Azure: undo the last deployment, or delete selected items in a customer tenant - everything that is there, whether it came from the ALSO templates or not.', function () { openUndoDeleteChooser(); })]));
     m.appendChild(el('p', { class: 'muted', text: 'Policies come from the ALSO GitHub repositories (see the status line at the bottom for the last sync).' }));
 
   },
