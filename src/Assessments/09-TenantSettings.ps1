@@ -164,6 +164,7 @@ function Invoke-AsoTenantSettingsAssessment {
         if ($r.Current -ne 'unavailable') { $r.Current = [string](Get-AsoTSettingLabel -Key ([string]$r.Key) -Current $r.Current -Registry $regAll) }
         $r.Expected = [string]$rg.options.recommended.label
     }
+    foreach ($r in $rows) { foreach ($f in 'Current', 'Expected') { switch -Regex ([string]$r.$f) { '^(?i:true)$' { $r.$f = 'Yes' } '^(?i:false)$' { $r.$f = 'No' } } } }   # no raw true/false anywhere
     $scored = @($rows | Where-Object Status -in 'Compliant', 'Drift'); $drift = @($rows | Where-Object Status -eq 'Drift'); $hi = @($drift | Where-Object Severity -eq 'High')
     $pct = if ($scored.Count) { [math]::Round(100.0 * ($scored.Count - $drift.Count) / $scored.Count, 0) } else { $null }
     $res.Kpis.Add((New-AsoKpi 'compliancePct' 'Settings compliant' $pct $(if ($null -eq $pct) { 'info' } elseif ($pct -ge 90) { 'ok' } elseif ($pct -ge 70) { 'warn' } else { 'bad' }) '%'))
