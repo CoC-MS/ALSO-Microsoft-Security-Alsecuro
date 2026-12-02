@@ -174,5 +174,5 @@ $ids = @(Get-AsoAssessmentCatalog | ForEach-Object { $_.Id }); $noCat = @($ids |
 $devR = Get-AsoResult (Get-AsoCustomers)[0].TenantId 'Devices'; $devTables = @($devR.Tables | ForEach-Object { $_.Id })
 $azSub = (Get-AsoCategory 'AzureBaseline' 'Key Vault').Sub; $rolesAz = (Get-AsoCategory 'Roles' -Table 'azure').Cat
 Write-Host ("Categories: {0} tiles, bad rules={1}, bad tiles={2}, results without category={3}; Devices tables: {4}; Key Vault -> {5}; Roles azure table -> {6}" -f @($catCfg.tiles).Count, $badRules, $badTiles, $noCat, ($devTables -join ','), $azSub, $rolesAz)
-if ($badRules -or $badTiles -or $noCat -or ($devTables -notcontains 'encbyos') -or ($devTables -notcontains 'notupdated') -or $azSub -ne 'Key Vault' -or $rolesAz -ne 'Azure') { Write-Host '  category map check failed' -ForegroundColor Red; $fail++ }
+if ($badRules -or $badTiles -or $noCat -or ($devTables -notcontains 'intune') -or ($devTables -contains 'encbyos') -or ($devTables -contains 'notupdated') -or $azSub -ne 'Key Vault' -or $rolesAz -ne 'Azure') { Write-Host '  category map check failed' -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

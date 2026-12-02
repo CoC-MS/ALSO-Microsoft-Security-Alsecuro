@@ -568,11 +568,6 @@ function Api-Drill($Query) {
         vulnExploit   = @{ Title = 'Critical / high vulnerabilities with a known exploit'; R = 'Vulnerabilities'; T = 'cves'; F = { $_.IsExploitAvailable -eq 'Yes' }; C = 'CveId', 'Severity', 'CvssScore', 'ExposedDevices', 'Software' }
         devNonCompliant = @{ Title = 'Non-compliant devices'; R = 'Devices'; T = 'intune'; F = { $_.Flags -like '*Non-compliant*' }; C = 'Device', 'User', 'OS', 'OSVersion', 'Compliance' }
         devInactive   = @{ Title = 'Inactive managed devices'; R = 'Devices'; T = 'intune'; F = { $_.Flags -like '*Inactive*' }; C = 'Device', 'User', 'OS', 'LastSync', 'DaysInactive' }
-        devUnencWindows = @{ Title = 'Windows devices without encryption'; R = 'Devices'; T = 'unencrypted'; F = { $_.OS -eq 'Windows' }; C = 'Device', 'User', 'OSVersion', 'Compliance', 'LastSync' }
-        devUnencMacOS = @{ Title = 'macOS devices without encryption'; R = 'Devices'; T = 'unencrypted'; F = { $_.OS -eq 'macOS' }; C = 'Device', 'User', 'OSVersion', 'Compliance', 'LastSync' }
-        devUnencAndroid = @{ Title = 'Android devices without encryption'; R = 'Devices'; T = 'unencrypted'; F = { $_.OS -eq 'Android' }; C = 'Device', 'User', 'OSVersion', 'Compliance', 'LastSync' }
-        devUnencIos   = @{ Title = 'iOS / iPadOS devices without encryption'; R = 'Devices'; T = 'unencrypted'; F = { $_.OS -eq 'iOS' }; C = 'Device', 'User', 'OSVersion', 'Compliance', 'LastSync' }
-        devNotUpdated = @{ Title = 'Devices not updated (behind the newest OS version in the customer)'; R = 'Devices'; T = 'notupdated'; F = { $true }; C = 'OS', 'Device', 'User', 'OSVersion', 'NewestVersion', 'Behind' }
         inactiveSites = @{ Title = 'Inactive SharePoint sites'; R = 'SitesGroups'; T = 'sites'; F = { $_.Status -like 'Inactive*' }; C = 'Site', 'Status', 'Owner', 'DaysInactive', 'StorageGB' }
         m365NoOwner   = @{ Title = 'Microsoft 365 groups / Teams without owner'; R = 'SitesGroups'; T = 'groups'; F = { [int]$_.OwnerCount -eq 0 }; C = 'Name', 'Type', 'Flags', 'Members' }
         azureOwners   = @{ Title = 'Azure standing Owner / User Access Administrator (users)'; R = 'Roles'; T = 'azure'; F = { $_.Role -in 'Owner', 'User Access Administrator' -and $_.State -like 'Active (permanent)*' -and $_.Type -in 'User', 'Guest' }; C = 'Subscription', 'Role', 'Principal', 'Upn', 'State', 'Via' }
