@@ -1,6 +1,7 @@
 (function () {
 'use strict';
 var S = { state: null, selected: {}, page: 'home', seen: {}, first: true, cache: {}, timer: null, autoAlerts: null, logPos: 0, ui: {}, uiPatch: {}, uiTimer: null, alertSeq: null };
+var NAVICON = {"home": "<path d=\"M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z\"/>", "dashboard": "<path d=\"M3 3h8v8H3zM13 3h8v5h-8zM13 10h8v11h-8zM3 13h8v8H3z\"/>", "customers": "<path d=\"M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2\"/><circle cx=\"9\" cy=\"7\" r=\"4\"/><path d=\"M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8\"/>", "assessment": "<path d=\"M9 11l3 3 8-8\"/><path d=\"M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9\"/>", "reports": "<path d=\"M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z\"/><path d=\"M14 2v6h6M8 13h8M8 17h8\"/>", "docs": "<path d=\"M4 19.5A2.5 2.5 0 0 1 6.5 17H20\"/><path d=\"M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z\"/>", "alerts": "<path d=\"M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9\"/><path d=\"M13.7 21a2 2 0 0 1-3.4 0\"/>", "vulns": "<path d=\"M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z\"/><path d=\"M12 8v4M12 16h.01\"/>", "packages": "<path d=\"M21 16V8l-9-5-9 5v8l9 5z\"/><path d=\"M3.3 7L12 12l8.7-5M12 22V12\"/>", "clone": "<rect x=\"9\" y=\"9\" width=\"11\" height=\"11\"/><path d=\"M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1\"/>", "security": "<rect x=\"5\" y=\"11\" width=\"14\" height=\"10\"/><path d=\"M8 11V7a4 4 0 0 1 8 0v4\"/>", "settings": "<path d=\"M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6\"/>"};
 var PAGES = [['home', 'Home'], ['dashboard', 'Dashboard'], ['customers', 'Customers'], ['assessment', 'Assessment'], ['reports', 'Reports'], ['docs', 'Documentation'], ['alerts', 'Alerts'], ['vulns', 'Vulnerabilities'], ['packages', 'Remediation / Deployment'], ['clone', 'Clone & Backup'], ['security', 'Security'], ['settings', 'Settings']];
 
 /* ---------- helpers ---------- */
@@ -228,7 +229,7 @@ function makeTable(o) {
 /* ---------- chrome ---------- */
 function buildNav() {
   var nav = $('#nav'); nav.textContent = '';
-  PAGES.forEach(function (p) { nav.appendChild(el('a', { href: '#' + p[0], 'data-p': p[0], text: p[1] })); });
+  PAGES.forEach(function (p) { var a = el('a', { href: '#' + p[0], 'data-p': p[0], title: p[1] }); a.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true">' + (NAVICON[p[0]] || '') + '</svg>'; a.appendChild(el('span', { text: p[1] })); nav.appendChild(a); });
 }
 function updateChrome() {
   var s = S.state; if (!s) { return; }
@@ -244,7 +245,7 @@ function updateChrome() {
   try { msgFromJobs(s.jobs); msgBadge(); } catch (e) { }
   var al = S.cache.alertsHigh; $$nav('alerts', al ? 'Alerts (' + al + ')' : 'Alerts');
 }
-function $$nav(p, label) { var a = $('#nav a[data-p="' + p + '"]'); if (a) { a.textContent = label; } }
+function $$nav(p, label) { var a = $('#nav a[data-p="' + p + '"] span'); if (a) { a.textContent = label; } }
 function themeIcon(t) { var b = $('#themebtn'); b.innerHTML = t === 'dark' ? '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11z"/></svg>' : '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></svg>'; var l = t === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'; b.title = l; b.setAttribute('aria-label', l); }
 function setTheme(t) { document.documentElement.setAttribute('data-theme', t); try { localStorage.setItem('aso-theme', t); } catch (e) { } themeIcon(t); saveUi({ theme: t }); }
 
