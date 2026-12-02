@@ -332,7 +332,7 @@
       "sev": "warn",
       "cat": "M365",
       "sub": "Identity",
-      "drill": "globalAdmins",
+      "drill": "gaActiveOnly",
       "defaultHidden": true
     },
     {
@@ -342,7 +342,7 @@
       "sev": "warn",
       "cat": "M365",
       "sub": "Identity",
-      "drill": "globalAdmins"
+      "drill": "gaAll"
     },
     {
       "key": "gaEligible",

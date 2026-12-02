@@ -339,7 +339,7 @@ function Invoke-AsoApi {
         'GET vulns' { return Api-Vulns }
         'GET dashboard' {
             # the dashboard is polled every few seconds: rebuild it only when a customer's results (or the customer list) changed
-            $sig = (@(Get-AsoCustomers | ForEach-Object { "$($_.TenantId)=$(Get-AsoTenantSig $_.TenantId)=$($_.AzureStatus)" }) -join ';')
+            $sig = (@(Get-AsoCustomers | ForEach-Object { "$($_.TenantId)=$(Get-AsoTenantSig $_.TenantId)=$($_.AzureStatus)=$($_.DisplayName)=$(Get-AsoSessionState $_)" }) -join ';')
             if ($script:AsoDashCache -and $script:AsoDashCache.sig -eq $sig -and ((Get-Date) - $script:AsoDashCache.at).TotalMinutes -lt 10) { return $script:AsoDashCache.data }
             $d = Api-Dashboard; $script:AsoDashCache = @{ sig = $sig; at = Get-Date; data = $d }; return $d }
         'GET owners' { return Api-Owners }
@@ -568,6 +568,7 @@ function Get-AsoDashboardTiles {
     foreach ($t in @($cfg.tiles)) {
         $o = $t.PSObject.Copy(); $rep = $null; $dd = if ($t.drill) { $defs[[string]$t.drill] } else { $null }
         if ($dd) { $rep = [pscustomobject]@{ result = [string]$dd.R; table = [string]$dd.T } }
+        elseif (($t.PSObject.Properties['noReport'] -and $t.noReport) -or ([string]$t.drill -match '^(f:|cat:|alerts$|customers$)')) { $rep = $null }   # these boxes open their own list on the page
         else {
             foreach ($p in $cfg.resultDefaults.PSObject.Properties) { if ([string]$p.Value.cat -eq [string]$t.cat -and ([string]$p.Value.sub -eq [string]$t.sub -or [string]$t.sub -in '*', 'Pinned')) { $rep = [pscustomobject]@{ result = [string]$p.Name; table = '' }; break } }
         }
@@ -578,9 +579,11 @@ function Get-AsoDashboardTiles {
 function Api-Dashboard {
     $cfg = Get-AsoConfig; $ah = if ($cfg.refresh.assessmentHours) { [double]$cfg.refresh.assessmentHours } else { 6 }
     $rows = @(Get-AsoCustomerRows); $matrix = New-Object System.Collections.Generic.List[object]
+    $defsAll = Get-AsoDrillDefs; $cntTiles = @((Get-AsoCategoryConfig).tiles | Where-Object { $_.drill -and $defsAll[[string]$_.drill] -and -not $defsAll[[string]$_.drill].NoCount -and $_.field -and ([string]$_.field) -notlike '@*' })
+    $needIds = @(@('EnterpriseApps', 'SecurityAlerts', 'TenantSettings', 'AuthMethods', 'SecurityAssessment', 'Roles', 'ConditionalAccess', 'Devices', 'AzureBaseline', 'SecureScore', 'Vulnerabilities', 'SitesGroups') + @($cntTiles | ForEach-Object { [string]$defsAll[[string]$_.drill].R }) | Select-Object -Unique)
     $att = New-Object System.Collections.Generic.List[object]; $alerts = New-Object System.Collections.Generic.List[object]
     foreach ($r in $rows) {
-        $res = @{}; foreach ($id in 'EnterpriseApps', 'SecurityAlerts', 'TenantSettings', 'AuthMethods', 'SecurityAssessment', 'Roles', 'ConditionalAccess', 'Devices', 'AzureBaseline', 'SecureScore', 'Vulnerabilities') { $res[$id] = Get-AsoResult $r.tenantId $id }
+        $res = @{}; foreach ($id in $needIds) { $res[$id] = Get-AsoResult $r.tenantId $id }
         $az = Get-AsoKpiMap $res.AzureBaseline; $azHigh = 0; if ($res.AzureBaseline) { $azt = @($res.AzureBaseline.Tables | Where-Object { $_.Id -eq 'findings' })[0]; $azHigh = @($azt.Rows | Where-Object { $_.Status -eq 'NonCompliant' -and $_.Severity -in 'High', 'Critical' }).Count }
         $ssk = Get-AsoKpiMap $res.SecureScore; $vk = Get-AsoKpiMap $res.Vulnerabilities; $ro = Get-AsoKpiMap $res.Roles; $rp = Get-AsoRolePeople $res.Roles; $ca = Get-AsoKpiMap $res.ConditionalAccess; $dv = Get-AsoKpiMap $res.Devices
         $ea = Get-AsoKpiMap $res.EnterpriseApps; $sa = Get-AsoKpiMap $res.SecurityAlerts; $ts = Get-AsoKpiMap $res.TenantSettings; $am = Get-AsoKpiMap $res.AuthMethods
@@ -594,6 +597,8 @@ function Api-Dashboard {
                 alertsHigh = $(if ($null -ne $sa['openHighCritical']) { [int]$sa['openHighCritical'] } else { $null }); alertsOpen = $sa['open']; appsOwners = $(if ($null -ne $total) { "$with / $total" } else { '' }); appsNoOwner = $ea['noOwner']
                 secureScore = $ssk['percent']; vulnCritical = $vk['critical']; vulnHigh = $vk['high']; vulnExploit = $vk['exploitable']; drift = $ts['drift']; tsHigh = $ts['highDrift']; azureNc = $az['nonCompliant']; azureHigh = $azHigh; mdcRecs = $az['mdcRecommendations']; mdcHighRecs = $az['mdcHighRecs']; mdcAlerts = $az['mdcAlerts']; azureDriftNew = $az['driftNew']; mfaPct = $am['mfaPct']; globalAdmins = $ro['gaActive']; gaEligible = $ro['gaEligible']; permPriv = $ro['permanentPriv']; guestPriv = $ro['guestPriv']; adminNoMfa = $am['adminNoMfa']; adminNoPhish = $am['adminNoPhishRes']; criticalApps = $ea['riskCritical']; dangerousApps = $ea['dangerousAppPerms']; expiredCreds = $ea['expiredCreds']; caGaps = $ca['gaps']; nonCompliant = $dv['nonCompliant']; inactiveDevices = $dv['inactiveIntune']; unencWindows = $dv['unencryptedWindows']; unencMacOS = $dv['unencryptedmacOS']; unencAndroid = $dv['unencryptedAndroid']; unencIos = $dv['unencryptediOS']; unencTotal = $dv['unencryptedAll']; notUpdated = $dv['notUpdated']
                 inactiveSites = $sg['inactiveSites']; m365NoOwner = $sg['m365NoOwner']; azureStandingOwner = $ro['azureStandingOwner']; azureEligible = $ro['azureEligible']; entraActivePriv = $rp['entraActivePriv']; entraEligiblePriv = $rp['entraEligiblePriv']; azureActivePriv = $rp['azureActivePriv']; azureEligiblePriv = $rp['azureEligiblePriv']; gaAll = $rp['gaAll']; azureOwnerUaa = $rp['azureOwnerUaa']; driftIdentity = $dsub.Identity; driftDevices = $dsub.Devices; driftApps = $dsub.Apps; driftData = $dsub.Data; azSubs = $azsubs; azure = $azure; plan = $r.plan; lastAssessed = $r.lastAssessed; ageMinutes = $r.ageMinutes; stale = ($null -ne $r.ageMinutes -and $r.ageMinutes -gt ($ah * 90)) })
+        $mo = $matrix[$matrix.Count - 1]
+        foreach ($ct in $cntTiles) { $dd = $defsAll[[string]$ct.drill]; $rr = $res[[string]$dd.R]; if ($rr) { $mo | Add-Member -NotePropertyName ([string]$ct.field) -NotePropertyValue (@(Select-AsoDrillRows $dd $rr).Count) -Force } }   # every box shows exactly the number of rows its report lists
         foreach ($id in (Get-AsoAllResultIds)) {
             $x = Get-AsoResult $r.tenantId $id; if (-not $x -or $id -eq 'SecurityAssessment') { continue }
             # custom Azure script: one entry per failing control so each lands in the right sub-category (the result's own findings are grouped per coarse area)
@@ -617,7 +622,9 @@ function Api-Dashboard {
 function Get-AsoDrillDefs {
     @{
         globalAdmins  = @{ Title = 'Global administrators (active and eligible via PIM, direct and via groups)'; R = 'Roles'; T = 'globaladmins'; F = { $true }; C = 'Principal', 'Upn', 'Type', 'Access', 'Via', 'Duration' }
-        gaEligible    = @{ Title = 'Global administrators that are eligible via PIM (direct and via PIM groups)'; R = 'Roles'; T = 'globaladmins'; F = { $_.Access -like 'Eligible*' }; C = 'Principal', 'Upn', 'Type', 'Access', 'Via', 'Duration' }
+        gaEligible    = @{ Title = 'Global administrators that are eligible via PIM (direct and via PIM groups)'; R = 'Roles'; T = 'globaladmins'; F = { $_.Access -like 'Eligible*' -and $_.Type -in 'User', 'Guest' }; C = 'Principal', 'Upn', 'Type', 'Access', 'Via', 'Duration'; People = $true }
+        gaActiveOnly  = @{ Title = 'Global administrators that are active (direct and via groups)'; R = 'Roles'; T = 'globaladmins'; F = { $_.Access -like 'Active*' -and $_.Type -in 'User', 'Guest' }; C = 'Principal', 'Upn', 'Type', 'Access', 'Via', 'Duration'; People = $true }
+        gaAll         = @{ Title = 'Global administrators (active and eligible, direct and via groups) - one row per person'; R = 'Roles'; T = 'globaladmins'; F = { $_.Type -in 'User', 'Guest' }; C = 'Principal', 'Upn', 'Type', 'Access', 'Via', 'Duration'; People = $true }
         permPriv      = @{ Title = 'Permanent privileged roles (no PIM)'; R = 'Roles'; T = 'entra'; F = { $_.Privileged -and $_.State -in 'Active (permanent)', 'Active' -and $_.Via -eq 'Direct' -and $_.Type -in 'User', 'Guest' }; C = 'Role', 'Principal', 'Upn', 'State' }
         adminNoPhish  = @{ Title = 'Admins without a phishing-resistant method'; R = 'AuthMethods'; T = 'users'; F = { $_.Admin -and $_.Strength -ne 'Phishing-resistant' }; C = 'User', 'Upn', 'Strength', 'Methods' }
         adminNoMfa    = @{ Title = 'Admins without any MFA'; R = 'AuthMethods'; T = 'users'; F = { $_.Admin -and $_.Strength -in 'None', 'No MFA' }; C = 'User', 'Upn', 'Strength' }
@@ -632,26 +639,41 @@ function Get-AsoDrillDefs {
         mdcAlerts     = @{ Title = 'Microsoft Defender for Cloud alerts (active)'; R = 'AzureBaseline'; T = 'mdcalerts'; F = { $_.Status -ieq 'Active' }; C = 'Subscription', 'Alert', 'Severity', 'Status', 'Time' }
         azureDriftNew = @{ Title = 'Azure findings that are new since the last audit'; R = 'AzureBaseline'; T = 'drift'; F = { $_.DriftState -in 'NewNonCompliant', 'Regressed' }; C = 'DriftState', 'ControlId', 'Area', 'ResourceName' }
         azureHigh     = @{ Title = 'High-severity Azure custom baseline findings'; R = 'AzureBaseline'; T = 'findings'; F = { $_.Status -eq 'NonCompliant' -and $_.Severity -in 'High', 'Critical' }; C = 'ControlId', 'Area', 'ControlName', 'Severity', 'SubscriptionName', 'ResourceName' }
-        vulnCritical  = @{ Title = 'Critical vulnerabilities on devices'; R = 'Vulnerabilities'; T = 'cves'; F = { $_.Severity -eq 'Critical' }; C = 'CveId', 'CvssScore', 'IsExploitAvailable', 'ExposedDevices', 'Software' }
-        vulnHigh      = @{ Title = 'High vulnerabilities on devices'; R = 'Vulnerabilities'; T = 'cves'; F = { $_.Severity -eq 'High' }; C = 'CveId', 'CvssScore', 'IsExploitAvailable', 'ExposedDevices', 'Software' }
-        vulnExploit   = @{ Title = 'Critical / high vulnerabilities with a known exploit'; R = 'Vulnerabilities'; T = 'cves'; F = { $_.IsExploitAvailable -eq 'Yes' }; C = 'CveId', 'Severity', 'CvssScore', 'ExposedDevices', 'Software' }
+        vulnCritical  = @{ Title = 'Critical vulnerabilities on devices'; R = 'Vulnerabilities'; T = 'cves'; F = { $_.Severity -eq 'Critical' }; C = 'CveId', 'CvssScore', 'IsExploitAvailable', 'ExposedDevices', 'Software'; NoCount = $true }
+        vulnHigh      = @{ Title = 'High vulnerabilities on devices'; R = 'Vulnerabilities'; T = 'cves'; F = { $_.Severity -eq 'High' }; C = 'CveId', 'CvssScore', 'IsExploitAvailable', 'ExposedDevices', 'Software'; NoCount = $true }
+        vulnExploit   = @{ Title = 'Critical / high vulnerabilities with a known exploit'; R = 'Vulnerabilities'; T = 'cves'; F = { $_.IsExploitAvailable -eq 'Yes' }; C = 'CveId', 'Severity', 'CvssScore', 'ExposedDevices', 'Software'; NoCount = $true }
         devNonCompliant = @{ Title = 'Non-compliant devices'; R = 'Devices'; T = 'intune'; F = { $_.Flags -like '*Non-compliant*' }; C = 'Device', 'User', 'OS', 'OSVersion', 'Compliance' }
         devInactive   = @{ Title = 'Inactive managed devices'; R = 'Devices'; T = 'intune'; F = { $_.Flags -like '*Inactive*' }; C = 'Device', 'User', 'OS', 'LastSync', 'DaysInactive' }
         inactiveSites = @{ Title = 'Inactive SharePoint sites'; R = 'SitesGroups'; T = 'sites'; F = { $_.Status -like 'Inactive*' }; C = 'Site', 'Status', 'Owner', 'DaysInactive', 'StorageGB' }
         m365NoOwner   = @{ Title = 'Microsoft 365 groups / Teams without owner'; R = 'SitesGroups'; T = 'groups'; F = { [int]$_.OwnerCount -eq 0 }; C = 'Name', 'Type', 'Flags', 'Members' }
         azureOwners   = @{ Title = 'Azure standing Owner / User Access Administrator (users)'; R = 'Roles'; T = 'azure'; F = { $_.Role -in 'Owner', 'User Access Administrator' -and $_.State -like 'Active (permanent)*' -and $_.Type -in 'User', 'Guest' }; C = 'Subscription', 'Role', 'Principal', 'Upn', 'State', 'Via' }
-        azureOwnerUaa = @{ Title = 'Azure Owner and User Access Administrator (people, active and eligible, direct and via groups)'; R = 'Roles'; T = 'azure'; F = { $_.Role -in 'Owner', 'User Access Administrator' -and $_.Type -in 'User', 'Guest' }; C = 'Subscription', 'Role', 'Principal', 'Type', 'Upn', 'State', 'Via', 'ScopeLevel' }
-        entraActivePriv = @{ Title = 'Active privileged Entra roles (people, direct and via groups)'; R = 'Roles'; T = 'entra'; F = { $_.Privileged -and $_.Type -in 'User', 'Guest' -and $_.State -like 'Active*' }; C = 'Role', 'Principal', 'Type', 'Upn', 'State', 'Via' }
-        entraEligiblePriv = @{ Title = 'Eligible privileged Entra roles - PIM (people, direct and via groups)'; R = 'Roles'; T = 'entra'; F = { $_.Privileged -and $_.Type -in 'User', 'Guest' -and $_.State -like 'Eligible*' }; C = 'Role', 'Principal', 'Type', 'Upn', 'State', 'Via' }
-        azureActivePriv = @{ Title = 'Active privileged Azure roles (people, direct and via groups)'; R = 'Roles'; T = 'azure'; F = { ($_.Privileged -or $_.Role -in 'Owner', 'Contributor', 'User Access Administrator', 'Role Based Access Control Administrator') -and $_.Type -in 'User', 'Guest' -and $_.State -like 'Active*' }; C = 'Subscription', 'Role', 'Principal', 'Type', 'Upn', 'State', 'Via', 'ScopeLevel' }
-        azureEligiblePriv = @{ Title = 'Eligible privileged Azure roles - PIM (people, direct and via groups)'; R = 'Roles'; T = 'azure'; F = { ($_.Privileged -or $_.Role -in 'Owner', 'Contributor', 'User Access Administrator', 'Role Based Access Control Administrator') -and $_.Type -in 'User', 'Guest' -and $_.State -like 'Eligible*' }; C = 'Subscription', 'Role', 'Principal', 'Type', 'Upn', 'State', 'Via', 'ScopeLevel' }
+        azureOwnerUaa = @{ Title = 'Azure Owner and User Access Administrator (people, active and eligible, direct and via groups)'; R = 'Roles'; T = 'azure'; F = { $_.Role -in 'Owner', 'User Access Administrator' -and $_.Type -in 'User', 'Guest' }; C = 'Subscription', 'Role', 'Principal', 'Type', 'Upn', 'State', 'Via', 'ScopeLevel'; People = $true }
+        entraActivePriv = @{ Title = 'Active privileged Entra roles (people, direct and via groups)'; R = 'Roles'; T = 'entra'; F = { $_.Privileged -and $_.Type -in 'User', 'Guest' -and $_.State -like 'Active*' }; C = 'Role', 'Principal', 'Type', 'Upn', 'State', 'Via'; People = $true }
+        entraEligiblePriv = @{ Title = 'Eligible privileged Entra roles - PIM (people, direct and via groups)'; R = 'Roles'; T = 'entra'; F = { $_.Privileged -and $_.Type -in 'User', 'Guest' -and $_.State -like 'Eligible*' }; C = 'Role', 'Principal', 'Type', 'Upn', 'State', 'Via'; People = $true }
+        azureActivePriv = @{ Title = 'Active privileged Azure roles (people, direct and via groups)'; R = 'Roles'; T = 'azure'; F = { ($_.Privileged -or $_.Role -in 'Owner', 'Contributor', 'User Access Administrator', 'Role Based Access Control Administrator') -and $_.Type -in 'User', 'Guest' -and $_.State -like 'Active*' }; C = 'Subscription', 'Role', 'Principal', 'Type', 'Upn', 'State', 'Via', 'ScopeLevel'; People = $true }
+        azureEligiblePriv = @{ Title = 'Eligible privileged Azure roles - PIM (people, direct and via groups)'; R = 'Roles'; T = 'azure'; F = { ($_.Privileged -or $_.Role -in 'Owner', 'Contributor', 'User Access Administrator', 'Role Based Access Control Administrator') -and $_.Type -in 'User', 'Guest' -and $_.State -like 'Eligible*' }; C = 'Subscription', 'Role', 'Principal', 'Type', 'Upn', 'State', 'Via', 'ScopeLevel'; People = $true }
         azureEligible = @{ Title = 'Azure eligible role assignments (PIM)'; R = 'Roles'; T = 'azure'; F = { $_.State -like 'Eligible*' }; C = 'Subscription', 'Role', 'Principal', 'Type', 'State', 'Via' }
         tsDriftIdentity = @{ Title = 'Identity settings that differ from the baseline'; R = 'TenantSettings'; T = 'settings'; F = { $_.Status -eq 'Drift' -and (Get-AsoCategory 'TenantSettings' ([string]$_.Area)).Sub -eq 'Identity' }; C = 'Area', 'Setting', 'Severity', 'Current', 'Expected' }
         tsDriftDevices = @{ Title = 'Device settings that differ from the baseline'; R = 'TenantSettings'; T = 'settings'; F = { $_.Status -eq 'Drift' -and (Get-AsoCategory 'TenantSettings' ([string]$_.Area)).Sub -eq 'Devices' }; C = 'Area', 'Setting', 'Severity', 'Current', 'Expected' }
         tsDriftApps   = @{ Title = 'App settings that differ from the baseline'; R = 'TenantSettings'; T = 'settings'; F = { $_.Status -eq 'Drift' -and (Get-AsoCategory 'TenantSettings' ([string]$_.Area)).Sub -eq 'Apps' }; C = 'Area', 'Setting', 'Severity', 'Current', 'Expected' }
         tsDriftData   = @{ Title = 'SharePoint / email settings that differ from the baseline'; R = 'TenantSettings'; T = 'settings'; F = { $_.Status -eq 'Drift' -and (Get-AsoCategory 'TenantSettings' ([string]$_.Area)).Sub -eq 'Data' }; C = 'Area', 'Setting', 'Severity', 'Current', 'Expected' }
-        caGaps        = @{ Title = 'Conditional Access gaps'; R = 'ConditionalAccess'; T = 'gaps'; F = { $_.Status -notin 'Covered', 'OK', 'Pass' }; C = 'Check', 'Severity', 'Status', 'Detail' }
+        caGaps        = @{ Title = 'Conditional Access gaps'; R = 'ConditionalAccess'; T = 'gaps'; F = { $_.Status -eq 'Gap' -and $_.Severity -ne 'Info' }; C = 'Check', 'Severity', 'Status', 'Detail' }
     }
+}
+function Select-AsoDrillRows($Def, $Result, [string]$Sub = '') {
+    # the rows a box stands for in ONE customer's result - used both for the box number and for the report it opens, so they always agree
+    if (-not $Result) { return @() }
+    $t = @($Result.Tables | Where-Object { $_.Id -eq $Def.T })[0]; if (-not $t) { return @() }
+    $rows = @($t.Rows | Where-Object $Def.F)
+    if ($Sub -and $Def.T -in 'findings', 'drift') { $rows = @($rows | Where-Object { (Get-AsoCategory $Def.R -Area ([string]$_.Area) -Control ([string]$_.ControlId)).Sub -eq $Sub }) }
+    if ($Def.People) {
+        # one row per person: roles, states and the way they are assigned are listed together
+        $rows = @($rows | Group-Object { if ($_.PrincipalId) { [string]$_.PrincipalId } elseif ($_.Upn) { ([string]$_.Upn).ToLowerInvariant() } else { [string]$_.Principal } } | ForEach-Object {
+                $g = @($_.Group); $o = [ordered]@{}
+                foreach ($k in @($g[0].PSObject.Properties.Name)) { $vals = @($g | ForEach-Object { $_.$k } | Where-Object { $null -ne $_ -and [string]$_ -ne '' } | ForEach-Object { [string]$_ } | Select-Object -Unique); $o[$k] = $(if ($vals.Count -le 1) { $g[0].$k } else { $vals -join '; ' }) }
+                [pscustomobject]$o })
+    }
+    $rows
 }
 function Get-AsoDrillData([string]$Metric, [string]$Sub = '', [string[]]$TenantIds = @()) {
     $defs = Get-AsoDrillDefs
@@ -662,8 +684,7 @@ function Get-AsoDrillData([string]$Metric, [string]$Sub = '', [string[]]$TenantI
         $r = Get-AsoResult $c.TenantId $d.R; if (-not $r) { continue }
         $t = @($r.Tables | Where-Object { $_.Id -eq $d.T })[0]; if (-not $t) { continue }
         if (-not $cols) { $cols = @($d.C | ForEach-Object { $k = $_; $lab = @($t.Columns | Where-Object { $_.key -eq $k })[0]; @{ k = $k; l = $(if ($lab) { [string]$lab.label } else { $k }); t = $(if ($lab) { [string]$lab.type } else { 'text' }) } }) }
-        foreach ($row in @($t.Rows | Where-Object $d.F)) {
-            if ($Sub -and $d.T -in 'findings', 'drift') { if ((Get-AsoCategory $d.R -Area ([string]$row.Area) -Control ([string]$row.ControlId)).Sub -ne $Sub) { continue } }
+        foreach ($row in @(Select-AsoDrillRows $d $r $Sub)) {
             $o = [ordered]@{ tenant = $c.DisplayName; tenantId = $c.TenantId }; foreach ($k in $d.C) { $v = $row.$k; $o[$k] = $(if ($v -is [array]) { $v -join ', ' } else { $v }) }; $rows.Add([pscustomobject]$o) }
     }
     @{ title = $d.Title; columns = @($cols); rows = $rows.ToArray() }

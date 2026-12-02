@@ -621,7 +621,6 @@ function dashOpen(label, tile, tids, action, fb) {
   var rep = tile && tile.report && tile.report.result ? tile.report : null; var d = view.dlast || {};
   if (!rep) { dashDetail(label, action, tids, fb); return; }
   var scope = (d.customers || []).filter(function (c) { return !tids || tids.indexOf(c.tenantId) >= 0; });
-  if (scope.length === 1) { openReport(scope[0].tenantId, rep.result, rep.table); return; }
   var w = window.open('about:blank', '_blank');
   api('POST', 'boxreport', { label: label, drill: tile.drill || '', result: rep.result, table: rep.table, cat: tile.cat || '', sub: tile.sub && tile.sub !== '*' && tile.sub !== 'Pinned' ? tile.sub : '', tenantIds: scope.map(function (c) { return c.tenantId; }) }).then(function (r) {
     if (r && r.ok !== false && r.url) { w.location = r.url + '#theme=' + document.documentElement.getAttribute('data-theme'); }
@@ -642,8 +641,9 @@ function singlePicker(label, options, current, onPick) {
 }
 function catSubPickers(cats, F, onChange) {
   var catOpts = [['', 'All categories']].concat(cats.map(function (c) { return [c.id, c.title]; }));
-  var subOpts = [['', 'All sub-categories']]; cats.forEach(function (c) { if (!F.cat || F.cat === c.id) { (c.subs || []).forEach(function (x) { subOpts.push([x.id, (F.cat ? '' : c.title + ' - ') + x.title]); }); } });
-  return [singlePicker('Category', catOpts, F.cat || '', function (v) { F.cat = v; F.sub = ''; onChange(); }), singlePicker('Sub-category', subOpts, F.sub || '', function (v) { F.sub = v; onChange(); })];
+  var subOpts = [['', 'All sub-categories']]; cats.forEach(function (c) { if (!F.cat || F.cat === c.id) { (c.subs || []).forEach(function (x) { subOpts.push([c.id + '|' + x.id, (F.cat ? '' : c.title + ' - ') + x.title]); }); } });
+  // the sub-category value carries its category (ids such as 'Other' exist in several categories): picking it also picks the category, so no section disappears silently
+  return [singlePicker('Category', catOpts, F.cat || '', function (v) { F.cat = v; F.sub = ''; onChange(); }), singlePicker('Sub-category', subOpts, F.sub ? (F.cat || '') + '|' + F.sub : '', function (v) { if (!v) { F.sub = ''; } else { var p = v.split('|'); F.cat = p[0]; F.sub = p[1]; } onChange(); })];
 }
 function dashFilterBar(r, D, rerender) {
   var bar = view.dfilter; bar.textContent = '';
@@ -656,13 +656,13 @@ function dashFilterBar(r, D, rerender) {
   var reset = btn('Reset filters', 'sm', function () { D.cat = ''; D.sub = ''; D.customers = []; saveUi({ dashFilter: D }); rerender(); });
   bar.appendChild(el('div', { class: 'facets' }, [el('b', { text: 'Show: ' }), pickers[0], pickers[1], cust, reset, custBtn]));
 }
-function dashLayout() { var L = S.ui.dashLayout; if (!L || typeof L !== 'object') { L = {}; } L.hidden = L.hidden || []; L.pin = L.pin || []; L.order = L.order || {}; L.shown = L.shown || []; L.seen = L.seen || null; return L; }
+function dashLayout() { var L = S.ui.dashLayout; if (!L || typeof L !== 'object') { L = {}; } var arr = function (x) { return Array.isArray(x) ? x : []; }; L.hidden = arr(L.hidden); L.pin = arr(L.pin); L.shown = arr(L.shown); L.order = (L.order && typeof L.order === 'object' && !Array.isArray(L.order)) ? L.order : {}; Object.keys(L.order).forEach(function (k) { if (!Array.isArray(L.order[k])) { delete L.order[k]; } }); L.seen = Array.isArray(L.seen) ? L.seen : null; return L; }
 function dashTiles(r, L) {
   // every box comes from the API list (config/report-categories.json): placement = category map, then the user's exceptions (hidden / pin toggled / order)
   var subKnown = {}; (r.categories || []).forEach(function (c) { (c.subs || []).forEach(function (x) { subKnown[c.id + '|' + x.id] = 1; }); });
   var out = (r.tiles || []).map(function (t) {
     var o = {}; Object.keys(t).forEach(function (k) { o[k] = t[k]; });
-    var pinnedDefault = o.cat === 'Overview'; o.pinned = pinnedDefault !== (L.pin.indexOf(o.key) >= 0);
+    var pinnedDefault = o.cat === 'Overview'; o.pinned = pinnedDefault || L.pin.indexOf(o.key) >= 0;
     if (!o.pinned && o.sub !== '*' && !subKnown[o.cat + '|' + o.sub]) { o.sub = '*'; }
     o.hidden = o.defaultHidden ? L.shown.indexOf(o.key) < 0 : L.hidden.indexOf(o.key) >= 0; o.isNew = !!(L.seen && L.seen.indexOf(o.key) < 0); return o;
   });
@@ -685,15 +685,18 @@ function dashCustomize(r, rerender) {
     list.forEach(function (t, i) {
       var cb = el('input', { type: 'checkbox' }); cb.checked = !t.hidden; cb.onchange = function () { if (t.defaultHidden) { var sx = L.shown.indexOf(t.key); if (cb.checked && sx < 0) { L.shown.push(t.key); } else if (!cb.checked && sx >= 0) { L.shown.splice(sx, 1); } save(); return; } var ix = L.hidden.indexOf(t.key); if (cb.checked && ix >= 0) { L.hidden.splice(ix, 1); } else if (!cb.checked && ix < 0) { L.hidden.push(t.key); } save(); };
       function move(d) { var ids = list.map(function (x) { return x.key; }); var j = i + d; if (j < 0 || j >= ids.length) { return; } var tmp = ids[i]; ids[i] = ids[j]; ids[j] = tmp; L.order[id] = ids; save(); }
-      var pin = btn(t.pinned ? '★ Pinned' : '☆ Pin', 'sm', function () { var ix = L.pin.indexOf(t.key); if (ix >= 0) { L.pin.splice(ix, 1); } else { L.pin.push(t.key); } save(); });
+      var pin = t.cat === 'Overview' ? el('span', { class: 'muted', text: 'top row' }) : btn(t.pinned ? '★ Pinned' : '☆ Pin', 'sm', function () { var ix = L.pin.indexOf(t.key); if (ix >= 0) { L.pin.splice(ix, 1); } else { L.pin.push(t.key); } save(); });
       panel.appendChild(el('div', { class: 'dcrow' }, [el('label', {}, [cb, document.createTextNode(' ' + t.label)]), t.isNew ? el('span', { class: 'badge', text: 'New' }) : null, el('span', { class: 'sp' }), pin, btn('▲', 'sm', function () { move(-1); }), btn('▼', 'sm', function () { move(1); })]));
     });
   });
   panel.appendChild(el('div', { class: 'toolbar' }, [btn('Reset to default', '', function () { L.hidden = []; L.shown = []; L.pin = []; L.order = {}; save(); }), btn('Save', 'primary', function () { L.seen = keys; saveUi({ dashLayout: L }); panel.style.display = 'none'; rerender(); toast('Dashboard layout saved.'); })]));
 }
 function drawDashboard() {
+  try { drawDashboardInner(); } catch (e) { if (view.dsections) { view.dsections.textContent = ''; view.dsections.appendChild(note('The dashboard could not be drawn: ' + (e && e.message ? e.message : e) + ' - press Reset filters, or Customize dashboard boxes > Reset to default.', 'warn')); } if (window.console) { console.error(e); } try { logMessage('error', 'Dashboard', 'Dashboard could not be drawn', String(e && e.message ? e.message : e)); } catch (x) { } }
+}
+function drawDashboardInner() {
   var r = view.dlast; if (!r || !view.dtiles) { return; } var D = view.DF = view.DF || dashState();
-  (function () { var cats = r.categories || [], c = cats.filter(function (x) { return x.id === D.cat; })[0]; if (D.cat && !c) { D.cat = ''; } var subs = []; cats.forEach(function (x) { if (!D.cat || x.id === D.cat) { (x.subs || []).forEach(function (y) { subs.push(y.id); }); } }); if (D.sub && subs.indexOf(D.sub) < 0) { D.sub = ''; } var ids = (r.customers || []).map(function (x) { return x.tenantId; }); D.customers = (D.customers || []).filter(function (x) { return ids.indexOf(x) >= 0; }); })();
+  (function () { var cats = r.categories || [], c = cats.filter(function (x) { return x.id === D.cat; })[0]; if (D.cat && !c) { D.cat = ''; } if (D.sub && !D.cat) { D.sub = ''; } var subs = []; cats.forEach(function (x) { if (!D.cat || x.id === D.cat) { (x.subs || []).forEach(function (y) { subs.push(y.id); }); } }); if (D.sub && subs.indexOf(D.sub) < 0) { D.sub = ''; } var ids = (r.customers || []).map(function (x) { return x.tenantId; }); D.customers = (D.customers || []).filter(function (x) { return ids.indexOf(x) >= 0; }); })();
   function rerender() { drawDashboard(); }
   dashFilterBar(r, D, rerender);
   var rows = (r.customers || []).filter(function (c) { return !D.customers.length || D.customers.indexOf(c.tenantId) >= 0; });
