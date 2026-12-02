@@ -1083,7 +1083,7 @@ function openDeployWizard(opts) {
     var azClose = sh.nav(null, function () { sh.close(); }, 'Close', false, 'Close'); sh.foot.firstChild.style.display = 'none'; sh.setStatus(''); addContinue(azClose);
   }
   function dCustomers() { wzCustomerStep(sh, W, function () { go('what'); }); }
-  function addonList() { var l = [], a = W.addon || {}; if (W.mode === 'auto') { a = { bg: a.bg, ts: a.ts, pv: a.pv }; } if (a.bg) { l.push('breakglass'); } if (a.ts) { l.push('settings'); } if (a.pv) { l.push('purview'); } if (a.az) { l.push('azure'); } return l; }
+  function addonList() { var l = [], a = W.addon || {}; if (W.mode === 'auto') { return l; } if (a.bg) { l.push('breakglass'); } if (a.ts) { l.push('settings'); } if (a.pv) { l.push('purview'); } if (a.az) { l.push('azure'); } return l; }
   var ADDON_LABEL = { breakglass: 'Break-glass accounts', settings: 'Tenant-wide settings', purview: 'Purview', azure: 'Azure remediation' };
   function addContinue(anchor) {
     if (!(W.pending && W.pending.length)) { return; }
@@ -1105,7 +1105,7 @@ function openDeployWizard(opts) {
     var isImport = opts.mode === 'import';
     sh.body.appendChild(el('h4', { text: isImport ? 'Choose the folder with the JSON files' : 'What should be deployed?' }));
     if (!isImport && !opts.lock) {
-      var modes = [['auto', 'Automatic - by licence', 'Picks the matching ALSO tier for every solution from each customer’s licences. You can add break-glass accounts and tenant-wide settings below.'], ['manual', 'Choose solutions', 'Pick exactly what is needed, for example only Windows or only Conditional Access - plus, if you like, break-glass accounts and tenant-wide settings.']];
+      var modes = [['auto', 'Automatic - by licence', 'Picks the matching ALSO tier for every solution from each customer’s licences.'], ['manual', 'Choose solutions', 'Pick exactly what is needed, for example only Windows or only Conditional Access - plus, if you like, break-glass accounts and tenant-wide settings.']];
       var cards = el('div', { class: 'wzmodes' });
       modes.forEach(function (m) { cards.appendChild(el('div', { class: 'wzmode' + (W.mode === m[0] ? ' on' : ''), onclick: function () { W.mode = m[0]; draw(); } }, [el('b', { text: m[1] }), el('span', { class: 'muted', text: m[2] })])); });
       sh.body.appendChild(cards);
@@ -1143,13 +1143,13 @@ function openDeployWizard(opts) {
     }
     if (W.mode === 'azure') {
       sh.body.appendChild(el('h4', { text: 'Which Azure findings should be remediated?' }));
-      sh.body.appendChild(el('p', { class: 'muted', text: 'These are the failing controls of the latest Azure baseline audit. Tick the controls to work on (nothing is selected by default). "Auto" controls can be fixed by the toolkit after you confirm each finding; the others show how to fix them by hand. HighImpact, Irreversible and Paid changes need you to type YES in the window.' }));
+      sh.body.appendChild(el('p', { class: 'muted', text: 'These are the failing controls of the latest Azure baseline audit. Tick the controls to work on (nothing is selected by default). Only controls the toolkit can fix automatically are listed, per customer; you confirm each finding in the window. HighImpact, Irreversible and Paid changes need you to type YES in the window.' }));
       var azBox = el('div'); sh.body.appendChild(azBox); azBox.appendChild(el('p', { class: 'muted', text: 'Loading the audit findings...' }));
       api('GET', 'azure/plan?tenants=' + encodeURIComponent(chosen().join(','))).then(function (r) {
-        if (!sh.alive() || cur !== 'what') { return; } azBox.textContent = ''; var rows = r.rows || [];
-        if (!rows.length) { azBox.appendChild(note('No Azure audit findings yet for the selected customers. Run an assessment first (customers with Azure subscriptions get the full Azure baseline automatically).', 'warn')); W.azControls = []; return; }
-        var tb = makeTable({ key: 'id', select: 'multi', max: 380, columns: [{ k: 'tenant', l: 'Customer' }, { k: 'controlId', l: 'Control' }, { k: 'check', l: 'Check' }, { k: 'area', l: 'Area' }, { k: 'severity', l: 'Severity', t: 'badge' }, { k: 'resources', l: 'Resources', num: true }, { k: 'auto', l: 'Auto', f: function (v) { return v ? 'Auto' : 'Manual'; } }, { k: 'impact', l: 'Impact' }, { k: 'hint', l: 'How to fix' }], empty: 'Nothing to remediate.', onChange: function (ids) { W.azControls = Object.keys(rows.filter(function (x) { return ids.indexOf(x.id) >= 0; }).reduce(function (m, x) { m[x.controlId] = 1; return m; }, {})); } });
-        tb.set(rows); azBox.appendChild(el('div', { class: 'wzscroll' }, [tb.el])); azBox.appendChild(el('div', { class: 'toolbar' }, [btn('Select all auto-remediable', 'sm', function () { tb.setSelected(rows.filter(function (x) { return x.auto && x.impact === 'Safe'; }).map(function (x) { return x.id; })); }), btn('Select none', 'sm', function () { tb.setSelected([]); })]));
+        if (!sh.alive() || cur !== 'what') { return; } azBox.textContent = ''; var rows = (r.rows || []).filter(function (x) { return x.auto; }).sort(function (a, b) { return a.tenant < b.tenant ? -1 : a.tenant > b.tenant ? 1 : 0; });
+        if (!rows.length) { azBox.appendChild(note('No automatically remediable Azure findings for the selected customers (or no Azure audit yet - run an assessment first; customers with Azure subscriptions get the full Azure baseline automatically). for the selected customers. Run an assessment first (customers with Azure subscriptions get the full Azure baseline automatically).', 'warn')); W.azControls = []; return; }
+        var tb = makeTable({ key: 'id', select: 'multi', max: 380, columns: [{ k: 'tenant', l: 'Customer' }, { k: 'controlId', l: 'Control' }, { k: 'check', l: 'Check' }, { k: 'area', l: 'Area' }, { k: 'severity', l: 'Severity', t: 'badge' }, { k: 'resources', l: 'Resources', num: true }, { k: 'impact', l: 'Impact' }], empty: 'Nothing to remediate.', onChange: function (ids) { W.azControls = Object.keys(rows.filter(function (x) { return ids.indexOf(x.id) >= 0; }).reduce(function (m, x) { m[x.controlId] = 1; return m; }, {})); } });
+        tb.set(rows); azBox.appendChild(el('div', { class: 'wzscroll' }, [tb.el])); azBox.appendChild(el('div', { class: 'toolbar' }, [btn('Select all safe', 'sm', function () { tb.setSelected(rows.filter(function (x) { return x.impact === 'Safe'; }).map(function (x) { return x.id; })); }), btn('Select none', 'sm', function () { tb.setSelected([]); })].concat(Object.keys(rows.reduce(function (m, x) { m[x.tenant] = 1; return m; }, {})).map(function (tn) { return btn('Select all for ' + tn, 'sm', function () { tb.setSelected(rows.filter(function (x) { return x.tenant === tn; }).map(function (x) { return x.id; })); }); }))));
       });
     }
     if (W.mode === 'purview') {
@@ -1158,23 +1158,17 @@ function openDeployWizard(opts) {
       sh.body.appendChild(note('The ALSO Purview toolkit (repository CoC-MS/ALSO-Microsoft-Security-Purview) runs in the background (no console window); Microsoft sign-in windows open for Exchange Online, Security & Compliance and SharePoint. Always start with the preview (-WhatIf). The toolkit needs Purview licences - Business Premium customers get the BP subset.'));
       [['Tenant settings (audit, label co-authoring ...)', 'tenantSettings'], ['Sensitivity labels and label policies', 'labels'], ['Data loss prevention (DLP) policies', 'dlp'], ['Retention (optional, off by default)', 'retention'], ['AI governance controls (Copilot)', 'ai'], ['Adopt existing objects with the same names', 'adopt'], ['Only the Business Premium subset (BP)', 'bp']].forEach(function (x) { sh.body.appendChild(mkc(x[0], x[1])); });
     }
-    if (W.mode === 'auto') {
-      var pc = check('Deploy the ALSO policies for each customer\'s licence (Intune, Conditional Access, ...)', W.policies !== false); pc.input.onchange = function () { W.policies = pc.input.checked; draw(); };
-      sh.body.insertBefore(pc.el, sh.body.children[2] || null);
-      sh.body.appendChild(note('Untick the box above to run only the platform items below (for example Purview) - no policy scan is made.', 'ok'));
-    }
     if (W.mode === 'manual') { sh.body.appendChild(note('Only the ticked solutions are scanned. With no solution ticked, the platform items below start on their own.', 'ok')); var clr = el('a', { href: '#', text: 'Clear all ticked solutions', onclick: function (e) { e.preventDefault(); view.solSel = {}; S.ui.sol = {}; saveUi({ sol: {} }); draw(); } }); sh.body.appendChild(el('p', {}, [clr])); }
-    if (W.mode === 'auto' || W.mode === 'manual') { sh.body.appendChild(platformBoxes()); }
+    if (W.mode === 'manual') { sh.body.appendChild(platformBoxes()); }
     if (needContent) { sh.body.appendChild(cc.el); }
     sh.nav(prev('what'), function () {
       var pend = (W.mode === 'auto' || W.mode === 'manual') ? addonList() : null;
-      if (W.mode === 'auto' && W.policies === false) { if (pend && pend.length) { startAddons(pend); return; } toast('Tick at least one item under "Tenant and platform", or tick the policies box.', true); return; }
       if (W.mode === 'manual' && !manualFams().length) { if (pend && pend.length) { startAddons(pend); return; } toast('Tick at least one solution or an item under "Also include".', true); return; }
       if (pend) { W.pending = pend; }
       if (W.mode === 'import' && !S.importId) { toast('Choose a folder first.', true); return; }
       if (W.mode === 'settings') { W.setIds = W.tset.selected(); if (!W.setIds.length) { toast('Tick at least one setting.', true); return; } }
       go(nextOf('what'));
-    }, (W.mode === 'settings' || W.mode === 'breakglass' || W.mode === 'purview' || W.mode === 'azure') ? 'Next: preview' : ((W.mode === 'auto' && W.policies === false) || (W.mode === 'manual' && !manualFams().length)) && addonList().length ? 'Next: start ' + ADDON_LABEL[addonList()[0]] : 'Next: check the customers');
+    }, (W.mode === 'settings' || W.mode === 'breakglass' || W.mode === 'purview' || W.mode === 'azure') ? 'Next: preview' : (W.mode === 'manual' && !manualFams().length) && addonList().length ? 'Next: start ' + ADDON_LABEL[addonList()[0]] : 'Next: check the customers');
   }
   function dCheck() {
     var fixes = W.mode === 'fixes';
