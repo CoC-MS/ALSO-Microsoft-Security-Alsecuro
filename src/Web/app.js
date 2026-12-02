@@ -1247,9 +1247,9 @@ function openDeployWizard(opts) {
     var cust = {}; customerRows().forEach(function (c) { cust[c.tenantId] = c; });
     var t = el('table', { class: 'kvt' });
     if (short) { chosen().forEach(function (id) { var c = cust[id] || {}; t.appendChild(el('tr', {}, [el('th', { text: c.name || id }), el('td', { text: W.mode === 'breakglass' ? 'Break-glass group' + ((W.bgAcc === undefined || W.bgAcc) ? ' + ' + (W.bgN || 2) + ' emergency account(s)' : '') : W.setIds.length + ' tenant-wide setting(s)' }), el('td', {}, [el('span', { class: 'badge ' + (c.write ? 'b-ok' : ''), text: c.write ? 'Sign-in ready' : 'You will be asked to approve the write permission' })])])); }); }
-    else { Object.keys(by).forEach(function (id) { var g = by[id]; var ca = g.rows.filter(function (r) { return r.type === 'ConditionalAccessPolicy'; }).length; var oth = g.rows.length - ca; var c = cust[id] || {}; t.appendChild(el('tr', {}, [el('th', { text: g.name }), el('td', { text: g.rows.length + ' item(s): ' + ca + ' Conditional Access, ' + oth + ' Intune / groups / other' }), el('td', {}, [el('span', { class: 'badge ' + (c.write ? 'b-ok' : ''), text: c.write ? 'Sign-in ready' : 'You will be asked to approve the write permission' })])])); }); }
+    else { Object.keys(by).forEach(function (id) { var g = by[id]; var ca = g.rows.filter(function (r) { return r.type === 'ConditionalAccessPolicy'; }).length; var oth = g.rows.length - ca; var c = cust[id] || {}; t.appendChild(el('tr', {}, [el('th', { text: g.name }), el('td', { text: g.rows.length + ' item(s): ' + typeSummary(g.rows) }), el('td', {}, [el('span', { class: 'badge ' + (c.write ? 'b-ok' : ''), text: c.write ? 'Sign-in ready' : 'You will be asked to approve the write permission' })])])); }); }
     sh.body.appendChild(t);
-    sh.body.appendChild(note(W.mode === 'breakglass' ? 'Existing accounts and groups are skipped. Passwords of new accounts are shown once after creation. A restore point is saved so the setup can be undone.' : W.mode === 'settings' ? 'The previous values are saved in a restore point so every change can be undone.' : 'Conditional Access policies are created OFF (or report-only). Intune policies are created unassigned. Nothing is deleted. Groups and named locations the policies need are created automatically. A restore point is saved so the whole deployment can be undone.'));
+    sh.body.appendChild(note(W.mode === 'breakglass' ? 'Existing accounts and groups are skipped. Passwords of new accounts are shown once after creation. A restore point is saved so the setup can be undone.' : W.mode === 'settings' ? 'The previous values are saved in a restore point so every change can be undone.' : applyNote(W.sel)));
     var caSel = null, bgIn = null;
     var needCa = !short && W.mode !== 'fixes' && W.sel.some(function (r) { return r.type === 'ConditionalAccessPolicy'; });
     if (needCa) {
@@ -1844,4 +1844,10 @@ function ringify(root) {
 try { new MutationObserver(function () { ringify(document); }).observe(document.body, { childList: true, subtree: true }); } catch (e) { }
 ringify(document);
 
+
+var CA_TYPES = ['ConditionalAccessPolicy', 'NamedLocation', 'AuthStrength', 'AuthenticationContext'];
+var SET_TYPES = ['AuthorizationPolicy', 'AuthMethodConfig', 'AdminConsentRequestPolicy', 'DeviceRegistration', 'SecurityDefaults', 'SharePointSettings', 'AgentLifecycle', 'TenantSetting'];
+function typeGroups(rows) { var g = { ca: 0, set: 0, other: 0 }; (rows || []).forEach(function (r) { if (CA_TYPES.indexOf(r.type) >= 0) { g.ca++; } else if (SET_TYPES.indexOf(r.type) >= 0) { g.set++; } else { g.other++; } }); return g; }
+function typeSummary(rows) { var g = typeGroups(rows), p = []; if (g.set) { p.push(g.set + ' tenant-wide setting(s)'); } if (g.ca) { p.push(g.ca + ' Conditional Access'); } if (g.other) { p.push(g.other + ' Intune / groups / other'); } return p.join(', '); }
+function applyNote(rows) { var g = typeGroups(rows), p = []; if (g.set) { p.push('Tenant-wide settings are changed to the chosen values; the previous values are saved.'); } if (g.ca) { p.push('Conditional Access policies are created OFF (or report-only); groups and named locations they need are created automatically.'); } if (g.other) { p.push('Intune policies are created unassigned.'); } p.push('Nothing is deleted. A restore point is saved so everything can be undone.'); return p.join(' '); }
 })();

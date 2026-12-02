@@ -1202,7 +1202,15 @@ function Api-ApplyRows($Body, [string]$Kind) {
     $tenants = @($rows | Group-Object TenantId | ForEach-Object { Get-AsoCustomer $_.Name })
     if (-not $dry) {
         $nw = New-AsoNeedWrite $tenants @($rows | ForEach-Object { [string]$_.Type } | Select-Object -Unique) -SessionOnly:([bool]$Body.writeChecked); if ($nw) { return $nw }
-        if (-not $Body.confirmed) { return New-AsoNeedConfirm "APPLY $($rows.Count) change(s) to $($tenants.Count) customer(s)? Conditional Access policies are created $(if ($Kind -eq 'pkg') { if ($caState -eq 'disabled') { 'OFF' } else { 'REPORT-ONLY' } } else { 'REPORT-ONLY' }), Intune policies unassigned, nothing is deleted, and a restore point is written (you can undo)." }
+        if (-not $Body.confirmed) {
+            # the confirmation only talks about what is really being applied (tenant settings are not CA / Intune policies)
+            $ty = @($rows | ForEach-Object { [string]$_.Type } | Select-Object -Unique)
+            $caT = @($ty | Where-Object { $_ -in 'ConditionalAccessPolicy', 'NamedLocation', 'AuthStrength', 'AuthenticationContext' }); $setT = @($ty | Where-Object { $_ -in 'AuthorizationPolicy', 'AuthMethodConfig', 'AdminConsentRequestPolicy', 'DeviceRegistration', 'SecurityDefaults', 'SharePointSettings', 'AgentLifecycle', 'TenantSetting' })
+            $intT = @($ty | Where-Object { $_ -notin $caT -and $_ -notin $setT -and $_ -match 'Intune|AppProtection|AppConfig|Autopilot|Enrollment|Script|Update|Driver|Filter|Notification|Intent|GroupPolicy' })
+            $parts = @(); if ($setT.Count) { $parts += 'Tenant-wide settings are changed to the values of the source (the previous values are saved).' }
+            if ($caT.Count) { $parts += "Conditional Access policies are created $(if ($Kind -eq 'pkg' -and $caState -eq 'disabled') { 'OFF' } else { 'REPORT-ONLY' })." }
+            if ($intT.Count) { $parts += 'Intune policies are created unassigned.' }
+            return New-AsoNeedConfirm ("APPLY $($rows.Count) change(s) to $($tenants.Count) customer(s)? " + ($parts -join ' ') + ' Nothing is deleted, and a restore point is written (you can undo).') }
     }
     $payload = @($groups | ForEach-Object { $first = $_.Group[0]; $doc = if ($Kind -eq 'pkg') { $sets[$first.TenantId].Docs[$first.Family] } else { $sets[$first.TenantId].Snapshot }; @{ Tenant = (Get-AsoCustomer $first.TenantId); Rows = @($_.Group); Doc = $doc } })
     $script:ApplyStop.stop = $false
@@ -1317,7 +1325,7 @@ function Api-FixApply($Body) {
     if (-not $dry -and $pkg.Count) {
         $nw = New-AsoNeedWrite @($pkg | Group-Object TenantId | ForEach-Object { Get-AsoCustomer $_.Name }) @($pkg | ForEach-Object { [string]$_.Type } | Select-Object -Unique); if ($nw) { return $nw }
     }
-    if (-not $dry -and $pkg.Count -and -not $Body.confirmed) { return New-AsoNeedConfirm "APPLY $($pkg.Count) package fix(es)? Conditional Access policies are created OFF, Intune policies unassigned, nothing is deleted, and a restore point is written (you can undo). Manual items are not changed." }
+    if (-not $dry -and $pkg.Count -and -not $Body.confirmed) { return New-AsoNeedConfirm ("APPLY $($pkg.Count) package fix(es)? " + $(if (@($pkg | Where-Object { [string]$_.Type -in 'ConditionalAccessPolicy', 'NamedLocation', 'AuthStrength', 'AuthenticationContext' }).Count) { 'Conditional Access policies are created OFF. ' } else { '' }) + $(if (@($pkg | Where-Object { [string]$_.Type -match 'Intune|AppProtection|Autopilot|Enrollment|Script|Update' }).Count) { 'Intune policies are created unassigned. ' } else { '' }) + 'Nothing is deleted, and a restore point is written (you can undo). Manual items are not changed.') }
     if ($pkg.Count) {
         $payload = @($pkg | Group-Object TenantId | ForEach-Object { @{ Tenant = (Get-AsoCustomer $_.Name); Rows = @($_.Group) } })
         [void](Add-AsoWebJob -Name $(if ($dry) { 'Fix preview' } else { 'Apply fixes' }) -Arguments @{ Groups = $payload; Dry = $dry; Bg = $bg } -Script {
