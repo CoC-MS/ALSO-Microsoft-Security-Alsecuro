@@ -1092,7 +1092,7 @@ function openDeployWizard(opts) {
   }
   function platformBoxes() {
     W.addon = W.addon || { bg: false, ts: false, pv: false, az: false };
-    var box = el('div', { class: 'solgroup' }); box.appendChild(el('h3', { text: 'Tenant and platform (run after the policies)' })); var grid = el('div', { class: 'solgrid' });
+    var box = el('div', { class: 'solgroup' }); box.appendChild(el('h3', { text: 'Tenant and platform' })); var grid = el('div', { class: 'solgrid' });
     [['bg', 'Break-glass accounts', 'Two emergency Global Administrator accounts and the group every ALSO Conditional Access policy excludes. Works for every tenant.'], ['ts', 'Tenant-wide settings', 'Guest access, consent, passkeys and more - you choose the settings in the next window.'], ['pv', 'Purview', 'Sensitivity labels, label policies, DLP, retention and AI governance (runs the ALSO Purview toolkit in a console window).'], ['az', 'Azure remediation', 'Fixes Azure baseline findings in the customer\'s subscriptions. Changes Azure resources; a preview comes first.']].filter(function (x) { return x[0] !== 'az' || W.mode === 'manual'; }).forEach(function (x) {
       var cb = el('input', { type: 'checkbox' }); cb.checked = !!W.addon[x[0]] && (x[0] !== 'az' || W.mode === 'manual'); cb.onchange = function () { W.addon[x[0]] = cb.checked; };
       grid.appendChild(el('div', { class: 'solcard' }, [el('label', { class: 'solhead' }, [cb, el('b', { text: x[1] })]), el('span', { class: 'muted soldesc', text: x[2] })]));
@@ -1158,7 +1158,7 @@ function openDeployWizard(opts) {
       sh.body.appendChild(note('The ALSO Purview toolkit (repository CoC-MS/ALSO-Microsoft-Security-Purview) runs in the background (no console window); Microsoft sign-in windows open for Exchange Online, Security & Compliance and SharePoint. Always start with the preview (-WhatIf). The toolkit needs Purview licences - Business Premium customers get the BP subset.'));
       [['Tenant settings (audit, label co-authoring ...)', 'tenantSettings'], ['Sensitivity labels and label policies', 'labels'], ['Data loss prevention (DLP) policies', 'dlp'], ['Retention (optional, off by default)', 'retention'], ['AI governance controls (Copilot)', 'ai'], ['Adopt existing objects with the same names', 'adopt'], ['Only the Business Premium subset (BP)', 'bp']].forEach(function (x) { sh.body.appendChild(mkc(x[0], x[1])); });
     }
-    if (W.mode === 'manual') { sh.body.appendChild(note('Only the ticked solutions are scanned. With no solution ticked, the platform items below start on their own.', 'ok')); var clr = el('a', { href: '#', text: 'Clear all ticked solutions', onclick: function (e) { e.preventDefault(); view.solSel = {}; S.ui.sol = {}; saveUi({ sol: {} }); draw(); } }); sh.body.appendChild(el('p', {}, [clr])); }
+    if (W.mode === 'manual') { var clr = el('a', { href: '#', text: 'Clear all ticked solutions', onclick: function (e) { e.preventDefault(); view.solSel = {}; S.ui.sol = {}; saveUi({ sol: {} }); draw(); } }); sh.body.appendChild(el('p', {}, [clr])); }
     if (W.mode === 'manual') { sh.body.appendChild(platformBoxes()); }
     if (needContent) { sh.body.appendChild(cc.el); }
     var nextBtn = sh.nav(prev('what'), function () {
