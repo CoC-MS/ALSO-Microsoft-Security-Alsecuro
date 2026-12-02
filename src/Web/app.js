@@ -111,6 +111,11 @@ function ensureScopes(r) {
     });
   });
 }
+function awaitAsync(r) {
+  // a slow server read runs in the background: poll until it is done (never blocks the app)
+  if (!r || !r.pending || !r.key) { return Promise.resolve(r); }
+  return new Promise(function (resolve) { var t0 = Date.now(); (function wait() { api('GET', 'async?key=' + r.key).then(function (x) { if (x && x.done) { var o = {}; Object.keys(r).forEach(function (k) { o[k] = r[k]; }); o.pending = false; o.rows = x.rows || []; if (x.failed) { o.ok = false; o.error = x.error || 'The background read failed.'; } resolve(o); } else if (!x || x.ok === false || Date.now() - t0 > 300000) { resolve({ ok: false, error: (x && x.error) || 'Timed out.' }); } else { setTimeout(wait, 1000); } }); })(); });
+}
 function act(path, body) {
   body = body || {};
   return api('POST', path, body).then(function (r) {
@@ -1104,7 +1109,7 @@ function openDeployWizard(opts) {
       inner.textContent = ''; if (!W.pim.on) { return; }
       inner.appendChild(el('p', { class: 'muted', text: 'Privileged Identity Management > Microsoft Entra roles > Role settings > Activation > On activation, require: Microsoft Entra Conditional Access authentication context. The ALSO baseline uses the authentication context "Tier 0 Admins", required by the Conditional Access policy E5-ALSO-CA106-Tier0Admins-AllApps-AnyPlatform-Grant-RequirePhishingResistantMFAOnRoleActivation (phishing-resistant MFA) - both come with the ALSO Conditional Access package (E5 tier). Choose the context per customer; customers without Entra ID P2, without the context or without a policy that requires it are skipped.' }));
       inner.appendChild(el('p', { class: 'muted' }, [el('span', { class: 'spin' }), document.createTextNode(' Checking licences, authentication contexts and Conditional Access policies...')]));
-      act('pim/authcontext', { tenantIds: chosen() }).then(function (r) {
+      act('pim/authcontext', { tenantIds: chosen() }).then(awaitAsync).then(function (r) {
         if (!sh.alive()) { return; } inner.removeChild(inner.lastChild);
         if (!r || r.ok === false) { inner.appendChild(note((r && r.error) || 'The check could not run.', 'warn')); return; }
         var roles = el('div', { class: 'toolbar' }); (r.roles || []).forEach(function (n) { var c = check(n, W.pim.roles.indexOf(n) >= 0); c.input.onchange = function () { W.pim.roles = W.pim.roles.filter(function (x) { return x !== n; }); if (c.input.checked) { W.pim.roles.push(n); } }; roles.appendChild(c.el); });
@@ -1238,7 +1243,7 @@ function openDeployWizard(opts) {
       if (risky.length) { s3.appendChild(note(risky.map(function (x) { return x.id + ' (' + x.impact + ')'; }).join(', ') + ': you will be asked to type YES before these are applied.', 'warn')); }
     }
     drawS1(); drawS2(); drawS3();
-    if (needs().some(function (n) { return n !== 'email'; })) { api('GET', 'azure/targets?tenants=' + encodeURIComponent(Object.keys(tenants).join(','))).then(function (r) { targets = r || { tenants: [] }; if (sh.alive()) { drawS2(); } }); }
+    if (needs().some(function (n) { return n !== 'email'; })) { api('GET', 'azure/targets?tenants=' + encodeURIComponent(Object.keys(tenants).join(','))).then(awaitAsync).then(function (r) { if (r && r.rows) { r.tenants = r.rows; } targets = r || { tenants: [] }; if (sh.alive()) { drawS2(); } }); }
     function run(whatIf) {
       var ctl = on().map(function (x) { return x.id; }); if (!ctl.length) { sh.setStatus('Tick at least one fix.', 'warn'); return; }
       sh.setStatus(whatIf ? 'Starting the preview...' : 'Starting the remediation...', 'busy');

@@ -239,6 +239,7 @@ function Invoke-AsoApi {
         'GET purview/log' { return Api-PurviewLog $Query }
         'GET azure/plan' { return @{ ok = $true; rows = @(Get-AsoAzurePlanRows (([string]$Query['tenants']) -split ',')) } }
         'GET azure/targets' { return Api-AzureTargets $Query }
+        'GET async' { $x = $script:AsyncResults[[string]$Query['key']]; if (-not $x) { return New-AsoErr 'Unknown or expired request.' }; return @{ ok = $true; done = [bool]$x.done; failed = [bool]$x.failed; error = [string]$x.error; rows = @($x.rows) } }
         'GET azure/rollback' { return Api-AzureRollback $Query }
         'GET azure/remediation' { return Api-AzureRemediation $Query }
         'GET messages' { return @{ ok = $true; jobs = @(Get-AsoJobHistoryPersisted) } }
@@ -783,15 +784,26 @@ function Api-TSettings($Query) {
     @{ ok = $true; rows = @($rows); manual = @((Read-AsoJson (Join-Path (Get-AsoRoot) 'config/tenant-settings-apply.json')).manual | ForEach-Object { [pscustomobject]@{ area = [string]$_.area; title = [string]$_.title; how = [string]$_.how } }) }
 }
 
+$script:AsyncResults = @{}
+function Start-AsoAsync([string]$Name, [scriptblock]$Script, [hashtable]$Arguments) {
+    # slow network reads (many Graph / ARM calls) run as a quiet background job, never on the server thread; the app polls GET async?key=
+    $key = [guid]::NewGuid().ToString('N'); $script:AsyncResults[$key] = @{ done = $false; at = Get-Date }
+    $done = [scriptblock]::Create("param(`$s) `$script:AsyncResults['$key'] = @{ done = `$true; at = Get-Date; failed = [bool]`$s.Failed; error = [string]`$s.Error; rows = @(`$s.Output | Where-Object { `$_ -and -not (`$_ -is [string]) }) }; ''")
+    [void](Add-AsoWebJob -Quiet -Name $Name -Arguments $Arguments -Script $Script -OnDone $done)
+    foreach ($old in @($script:AsyncResults.Keys | Where-Object { ((Get-Date) - $script:AsyncResults[$_].at).TotalMinutes -gt 30 })) { $script:AsyncResults.Remove($old) }
+    @{ ok = $true; pending = $true; key = $key }
+}
 function Api-PimAuthContext($Body) {
     # Precheck for the PIM authentication-context setting: Entra ID P2, the contexts that exist and the Conditional Access policies that require them
     $t = @(Get-AsoTenantsFromBody $Body); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
     $ns = New-AsoNeedScopes $t @('PimPolicy', 'ConditionalAccess'); if ($ns) { return $ns }
-    $rows = foreach ($c in $t) {
-        if ($c.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $c; $script:AsoCurrentTenantId = $c.TenantId } else { Stop-AsoDemo }
-        try { Get-AsoPimAuthContextInfo -Tenant $c } finally { if ($c.Source -eq 'Demo') { Stop-AsoDemo } }
-    }
-    @{ ok = $true; rows = @($rows); roles = @(Get-AsoPimRoles | ForEach-Object { $_.name }) }
+    $r = Start-AsoAsync 'PIM precheck' {
+        foreach ($c in @($AsoArgs.Tenants)) {
+            if ($c.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $c; $script:AsoCurrentTenantId = $c.TenantId } else { Stop-AsoDemo }
+            Get-AsoPimAuthContextInfo -Tenant $c
+        }
+        Stop-AsoDemo } @{ Tenants = @($t) }
+    $r.roles = @(Get-AsoPimRoles | ForEach-Object { $_.name }); $r
 }
 
 function Api-TSettingsApply($Body) {
@@ -1027,23 +1039,22 @@ function Api-Azure($Body) {
     @{ ok = $true; errors = $azErrs; message = $(if ($azErrs.Count) { 'Not started for: ' + ($azErrs -join ' | ') + '. ' } else { '' }) + $(if ($what -eq 'Remediate') { "Azure remediation $(if ($whatIf) { 'preview' } else { 'run' }) started in the background for $($t.Count) customer(s)." } elseif ($what -eq 'Rollback') { "Azure rollback $(if ($whatIf) { 'preview' } else { 'run' }) started in the background." } else { "$($t.Count) console(s) queued." }) }
 }
 
+function Get-AsoAzureTargetsFor($c) {
+    $o = [ordered]@{ tenantId = [string]$c.TenantId; name = $c.DisplayName; workspaces = @(); storage = @(); error = '' }
+    if ($c.Source -eq 'Demo') { $sid = '00000000-0000-0000-0000-0000000000d1'; $o.workspaces = @([pscustomobject]@{ id = "/subscriptions/$sid/resourceGroups/rg-monitor/providers/Microsoft.OperationalInsights/workspaces/law-security"; name = 'law-security (Prod, westeurope)' }); $o.storage = @([pscustomobject]@{ id = "/subscriptions/$sid/resourceGroups/rg-monitor/providers/Microsoft.Storage/storageAccounts/stlogsdemo"; name = 'stlogsdemo (Prod, westeurope)' }); return [pscustomobject]$o }
+    try {
+        $subs = @(Invoke-AsoArm -Tenant $c -Path '/subscriptions' -ApiVersion '2022-12-01' | Where-Object { $_.state -eq 'Enabled' })
+        foreach ($s in $subs) {
+            $o.workspaces += @(Invoke-AsoArm -Tenant $c -Path "/subscriptions/$($s.subscriptionId)/providers/Microsoft.OperationalInsights/workspaces" -ApiVersion '2023-09-01' | ForEach-Object { [pscustomobject]@{ id = [string]$_.id; name = "$($_.name) ($($s.displayName), $($_.location))" } })
+            $o.storage += @(Invoke-AsoArm -Tenant $c -Path "/subscriptions/$($s.subscriptionId)/providers/Microsoft.Storage/storageAccounts" -ApiVersion '2023-01-01' | ForEach-Object { [pscustomobject]@{ id = [string]$_.id; name = "$($_.name) ($($s.displayName), $($_.location))" } })
+        }
+    } catch { $o.error = "Azure resources could not be listed: $($_.Exception.Message)" }
+    [pscustomobject]$o
+}
 function Api-AzureTargets($Query) {
-    # The customer's Log Analytics workspaces and storage accounts, so the operator PICKS where logs go instead of typing ARM resource ids
-    $out = @()
-    foreach ($id in @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' })) {
-        $c = Get-AsoCustomer $id; if (-not $c) { continue }
-        $o = [ordered]@{ tenantId = $id; name = $c.DisplayName; workspaces = @(); storage = @(); error = '' }
-        if ($c.Source -eq 'Demo') { $sid = '00000000-0000-0000-0000-0000000000d1'; $o.workspaces = @([pscustomobject]@{ id = "/subscriptions/$sid/resourceGroups/rg-monitor/providers/Microsoft.OperationalInsights/workspaces/law-security"; name = 'law-security (Prod, westeurope)' }); $o.storage = @([pscustomobject]@{ id = "/subscriptions/$sid/resourceGroups/rg-monitor/providers/Microsoft.Storage/storageAccounts/stlogsdemo"; name = 'stlogsdemo (Prod, westeurope)' }); $out += [pscustomobject]$o; continue }
-        try {
-            $subs = @(Invoke-AsoArm -Tenant $c -Path '/subscriptions' -ApiVersion '2022-12-01' | Where-Object { $_.state -eq 'Enabled' })
-            foreach ($s in $subs) {
-                $o.workspaces += @(Invoke-AsoArm -Tenant $c -Path "/subscriptions/$($s.subscriptionId)/providers/Microsoft.OperationalInsights/workspaces" -ApiVersion '2023-09-01' | ForEach-Object { [pscustomobject]@{ id = [string]$_.id; name = "$($_.name) ($($s.displayName), $($_.location))" } })
-                $o.storage += @(Invoke-AsoArm -Tenant $c -Path "/subscriptions/$($s.subscriptionId)/providers/Microsoft.Storage/storageAccounts" -ApiVersion '2023-01-01' | ForEach-Object { [pscustomobject]@{ id = [string]$_.id; name = "$($_.name) ($($s.displayName), $($_.location))" } })
-            }
-        } catch { $o.error = "Azure resources could not be listed: $($_.Exception.Message)" }
-        $out += [pscustomobject]$o
-    }
-    @{ ok = $true; tenants = $out }
+    # the customer's Log Analytics workspaces and storage accounts (picked instead of typing ARM ids) - read in the background
+    $t = @(@(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' }) | ForEach-Object { Get-AsoCustomer $_ } | Where-Object { $_ })
+    Start-AsoAsync 'Azure targets' { foreach ($c in @($AsoArgs.Tenants)) { Get-AsoAzureTargetsFor $c } } @{ Tenants = @($t) }
 }
 function Api-AzureRollback($Query) {
     $out = @(); foreach ($id in @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' })) {
