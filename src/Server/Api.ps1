@@ -858,7 +858,7 @@ function Api-SecAssess {
     $rows = foreach ($c in Get-AsoCustomers) {
         $r = Get-AsoResult $c.TenantId 'SecurityAssessment'; if (-not $r) { continue }
         $k = @{}; foreach ($x in @($r.Kpis)) { $k[$x.Key] = $x.Value }
-        $ss = Get-AsoKpiMap (Get-AsoResult $c.TenantId 'SecureScore'); [pscustomobject]@{ tenantId = $c.TenantId; name = $c.DisplayName; secureScore = $ss['percent']; overallPct = $k['overallPct']; settings = $k['settingsDrift']; azure = $(if ($null -ne $k['azureFindings']) { $k['azureFindings'] } elseif ($c.AzureCheckedUtc -and [int]$c.AzureSubCount -eq 0) { 'no subscriptions' } else { 'not checked' }); also = $k['alsoDrift']; sources = $k['sources']; when = ([datetime]$r.GeneratedUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm') }
+        $ss = Get-AsoKpiMap (Get-AsoResult $c.TenantId 'SecureScore'); [pscustomobject]@{ tenantId = $c.TenantId; name = $c.DisplayName; secureScore = $ss['percent']; overallPct = $k['overallPct']; settings = $k['settingsDrift']; hasAzure = $(if ($c.AzureCheckedUtc -or $null -ne $k['azureFindings']) { if ($null -ne $k['azureFindings'] -or [int]$c.AzureSubCount -gt 0) { 'Yes' } else { 'No' } } else { 'Not checked' }); covers = $(if ($null -ne $k['azureFindings']) { 'Microsoft 365 and Azure' } else { 'Microsoft 365' }); azure = $(if ($null -ne $k['azureFindings']) { $k['azureFindings'] } elseif ($c.AzureCheckedUtc -and [int]$c.AzureSubCount -eq 0) { 'no subscriptions' } else { 'not checked' }); also = $k['alsoDrift']; sources = $k['sources']; when = ([datetime]$r.GeneratedUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm') }
     }
     @{ ok = $true; rows = @($rows) }
 }
