@@ -993,7 +993,7 @@ function openDeployWizard(opts) {
   selIds().forEach(function (i) { W.cust[i] = true; });
   var sh = wzShell(opts.title || (opts.mode === 'import' ? 'Manual deployment (JSON files)' : 'Guided deployment'));
   var LABEL = { customers: 'Customers', what: opts.mode === 'import' ? 'JSON folder' : 'What to deploy', check: 'Check tenants', review: 'Review', options: 'Preview', deploy: 'Deploy', result: 'Result' };
-  function flow() { if (W.mode === 'purview') { return ['customers', 'what', 'options', 'result']; } return (W.mode === 'settings' || W.mode === 'breakglass') ? ['customers', 'what', 'options', 'deploy', 'result'] : ['customers', 'what', 'check', 'review', 'options', 'deploy', 'result']; }
+  function flow() { if (W.mode === 'purview' || W.mode === 'azure') { return ['customers', 'what', 'options', 'result']; } return (W.mode === 'settings' || W.mode === 'breakglass') ? ['customers', 'what', 'options', 'deploy', 'result'] : ['customers', 'what', 'check', 'review', 'options', 'deploy', 'result']; }
   var cur = 'customers';
   function chosen() { return Object.keys(W.cust).filter(function (k) { return W.cust[k]; }); }
   function go(n) { cur = n; draw(); }
@@ -1001,7 +1001,7 @@ function openDeployWizard(opts) {
   function nextOf(n) { var f = flow(); return f[Math.min(f.length - 1, f.indexOf(n) + 1)]; }
   function draw() {
     var f = flow(); sh.steps = f.map(function (k) { return [k, LABEL[k]]; }); sh.idx = Math.max(0, f.indexOf(cur)); sh.drawHead(); sh.body.textContent = '';
-    ({ customers: dCustomers, what: dWhat, check: dCheck, review: dReview, options: (W.mode === 'purview' ? dPurviewOptions : dOptions), deploy: dDeploy, result: (W.mode === 'purview' ? dPurviewResult : dResult) })[cur]();
+    ({ customers: dCustomers, what: dWhat, check: dCheck, review: dReview, options: (W.mode === 'purview' ? dPurviewOptions : W.mode === 'azure' ? dAzureOptions : dOptions), deploy: dDeploy, result: (W.mode === 'purview' ? dPurviewResult : W.mode === 'azure' ? dAzureResult : dResult) })[cur]();
   }
   function pvOptions() { var p = W.pv || {}; return { skipTenantSettings: !p.tenantSettings, skipLabels: !p.labels, skipDlp: !p.dlp, applyRetention: !!p.retention, skipAi: !p.ai, adoptExisting: !!p.adopt, bpOnly: !!p.bp }; }
   function dPurviewOptions() {
@@ -1028,18 +1028,45 @@ function openDeployWizard(opts) {
     sh.body.appendChild(el('p', { class: 'muted', text: 'Follow the progress in the console window. When it has finished, the HTML report listed below shows everything that was created.' }));
     (W.pvReports || []).forEach(function (x) { sh.body.appendChild(el('p', {}, [el('b', { text: x.tenant + ': ' }), el('a', { href: x.url, target: '_blank', rel: 'noopener noreferrer', text: 'Open the deployment report' })])); });
     sh.body.appendChild(el('p', { class: 'muted', text: 'To remove what was deployed: Undo / Delete > Delete > Purview.' }));
-    sh.nav(null, function () { sh.close(); }, 'Close', false, 'Close'); sh.foot.firstChild.style.display = 'none'; sh.setStatus('');
+    var pvClose = sh.nav(null, function () { sh.close(); }, 'Close', false, 'Close'); sh.foot.firstChild.style.display = 'none'; sh.setStatus(''); addContinue(pvClose);
+  }
+  function dAzureOptions() {
+    sh.body.appendChild(el('h4', { text: 'Azure remediation' }));
+    sh.body.appendChild(note('Azure remediation CHANGES Azure resources of the customer (interactive, per finding, with a rollback snapshot). It runs in a console window and asks for a separate Azure sign-in. The account needs Contributor or Owner on the subscriptions. Always start with the preview.', 'warn'));
+    var t = el('table', { class: 'kvt' }); var cust = {}; customerRows().forEach(function (c) { cust[c.tenantId] = c; });
+    chosen().forEach(function (id) { var c = cust[id] || {}; t.appendChild(el('tr', {}, [el('th', { text: c.name || id }), el('td', { text: 'Azure status: ' + (AZ_LABEL[c.azureStatus] || 'not checked') })])); }); sh.body.appendChild(t);
+    var dry = check('Preview only (-WhatIf): change nothing', W.azDry === undefined ? true : W.azDry); dry.input.onchange = function () { W.azDry = dry.input.checked; }; W.azDry = dry.input.checked; sh.body.appendChild(dry.el);
+    var nb = sh.nav(function () { go('what'); }, function () { sh.setStatus('Starting the Azure console...', 'busy'); act('azure', { tenantIds: chosen(), what: 'Remediate', whatIf: W.azDry }).then(function (r) { sh.setStatus(''); if (!r || r.ok === false) { sh.setStatus((r && r.error) || 'Cancelled.', r && r.error ? 'warn' : ''); return; } W.azMsg = r.message || 'Started.'; go('result'); }); }, 'Start Azure remediation');
+  }
+  function dAzureResult() {
+    sh.body.appendChild(el('h4', { text: 'Azure remediation started' })); sh.body.appendChild(note(W.azMsg || 'Started.', 'ok'));
+    sh.body.appendChild(el('p', { class: 'muted', text: 'Follow the console window: it asks which findings to fix. A rollback snapshot is written; roll back from the Azure card on this page.' }));
+    var azClose = sh.nav(null, function () { sh.close(); }, 'Close', false, 'Close'); sh.foot.firstChild.style.display = 'none'; sh.setStatus(''); addContinue(azClose);
   }
   function dCustomers() { wzCustomerStep(sh, W, function () { go('what'); }); }
-  function addonList() { var l = []; if (W.addon && W.addon.bg) { l.push('breakglass'); } if (W.addon && W.addon.ts) { l.push('settings'); } return l; }
-  var ADDON_LABEL = { breakglass: 'Break-glass accounts', settings: 'Tenant-wide settings' };
+  function addonList() { var l = [], a = W.addon || {}; if (a.bg) { l.push('breakglass'); } if (a.ts) { l.push('settings'); } if (a.pv) { l.push('purview'); } if (a.az) { l.push('azure'); } return l; }
+  var ADDON_LABEL = { breakglass: 'Break-glass accounts', settings: 'Tenant-wide settings', purview: 'Purview', azure: 'Azure remediation' };
+  function addContinue(anchor) {
+    if (!(W.pending && W.pending.length)) { return; }
+    var nextKey = W.pending[0]; sh.body.appendChild(note('Next: ' + ADDON_LABEL[nextKey] + (W.pending.length > 1 ? ' (then ' + W.pending.slice(1).map(function (k) { return ADDON_LABEL[k]; }).join(', ') + ')' : '') + '. Press "Continue" when you are ready.', 'ok'));
+    anchor.classList.remove('primary'); sh.foot.insertBefore(btn('Continue: ' + ADDON_LABEL[nextKey], 'primary', function () { var n = W.pending.shift(); W.mode = n; opts.lock = true; W.rows = []; W.sel = []; W.preview = null; W.result = null; go('what'); }), anchor);
+  }
+  function platformBoxes() {
+    W.addon = W.addon || { bg: false, ts: false, pv: false, az: false };
+    var box = el('div', { class: 'solgroup' }); box.appendChild(el('h3', { text: 'Tenant and platform (run after the policies)' })); var grid = el('div', { class: 'solgrid' });
+    [['bg', 'Break-glass accounts', 'Two emergency Global Administrator accounts and the group every ALSO Conditional Access policy excludes. Works for every tenant.'], ['ts', 'Tenant-wide settings', 'Guest access, consent, passkeys and more - you choose the settings in the next window.'], ['pv', 'Purview', 'Sensitivity labels, label policies, DLP, retention and AI governance (runs the ALSO Purview toolkit in a console window).'], ['az', 'Azure remediation', 'Fixes Azure baseline findings in the customer\'s subscriptions. Changes Azure resources; a preview comes first.']].forEach(function (x) {
+      var cb = el('input', { type: 'checkbox' }); cb.checked = !!W.addon[x[0]]; cb.onchange = function () { W.addon[x[0]] = cb.checked; };
+      grid.appendChild(el('div', { class: 'solcard' }, [el('label', { class: 'solhead' }, [cb, el('b', { text: x[1] })]), el('span', { class: 'muted soldesc', text: x[2] })]));
+    });
+    box.appendChild(grid); return box;
+  }
   function startAddons(list) { W.pending = list.slice(); var n = W.pending.shift(); W.mode = n; opts.lock = true; W.rows = []; W.sel = []; W.preview = null; W.result = null; go('what'); }
   function manualFams() { var f = []; Object.keys(view.solSel || {}).forEach(function (k) { if (view.solSel[k] && view.solSel[k].on) { f.push(k); } }); return f; }
   function dWhat() {
     var isImport = opts.mode === 'import';
     sh.body.appendChild(el('h4', { text: isImport ? 'Choose the folder with the JSON files' : 'What should be deployed?' }));
     if (!isImport && !opts.lock) {
-      var modes = [['auto', 'Automatic - by licence', 'Picks the matching ALSO tier for every solution from each customer’s licences. You can add break-glass accounts and tenant-wide settings below.'], ['manual', 'Choose solutions', 'Pick exactly what is needed, for example only Windows or only Conditional Access - plus, if you like, break-glass accounts and tenant-wide settings.'], ['purview', 'Purview', 'Deploy the ALSO Purview baseline: sensitivity labels, label policies, DLP, retention and AI governance. Runs the ALSO Purview toolkit in a console window.']];
+      var modes = [['auto', 'Automatic - by licence', 'Picks the matching ALSO tier for every solution from each customer’s licences. You can add break-glass accounts and tenant-wide settings below.'], ['manual', 'Choose solutions', 'Pick exactly what is needed, for example only Windows or only Conditional Access - plus, if you like, break-glass accounts and tenant-wide settings.']];
       var cards = el('div', { class: 'wzmodes' });
       modes.forEach(function (m) { cards.appendChild(el('div', { class: 'wzmode' + (W.mode === m[0] ? ' on' : ''), onclick: function () { W.mode = m[0]; draw(); } }, [el('b', { text: m[1] }), el('span', { class: 'muted', text: m[2] })])); });
       sh.body.appendChild(cards);
@@ -1075,19 +1102,14 @@ function openDeployWizard(opts) {
       sh.body.appendChild(note('The group "ALSO-CA-BreakGlass-Exclude" is created if it does not exist. Existing accounts and groups are never changed. Passwords are shown once at the end - store them offline. Everything can be undone from Undo deployment.'));
       sh.body.appendChild(el('div', { class: 'toolbar' }, [nAcc])); sh.body.appendChild(mkAcc.el);
     }
+    if (W.mode === 'azure') { sh.body.appendChild(note('Next: Azure remediation for the selected customers. Review and start it on the following page.')); }
     if (W.mode === 'purview') {
       W.pv = W.pv || { tenantSettings: true, labels: true, dlp: true, retention: false, ai: true, adopt: false, bp: false };
       var mkc = function (label, key) { var c = check(label, W.pv[key]); c.input.onchange = function () { W.pv[key] = c.input.checked; }; return c.el; };
       sh.body.appendChild(note('The ALSO Purview toolkit (repository CoC-MS/ALSO-Microsoft-Security-Purview) runs in a console window and asks you to sign in there to Exchange Online, Security & Compliance and SharePoint. Always start with the preview (-WhatIf). The toolkit needs Purview licences - Business Premium customers get the BP subset.'));
       [['Tenant settings (audit, label co-authoring ...)', 'tenantSettings'], ['Sensitivity labels and label policies', 'labels'], ['Data loss prevention (DLP) policies', 'dlp'], ['Retention (optional, off by default)', 'retention'], ['AI governance controls (Copilot)', 'ai'], ['Adopt existing objects with the same names', 'adopt'], ['Only the Business Premium subset (BP)', 'bp']].forEach(function (x) { sh.body.appendChild(mkc(x[0], x[1])); });
     }
-    if (W.mode === 'auto' || W.mode === 'manual') {
-      W.addon = W.addon || { bg: false, ts: false };
-      var ab = el('div', { class: 'card', style: 'margin-top:12px' }); ab.appendChild(el('b', { text: 'Also include (after the policies)' }));
-      var abg = check('Break-glass accounts: the emergency Global Administrator accounts and the group every ALSO Conditional Access policy excludes (works for every tenant, no licence needed)', W.addon.bg); abg.input.onchange = function () { W.addon.bg = abg.input.checked; };
-      var ats = check('Tenant-wide settings: guest access, consent, passkeys and more - you choose the settings in the next window', W.addon.ts); ats.input.onchange = function () { W.addon.ts = ats.input.checked; };
-      ab.appendChild(abg.el); ab.appendChild(ats.el); sh.body.appendChild(ab);
-    }
+    if (W.mode === 'auto' || W.mode === 'manual') { sh.body.appendChild(platformBoxes()); }
     if (needContent) { sh.body.appendChild(cc.el); }
     sh.nav(prev('what'), function () {
       var pend = (W.mode === 'auto' || W.mode === 'manual') ? addonList() : null;
@@ -1096,7 +1118,7 @@ function openDeployWizard(opts) {
       if (W.mode === 'import' && !S.importId) { toast('Choose a folder first.', true); return; }
       if (W.mode === 'settings') { W.setIds = W.tset.selected(); if (!W.setIds.length) { toast('Tick at least one setting.', true); return; } }
       go(nextOf('what'));
-    }, (W.mode === 'settings' || W.mode === 'breakglass' || W.mode === 'purview') ? 'Next: preview' : 'Next: check the customers');
+    }, (W.mode === 'settings' || W.mode === 'breakglass' || W.mode === 'purview' || W.mode === 'azure') ? 'Next: preview' : 'Next: check the customers');
   }
   function dCheck() {
     var fixes = W.mode === 'fixes';
@@ -1252,10 +1274,7 @@ function openDeployWizard(opts) {
     if (W.mode === 'breakglass' && !r.stopped) { api('GET', 'breakglass/credentials').then(function (c) { if ((c.rows || []).length) { wzShowCreds(c.rows); } }); }
     sh.body.appendChild(wzResultTable(r.rows).el); sh.body.appendChild(el('p', { class: 'muted', text: 'Everything created can be removed again with Undo deployment.' }));
     var undoBtn = sh.nav(null, function () { sh.close(); openUndoWizard(); }, 'Open Undo deployment', false, 'Close');
-    if (W.pending && W.pending.length && !r.stopped) {
-      var nextKey = W.pending[0]; sh.body.appendChild(note('Next: ' + ADDON_LABEL[nextKey] + (W.pending.length > 1 ? ' (then ' + W.pending.slice(1).map(function (k) { return ADDON_LABEL[k]; }).join(', ') + ')' : '') + '. Press "Continue" when you are ready.', 'ok'));
-      undoBtn.classList.remove('primary'); sh.foot.insertBefore(btn('Continue: ' + ADDON_LABEL[nextKey], 'primary', function () { var n = W.pending.shift(); W.mode = n; opts.lock = true; W.rows = []; W.sel = []; W.preview = null; W.result = null; go('what'); }), undoBtn);
-    }
+    if (!r.stopped) { addContinue(undoBtn); }
     if (failed.length || skipped) { sh.foot.insertBefore(btn('Deploy again', '', function () { W.rows = []; go((W.mode === 'settings' || W.mode === 'breakglass') ? 'what' : 'check'); }), sh.foot.lastChild); }
     sh.setStatus('');
   }
