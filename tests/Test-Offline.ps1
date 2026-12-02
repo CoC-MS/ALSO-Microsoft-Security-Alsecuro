@@ -132,6 +132,18 @@ $prel = Get-AsoPurviewPrelude; $modLine = @($prel.Lines | Where-Object { $_ -lik
 $graphLinked = (Test-Path (Join-Path (Get-AsoPurviewDir) 'modules/Microsoft.Graph.Authentication'))
 Write-Host ("Hidden run: output captured={0}, done marker={1}, error captured={2}; Purview module folder excludes Microsoft.Graph={3}" -f ($hTxt -match 'hello'), ($hTxt -match '##DONE##'), ($hTxt -match 'ERROR: boom'), (-not $graphLinked))
 if ($hTxt -notmatch 'hello' -or $hTxt -notmatch '##DONE##' -or $hTxt -notmatch 'ERROR: boom' -or $graphLinked) { Write-Host '  hidden run check FAILED' -ForegroundColor Red; $fail++ }
+# ---- Azure baseline toolkit v2 (module-free, hidden) + Defender / drift boxes + Purview full inventory ----
+$azFiles = 'Invoke-AzureSecurityAudit.ps1', 'Invoke-AzureSecurityRemediation.ps1', 'Invoke-AzureSecurityRollback.ps1', 'lib/CoreApi.ps1', 'lib/RestAuth.ps1', 'checks/08-DefenderCoverage.ps1', 'handlers/RemediationHandlers.ps1', 'config/baseline.json'
+$azMissing = @($azFiles | Where-Object { -not (Test-Path (Join-Path (Get-AsoAzureDir) $_)) })
+$azDemo = @(Get-AsoCustomers | Where-Object { $_.Source -eq 'Demo' })[0]; Set-AsoDemoTenant $azDemo; New-AsoDemoSecurityReports -Tenant $azDemo -Azure
+$azRes = Get-AsoResult $azDemo.TenantId 'AzureBaseline'; $azK = @($azRes.Kpis | ForEach-Object { $_.Key })
+$azT = @($azRes.Tables | ForEach-Object { $_.Id })
+$azSnip = ''; try { $azSnip = New-AsoAzAuthSnippet -Tenant (Get-AsoCustomer $azDemo.TenantId) } catch { $azSnip = "ERR $($_.Exception.Message)" }
+$plCmd = New-AsoPurviewListCommand -Tenant $pvT -OutFile (Join-Path $pvDir 'x-all.json') -All; $prCmd = New-AsoPurviewRemoveCommand -Tenant $pvT -InFile 'a.json' -ResultFile 'b.json' -BackupFile 'c.json' -WhatIf $true
+$plKinds = 'Auto-labeling policy', 'DSPM for AI policy', 'Insider Risk policy', 'Retention label', 'Audit log status', 'Communication compliance policy'
+Write-Host ("Azure toolkit: files missing={0}; KPIs defender/drift={1}/{2}; tables={3}" -f $azMissing.Count, (($azK -contains 'mdcSecureScore') -and ($azK -contains 'mdcAlerts')), (($azK -contains 'driftNew') -and ($azK -contains 'driftFixed')), ($azT -join ','))
+$plMiss = @($plKinds | Where-Object { $plCmd.Command -notlike "*$_*" -or ($_ -ne 'Audit log status' -and $prCmd.Command -notlike "*$_*") }); if ($plMiss.Count) { Write-Host ("  Purview inventory kinds missing: $($plMiss -join ', ')") -ForegroundColor Red; $fail++ }
+if ($azMissing.Count -or $azK -notcontains 'mdcSecureScore' -or $azK -notcontains 'driftNew' -or 'bycontrol' -notin $azT -or 'mdcrecs' -notin $azT) { Write-Host '  Azure toolkit check FAILED' -ForegroundColor Red; $fail++ }
 # ---- every PowerShell file must parse (the server files are not dot-sourced by these tests) ----
 $parseBad = 0; foreach ($pf in (Get-ChildItem (Join-Path $root 'src') -Recurse -Filter *.ps1) + (Get-Item (Join-Path $root 'Start-ALSecuro.ps1'))) { $pe = $null; [void][Management.Automation.Language.Parser]::ParseFile($pf.FullName, [ref]$null, [ref]$pe); if ($pe -and $pe.Count) { $parseBad++; Write-Host ("  PARSE ERROR {0}:{1} {2}" -f $pf.Name, $pe[0].Extent.StartLineNumber, $pe[0].Message) -ForegroundColor Red; $fail++ } }
 Write-Host "Parse check: $parseBad file(s) with errors"

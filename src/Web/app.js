@@ -1051,12 +1051,12 @@ function openDeployWizard(opts) {
     var pvClose = sh.nav(null, function () { sh.close(); }, 'Close', false, 'Close'); sh.foot.firstChild.style.display = 'none'; sh.setStatus(''); addContinue(pvClose);
   }
   function dAzureOptions() {
-    sh.body.appendChild(el('h4', { text: 'Azure remediation' }));
+    sh.body.appendChild(el('h4', { text: 'Azure remediation' })); if (W.azControls && W.azControls.length) { sh.body.appendChild(el('p', { text: 'Controls: ' + W.azControls.join(', ') })); } else { sh.body.appendChild(note('No control was ticked - the window will walk through ALL failing controls one by one.', 'warn')); }
     sh.body.appendChild(note('Azure remediation CHANGES Azure resources of the customer (interactive, per finding, with a rollback snapshot). It runs in a console window and asks for a separate Azure sign-in. The account needs Contributor or Owner on the subscriptions. Always start with the preview.', 'warn'));
     var t = el('table', { class: 'kvt' }); var cust = {}; customerRows().forEach(function (c) { cust[c.tenantId] = c; });
     chosen().forEach(function (id) { var c = cust[id] || {}; t.appendChild(el('tr', {}, [el('th', { text: c.name || id }), el('td', { text: 'Azure status: ' + (AZ_LABEL[c.azureStatus] || 'not checked') })])); }); sh.body.appendChild(t);
     var dry = check('Preview only (-WhatIf): change nothing', W.azDry === undefined ? true : W.azDry); dry.input.onchange = function () { W.azDry = dry.input.checked; }; W.azDry = dry.input.checked; sh.body.appendChild(dry.el);
-    var nb = sh.nav(function () { go('what'); }, function () { sh.setStatus('Starting the Azure console...', 'busy'); act('azure', { tenantIds: chosen(), what: 'Remediate', whatIf: W.azDry }).then(function (r) { sh.setStatus(''); if (!r || r.ok === false) { sh.setStatus((r && r.error) || 'Cancelled.', r && r.error ? 'warn' : ''); return; } W.azMsg = r.message || 'Started.'; go('result'); }); }, 'Start Azure remediation');
+    var nb = sh.nav(function () { go('what'); }, function () { sh.setStatus('Starting the Azure console...', 'busy'); act('azure', { tenantIds: chosen(), what: 'Remediate', whatIf: W.azDry, controls: W.azControls || [] }).then(function (r) { sh.setStatus(''); if (!r || r.ok === false) { sh.setStatus((r && r.error) || 'Cancelled.', r && r.error ? 'warn' : ''); return; } W.azMsg = r.message || 'Started.'; go('result'); }); }, 'Start Azure remediation');
   }
   function dAzureResult() {
     sh.body.appendChild(el('h4', { text: 'Azure remediation started' })); sh.body.appendChild(note(W.azMsg || 'Started.', 'ok'));
@@ -1122,7 +1122,17 @@ function openDeployWizard(opts) {
       sh.body.appendChild(note('The group "ALSO-CA-BreakGlass-Exclude" is created if it does not exist. Existing accounts and groups are never changed. Passwords are shown once at the end - store them offline. Everything can be undone from Undo deployment.'));
       sh.body.appendChild(el('div', { class: 'toolbar' }, [nAcc])); sh.body.appendChild(mkAcc.el);
     }
-    if (W.mode === 'azure') { sh.body.appendChild(note('Next: Azure remediation for the selected customers. Review and start it on the following page.')); }
+    if (W.mode === 'azure') {
+      sh.body.appendChild(el('h4', { text: 'Which Azure findings should be remediated?' }));
+      sh.body.appendChild(el('p', { class: 'muted', text: 'These are the failing controls of the latest Azure baseline audit. Tick the controls to work on (nothing is selected by default). "Auto" controls can be fixed by the toolkit after you confirm each finding; the others show how to fix them by hand. HighImpact, Irreversible and Paid changes need you to type YES in the window.' }));
+      var azBox = el('div'); sh.body.appendChild(azBox); azBox.appendChild(el('p', { class: 'muted', text: 'Loading the audit findings...' }));
+      api('GET', 'azure/plan?tenants=' + encodeURIComponent(chosen().join(','))).then(function (r) {
+        if (!sh.alive() || cur !== 'what') { return; } azBox.textContent = ''; var rows = r.rows || [];
+        if (!rows.length) { azBox.appendChild(note('No Azure audit findings yet for the selected customers. Run an assessment first (customers with Azure subscriptions get the full Azure baseline automatically).', 'warn')); W.azControls = []; return; }
+        var tb = makeTable({ key: 'id', select: 'multi', max: 380, columns: [{ k: 'tenant', l: 'Customer' }, { k: 'controlId', l: 'Control' }, { k: 'check', l: 'Check' }, { k: 'area', l: 'Area' }, { k: 'severity', l: 'Severity', t: 'badge' }, { k: 'resources', l: 'Resources', num: true }, { k: 'auto', l: 'Auto', f: function (v) { return v ? 'Auto' : 'Manual'; } }, { k: 'impact', l: 'Impact' }, { k: 'hint', l: 'How to fix' }], empty: 'Nothing to remediate.', onChange: function (ids) { W.azControls = Object.keys(rows.filter(function (x) { return ids.indexOf(x.id) >= 0; }).reduce(function (m, x) { m[x.controlId] = 1; return m; }, {})); } });
+        tb.set(rows); azBox.appendChild(el('div', { class: 'wzscroll' }, [tb.el])); azBox.appendChild(el('div', { class: 'toolbar' }, [btn('Select all auto-remediable', 'sm', function () { tb.setSelected(rows.filter(function (x) { return x.auto && x.impact === 'Safe'; }).map(function (x) { return x.id; })); }), btn('Select none', 'sm', function () { tb.setSelected([]); })]));
+      });
+    }
     if (W.mode === 'purview') {
       W.pv = W.pv || { tenantSettings: true, labels: true, dlp: true, retention: false, ai: true, adopt: false, bp: false };
       var mkc = function (label, key) { var c = check(label, W.pv[key]); c.input.onchange = function () { W.pv[key] = c.input.checked; }; return c.el; };
@@ -1414,7 +1424,7 @@ function openDeleteWizard() {
   var sh = wzShell('Delete / change items in a customer tenant');
   var STEPS = [['customers', 'Customers'], ['choose', 'Choose'], ['preview', 'Preview'], ['delete', 'Delete'], ['result', 'Result']]; var cur = 'customers';
   var SECTIONS = [['Settings', 'Tenant-wide settings'], ['Intune', 'Intune (all categories)'], ['Conditional Access', 'Conditional Access'], ['Groups', 'Entra groups'], ['Users', 'Users'], ['Applications', 'Applications'], ['Devices', 'Devices'], ['Purview', 'Purview']];
-  var HINT = { Intune: 'Compliance, settings catalog, device configuration, administrative templates, security baselines, app protection and configuration, Autopilot, enrollment, scripts, remediations, update profiles, filters, notification templates.', 'Conditional Access': 'Policies, named locations, custom authentication strengths and authentication contexts.', Groups: 'All groups in the tenant. Microsoft 365 groups can be restored from the recycle bin for 30 days; security groups are deleted for good (Undo recreates them empty).', Users: 'All users. Deleted users stay in the recycle bin for 30 days, so Undo can restore them.', Applications: 'App registrations and enterprise applications that are not Microsoft apps.', Devices: 'Entra device objects and Intune managed device records.', Purview: 'What the ALSO Purview toolkit created (DLP policies, label policies, sensitivity labels, retention policies). Listed through a console window where you sign in.' };
+  var HINT = { Intune: 'Compliance, settings catalog, device configuration, administrative templates, security baselines, app protection and configuration, Autopilot, enrollment, scripts, remediations, update profiles, filters, notification templates.', 'Conditional Access': 'Policies, named locations, custom authentication strengths and authentication contexts.', Groups: 'All groups in the tenant. Microsoft 365 groups can be restored from the recycle bin for 30 days; security groups are deleted for good (Undo recreates them empty).', Users: 'All users. Deleted users stay in the recycle bin for 30 days, so Undo can restore them.', Applications: 'App registrations and enterprise applications that are not Microsoft apps.', Devices: 'Entra device objects and Intune managed device records.', Purview: 'Everything that exists in the customer\'s Purview - ALSO or not: DLP policies, auto-labeling policies, sensitivity labels and label policies, retention policies and labels, DSPM for AI / Copilot DLP policies, Insider Risk and communication compliance policies. The audit log status is shown as information. Read in the background (no console window); a Microsoft sign-in window may open.' };
   function chosen() { return Object.keys(W.cust).filter(function (k) { return W.cust[k]; }); }
   function go(n) { cur = n; draw(); }
   function totalSel() { var n = 0; Object.keys(W.selBy).forEach(function (k) { n += W.selBy[k].length; }); return n; }
@@ -1433,6 +1443,7 @@ function openDeleteWizard() {
       area.textContent = ''; var sec = W.cur;
       if (sec === 'Settings') { return drawSettings(); }
       area.appendChild(el('p', { class: 'muted', text: HINT[sec] || '' }));
+      if (sec === 'Purview' && W.loaded[sec] === 'done') { (W.pvStatus || []).forEach(function (r) { area.appendChild(note((r.tenant || '') + ' - ' + r.name + ': ' + (r.modified || '') + (r.info ? ' - ' + r.info : ''), /DISABLED|None/.test(r.modified || '') ? 'warn' : '')); }); }
       if (W.loaded[sec] === 'done') { return drawTable(sec); }
       if (W.loaded[sec] === 'loading') { area.appendChild(el('p', { class: 'muted' }, [el('span', { class: 'spin' }), document.createTextNode(' Reading ' + sec + '...')])); return; }
       load(sec);
@@ -1441,10 +1452,10 @@ function openDeleteWizard() {
     function load(sec) {
       W.loaded[sec] = 'loading'; drawArea(); var t0 = Date.now();
       if (sec === 'Purview') {
-        act('purview/list', { tenantIds: chosen() }).then(function (r) {
+        act('purview/list', { tenantIds: chosen(), all: true }).then(function (r) {
           if (!r || r.ok === false) { failSec(sec, (r && r.error) || 'Could not start.'); return; }
           if (r.message) { sh.setStatus(r.message, 'busy'); }
-          (function poll() { if (!sh.alive() || W.cur !== sec && false) { return; } Promise.all([api('GET', 'purview/rows?tenants=' + encodeURIComponent(chosen().join(','))), api('GET', 'purview/log?kind=list&tenants=' + encodeURIComponent(chosen().join(',')))]).then(function (x) { var p = x[0], lg = ((x[1] && x[1].logs) || []); if (!sh.alive()) { return; } var failedLog = lg.filter(function (l) { return l.done && l.failed; })[0]; if ((p.pending || []).length && failedLog) { failSec(sec, 'Purview could not be read for ' + failedLog.name + ':\n' + failedLog.text.slice(-1200)); sh.setStatus(''); return; } if ((p.pending || []).length && Date.now() - t0 < 900000) { sh.setStatus('Reading Purview in the background (' + p.pending.join(', ') + ') - if a Microsoft sign-in window opens, sign in there. This list fills in by itself.', 'busy'); setTimeout(poll, 3000); } else { sh.setStatus(''); W.rows[sec] = p.rows || []; W.loaded[sec] = 'done'; drawTabs(); if (W.cur === sec) { drawArea(); } } }); })();
+          (function poll() { if (!sh.alive() || W.cur !== sec && false) { return; } Promise.all([api('GET', 'purview/rows?tenants=' + encodeURIComponent(chosen().join(','))), api('GET', 'purview/log?kind=list&tenants=' + encodeURIComponent(chosen().join(',')))]).then(function (x) { var p = x[0], lg = ((x[1] && x[1].logs) || []); if (!sh.alive()) { return; } var failedLog = lg.filter(function (l) { return l.done && l.failed; })[0]; if ((p.pending || []).length && failedLog) { failSec(sec, 'Purview could not be read for ' + failedLog.name + ':\n' + failedLog.text.slice(-1200)); sh.setStatus(''); return; } if ((p.pending || []).length && Date.now() - t0 < 900000) { sh.setStatus('Reading Purview in the background (' + p.pending.join(', ') + ') - if a Microsoft sign-in window opens, sign in there. This list fills in by itself.', 'busy'); setTimeout(poll, 3000); } else { sh.setStatus(''); var allRows = p.rows || []; W.pvStatus = allRows.filter(function (r) { return r.readonly; }); W.rows[sec] = allRows.filter(function (r) { return !r.readonly; }); W.loaded[sec] = 'done'; drawTabs(); if (W.cur === sec) { drawArea(); } } }); })();
         });
         return;
       }

@@ -119,6 +119,7 @@
   },
   "refresh": {
     "assessmentHours": 6,
+    "azureAuditHours": 24,
     "alertsSeconds": 90,
     "signInCheckMinutes": 60
   },

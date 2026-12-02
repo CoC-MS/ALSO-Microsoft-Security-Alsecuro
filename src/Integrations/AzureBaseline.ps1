@@ -55,50 +55,44 @@ function Get-AsoAzureTokens {
     @{ arm = $arm; graph = $graph; account = $acct }
 }
 
-function New-AsoAzConnectSnippet {
-    # PowerShell text for a console: reads the token file (and deletes it), then Connect-AzAccount -AccessToken. No generic Microsoft app, no second sign-in.
+function New-AsoAzAuthSnippet {
+    # PowerShell text for the toolkit run: reads the one-time token file (and deletes it), builds the module-free sign-in parameters ($auth) for the Azure security baseline toolkit.
     param($Tenant, [switch]$Write)
     $tok = Get-AsoAzureTokens -Tenant $Tenant -Write:$Write
     $tokFile = Join-Path (Get-AsoSubDir 'tokens') ('azrun-' + [guid]::NewGuid().ToString('N') + '.json')
     [IO.File]::WriteAllText($tokFile, ($tok | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding($false)))
-    "`$aso = Get-Content -Raw -LiteralPath $(ConvertTo-AsoPsLiteral $tokFile) | ConvertFrom-Json; Remove-Item -LiteralPath $(ConvertTo-AsoPsLiteral $tokFile) -Force -ErrorAction SilentlyContinue; if (-not `$aso.arm) { throw 'No Azure access token was handed over - start again.' }; Connect-AzAccount -AccessToken `$aso.arm $(if ($tok.graph) { '-GraphAccessToken $aso.graph ' })-AccountId `$aso.account -Tenant $(ConvertTo-AsoPsLiteral $Tenant.TenantId) -ErrorAction Stop | Out-Null"
+    "`$aso = Get-Content -Raw -LiteralPath $(ConvertTo-AsoPsLiteral $tokFile) | ConvertFrom-Json; Remove-Item -LiteralPath $(ConvertTo-AsoPsLiteral $tokFile) -Force -ErrorAction SilentlyContinue; if (-not `$aso.arm) { throw 'No Azure access token was handed over - start again.' }; `$auth = @{ AuthMethod = 'AccessToken'; TenantId = $(ConvertTo-AsoPsLiteral ([string]$Tenant.TenantId)); AccessToken = (ConvertTo-SecureString `$aso.arm -AsPlainText -Force) }; if (`$aso.graph) { `$auth.GraphAccessToken = (ConvertTo-SecureString `$aso.graph -AsPlainText -Force) }"
 }
+function Get-AsoAzureAuditLog($Tenant) { Join-Path (Join-Path (Get-AsoTenantDir $Tenant.TenantId) 'azure') 'audit-log.txt' }
 
 function Start-AsoAzureAudit {
+    # Full 47-control audit of the Azure security baseline toolkit (module-free REST). Runs HIDDEN: output goes to audit-log.txt, the report is imported when it ends.
     param([Parameter(Mandatory)]$Tenant, [string[]]$SubscriptionIds)
-    $script = Join-Path (Get-AsoAzureDir) 'Invoke-AzureSecurityAudit.Standalone.ps1'
+    $script = Join-Path (Get-AsoAzureDir) 'Invoke-AzureSecurityAudit.ps1'
     if (-not (Test-Path $script)) { throw "Missing $script" }
     $out = Join-Path (Get-AsoTenantDir $Tenant.TenantId) 'azure'; New-Item -ItemType Directory -Path $out -Force | Out-Null
     $subs = if ($SubscriptionIds) { $SubscriptionIds } elseif ($Tenant.AzureSubscriptionIds) { @($Tenant.AzureSubscriptionIds) } else { @() }
     $scope = if ($subs.Count) { '-SubscriptionId ' + (($subs | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' } | ForEach-Object { "'$_'" }) -join ',') } else { '-AllSubscriptions' }
     $prev = Get-ChildItem $out -Filter 'AzureSecurityAudit_*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     $waiver = Join-Path $out 'waivers.json'
-    $zt = Get-AsoZtRoot; $modPath = Join-Path $zt 'appdata/ZeroTrustAssessment/Modules'
-    $tok = Get-AsoAzureTokens -Tenant $Tenant
-    # The tokens go to the console in a file inside the private ALSecuro data folder; the console deletes it as its first action (the server removes leftovers after 3 minutes).
-    $tokFile = Join-Path (Get-AsoSubDir 'tokens') ('azrun-' + [guid]::NewGuid().ToString('N') + '.json')
-    [IO.File]::WriteAllText($tokFile, ($tok | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding($false)))
-    $useBundle = (Test-Path $modPath)
-    $connect = "`$aso = Get-Content -Raw -LiteralPath $(ConvertTo-AsoPsLiteral $tokFile) | ConvertFrom-Json; Remove-Item -LiteralPath $(ConvertTo-AsoPsLiteral $tokFile) -Force -ErrorAction SilentlyContinue; if (-not `$aso.arm) { throw 'No Azure access token was handed over - start the assessment again.' }; Connect-AzAccount -AccessToken `$aso.arm $(if ($tok.graph) { '-GraphAccessToken $aso.graph ' })-AccountId `$aso.account -Tenant $(ConvertTo-AsoPsLiteral $Tenant.TenantId) -ErrorAction Stop | Out-Null"
-    $pre = if ($useBundle) { "`$env:PSModulePath = $(ConvertTo-AsoPsLiteral $modPath) + [IO.Path]::PathSeparator + `$env:PSModulePath; " } else { '' }
-    $cmd = "${pre}Import-Module Az.Accounts; $connect; & $(ConvertTo-AsoPsLiteral $script) $scope -OutputPath $(ConvertTo-AsoPsLiteral $out)"
+    $cmd = "$(New-AsoAzAuthSnippet -Tenant $Tenant); & $(ConvertTo-AsoPsLiteral $script) @auth $scope -OutputPath $(ConvertTo-AsoPsLiteral $out)"
     if (Test-Path $waiver) { $cmd += " -WaiverPath $(ConvertTo-AsoPsLiteral $waiver)" }
     if ($prev) { $cmd += " -PreviousReportPath $(ConvertTo-AsoPsLiteral $prev.FullName)" }
-    Start-AsoConsole -Title "ALSecuro - Azure baseline - $($Tenant.DisplayName)" -Command $cmd -WorkingDirectory (Get-AsoAzureDir)
+    Start-AsoHiddenRun -Title "ALSecuro - Azure baseline - $($Tenant.DisplayName)" -Command $cmd -WorkingDirectory (Get-AsoAzureDir) -LogFile (Get-AsoAzureAuditLog $Tenant)
 }
 
 function Start-AsoAzureRemediation {
-    # Interactive, per-finding remediation (never unattended). Uses the newest audit JSON of the tenant.
-    param([Parameter(Mandatory)]$Tenant, [switch]$WhatIf)
+    # Interactive, per-finding remediation (never unattended; every change is confirmed in the window). Uses the newest audit JSON of the tenant, optionally limited to some controls.
+    param([Parameter(Mandatory)]$Tenant, [switch]$WhatIf, [string[]]$ControlIds)
     $ready = Get-AsoAzureRemediationReadiness
-    if (-not $ready.Ready) { throw "Azure remediation needs these files next to the scripts in vendor/azure: $($ready.Missing -join ', ')" }
+    if (-not $ready.Ready) { throw "Azure remediation needs these files in vendor/azure: $($ready.Missing -join ', ')" }
     $out = Join-Path (Get-AsoTenantDir $Tenant.TenantId) 'azure'
     $audit = Get-ChildItem $out -Filter 'AzureSecurityAudit_*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if (-not $audit) { throw 'Run the Azure audit first.' }
     $script = Join-Path (Get-AsoAzureDir) 'Invoke-AzureSecurityRemediation.ps1'
-    $modPath0 = Join-Path (Get-AsoZtRoot) 'appdata/ZeroTrustAssessment/Modules'; $pre0 = if (Test-Path $modPath0) { "`$env:PSModulePath = $(ConvertTo-AsoPsLiteral $modPath0) + [IO.Path]::PathSeparator + `$env:PSModulePath; " } else { '' }
     if (-not $WhatIf -and -not (Test-AsoSignedIn -Tenant $Tenant -Client ArmWrite)) { throw 'NeedsAzureWrite: sign in for Azure changes first.' }
-    $cmd = "${pre0}Import-Module Az.Accounts; $(New-AsoAzConnectSnippet -Tenant $Tenant -Write:(-not $WhatIf)); & $(ConvertTo-AsoPsLiteral $script) -AuditReportPath $(ConvertTo-AsoPsLiteral $audit.FullName) -OutputPath $(ConvertTo-AsoPsLiteral $out) -WaiverPath $(ConvertTo-AsoPsLiteral (Join-Path $out 'waivers.json'))"
+    $cmd = "$(New-AsoAzAuthSnippet -Tenant $Tenant -Write:(-not $WhatIf)); & $(ConvertTo-AsoPsLiteral $script) @auth -AuditReportPath $(ConvertTo-AsoPsLiteral $audit.FullName) -OutputPath $(ConvertTo-AsoPsLiteral $out) -WaiverPath $(ConvertTo-AsoPsLiteral (Join-Path $out 'waivers.json'))"
+    $ids = @($ControlIds | Where-Object { $_ -match '^[A-Z]{2,4}-\d{2}$' }); if ($ids.Count) { $cmd += ' -ControlId ' + (($ids | ForEach-Object { "'$_'" }) -join ',') }
     if ($WhatIf) { $cmd += ' -WhatIf' }
     Start-AsoConsole -Title "ALSecuro - Azure remediation - $($Tenant.DisplayName)" -Command $cmd -WorkingDirectory (Get-AsoAzureDir)
 }
@@ -110,13 +104,13 @@ function Start-AsoAzureRollback {
     $out = Join-Path (Get-AsoTenantDir $Tenant.TenantId) 'azure'
     $snap = Get-ChildItem $out -Filter 'RemediationSnapshot_*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if (-not $snap) { throw 'No remediation snapshot found for this customer.' }
-    $modPath1 = Join-Path (Get-AsoZtRoot) 'appdata/ZeroTrustAssessment/Modules'; $pre1 = if (Test-Path $modPath1) { "`$env:PSModulePath = $(ConvertTo-AsoPsLiteral $modPath1) + [IO.Path]::PathSeparator + `$env:PSModulePath; " } else { '' }
     if (-not $WhatIf -and -not (Test-AsoSignedIn -Tenant $Tenant -Client ArmWrite)) { throw 'NeedsAzureWrite: sign in for Azure changes first.' }
-    $cmd = "${pre1}Import-Module Az.Accounts; $(New-AsoAzConnectSnippet -Tenant $Tenant -Write:(-not $WhatIf)); & $(ConvertTo-AsoPsLiteral (Join-Path (Get-AsoAzureDir) 'Invoke-AzureSecurityRollback.ps1')) -SnapshotPath $(ConvertTo-AsoPsLiteral $snap.FullName) -OutputPath $(ConvertTo-AsoPsLiteral $out)"
+    $cmd = "$(New-AsoAzAuthSnippet -Tenant $Tenant -Write:(-not $WhatIf)); & $(ConvertTo-AsoPsLiteral (Join-Path (Get-AsoAzureDir) 'Invoke-AzureSecurityRollback.ps1')) @auth -SnapshotPath $(ConvertTo-AsoPsLiteral $snap.FullName) -OutputPath $(ConvertTo-AsoPsLiteral $out)"
     if ($WhatIf) { $cmd += ' -WhatIf' }
     Start-AsoConsole -Title "ALSecuro - Azure rollback - $($Tenant.DisplayName)" -Command $cmd -WorkingDirectory (Get-AsoAzureDir)
 }
 
+function Get-AsoAzSevRank([string]$s) { switch ($s) { 'Critical' { 0 } 'High' { 1 } 'Medium' { 2 } 'Low' { 3 } default { 4 } } }
 function Import-AsoAzureReport {
     param([Parameter(Mandatory)]$Tenant)
     $dir = Join-Path (Get-AsoTenantDir $Tenant.TenantId) 'azure'
@@ -139,6 +133,37 @@ function Import-AsoAzureReport {
         $hi = @($grp.Group | Where-Object Severity -eq 'High').Count
         $res.Findings.Add((New-AsoFinding -Severity $(if ($hi) { 'High' } else { 'Medium' }) -Title "Azure: $($grp.Name)" -Detail ((@($grp.Group | Select-Object -ExpandProperty ControlId -Unique | Select-Object -First 8)) -join ', ') -Count $grp.Count -Recommendation 'Use Remediate (interactive) in the Azure tab.'))
     }
+    # ---- Defender for Cloud insights (secure score, recommendations, alerts) ----
+    $mdc = @($doc.DefenderForCloud | Where-Object { $_ -and [string]$_.Status -eq 'Active' })
+    if ($mdc.Count) {
+        $pcts = @($mdc | Where-Object { $_.SecureScore -and $_.SecureScore.Available } | ForEach-Object { [double]$_.SecureScore.Percentage })
+        $avg = if ($pcts.Count) { [int][math]::Round(($pcts | Measure-Object -Average).Average, 0) } else { $null }
+        $recU = 0; $recH = 0; $alA = 0; $alH = 0; foreach ($m in $mdc) { $recU += [int]$m.RecommendationSummary.Unhealthy; $recH += [int]$m.RecommendationSummary.High; $alA += [int]$m.AlertSummary.Active; $alH += [int]$m.AlertSummary.High }
+        $res.Kpis.Add((New-AsoKpi 'mdcSecureScore' 'Defender for Cloud secure score' $avg $(if ($null -eq $avg) { 'info' } elseif ($avg -ge 70) { 'ok' } elseif ($avg -ge 50) { 'warn' } else { 'bad' }) '%'))
+        $res.Kpis.Add((New-AsoKpi 'mdcRecommendations' 'Open Defender recommendations' $recU $(if ($recU) { 'warn' } else { 'ok' })))
+        $res.Kpis.Add((New-AsoKpi 'mdcHighRecs' 'High-severity recommendations' $recH $(if ($recH) { 'bad' } else { 'ok' })))
+        $res.Kpis.Add((New-AsoKpi 'mdcAlerts' 'Active Defender for Cloud alerts' $alA $(if ($alA) { 'bad' } else { 'ok' })))
+        $rrows = New-Object System.Collections.Generic.List[object]
+        foreach ($m in $mdc) { foreach ($r in @($m.Recommendations)) { $rrows.Add([pscustomobject]@{ Subscription = [string]$m.SubscriptionName; Recommendation = [string]$r.Recommendation; Severity = [string]$r.Severity; Unhealthy = [int]$r.UnhealthyResources; Healthy = [int]$r.HealthyResources }) } }
+        $res.Tables.Add((New-AsoTable 'mdcrecs' 'Defender for Cloud recommendations' @((New-AsoCol Subscription 'Subscription'), (New-AsoCol Recommendation 'Recommendation'), (New-AsoCol Severity 'Severity' badge), (New-AsoCol Unhealthy 'Unhealthy resources'), (New-AsoCol Healthy 'Healthy resources')) @($rrows | Sort-Object @{e = { Get-AsoAzSevRank $_.Severity } }, @{e = { -$_.Unhealthy } } | Select-Object -First 300)))
+        $arows = New-Object System.Collections.Generic.List[object]
+        foreach ($m in $mdc) { foreach ($x in @($m.Alerts | Where-Object { $_ })) { $arows.Add([pscustomobject]@{ Subscription = [string]$m.SubscriptionName; Alert = [string]$x.Alert; Severity = [string]$x.Severity; Status = [string]$x.Status; Time = [string]$x.TimeGeneratedUtc; Entity = [string]$x.CompromisedEntity }) } }
+        if ($arows.Count) { $res.Tables.Add((New-AsoTable 'mdcalerts' 'Defender for Cloud alerts' @((New-AsoCol Subscription 'Subscription'), (New-AsoCol Alert 'Alert'), (New-AsoCol Severity 'Severity' badge), (New-AsoCol Status 'Status' badge), (New-AsoCol Time 'Time'), (New-AsoCol Entity 'Entity')) @($arows | Select-Object -First 200))) }
+    }
+    # ---- drift since the previous audit ----
+    $dr = $doc.Drift
+    if ($dr -and $dr.SummaryCounts) {
+        $res.Kpis.Add((New-AsoKpi 'driftNew' 'New findings since the last audit' ([int]$dr.SummaryCounts.NewNonCompliant + [int]$dr.SummaryCounts.Regressed) $(if ([int]$dr.SummaryCounts.NewNonCompliant + [int]$dr.SummaryCounts.Regressed) { 'warn' } else { 'ok' })))
+        $res.Kpis.Add((New-AsoKpi 'driftFixed' 'Fixed since the last audit' ([int]$dr.SummaryCounts.Fixed) 'info'))
+        $dl = @($dr.Deltas | Where-Object { $_ -and [string]$_.DriftState -notin 'Unchanged', 'Baseline' })
+        if ($dl.Count) { $res.Tables.Add((New-AsoTable 'drift' 'Changes since the last audit' @((New-AsoCol DriftState 'Change' badge), (New-AsoCol ControlId 'Control'), (New-AsoCol Area 'Area'), (New-AsoCol ResourceName 'Resource'), (New-AsoCol PreviousStatus 'Before'), (New-AsoCol CurrentStatus 'Now')) @($dl | Select-Object DriftState, ControlId, Area, ResourceName, PreviousStatus, CurrentStatus | Select-Object -First 300))) }
+    }
+    # ---- one row per failing control (what remediation works on) ----
+    $byc = New-Object System.Collections.Generic.List[object]
+    foreach ($g in ($nc | Group-Object ControlId)) { $f0 = $g.Group[0]; $byc.Add([pscustomobject]@{ ControlId = [string]$g.Name; ControlName = [string]$f0.ControlName; Area = [string]$f0.Area; Severity = [string]$f0.Severity; Resources = $g.Count; AutoRemediable = [string]$f0.AutoRemediable; Impact = [string]$f0.ImpactLevel; Hint = [string]$f0.RemediationHint }) }
+    $res.Tables.Add((New-AsoTable 'bycontrol' 'Failing controls (remediation plan)' @((New-AsoCol ControlId 'Control'), (New-AsoCol ControlName 'Check'), (New-AsoCol Area 'Area'), (New-AsoCol Severity 'Severity' badge), (New-AsoCol Resources 'Resources'), (New-AsoCol AutoRemediable 'Auto-remediable'), (New-AsoCol Impact 'Impact'), (New-AsoCol Hint 'How to fix')) @($byc | Sort-Object @{e = { Get-AsoAzSevRank $_.Severity } }, ControlId)))
+    $wa = @($doc.Results | Where-Object { $_.WaiverStatus -and $_.WaiverStatus -notin 'None', '' })
+    if ($wa.Count) { $res.Tables.Add((New-AsoTable 'waivers' 'Waivers (risk accepted / false positive / expired)' @((New-AsoCol ControlId 'Control'), (New-AsoCol WaiverStatus 'Waiver' badge), (New-AsoCol ResourceName 'Resource'), (New-AsoCol WaiverExpiresUtc 'Expires'), (New-AsoCol WaiverJustification 'Justification')) @($wa | Select-Object ControlId, WaiverStatus, ResourceName, WaiverExpiresUtc, WaiverJustification | Select-Object -First 200))) }
     $res.Notes.Add("Source: $($file.Name)")
     $res.Tables.Add((New-AsoTable 'findings' 'Azure findings' @((New-AsoCol ControlId 'Control'), (New-AsoCol Status 'Status' badge), (New-AsoCol Severity 'Severity' badge), (New-AsoCol Area 'Area'), (New-AsoCol ControlName 'Check'), (New-AsoCol SubscriptionName 'Subscription'), (New-AsoCol ResourceName 'Resource'),
                 (New-AsoCol CurrentValue 'Current'), (New-AsoCol ExpectedValue 'Expected'), (New-AsoCol AutoRemediable 'Auto-remediable'), (New-AsoCol WaiverStatus 'Waiver'), (New-AsoCol RemediationHint 'Hint')) `

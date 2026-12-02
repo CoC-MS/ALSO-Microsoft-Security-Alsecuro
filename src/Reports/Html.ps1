@@ -34,6 +34,7 @@ $script:AsoDashColumns = @(
     @{ A = 'Devices'; K = 'nonCompliant'; H = 'Non-compliant' }
     @{ A = 'Devices'; K = 'inactiveIntune'; H = 'Inactive devices' }
     @{ A = 'AzureBaseline'; K = 'nonCompliant'; H = 'Azure findings' }
+    @{ A = 'AzureBaseline'; K = 'mdcRecommendations'; H = 'Defender recs' }
 )
 
 function Get-AsoLogoDataUri {

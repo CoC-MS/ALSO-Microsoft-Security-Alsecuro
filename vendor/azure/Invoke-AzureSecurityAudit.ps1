@@ -20,7 +20,8 @@
 
 .PARAMETER SubscriptionId
     One or more Azure Subscription IDs to audit. If omitted (and neither -AllSubscriptions nor -ManagementGroupId
-    is specified), audits the active AzContext subscription.
+    is specified), audits the default subscription of the session (Azure CLI default, $env:AZURE_SUBSCRIPTION_ID, or the
+    only accessible subscription).
 
 .PARAMETER AllSubscriptions
     Audit all Enabled subscriptions accessible to the signed-in Azure account.
@@ -60,6 +61,39 @@
 
 .PARAMETER PassThru
     Return the raw finding objects to the PowerShell pipeline.
+
+.PARAMETER SkipDefenderInsights
+    Skip the Microsoft Defender for Cloud insights section (secure score, recommendations, alerts). The section is
+    read-only, informational (it does not affect the compliance score) and shows "Not Applicable" for subscriptions
+    where Defender for Cloud is not enabled. It runs when -Area is omitted or includes 'Defender for Cloud'.
+
+.PARAMETER AuthMethod
+    How to sign in. No PowerShell module is needed for any method.
+      Auto             (default) Cloud Shell / Managed Identity, else an existing 'az login' session, else DeviceCode.
+      DeviceCode       Interactive device-code sign-in (MFA-capable).
+      ServicePrincipal App registration; requires -TenantId, -ClientId, -ClientSecret.
+      ManagedIdentity  System- or user-assigned (-ManagedIdentityClientId) managed identity.
+      AzCli            Re-use the Azure CLI session.
+      AccessToken      Supply -AccessToken (ARM) and optionally -GraphAccessToken (Microsoft Graph).
+    If a session already exists from .\Connect-AzureSecurity.ps1 and no auth parameter is given, it is re-used.
+
+.PARAMETER TenantId
+    Entra tenant ID or domain (required for ServicePrincipal; optional otherwise).
+
+.PARAMETER ClientId
+    Application (client) ID for ServicePrincipal sign-in.
+
+.PARAMETER ClientSecret
+    Client secret (SecureString) for ServicePrincipal sign-in.
+
+.PARAMETER ManagedIdentityClientId
+    Client ID of a user-assigned managed identity (omit for system-assigned).
+
+.PARAMETER AccessToken
+    ARM bearer token (SecureString) for AuthMethod AccessToken.
+
+.PARAMETER GraphAccessToken
+    Optional Microsoft Graph bearer token (SecureString). Without it, IAM-03 and IAM-06 report Manual.
 
 .EXAMPLE
     .\Invoke-AzureSecurityAudit.ps1
@@ -123,27 +157,37 @@ param(
     [switch]$SkipHtmlReport,
 
     [Parameter()]
-    [switch]$PassThru
+    [switch]$PassThru,
+
+    [Parameter()]
+    [switch]$SkipDefenderInsights,
+
+    [Parameter()]
+    [ValidateSet('Auto', 'DeviceCode', 'ServicePrincipal', 'ManagedIdentity', 'AzCli', 'AccessToken')]
+    [string]$AuthMethod = 'Auto',
+
+    [Parameter()]
+    [string]$TenantId,
+
+    [Parameter()]
+    [string]$ClientId,
+
+    [Parameter()]
+    [System.Security.SecureString]$ClientSecret,
+
+    [Parameter()]
+    [string]$ManagedIdentityClientId,
+
+    [Parameter()]
+    [System.Security.SecureString]$AccessToken,
+
+    [Parameter()]
+    [System.Security.SecureString]$GraphAccessToken
 )
 
 $ErrorActionPreference = 'Stop'
 
-# 1. Verify required modules
-$requiredModules = @('Az.Accounts', 'Az.ResourceGraph')
-$missingModules = @()
-foreach ($mod in $requiredModules) {
-    if (-not (Get-Module -ListAvailable -Name $mod)) {
-        $missingModules += $mod
-    }
-}
-if ($missingModules.Count -gt 0) {
-    throw "Missing required PowerShell module(s): $($missingModules -join ', '). Install with: Install-Module $($missingModules -join ', ') -Scope CurrentUser"
-}
-foreach ($mod in $requiredModules) {
-    Import-Module -Name $mod -ErrorAction Stop
-}
-
-# 2. Load configuration & libraries
+# 1. Load configuration & libraries (no PowerShell modules are imported; all Azure access is REST)
 if (-not (Test-Path -Path $ConfigPath)) {
     throw "Baseline configuration file not found at: $ConfigPath"
 }
@@ -152,8 +196,10 @@ $config = Get-Content -Path $ConfigPath -Raw | ConvertFrom-Json
 $libDir    = Join-Path $PSScriptRoot 'lib'
 $checksDir = Join-Path $PSScriptRoot 'checks'
 . (Join-Path $libDir 'CoreApi.ps1')
+. (Join-Path $libDir 'RestAuth.ps1')
 . (Join-Path $libDir 'SchemaAndState.ps1')
 . (Join-Path $libDir 'HtmlReporter.ps1')
+. (Join-Path $libDir 'DefenderInsights.ps1')
 . (Join-Path $checksDir '01-AccessIdentity.ps1')
 . (Join-Path $checksDir '02-Compute.ps1')
 . (Join-Path $checksDir '03-InfraNetworking.ps1')
@@ -165,10 +211,10 @@ $checksDir = Join-Path $PSScriptRoot 'checks'
 
 Initialize-CoreApiState
 
-# 3. Validate Azure session & resolve target subscriptions
-$azContext = Get-AzContext -ErrorAction SilentlyContinue
-if (-not $azContext -or -not $azContext.Account) {
-    throw "No active Azure session found. Please run 'Connect-AzAccount' first."
+# 3. Sign in over REST (or reuse the session created by Connect-AzureSecurity.ps1) & resolve target subscriptions
+$azContext = Initialize-AzSecContext -BoundParameters $PSBoundParameters
+if (-not $azContext -or -not $azContext.Account.Id) {
+    throw 'No active Azure session could be established.'
 }
 
 $scopeType = if ($ManagementGroupId) {
@@ -238,6 +284,8 @@ $stages = @(
 $filterAreas = if ($Area) { @($Area) } else { @() }
 $filterControls = if ($ControlId) { @($ControlId | ForEach-Object { $_.ToUpperInvariant() }) } else { @() }
 $allResults = New-Object System.Collections.Generic.List[object]
+$defenderInsights = New-Object System.Collections.Generic.List[object]
+$collectInsights = (-not $SkipDefenderInsights) -and ($filterAreas.Count -eq 0 -or ($filterAreas -contains 'Defender for Cloud'))
 
 $subIndex = 0
 foreach ($sub in $targetSubs) {
@@ -266,9 +314,25 @@ foreach ($sub in $targetSubs) {
             }
         }
     }
+
+    if ($collectInsights) {
+        Write-UiLine "  [*] Collecting Defender for Cloud insights (secure score, recommendations, alerts)..." -ForegroundColor Yellow
+        try {
+            $defenderInsights.Add((Get-DefenderInsight -SubscriptionId $sub.Id -SubscriptionName $sub.Name))
+        } catch {
+            Write-UiLine "  [!] Defender for Cloud insights failed: $($_.Exception.Message)" -ForegroundColor DarkYellow
+            $defenderInsights.Add([PSCustomObject]@{
+                SubscriptionId = $sub.Id; SubscriptionName = $sub.Name; Status = 'Error'; Tier = 'Unknown'
+                StatusDetail = $_.Exception.Message; EnabledPlans = @()
+                SecureScore = [PSCustomObject]@{ Available = $false; Current = $null; Max = $null; Percentage = $null }
+                SecureScoreControls = @(); RecommendationSummary = $null; Recommendations = @(); AlertSummary = $null; Alerts = @()
+            })
+        }
+    }
 }
 
 $resultsArray = $allResults.ToArray()
+$insightsArray = $defenderInsights.ToArray()
 
 # 6. Apply expiry-enforced waivers
 $waiversApplied = $null
@@ -325,6 +389,7 @@ $jsonPayload = [ordered]@{
     Summary        = $summary
     WaiversApplied = $waiversApplied
     Drift          = $drift
+    DefenderForCloud = $insightsArray
     BaselineConfig = $config
     Results        = $resultsArray
 }
@@ -332,7 +397,7 @@ Export-Utf8NoBomFile -Path $jsonFile -Content ($jsonPayload | ConvertTo-Json -De
 $resultsArray | Export-Csv -Path $csvFile -NoTypeInformation -Encoding UTF8
 
 if (-not $SkipHtmlReport) {
-    Export-BaselineHtmlReport -Results $resultsArray -Summary $summary -Metadata $metadata -OutputPath $htmlFile -ReportMode 'Audit' -Drift $drift -WaiversApplied $waiversApplied
+    Export-BaselineHtmlReport -Results $resultsArray -Summary $summary -Metadata $metadata -OutputPath $htmlFile -ReportMode 'Audit' -Drift $drift -WaiversApplied $waiversApplied -DefenderInsights $insightsArray
 }
 
 $downloadZipPath = ''
@@ -366,6 +431,22 @@ if ($summary.BySubscription.Count -gt 1) {
 
 $summary.ByArea | Format-Table -AutoSize Area, Compliant, NonCompliant, RiskAccepted, FalsePositive, NotApplicable, Manual, Errors, @{Label='Raw %'; Expression={$_.RawComplianceScore}}, @{Label='Eff %'; Expression={$_.EffectiveComplianceScore}}
 
+if ($collectInsights) {
+    Write-UiLine "Microsoft Defender for Cloud (informational, not part of the score):" -ForegroundColor Cyan
+    foreach ($di in $insightsArray) {
+        if ($di.Status -eq 'NotApplicable') {
+            Write-UiLine ("  {0}: Not Applicable - Defender for Cloud is not enabled" -f $di.SubscriptionName) -ForegroundColor Gray
+        } elseif ($di.Status -eq 'Error') {
+            Write-UiLine ("  {0}: Error - {1}" -f $di.SubscriptionName, $di.StatusDetail) -ForegroundColor Red
+        } else {
+            $ss = if ($di.SecureScore.Available) { "{0}/{1} ({2}%)" -f $di.SecureScore.Current, $di.SecureScore.Max, $di.SecureScore.Percentage } else { 'Not Applicable' }
+            $rc = if ($di.RecommendationSummary) { "{0} unhealthy ({1} High)" -f $di.RecommendationSummary.Unhealthy, $di.RecommendationSummary.High } else { 'n/a' }
+            $ac = if ($di.AlertSummary) { "{0} in last {1}d ({2} active)" -f $di.AlertSummary.Total, $di.AlertSummary.LookbackDays, $di.AlertSummary.Active } else { 'n/a' }
+            Write-UiLine ("  {0}: Secure Score {1} | Recommendations {2} | Alerts {3}" -f $di.SubscriptionName, $ss, $rc, $ac) -ForegroundColor White
+        }
+    }
+    Write-UiLine "" -ForegroundColor White
+}
 Write-UiLine "Reports saved:" -ForegroundColor Cyan
 Write-UiLine "  JSON : $jsonFile" -ForegroundColor White
 Write-UiLine "  CSV  : $csvFile" -ForegroundColor White

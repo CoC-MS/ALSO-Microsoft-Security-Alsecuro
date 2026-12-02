@@ -1,0 +1,30 @@
+{
+  "SchemaVersion": "2.0",
+  "UpdatedUtc": "2026-11-26T00:00:00Z",
+  "Waivers": [
+    {
+      "SubscriptionId": "00000000-0000-0000-0000-000000000000",
+      "ControlId": "NET-07",
+      "ResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-legacy/providers/Microsoft.Storage/storageAccounts/salegacy01",
+      "ResourceName": "salegacy01",
+      "Decision": "RiskAccepted",
+      "Justification": "Legacy vendor ERP integration requires SAS key until Q2 migration to Entra Managed Identity.",
+      "ApprovedBy": "security-architect@contoso.com",
+      "ApprovedUtc": "2026-11-26T00:00:00Z",
+      "ExpiresUtc": "2027-02-24T00:00:00Z",
+      "TicketRef": "SEC-1042"
+    },
+    {
+      "SubscriptionId": "00000000-0000-0000-0000-000000000000",
+      "ControlId": "RES-03",
+      "ResourceId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-scratch/providers/Microsoft.Storage/storageAccounts/satempbuild01",
+      "ResourceName": "satempbuild01",
+      "Decision": "FalsePositive",
+      "Justification": "Ephemeral CI build cache; LRS redundancy is intentional.",
+      "ApprovedBy": "security-architect@contoso.com",
+      "ApprovedUtc": "2026-11-26T00:00:00Z",
+      "ExpiresUtc": "2027-05-25T00:00:00Z",
+      "TicketRef": "SEC-1043"
+    }
+  ]
+}

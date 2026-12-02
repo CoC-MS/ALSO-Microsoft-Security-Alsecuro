@@ -1,0 +1,105 @@
+{
+  "baselineName": "Custom Azure Basic Security Baseline",
+  "baselineVersion": "2.0.0",
+  "thresholds": {
+    "minSubscriptionOwners": 2,
+    "maxSubscriptionOwners": 3,
+    "breakGlassPrincipalIds": [],
+    "disallowedWildcardActions": [
+      "*",
+      "*/*",
+      "*/write",
+      "*/delete",
+      "Microsoft.Authorization/*",
+      "Microsoft.Authorization/*/write",
+      "Microsoft.Authorization/*/delete"
+    ],
+    "pimMonitoredRoleDefinitionIds": [
+      "8e3af657-a8ff-443c-a75c-2fe8c4bcb635",
+      "b24988ac-6180-42a0-ab88-20f7382dd24c",
+      "18d7d88d-d35e-4fb5-a5c3-7773c20a72d9",
+      "f58310d9-a9f6-439a-9e8d-f62e7b41a168"
+    ],
+    "maxStandingPrivilegedAssignments": 0,
+    "diskEncryptionMode": "Any",
+    "restrictedInboundPorts": [22, 3389, 5985, 5986, 1433, 3306, 5432],
+    "exemptSubnetNames": [
+      "GatewaySubnet",
+      "AzureFirewallSubnet",
+      "AzureFirewallManagementSubnet",
+      "AzureBastionSubnet",
+      "RouteServerSubnet"
+    ],
+    "allowedPublicIpAttachmentTypes": [
+      "microsoft.network/applicationgateways",
+      "microsoft.network/azurefirewalls",
+      "microsoft.network/bastionhosts",
+      "microsoft.network/virtualnetworkgateways",
+      "microsoft.network/natgateways"
+    ],
+    "requiredActivityLogCategories": [
+      "Administrative",
+      "Security",
+      "Policy",
+      "Alert"
+    ],
+    "requiredActivityLogAlertOperations": [
+      "Microsoft.Authorization/policyAssignments/write",
+      "Microsoft.Authorization/policyAssignments/delete",
+      "Microsoft.Network/networkSecurityGroups/write",
+      "Microsoft.Network/networkSecurityGroups/delete",
+      "Microsoft.Security/securitySolutions/write",
+      "Microsoft.Security/securitySolutions/delete",
+      "Microsoft.KeyVault/vaults/delete",
+      "Microsoft.Authorization/roleAssignments/write"
+    ],
+    "minActivityLogAlertCoverageCount": 3,
+    "minLogAnalyticsRetentionDays": 90,
+    "minBlobSoftDeleteDays": 7,
+    "allowedStorageRedundancySkus": [
+      "Standard_ZRS",
+      "Standard_GRS",
+      "Standard_RAGRS",
+      "Standard_GZRS",
+      "Standard_RAGZRS",
+      "Premium_ZRS"
+    ],
+    "allowedRecoveryVaultRedundancy": [
+      "GeoRedundant",
+      "ZoneRedundant"
+    ],
+    "requireRecoveryVaultImmutability": false,
+    "sqlFlagAllowAzureServicesRule": true,
+    "criticalLockResourceTypes": [
+      "microsoft.keyvault/vaults",
+      "microsoft.network/virtualnetworks",
+      "microsoft.recoveryservices/vaults",
+      "microsoft.sql/servers",
+      "microsoft.containerservice/managedclusters"
+    ],
+    "expectedDefenderPlans": [
+      "CloudPosture",
+      "VirtualMachines",
+      "StorageAccounts",
+      "SqlServers",
+      "KeyVaults",
+      "Containers",
+      "AppServices",
+      "Arm",
+      "OpenSourceRelationalDatabases",
+      "CosmosDbs"
+    ]
+  },
+  "exclusions": {
+    "resourceGroups": [
+      "NetworkWatcherRG",
+      "DefaultResourceGroup-*",
+      "cloud-shell-storage-*",
+      "MC_*"
+    ],
+    "tags": {
+      "SecurityBaselineExempt": "true"
+    }
+  },
+  "disabledControls": []
+}

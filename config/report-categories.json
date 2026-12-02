@@ -461,6 +461,42 @@
       "cat": "Azure",
       "sub": "*",
       "drill": "azureHigh"
+    },
+    {
+      "key": "mdcRecs",
+      "label": "Open Defender for Cloud recommendations",
+      "field": "mdcRecs",
+      "sev": "warn",
+      "cat": "Azure",
+      "sub": "Defender for Cloud",
+      "drill": "mdcRecs"
+    },
+    {
+      "key": "mdcHighRecs",
+      "label": "High-severity Defender recommendations",
+      "field": "mdcHighRecs",
+      "sev": "bad",
+      "cat": "Azure",
+      "sub": "Defender for Cloud",
+      "drill": "mdcHighRecs"
+    },
+    {
+      "key": "mdcAlerts",
+      "label": "Active Defender for Cloud alerts",
+      "field": "mdcAlerts",
+      "sev": "bad",
+      "cat": "Azure",
+      "sub": "Defender for Cloud",
+      "drill": "mdcAlerts"
+    },
+    {
+      "key": "azureDriftNew",
+      "label": "Azure findings new since the last audit",
+      "field": "azureDriftNew",
+      "sev": "warn",
+      "cat": "Azure",
+      "sub": "*",
+      "drill": "azureDriftNew"
     }
   ],
   "columns": [

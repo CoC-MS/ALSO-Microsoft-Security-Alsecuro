@@ -1,0 +1,30 @@
+{
+  "remediationProfile": "Custom Azure Basic Security Baseline Remediation",
+  "version": "2.0.0",
+  "defaults": {
+    "diagnosticSettingName": "baseline-security-diag",
+    "requiredActivityLogCategories": [
+      "Administrative",
+      "Security",
+      "Policy",
+      "Alert"
+    ],
+    "logAnalyticsRetentionDays": 90,
+    "blobSoftDeleteDays": 7,
+    "flowLogRetentionDays": 90,
+    "diskNetworkAccessPolicy": "DenyAll",
+    "webAppMinTlsVersion": "1.2",
+    "webAppFtpsState": "Disabled",
+    "storageMinTlsVersion": "TLS1_2",
+    "lockName": "Baseline-CanNotDelete",
+    "alertMinSeverity": "High",
+    "notifySubscriptionRoles": [
+      "Owner"
+    ],
+    "defenderVmSubPlan": "P2",
+    "defenderStorageSubPlan": "PerStorageAccount",
+    "defaultWaiverExpiryDays": 90,
+    "verifyMaxPollAttempts": 4,
+    "verifyPollIntervalSeconds": 5
+  }
+}

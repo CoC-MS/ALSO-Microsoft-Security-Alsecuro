@@ -214,6 +214,14 @@ function Invoke-AsoApi {
         'GET ping' { return @{ ok = $true } }
         'POST quit' { $script:Web.Running = $false; return @{ ok = $true } }
         'GET purview/log' { return Api-PurviewLog $Query }
+        'GET azure/plan' {
+            # Failing controls of the latest Azure baseline audit of the chosen customers (what Azure remediation can work on)
+            $rows = @(); foreach ($id in @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' })) {
+                $c = Get-AsoCustomer $id; if (-not $c) { continue }; $r = Get-AsoResult $id 'AzureBaseline'; if (-not $r) { continue }
+                $tb = @($r.Tables | Where-Object { $_.Id -eq 'bycontrol' })[0]; if (-not $tb) { continue }
+                foreach ($x in @($tb.Rows)) { $rows += [pscustomobject]@{ id = "$id|$($x.ControlId)"; tenantId = $id; tenant = $c.DisplayName; controlId = [string]$x.ControlId; check = [string]$x.ControlName; area = [string]$x.Area; severity = [string]$x.Severity; resources = [int]$x.Resources; auto = ([string]$x.AutoRemediable -in 'True', 'Yes', 'true'); impact = [string]$x.Impact; hint = [string]$x.Hint } }
+            }
+            return @{ ok = $true; rows = $rows } }
         'GET messages' { return @{ ok = $true; jobs = @(Get-AsoJobHistoryPersisted) } }
         'GET log' {
             $f = Join-Path (Get-AsoSubDir 'logs') ('aso-{0}.log' -f (Get-Date).ToString('yyyyMMdd')); $pos = [long]($Query['pos']); if (-not $pos) { $pos = 0 }
@@ -421,9 +429,23 @@ function Get-AsoApiState {
 }
 
 # ---------- operations ----------
-function Test-AsoAzureModules {
-    $mp = Join-Path (Get-AsoZtRoot) 'appdata/ZeroTrustAssessment/Modules'
-    @('Az.Accounts', 'Az.ResourceGraph' | Where-Object { -not (Get-Module -ListAvailable -Name $_) -and -not (Test-Path (Join-Path $mp $_)) })
+function Complete-AsoAzureAudit($Tenant) {
+    # Runs when the hidden Azure baseline audit has ended: import the report, record the outcome for the Message center (job history).
+    $log = ''; try { $log = (Get-AsoPurviewLogInfoFile (Get-AsoAzureAuditLog $Tenant)).text } catch { }
+    $res = $null; $err = ''
+    try { $res = Import-AsoAzureReport -Tenant $Tenant } catch { $err = $_.Exception.Message }
+    $ok = [bool]$res -and -not $err
+    $info = [pscustomobject]@{ id = ++$script:JobSeq; name = "Azure baseline - $($Tenant.DisplayName)"; state = $(if ($ok) { 'done' } else { 'failed' }); summary = $(if ($ok) { 'Azure security baseline (47 controls) finished and imported.' } else { '' }); error = $(if ($ok) { '' } else { "The Azure baseline audit produced no report. $err $(if ($log) { $log.Substring([math]::Max(0, $log.Length - 800)) })".Trim() }); started = (Get-Date).ToUniversalTime().ToString('o'); finished = (Get-Date).ToUniversalTime().ToString('o'); quiet = $false }
+    $script:JobHistory.Insert(0, $info); if ($script:JobHistory.Count -gt 25) { $script:JobHistory.RemoveAt(25) }; Add-AsoJobHistoryPersisted $info
+}
+function Add-AsoAzureAuditTask($Tenant, [string[]]$Subs) {
+    $tt = $Tenant; $s = $Subs
+    $sb = { Start-AsoAzureAudit -Tenant $tt -SubscriptionIds $s }.GetNewClosure(); $ex = { Complete-AsoAzureAudit $tt }.GetNewClosure()
+    Add-AsoConsoleTask "Azure baseline - $($tt.DisplayName)" $sb $ex
+}
+function Get-AsoPurviewLogInfoFile([string]$File) {
+    $raw = ''; if (Test-Path -LiteralPath $File) { try { $raw = [IO.File]::ReadAllText($File) } catch { } }
+    [pscustomobject]@{ done = ($raw -match '##DONE##'); text = (($raw -replace '##DONE##', '').Trim()) }
 }
 
 function Api-Assess($Body) {
@@ -469,11 +491,17 @@ function Api-Assess($Body) {
             $pc = $script:PendingConsole; $script:PendingConsole = $null; $notes = @(); $n = 0
             if ($pc -and -not $s.Failed -and @($pc.tenants).Count) {
                 $azure = @{}; foreach ($o in @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['AzureCheck'] })) { $azure[[string]$o.AzureCheck] = $o }
+                $hrs = 24; try { if ((Get-AsoConfig).refresh.azureAuditHours) { $hrs = [double](Get-AsoConfig).refresh.azureAuditHours } } catch { }
                 foreach ($c in @($pc.tenants)) {
-                    $t = $c
+                    $t = Get-AsoCustomer $c.TenantId
+                    # The full 47-control Azure baseline runs hidden in the background for customers with subscriptions and an Azure sign-in (auto runs only when the last report is older than azureAuditHours).
+                    if ($t -and [int]$t.AzureSubCount -gt 0 -and (Test-AsoSignedIn -Tenant $t -Client Arm) -and (Test-Path (Join-Path (Get-AsoAzureDir) 'Invoke-AzureSecurityAudit.ps1'))) {
+                        $last = Get-ChildItem (Join-Path (Get-AsoTenantDir $t.TenantId) 'azure') -Filter 'AzureSecurityAudit_*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+                        if (-not $pc.auto -or -not $last -or ((Get-Date) - $last.LastWriteTime).TotalHours -ge $hrs) { Add-AsoAzureAuditTask $t @(); $n++ }
+                    }
                 }
             }
-            if ($s.Failed -or $pc.auto) { '' } else { (@('Assessment finished.') + $(if ($n) { "$n extra scan(s) queued; results import automatically." }) + $notes) -join ' ' } })
+            if ($s.Failed -or $pc.auto) { '' } else { (@('Assessment finished.') + $(if ($n) { "$n Azure baseline audit(s) started in the background; results import automatically." }) + $notes) -join ' ' } })
     @{ ok = $true }
 }
 
@@ -498,7 +526,7 @@ function Api-Dashboard {
         $sg = Get-AsoKpiMap $res.SitesGroups
         $matrix.Add([pscustomobject]@{ tenantId = $r.tenantId; name = $r.name; domain = $r.domain; session = $r.session; action = $r.action; score = $r.score; critical = $r.critical; high = $r.high
                 alertsHigh = $(if ($null -ne $sa['openHighCritical']) { [int]$sa['openHighCritical'] } else { $null }); alertsOpen = $sa['open']; appsOwners = $(if ($null -ne $total) { "$with / $total" } else { '' }); appsNoOwner = $ea['noOwner']
-                secureScore = $ssk['percent']; vulnCritical = $vk['critical']; vulnHigh = $vk['high']; vulnExploit = $vk['exploitable']; drift = $ts['drift']; tsHigh = $ts['highDrift']; azureNc = $az['nonCompliant']; azureHigh = $azHigh; mfaPct = $am['mfaPct']; globalAdmins = $ro['gaActive']; gaEligible = $ro['gaEligible']; permPriv = $ro['permanentPriv']; guestPriv = $ro['guestPriv']; adminNoMfa = $am['adminNoMfa']; adminNoPhish = $am['adminNoPhishRes']; criticalApps = $ea['riskCritical']; dangerousApps = $ea['dangerousAppPerms']; expiredCreds = $ea['expiredCreds']; caGaps = $ca['gaps']; nonCompliant = $dv['nonCompliant']; inactiveDevices = $dv['inactiveIntune']; unencWindows = $dv['unencryptedWindows']; unencMacOS = $dv['unencryptedmacOS']; unencAndroid = $dv['unencryptedAndroid']; unencIos = $dv['unencryptediOS']; unencTotal = $dv['unencryptedAll']; notUpdated = $dv['notUpdated']
+                secureScore = $ssk['percent']; vulnCritical = $vk['critical']; vulnHigh = $vk['high']; vulnExploit = $vk['exploitable']; drift = $ts['drift']; tsHigh = $ts['highDrift']; azureNc = $az['nonCompliant']; azureHigh = $azHigh; mdcRecs = $az['mdcRecommendations']; mdcHighRecs = $az['mdcHighRecs']; mdcAlerts = $az['mdcAlerts']; azureDriftNew = $az['driftNew']; mfaPct = $am['mfaPct']; globalAdmins = $ro['gaActive']; gaEligible = $ro['gaEligible']; permPriv = $ro['permanentPriv']; guestPriv = $ro['guestPriv']; adminNoMfa = $am['adminNoMfa']; adminNoPhish = $am['adminNoPhishRes']; criticalApps = $ea['riskCritical']; dangerousApps = $ea['dangerousAppPerms']; expiredCreds = $ea['expiredCreds']; caGaps = $ca['gaps']; nonCompliant = $dv['nonCompliant']; inactiveDevices = $dv['inactiveIntune']; unencWindows = $dv['unencryptedWindows']; unencMacOS = $dv['unencryptedmacOS']; unencAndroid = $dv['unencryptedAndroid']; unencIos = $dv['unencryptediOS']; unencTotal = $dv['unencryptedAll']; notUpdated = $dv['notUpdated']
                 inactiveSites = $sg['inactiveSites']; m365NoOwner = $sg['m365NoOwner']; azureStandingOwner = $ro['azureStandingOwner']; azureEligible = $ro['azureEligible']; driftIdentity = $dsub.Identity; driftDevices = $dsub.Devices; driftApps = $dsub.Apps; driftData = $dsub.Data; azSubs = $azsubs; azure = $azure; plan = $r.plan; lastAssessed = $r.lastAssessed; ageMinutes = $r.ageMinutes; stale = ($null -ne $r.ageMinutes -and $r.ageMinutes -gt ($ah * 90)) })
         foreach ($id in (Get-AsoAllResultIds)) {
             $x = Get-AsoResult $r.tenantId $id; if (-not $x -or $id -eq 'SecurityAssessment') { continue }
@@ -530,6 +558,10 @@ function Api-Drill($Query) {
         tsDrift       = @{ Title = 'Tenant-wide settings that differ from the baseline'; R = 'TenantSettings'; T = 'settings'; F = { $_.Status -eq 'Drift' }; C = 'Area', 'Setting', 'Severity', 'Current', 'Expected' }
         tsHigh        = @{ Title = 'High-risk tenant-wide settings that differ from the baseline'; R = 'TenantSettings'; T = 'settings'; F = { $_.Status -eq 'Drift' -and $_.Severity -in 'High', 'Critical' }; C = 'Area', 'Setting', 'Severity', 'Current', 'Expected' }
         azureFindings = @{ Title = 'Azure baseline findings (customers with subscriptions)'; R = 'AzureBaseline'; T = 'findings'; F = { $_.Status -eq 'NonCompliant' }; C = 'Area', 'ControlName', 'Severity', 'SubscriptionName', 'ResourceName' }
+        mdcRecs       = @{ Title = 'Open Defender for Cloud recommendations'; R = 'AzureBaseline'; T = 'mdcrecs'; F = { [int]$_.Unhealthy -gt 0 }; C = 'Subscription', 'Recommendation', 'Severity', 'Unhealthy' }
+        mdcHighRecs   = @{ Title = 'High-severity Defender for Cloud recommendations'; R = 'AzureBaseline'; T = 'mdcrecs'; F = { $_.Severity -in 'High', 'Critical' -and [int]$_.Unhealthy -gt 0 }; C = 'Subscription', 'Recommendation', 'Severity', 'Unhealthy' }
+        mdcAlerts     = @{ Title = 'Active Defender for Cloud alerts'; R = 'AzureBaseline'; T = 'mdcalerts'; F = { $_.Status -ieq 'Active' }; C = 'Subscription', 'Alert', 'Severity', 'Status', 'Time' }
+        azureDriftNew = @{ Title = 'Azure findings that are new since the last audit'; R = 'AzureBaseline'; T = 'drift'; F = { $_.DriftState -in 'NewNonCompliant', 'Regressed' }; C = 'DriftState', 'ControlId', 'Area', 'ResourceName' }
         azureHigh     = @{ Title = 'High-severity Azure baseline findings'; R = 'AzureBaseline'; T = 'findings'; F = { $_.Status -eq 'NonCompliant' -and $_.Severity -in 'High', 'Critical' }; C = 'Area', 'ControlName', 'Severity', 'SubscriptionName', 'ResourceName' }
         vulnCritical  = @{ Title = 'Critical vulnerabilities on devices'; R = 'Vulnerabilities'; T = 'cves'; F = { $_.Severity -eq 'Critical' }; C = 'CveId', 'CvssScore', 'IsExploitAvailable', 'ExposedDevices', 'Software' }
         vulnHigh      = @{ Title = 'High vulnerabilities on devices'; R = 'Vulnerabilities'; T = 'cves'; F = { $_.Severity -eq 'High' }; C = 'CveId', 'CvssScore', 'IsExploitAvailable', 'ExposedDevices', 'Software' }
@@ -794,13 +826,14 @@ function Api-Azure($Body) {
     $t = @(Get-AsoTenantsFromBody $Body); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
     $what = [string]$Body.what; $whatIf = [bool]$Body.whatIf
     $subs = @(([string]$Body.subs -split '[,;\s]+') | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' })
-    if ($what -in 'Remediate', 'Rollback' -and -not $whatIf -and -not $Body.confirmed) { return New-AsoNeedConfirm "$what will CHANGE Azure resources (interactive per finding, with rollback snapshot) for: $(($t | ForEach-Object { $_.DisplayName }) -join ', '). Continue?" }
+    if ($what -eq 'Rollback' -and -not $whatIf -and -not (Test-AsoConfirmed $Body 'UNDO')) { return New-AsoNeedConfirm -Typed 'UNDO' "Roll back the last Azure remediation of: $(($t | ForEach-Object { $_.DisplayName }) -join ', ')? The resources are put back to their saved values (changes since then are overwritten)." }
+    if ($what -eq 'Remediate' -and -not $whatIf -and -not $Body.confirmed) { return New-AsoNeedConfirm "Remediate will CHANGE Azure resources (interactive per finding, with rollback snapshot) for: $(($t | ForEach-Object { $_.DisplayName }) -join ', '). Continue?" }
     if ($what -in 'Remediate', 'Rollback' -and -not $whatIf) { $nw = @($t | Where-Object { $_.Source -ne 'Demo' -and -not (Test-AsoSignedIn -Tenant $_ -Client ArmWrite) }); if ($nw.Count) { return @{ ok = $false; needsAzureWrite = $true; tenantIds = @($nw | ForEach-Object { $_.TenantId }); error = "Sign in for Azure changes: $(($nw | ForEach-Object { $_.DisplayName }) -join ', ')" } } }
     foreach ($c in $t) {
         $tt = $c; $s = $subs; $w = $whatIf
         switch ($what) {
-            'Audit' { $sb = { Start-AsoAzureAudit -Tenant $tt -SubscriptionIds $s }.GetNewClosure(); Add-AsoConsoleTask "Azure audit - $($tt.DisplayName)" $sb }
-            'Remediate' { $sb = { Start-AsoAzureRemediation -Tenant $tt -WhatIf:$w }.GetNewClosure(); Add-AsoConsoleTask "Azure remediation - $($tt.DisplayName)" $sb }
+            'Audit' { Add-AsoAzureAuditTask $tt $s }
+            'Remediate' { $ctl = @($Body.controls | Where-Object { $_ }); $sb = { Start-AsoAzureRemediation -Tenant $tt -WhatIf:$w -ControlIds $ctl }.GetNewClosure(); Add-AsoConsoleTask "Azure remediation - $($tt.DisplayName)" $sb }
             'Rollback' { $sb = { Start-AsoAzureRollback -Tenant $tt -WhatIf:$w }.GetNewClosure(); Add-AsoConsoleTask "Azure rollback - $($tt.DisplayName)" $sb }
             default { return New-AsoErr 'Unknown Azure action.' }
         }
@@ -1007,7 +1040,7 @@ function Api-TenantDelete($Body) {
     @{ ok = $true }
 }
 
-$script:PurviewIndex = @{}; $script:PurviewStart = @{}; $script:PurviewDemoDone = @{}
+$script:PurviewAllMode = @{}; $script:PurviewIndex = @{}; $script:PurviewStart = @{}; $script:PurviewDemoDone = @{}
 function Get-AsoPurviewTenants($Body) { @(Get-AsoTenantsFromBody $Body) }
 function Add-AsoPurviewConsole($Cmd) {
     # Runs hidden (no console window): the output goes to a log file the app shows; Microsoft sign-in windows still open where a service needs them.
@@ -1041,8 +1074,8 @@ function Api-PurviewList($Body) {
     $t = @(Get-AsoPurviewTenants $Body); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
     $queued = 0
     foreach ($c in $t) {
-        if ($c.Source -eq 'Demo') { $script:PurviewStart[$c.TenantId] = Get-Date; continue }
-        try { $f = Join-Path (Get-AsoPurviewDir) "inventory-$($c.TenantId).json"; if (Test-Path $f) { Remove-Item $f -Force }; $script:PurviewStart[$c.TenantId] = Get-Date; Add-AsoPurviewConsole (New-AsoPurviewListCommand -Tenant $c -OutFile $f); $queued++ }
+        if ($c.Source -eq 'Demo') { $script:PurviewStart[$c.TenantId] = Get-Date; $script:PurviewAllMode[$c.TenantId] = [bool]$Body.all; continue }
+        try { $f = Join-Path (Get-AsoPurviewDir) "inventory-$($c.TenantId).json"; if (Test-Path $f) { Remove-Item $f -Force }; $script:PurviewStart[$c.TenantId] = Get-Date; Add-AsoPurviewConsole (New-AsoPurviewListCommand -Tenant $c -OutFile $f -All:([bool]$Body.all)); $queued++ }
         catch { return New-AsoErr $_.Exception.Message }
     }
     @{ ok = $true; queued = $queued; message = $(if ($queued) { "ALSecuro reads what ALSO deployed in Purview in the background. A Microsoft sign-in window may open - sign in there. This list fills in by itself." } else { '' }) }
@@ -1052,21 +1085,25 @@ function Api-PurviewRows($Query) {
     foreach ($id in $ids) {
         $c = Get-AsoCustomer $id; if (-not $c) { continue }
         $src = $null
-        if ($c.Source -eq 'Demo') { if ($script:PurviewStart.ContainsKey($id)) { $src = @([pscustomobject]@{ kind = 'DLP policy'; name = 'BP-ALSO - DLP - Credit Card Numbers (EXO)'; identity = 'demo-dlp-1'; info = '[Managed by SMBTool Purview Toolkit]' }, [pscustomobject]@{ kind = 'Label policy'; name = 'BP-ALSO - Default Label Policy'; identity = 'demo-lp-1'; info = '[Managed by SMBTool Purview Toolkit]' }, [pscustomobject]@{ kind = 'Sensitivity label'; name = 'Confidential'; identity = 'demo-lbl-1'; info = '[Managed by SMBTool Purview Toolkit]' }) } }
+        if ($c.Source -eq 'Demo') { if ($script:PurviewStart.ContainsKey($id)) { $m = { param($k, $n, $i, $st, $mg, $ro) [pscustomobject]@{ kind = $k; name = $n; identity = $i; info = $(if ($mg) { '[Managed by SMBTool Purview Toolkit]' } else { '' }); managed = $mg; state = $st; readonly = $ro } }
+            $src = @((& $m 'DLP policy' 'BP-ALSO - DLP - Credit Card Numbers (EXO)' 'demo-dlp-1' 'TestWithoutNotifications' $true $false), (& $m 'DLP policy' 'Finance - IBAN protection' 'demo-dlp-2' 'Enable' $false $false), (& $m 'DSPM for AI policy' 'DSPM for AI - Block sensitive info in Copilot' 'demo-ai-1' 'Enable' $false $false), (& $m 'Auto-labeling policy' 'Auto label - Customer data' 'demo-auto-1' 'TestWithoutNotifications' $false $false),
+                (& $m 'Label policy' 'BP-ALSO - Default label policy' 'demo-lp-1' 'Published' $true $false), (& $m 'Sensitivity label' 'Confidential' 'demo-lbl-1' 'Active' $true $false), (& $m 'Sensitivity label' 'Internal' 'demo-lbl-2' 'Active' $false $false),
+                (& $m 'Retention policy' 'Mail 7 years' 'demo-ret-1' 'Enabled' $false $false), (& $m 'Retention label' 'Contracts 10 years' 'demo-tag-1' 'KeepAndDelete' $false $false), (& $m 'Insider Risk policy' 'Data theft by departing users' 'demo-ir-1' 'Enabled' $false $false),
+                (& $m 'Audit log status' 'Unified audit log ingestion' 'audit' 'Enabled' $false $true), (& $m 'DSPM for AI status' 'DSPM for AI / Copilot DLP policies' 'dspm' 'Present' $false $true)); if (-not $script:PurviewAllMode[$id]) { $src = @($src | Where-Object { $_.managed }) } } }
         elseif ($script:PurviewStart.ContainsKey($id)) { $src = Read-AsoPurviewJson (Join-Path (Get-AsoPurviewDir) "inventory-$id.json") $script:PurviewStart[$id] }
         if ($null -eq $src) { if ($script:PurviewStart.ContainsKey($id)) { $pending += $c.DisplayName }; continue }
         foreach ($x in @($src | Where-Object { $_ -and $_.name })) {
             $r = [pscustomobject]@{ Tenant = $c.DisplayName; TenantId = $c.TenantId; State = 'Present'; Type = 'Purview'; Name = [string]$x.name; CurrentId = [string]$x.identity; Detail = ''; Family = ''; Tier = ''; Risk = '' }
             $u = Register-AsoRow $r 'purview'
-            $script:PurviewIndex[$u.id] = @{ kind = [string]$x.kind; identity = [string]$x.identity; name = [string]$x.name; tenantId = $c.TenantId }
+            $script:PurviewIndex[$u.id] = @{ kind = [string]$x.kind; identity = [string]$x.identity; name = [string]$x.name; tenantId = $c.TenantId; readonly = [bool]$x.readonly }
             $u | Add-Member -NotePropertyName typeTitle -NotePropertyValue ([string]$x.kind) -Force; $u | Add-Member -NotePropertyName section -NotePropertyValue 'Purview' -Force; $u | Add-Member -NotePropertyName info -NotePropertyValue ([string]$x.info) -Force
-            $u | Add-Member -NotePropertyName source -NotePropertyValue 'ALSO template' -Force; $u | Add-Member -NotePropertyName modified -NotePropertyValue '' -Force; $rows.Add($u)
+            $u | Add-Member -NotePropertyName source -NotePropertyValue $(if ($x.managed) { 'ALSO template' } else { 'Existing' }) -Force; $u | Add-Member -NotePropertyName modified -NotePropertyValue ([string]$x.state) -Force; $u | Add-Member -NotePropertyName readonly -NotePropertyValue ([bool]$x.readonly) -Force; $rows.Add($u)
         }
     }
     @{ ok = $true; rows = $rows.ToArray(); pending = $pending }
 }
 function Api-PurviewRemove($Body) {
-    $sel = @($Body.rowIds | ForEach-Object { $script:PurviewIndex[[string]$_] } | Where-Object { $_ }); if (-not $sel.Count) { return New-AsoErr 'Select Purview items first.' }
+    $sel = @($Body.rowIds | ForEach-Object { $script:PurviewIndex[[string]$_] } | Where-Object { $_ -and -not $_.readonly }); if (-not $sel.Count) { return New-AsoErr 'Select Purview items first.' }
     $what = [bool]$Body.whatIf
     $word = if ($Body.undo) { 'UNDO' } else { 'DELETE' }
     if (-not $what -and -not (Test-AsoConfirmed $Body $word)) { return New-AsoNeedConfirm -Typed $word "Remove $($sel.Count) Purview object(s) (DLP policies, label policies, labels, retention policies) from the customer tenant? A JSON copy is saved, but Undo cannot recreate Purview objects. Labels that are still in use cannot be removed." }

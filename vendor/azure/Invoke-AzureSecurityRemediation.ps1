@@ -262,16 +262,34 @@ param(
     [switch]$SkipHtmlReport,
 
     [Parameter()]
-    [switch]$PassThru
+    [switch]$PassThru,
+
+    [Parameter()]
+    [ValidateSet('Auto', 'DeviceCode', 'ServicePrincipal', 'ManagedIdentity', 'AzCli', 'AccessToken')]
+    [string]$AuthMethod = 'Auto',
+
+    [Parameter()]
+    [string]$TenantId,
+
+    [Parameter()]
+    [string]$ClientId,
+
+    [Parameter()]
+    [System.Security.SecureString]$ClientSecret,
+
+    [Parameter()]
+    [string]$ManagedIdentityClientId,
+
+    [Parameter()]
+    [System.Security.SecureString]$AccessToken,
+
+    [Parameter()]
+    [System.Security.SecureString]$GraphAccessToken
 )
 
 $ErrorActionPreference = 'Stop'
 
-if (-not (Get-Module -ListAvailable -Name 'Az.Accounts')) {
-    throw "Missing required PowerShell module 'Az.Accounts'. Install with: Install-Module Az.Accounts -Scope CurrentUser"
-}
-Import-Module -Name 'Az.Accounts' -ErrorAction Stop
-
+# No PowerShell modules are imported; all Azure access is REST.
 if (-not (Test-Path -Path $ConfigPath)) {
     throw "Remediation configuration file not found at: $ConfigPath"
 }
@@ -281,6 +299,7 @@ $defs = $remConfig.defaults
 $libDir      = Join-Path $PSScriptRoot 'lib'
 $handlersDir = Join-Path $PSScriptRoot 'handlers'
 . (Join-Path $libDir 'CoreApi.ps1')
+. (Join-Path $libDir 'RestAuth.ps1')
 . (Join-Path $libDir 'SchemaAndState.ps1')
 . (Join-Path $libDir 'HtmlReporter.ps1')
 . (Join-Path $handlersDir 'RemediationHandlers.ps1')
@@ -308,9 +327,9 @@ $requiredActivityLogCategories = @($defs.requiredActivityLogCategories | ForEach
 $verifyMaxPoll  = if ($defs.verifyMaxPollAttempts) { [int]$defs.verifyMaxPollAttempts } else { 4 }
 $verifyPollInt  = if ($null -ne $defs.verifyPollIntervalSeconds) { [int]$defs.verifyPollIntervalSeconds } else { 5 }
 
-$azContext = Get-AzContext -ErrorAction SilentlyContinue
-if (-not $azContext -or -not $azContext.Account) {
-    throw "No active Azure session found. Please run 'Connect-AzAccount' first."
+$azContext = Initialize-AzSecContext -BoundParameters $PSBoundParameters
+if (-not $azContext -or -not $azContext.Account.Id) {
+    throw 'No active Azure session could be established.'
 }
 $reviewer = [string]$azContext.Account.Id
 
