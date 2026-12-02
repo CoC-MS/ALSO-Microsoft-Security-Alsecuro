@@ -1161,7 +1161,7 @@ function openDeployWizard(opts) {
     if (W.mode === 'manual') { sh.body.appendChild(note('Only the ticked solutions are scanned. With no solution ticked, the platform items below start on their own.', 'ok')); var clr = el('a', { href: '#', text: 'Clear all ticked solutions', onclick: function (e) { e.preventDefault(); view.solSel = {}; S.ui.sol = {}; saveUi({ sol: {} }); draw(); } }); sh.body.appendChild(el('p', {}, [clr])); }
     if (W.mode === 'manual') { sh.body.appendChild(platformBoxes()); }
     if (needContent) { sh.body.appendChild(cc.el); }
-    sh.nav(prev('what'), function () {
+    var nextBtn = sh.nav(prev('what'), function () {
       var pend = (W.mode === 'auto' || W.mode === 'manual') ? addonList() : null;
       if (W.mode === 'manual' && !manualFams().length) { if (pend && pend.length) { startAddons(pend); return; } toast('Tick at least one solution or an item under "Also include".', true); return; }
       if (pend) { W.pending = pend; }
@@ -1169,6 +1169,10 @@ function openDeployWizard(opts) {
       if (W.mode === 'settings') { W.setIds = W.tset.selected(); if (!W.setIds.length) { toast('Tick at least one setting.', true); return; } }
       go(nextOf('what'));
     }, (W.mode === 'settings' || W.mode === 'breakglass' || W.mode === 'purview' || W.mode === 'azure') ? 'Next: preview' : (W.mode === 'manual' && !manualFams().length) && addonList().length ? 'Next: start ' + ADDON_LABEL[addonList()[0]] : 'Next: check the customers');
+    if (W.mode === 'manual' && nextBtn) {
+      var sync = function () { var none = !manualFams().length && !addonList().length; nextBtn.disabled = none; nextBtn.title = none ? 'Tick at least one solution or platform item to continue' : ''; };
+      sh.body.addEventListener('change', function () { setTimeout(sync, 0); }); sh.body.addEventListener('click', function () { setTimeout(sync, 0); }); sync();
+    }
   }
   function dCheck() {
     var fixes = W.mode === 'fixes';
