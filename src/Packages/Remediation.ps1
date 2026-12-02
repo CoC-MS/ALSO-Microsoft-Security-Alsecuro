@@ -191,3 +191,57 @@ function New-AsoAppPolicyPatch {
     $next = @{ isEnabled = $true }; foreach ($k in $keep) { $next[$k] = $h[$k] }
     @{ Body = $body; Prior = $prior; Next = ([pscustomobject]$next) }
 }
+
+
+# ---- PIM: require a Conditional Access authentication context when a privileged role is activated (per tenant, Entra ID P2) ----
+$script:AsoPimRoles = @(
+    @{ name = 'Global Administrator'; id = '62e90394-69f5-4237-9190-012177145e10' }, @{ name = 'Privileged Role Administrator'; id = 'e8611ab8-c189-46e8-94e1-60213ab1f814' },
+    @{ name = 'Privileged Authentication Administrator'; id = '7be44c8a-adaf-4e2a-84d6-ab2649e08a13' }, @{ name = 'Conditional Access Administrator'; id = 'b1be1c3e-b65d-4f19-8427-f6fa0d97feb9' },
+    @{ name = 'Security Administrator'; id = '194ae4cb-b126-40b2-bd5b-6091b380977d' })
+function Get-AsoPimRoles { @($script:AsoPimRoles | ForEach-Object { [pscustomobject]$_ }) }
+function Get-AsoPimPolicyId($Tenant, [string]$RoleId) {
+    $a = @(Invoke-AsoGraph -Tenant $Tenant -Uri "/policies/roleManagementPolicyAssignments?`$filter=scopeId eq '/' and scopeType eq 'DirectoryRole' and roleDefinitionId eq '$RoleId'") | Select-Object -First 1
+    if ($a) { [string]$a.policyId } else { $null }
+}
+function Get-AsoPimAuthContextInfo {
+    # Precheck for one tenant: Entra ID P2, the authentication contexts that exist, and the Conditional Access policies that require them (a context only protects anything when a policy with a grant control uses it).
+    param([Parameter(Mandatory)]$Tenant)
+    $o = [ordered]@{ tenantId = [string]$Tenant.TenantId; name = [string]$Tenant.DisplayName; p2 = $false; contexts = @(); current = ''; error = '' }
+    try { $o.p2 = (@((Get-AsoLicenseProfile -Tenant $Tenant).Capabilities) -contains 'EntraP2') } catch { $o.error = "Licences could not be read: $($_.Exception.Message)"; return [pscustomobject]$o }
+    if (-not $o.p2) { return [pscustomobject]$o }
+    try {
+        $ctx = @(Invoke-AsoGraph -Tenant $Tenant -Uri '/identity/conditionalAccess/authenticationContextClassReferences' | Where-Object { $_.isAvailable -ne $false })
+        $ca = @(Invoke-AsoGraph -Tenant $Tenant -Uri '/identity/conditionalAccess/policies')
+        $o.contexts = @($ctx | ForEach-Object {
+                $cid = [string]$_.id
+                $pols = @($ca | Where-Object { @($_.conditions.applications.includeAuthenticationContextClassReferences) -contains $cid } | ForEach-Object {
+                        $g = $_.grantControls; $hasGrant = [bool]($g -and (@($g.builtInControls).Count -or $g.authenticationStrength -or @($g.customAuthenticationFactors).Count))
+                        [pscustomobject]@{ name = [string]$_.displayName; state = [string]$_.state; hasGrant = $hasGrant; ok = ($hasGrant -and [string]$_.state -ne 'disabled') } })
+                [pscustomobject]@{ id = $cid; name = [string]$_.displayName; policies = @($pols); ready = [bool](@($pols | Where-Object ok).Count) } })
+        $pid0 = Get-AsoPimPolicyId $Tenant '62e90394-69f5-4237-9190-012177145e10'
+        if ($pid0) { $r = Invoke-AsoGraph -Tenant $Tenant -Uri "/policies/roleManagementPolicies/$pid0/rules/AuthenticationContext_EndUser_Assignment"; if ($r.isEnabled -and $r.claimValue) { $nm = @($ctx | Where-Object { [string]$_.id -eq [string]$r.claimValue })[0].displayName; $o.current = $(if ($nm) { "$($r.claimValue) - $nm" } else { [string]$r.claimValue }) } }
+    } catch { $o.error = "Authentication contexts could not be read: $($_.Exception.Message)" }
+    [pscustomobject]$o
+}
+function Set-AsoPimAuthContext {
+    # Requires the authentication context on activation of ONE role (and removes the plain Azure MFA requirement, which PIM does not allow together with a context). Saves the prior rules in the restore point.
+    param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)][string]$RoleName, [Parameter(Mandatory)][string]$RoleId, [Parameter(Mandatory)][string]$ContextId, [Parameter(Mandatory)][string]$ContextName, [bool]$Dry, $Rp)
+    $o = [ordered]@{ Type = 'PimRoleSetting'; Name = "PIM activation of $($RoleName): require authentication context $ContextId - $ContextName"; Action = "PATCH roleManagementPolicies rules"; Outcome = ''; Detail = ''; Tenant = $Tenant.DisplayName; TenantId = $Tenant.TenantId; Id = '' }
+    try {
+        if ($Dry) { $o.Outcome = 'WhatIf'; $o.Detail = 'Would change'; return [pscustomobject]$o }
+        $pid1 = Get-AsoPimPolicyId $Tenant $RoleId; if (-not $pid1) { throw "The PIM policy of '$RoleName' was not found." }
+        $base = "/policies/roleManagementPolicies/$pid1/rules"
+        $ctxRule = Invoke-AsoGraph -Tenant $Tenant -Uri "$base/AuthenticationContext_EndUser_Assignment"; $enRule = Invoke-AsoGraph -Tenant $Tenant -Uri "$base/Enablement_EndUser_Assignment"
+        $clean = { param($r) $h = $r | ConvertTo-Json -Depth 20 | ConvertFrom-Json -AsHashtable; foreach ($k in @($h.Keys | Where-Object { $_ -like '*@odata.context' })) { $h.Remove($k) }; $h }
+        $priorCtx = & $clean $ctxRule; $priorEn = & $clean $enRule
+        $Rp.updated += [ordered]@{ type = 'PimRoleSetting'; name = "$($o.Name) (authentication context)"; id = ''; method = 'PATCH'; path = "$base/AuthenticationContext_EndUser_Assignment"; prior = $priorCtx; beta = $false }
+        $Rp.updated += [ordered]@{ type = 'PimRoleSetting'; name = "$($o.Name) (activation requirements)"; id = ''; method = 'PATCH'; path = "$base/Enablement_EndUser_Assignment"; prior = $priorEn; beta = $false }
+        $newCtx = @{ '@odata.type' = '#microsoft.graph.unifiedRoleManagementPolicyAuthenticationContextRule'; id = 'AuthenticationContext_EndUser_Assignment'; isEnabled = $true; claimValue = $ContextId; target = $priorCtx['target'] }
+        # the plain MFA requirement and an authentication context cannot be combined: drop MFA, keep justification / ticketing
+        $newEn = @{ '@odata.type' = '#microsoft.graph.unifiedRoleManagementPolicyEnablementRule'; id = 'Enablement_EndUser_Assignment'; enabledRules = @(@($priorEn['enabledRules']) | Where-Object { $_ -and $_ -ne 'MultiFactorAuthentication' }); target = $priorEn['target'] }
+        [void](Invoke-AsoGraph -Tenant $Tenant -Method PATCH -Uri "$base/Enablement_EndUser_Assignment" -Body $newEn -Write)
+        [void](Invoke-AsoGraph -Tenant $Tenant -Method PATCH -Uri "$base/AuthenticationContext_EndUser_Assignment" -Body $newCtx -Write)
+        $o.Outcome = 'Updated'; $o.Detail = 'Changed'
+    } catch { $o.Outcome = 'Failed'; $o.Detail = Get-AsoErrText $_ }
+    [pscustomobject]$o
+}

@@ -183,7 +183,7 @@ function New-AsoNeedWrite($Tenants, [string[]]$Types = @(), [switch]$SessionOnly
     if ($n.Count) { $miss = @($n | ForEach-Object { Get-AsoMissingScopes -Tenant $_ -Needed $sc -Resource graphwrite } | Select-Object -Unique); @{ ok = $false; needsWrite = $true; tenantIds = @($n | ForEach-Object { $_.TenantId }); names = @($n | ForEach-Object { $_.DisplayName }); scopes = $sc; missing = $miss; error = "Sign in again to allow changes for: $(($n | ForEach-Object { $_.DisplayName }) -join ', ')" } } else { $null }
 }
 function Test-AsoNeedWrite($Tenants) { @($Tenants | Where-Object { $_.Source -ne 'Demo' -and -not (Test-AsoSignedIn -Tenant $_ -Client GraphWrite) } | ForEach-Object { $_.DisplayName }) }
-function Get-AsoSectionTitle([string]$Id) { $c = Get-AsoAssessmentCatalog | Where-Object Id -eq $Id; if ($c) { [string]$c.Title } elseif ($Id -eq 'PolicyRead') { 'Policy compare' } elseif ($Id -like 'Inv*') { "Reading $($Id.Substring(3)) for the Delete window" } else { $Id } }
+function Get-AsoSectionTitle([string]$Id) { $c = Get-AsoAssessmentCatalog | Where-Object Id -eq $Id; if ($c) { [string]$c.Title } elseif ($Id -eq 'PolicyRead') { 'Policy compare' } elseif ($Id -eq 'PimPolicy') { 'PIM role settings' } elseif ($Id -like 'Inv*') { "Reading $($Id.Substring(3)) for the Delete window" } else { $Id } }
 function New-AsoNeedScopes($Tenants, [string[]]$Sections) {
     # Read permissions are asked per section, only when that section is used. Returns $null when everything needed is already granted.
     $need = @(); $scopes = @{}; $secs = @{}
@@ -287,6 +287,7 @@ function Invoke-AsoApi {
         'POST assess' { return Api-Assess $Body }
         'POST dashboard' { $p = Export-AsoDashboard; return @{ ok = $true; url = '/reports/dashboard.html' } }   # printable HTML report
         'POST report' { $c = Get-AsoCustomer ([string]$Body.tenantId); if (-not $c) { return New-AsoErr 'Unknown customer.' }; [void](Export-AsoDashboard); $f = Join-Path (Get-AsoSubDir 'reports') "tenants/$($c.TenantId)/index.html"; if (-not (Test-Path $f)) { return New-AsoErr 'No assessment results for this customer yet - run an assessment first.' }; $pg = [string]$Body.page; if ($pg -match '^[A-Za-z0-9]+$' -and (Test-Path (Join-Path (Get-AsoSubDir 'reports') "tenants/$($c.TenantId)/$pg.html"))) { return @{ ok = $true; url = "/reports/tenants/$($c.TenantId)/$pg.html" } }; return @{ ok = $true; url = "/reports/tenants/$($c.TenantId)/index.html" } }
+        'POST pim/authcontext' { return Api-PimAuthContext $Body }
         'POST boxreport' { return Api-BoxReport $Body }
         'GET tsettings' { return Api-TSettings $Query }
         'POST tsettings/apply' { return Api-TSettingsApply $Body }
@@ -698,14 +699,26 @@ function Api-TSettings($Query) {
     @{ ok = $true; rows = @($rows); manual = @((Read-AsoJson (Join-Path (Get-AsoRoot) 'config/tenant-settings-apply.json')).manual | ForEach-Object { [pscustomobject]@{ area = [string]$_.area; title = [string]$_.title; how = [string]$_.how } }) }
 }
 
+function Api-PimAuthContext($Body) {
+    # Precheck for the PIM authentication-context setting: Entra ID P2, the contexts that exist and the Conditional Access policies that require them
+    $t = @(Get-AsoTenantsFromBody $Body); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
+    $ns = New-AsoNeedScopes $t @('PimPolicy', 'ConditionalAccess'); if ($ns) { return $ns }
+    $rows = foreach ($c in $t) {
+        if ($c.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $c; $script:AsoCurrentTenantId = $c.TenantId } else { Stop-AsoDemo }
+        try { Get-AsoPimAuthContextInfo -Tenant $c } finally { if ($c.Source -eq 'Demo') { Stop-AsoDemo } }
+    }
+    @{ ok = $true; rows = @($rows); roles = @(Get-AsoPimRoles | ForEach-Object { $_.name }) }
+}
+
 function Api-TSettingsApply($Body) {
     $t = @(Get-AsoTenantsFromBody $Body); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
     $choices = @{}; foreach ($c in @($Body.settings)) { if ($c.id -and $c.option -in 'recommended', 'alternative') { $choices[[string]$c.id] = [string]$c.option } }
-    if (-not $choices.Count) { return New-AsoErr 'Tick at least one setting.' }
+    $pim = $null; if ($Body.pim -and $Body.pim.choices) { $pc = @{}; $chs = $Body.pim.choices; $keys = if ($chs -is [System.Collections.IDictionary]) { @($chs.Keys) } else { @($chs.PSObject.Properties.Name) }; foreach ($kk in $keys) { $vv = [string]$chs.$kk; if ($kk -match '^[0-9a-fA-F\-]{36}$' -and $vv -match '^c\d{1,2}$') { $pc[[string]$kk] = $vv } }; $known = @(Get-AsoPimRoles | ForEach-Object { $_.name }); $pr = @(@($Body.pim.roles) | Where-Object { $_ -in $known }); if ($pc.Count -and $pr.Count) { $pim = @{ choices = $pc; roles = $pr } } }
+    if (-not $choices.Count -and -not $pim) { return New-AsoErr 'Tick at least one setting.' }
     $dry = [bool]$Body.dry
-    if (-not $dry) { $wt = @(Get-AsoTSettingRegistry | Where-Object { $choices.ContainsKey([string]$_.id) } | ForEach-Object { Get-AsoWriteTypeForPath ([string]$_.path) }); $nw = New-AsoNeedWrite $t $wt; if ($nw) { return $nw }
-        if (-not $Body.confirmed) { return New-AsoNeedConfirm "Change $($choices.Count) tenant-wide setting(s) in $($t.Count) customer(s)? The previous values are saved so you can undo." } }
-    [void](Add-AsoWebJob -Name $(if ($dry) { 'Tenant settings preview' } else { 'Apply tenant settings' }) -Arguments @{ Tenants = @($t); Choices = $choices; Dry = $dry } -Script {
+    if (-not $dry) { $wt = @(Get-AsoTSettingRegistry | Where-Object { $choices.ContainsKey([string]$_.id) } | ForEach-Object { Get-AsoWriteTypeForPath ([string]$_.path) }); if ($pim) { $wt += 'PimPolicy' }; $nw = New-AsoNeedWrite $t $wt; if ($nw) { return $nw }
+        if (-not $Body.confirmed) { return New-AsoNeedConfirm "Change $($choices.Count + $(if ($pim) { 1 } else { 0 })) tenant-wide setting(s) in $($t.Count) customer(s)? The previous values are saved so you can undo." } }
+    [void](Add-AsoWebJob -Name $(if ($dry) { 'Tenant settings preview' } else { 'Apply tenant settings' }) -Arguments @{ Tenants = @($t); Choices = $choices; Dry = $dry; Pim = $pim } -Script {
             $reg = Get-AsoTSettingRegistry
             foreach ($t in @($AsoArgs.Tenants)) {
                 if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
@@ -736,6 +749,14 @@ function Api-TSettingsApply($Body) {
                         }
                     } catch { $o.Outcome = 'Failed'; $o.Detail = Get-AsoErrText $_ }
                     [pscustomobject]$o
+                }
+                if ($AsoArgs.Pim -and $AsoArgs.Pim.choices.ContainsKey([string]$t.TenantId)) {
+                    $cid = [string]$AsoArgs.Pim.choices[[string]$t.TenantId]; $info = Get-AsoPimAuthContextInfo -Tenant $t; $cx = @($info.contexts | Where-Object { [string]$_.id -eq $cid })[0]
+                    $skip = if (-not $info.p2) { 'Needs Entra ID P2 (PIM) - not changed.' } elseif (-not $cx) { "The authentication context $cid does not exist in this tenant." } elseif (-not $cx.ready) { "No enabled Conditional Access policy with a grant control requires the authentication context '$($cx.name)' yet - create one first (for example named 'CAxxx AuthContext ...')." } else { '' }
+                    foreach ($role in @(Get-AsoPimRoles | Where-Object { $_.name -in @($AsoArgs.Pim.roles) })) {
+                        if ($skip) { [pscustomobject]@{ Type = 'PimRoleSetting'; Name = "PIM activation of $($role.name): authentication context $cid"; Action = ''; Outcome = 'Skipped'; Detail = $skip; Tenant = $t.DisplayName; TenantId = $t.TenantId; Id = '' }; continue }
+                        Set-AsoPimAuthContext -Tenant $t -RoleName $role.name -RoleId $role.id -ContextId $cid -ContextName ([string]$cx.name) -Dry:([bool]$AsoArgs.Dry) -Rp $rp
+                    }
                 }
                 if (-not $AsoArgs.Dry -and $rp.updated.Count) { $f = Join-Path (Get-AsoBackupDir $t) ("restorepoint-{0}.json" -f (Get-Date).ToString('yyyyMMdd-HHmmss')); Save-AsoJson -Object $rp -Path $f -Depth 20 }
             }

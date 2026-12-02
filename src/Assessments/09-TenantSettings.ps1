@@ -80,6 +80,16 @@ function Invoke-AsoTenantSettingsAssessment {
     # Enterprise applications > Application policies
     if ($ctx.appmp) { $regApp = @(Get-AsoTSettingRegistry | Where-Object { $_.appPolicy })
         foreach ($ra in $regApp) { $stA = Get-AsoAppPolicyEntryState $ctx.appmp $ra.appPolicy; & $add 'Applications' ([string]$ra.portal) $stA 'On' $(if ($stA -eq 'On') { 'Compliant' } else { 'Drift' }) 'Low' ([string]$ra.key) 'App management policies limit how apps and service principals get credentials, identifier URIs and sign-in audiences.' 'https://entra.microsoft.com/#view/Microsoft_AAD_IAM/AppManagementPoliciesBlade' } }
+    # PIM (Entra ID P2): what activating Global Administrator requires
+    try {
+        $pimPid = Get-AsoPimPolicyId $Tenant '62e90394-69f5-4237-9190-012177145e10'
+        if ($pimPid) {
+            $rc = Invoke-AsoGraph -Tenant $Tenant -Uri "/policies/roleManagementPolicies/$pimPid/rules/AuthenticationContext_EndUser_Assignment"
+            $re = Invoke-AsoGraph -Tenant $Tenant -Uri "/policies/roleManagementPolicies/$pimPid/rules/Enablement_EndUser_Assignment"
+            $curP = if ($rc.isEnabled -and $rc.claimValue) { "Microsoft Entra Conditional Access authentication context ($($rc.claimValue))" } elseif (@($re.enabledRules) -contains 'MultiFactorAuthentication') { 'Azure MFA' } else { 'None' }
+            & $add 'Privileged access' 'PIM: on activation of Global Administrator, require' $curP 'Microsoft Entra Conditional Access authentication context' $(if ($curP -like 'Microsoft Entra Conditional Access*') { 'Compliant' } else { 'Drift' }) 'Medium' 'TS-PIM-AUTHCTX' 'An authentication context lets a Conditional Access policy demand phishing-resistant MFA (and more) exactly when the most powerful role is activated.' 'https://entra.microsoft.com/#view/Microsoft_Azure_PIMCommon/ResourceMenuBlade/~/roles/resourceId//resourceType/tenant/provider/aadroles'
+        }
+    } catch { $unavailable.Add("PIM role settings ($((Get-AsoStatusCode $_)))") }
     $c = $ctx.consent
     if ($c) { & $cmp 'Applications' 'Admin consent request workflow' $c.isEnabled $x.adminConsentWorkflow 'Medium' 'TS-CONSENT-WF' 'Without a workflow, users cannot request consent and admins get ad-hoc requests.' 'https://entra.microsoft.com/#view/Microsoft_AAD_IAM/ConsentPoliciesMenuBlade/~/AdminConsentSettings'
         & $add 'Applications' 'Admin consent reviewers configured' @($c.reviewers).Count '>= 1' $(if (@($c.reviewers).Count -ge 1 -or -not $c.isEnabled) { if ($c.isEnabled) { 'Compliant' } else { 'Info' } } else { 'Drift' }) 'Medium' 'TS-CONSENT-REV' 'A workflow with no reviewers goes nowhere.' '' }

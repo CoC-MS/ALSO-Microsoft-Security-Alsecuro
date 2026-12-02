@@ -1049,6 +1049,43 @@ function openDeployWizard(opts) {
     var f = flow(); sh.steps = f.map(function (k) { return [k, LABEL[k]]; }); sh.idx = Math.max(0, f.indexOf(cur)); sh.drawHead(); sh.body.textContent = '';
     ({ customers: dCustomers, what: dWhat, check: dCheck, review: dReview, options: (W.mode === 'purview' ? dPurviewOptions : W.mode === 'azure' ? dAzureOptions : dOptions), deploy: dDeploy, result: (W.mode === 'purview' ? dPurviewResult : W.mode === 'azure' ? dAzureResult : dResult) })[cur]();
   }
+  function pimBody() { if (!W.pim || !W.pim.on) { return null; } var ch = {}; Object.keys(W.pim.choice || {}).forEach(function (k) { if (W.pim.choice[k]) { ch[k] = W.pim.choice[k]; } }); return { roles: W.pim.roles, choices: ch }; }
+  function pimCard() {
+    // PIM: require a Conditional Access authentication context when privileged roles are activated (per customer: Entra ID P2 + a context that a CA policy with a grant control requires)
+    W.pim = W.pim || { on: false, roles: ['Global Administrator'], choice: {} };
+    var card = el('div', { class: 'card', style: 'margin-top:12px' }); var inner = el('div');
+    var cb = check('PIM: require a Microsoft Entra Conditional Access authentication context when privileged roles are activated (Entra ID P2)', W.pim.on);
+    cb.input.onchange = function () { W.pim.on = cb.input.checked; draw2(); };
+    card.appendChild(cb.el); card.appendChild(inner);
+    function draw2() {
+      inner.textContent = ''; if (!W.pim.on) { return; }
+      inner.appendChild(el('p', { class: 'muted', text: 'Privileged Identity Management > Microsoft Entra roles > Role settings > Activation > On activation, require: Microsoft Entra Conditional Access authentication context. Choose the context per customer. A context only protects activations when an enabled Conditional Access policy that targets it has a grant control (for example "CAxxx AuthContext ..." requiring phishing-resistant MFA). Customers without Entra ID P2 or without such a policy are skipped.' }));
+      inner.appendChild(el('p', { class: 'muted' }, [el('span', { class: 'spin' }), document.createTextNode(' Checking licences, authentication contexts and Conditional Access policies...')]));
+      act('pim/authcontext', { tenantIds: chosen() }).then(function (r) {
+        if (!sh.alive()) { return; } inner.removeChild(inner.lastChild);
+        if (!r || r.ok === false) { inner.appendChild(note((r && r.error) || 'The check could not run.', 'warn')); return; }
+        var roles = el('div', { class: 'toolbar' }); (r.roles || []).forEach(function (n) { var c = check(n, W.pim.roles.indexOf(n) >= 0); c.input.onchange = function () { W.pim.roles = W.pim.roles.filter(function (x) { return x !== n; }); if (c.input.checked) { W.pim.roles.push(n); } }; roles.appendChild(c.el); });
+        inner.appendChild(el('b', { text: 'Roles' })); inner.appendChild(roles);
+        var t = el('table', { class: 'kvt' });
+        (r.rows || []).forEach(function (x) {
+          var td = el('td');
+          if (x.error) { td.appendChild(el('span', { class: 'muted', text: x.error })); }
+          else if (!x.p2) { td.appendChild(el('span', { class: 'muted', text: 'No Entra ID P2 licence - skipped.' })); delete W.pim.choice[x.tenantId]; }
+          else if (!(x.contexts || []).length) { td.appendChild(el('span', { class: 'muted', text: 'No authentication context exists yet - create one in Conditional Access > Authentication contexts first.' })); delete W.pim.choice[x.tenantId]; }
+          else {
+            var selEl = el('select', {}); selEl.appendChild(el('option', { value: '', text: 'Do not change' }));
+            x.contexts.forEach(function (c) { var pol = (c.policies || []).filter(function (p) { return p.ok; }).map(function (p) { return p.name; }); selEl.appendChild(el('option', { value: c.ready ? c.id : '', text: c.id + ' - ' + c.name + (c.ready ? ' (required by: ' + pol.join(', ') + ')' : ' - no Conditional Access policy with a grant control requires it yet'), disabled: !c.ready })); });
+            if (W.pim.choice[x.tenantId] === undefined) { var first = x.contexts.filter(function (c) { return c.ready; })[0]; W.pim.choice[x.tenantId] = first ? first.id : ''; }
+            selEl.value = W.pim.choice[x.tenantId] || ''; selEl.onchange = function () { W.pim.choice[x.tenantId] = selEl.value; }; td.appendChild(selEl);
+            if (x.current) { td.appendChild(el('div', { class: 'muted', text: 'Now: ' + x.current })); }
+          }
+          t.appendChild(el('tr', {}, [el('th', { text: x.name }), td]));
+        });
+        inner.appendChild(t);
+      });
+    }
+    draw2(); return card;
+  }
   function pvOptions() { var p = W.pv || {}; return { skipTenantSettings: !p.tenantSettings, skipLabels: !p.labels, skipDlp: !p.dlp, applyRetention: !!p.retention, skipAi: !p.ai, adoptExisting: !!p.adopt, bpOnly: !!p.bp }; }
   function dPurviewOptions() {
     sh.body.appendChild(el('h4', { text: 'Preview and deploy Purview' })); api('POST', 'purview/warm', { tenantIds: chosen() });
@@ -1183,6 +1220,7 @@ function openDeployWizard(opts) {
       W.tset = W.tset || makeTSView(); sh.body.appendChild(el('p', { class: 'muted', text: 'Tick the settings you want to change and choose the value. The previous values are saved so the change can be undone.' }));
       sh.body.appendChild(el('div', { class: 'wzscroll' }, [W.tset.el])); sh.body.appendChild(el('div', { class: 'toolbar' }, [btn('Select all', 'sm', function () { W.tset.selectAll(); })]));
       api('GET', 'tsettings?tenants=' + encodeURIComponent(chosen().join(','))).then(function (r) { if (sh.alive() && W.tset) { W.tset.set(r.rows || [], r.manual || []); } });
+      sh.body.appendChild(pimCard());
     }
     if (W.mode === 'breakglass') {
       var nAcc = el('select', {}, [el('option', { value: '2', text: '2 emergency accounts (recommended)' }), el('option', { value: '1', text: '1 emergency account' }), el('option', { value: '3', text: '3 emergency accounts' })]); nAcc.value = String(W.bgN || 2); nAcc.onchange = function () { W.bgN = parseInt(nAcc.value, 10); };
@@ -1216,7 +1254,7 @@ function openDeployWizard(opts) {
       if (W.mode === 'manual' && !manualFams().length) { if (pend && pend.length) { startAddons(pend); return; } toast('Tick at least one solution or an item under "Also include".', true); return; }
       if (pend) { W.pending = pend; }
       if (W.mode === 'import' && !S.importId) { toast('Choose a folder first.', true); return; }
-      if (W.mode === 'settings') { W.setIds = W.tset.selected(); if (!W.setIds.length) { toast('Tick at least one setting.', true); return; } }
+      if (W.mode === 'settings') { W.setIds = W.tset.selected(); var pb = pimBody(); if (!W.setIds.length && !(pb && Object.keys(pb.choices).length)) { toast('Tick at least one setting.', true); return; } }
       go(nextOf('what'));
     }, (W.mode === 'settings' || W.mode === 'breakglass' || W.mode === 'purview' || W.mode === 'azure') ? 'Next: preview' : (W.mode === 'manual' && !manualFams().length) && addonList().length ? 'Next: start ' + ADDON_LABEL[addonList()[0]] : 'Next: check the customers');
     if (W.mode === 'manual' && nextBtn) {
@@ -1276,7 +1314,7 @@ function openDeployWizard(opts) {
     upd();
   }
   function applyReq(dry) {
-    if (W.mode === 'settings') { return { path: 'tsettings/apply', job: dry ? 'Tenant settings preview' : 'Apply tenant settings', body: { tenantIds: chosen(), dry: dry, settings: W.setIds.map(function (i) { return { id: i, option: W.tset.choice(i) }; }) } }; }
+    if (W.mode === 'settings') { return { path: 'tsettings/apply', job: dry ? 'Tenant settings preview' : 'Apply tenant settings', body: { tenantIds: chosen(), dry: dry, settings: W.setIds.map(function (i) { return { id: i, option: W.tset.choice(i) }; }), pim: pimBody() } }; }
     if (W.mode === 'breakglass') { return { path: 'breakglass/setup', job: dry ? 'Break-glass preview' : 'Break-glass setup', body: { tenantIds: chosen(), dry: dry, accounts: W.bgN || 2, createAccounts: W.bgAcc === undefined ? true : W.bgAcc, writeChecked: !!W.writeChecked } }; }
     if (W.mode === 'fixes') { return { path: 'fix/apply', job: dry ? 'Fix preview' : 'Apply fixes', body: { rowIds: W.sel.map(function (r) { return r.id; }), dry: dry, bg: W.bg } }; }
     return { path: 'pkg/apply', job: dry ? 'Dry run' : 'Apply configuration', body: { rowIds: W.sel.map(function (r) { return r.id; }), dry: dry, bg: W.bg, bgMap: W.bgMap || [], skipGroups: !!W.skipGroups, writeChecked: !!W.writeChecked, caState: W.caState, includeDrifted: W.sel.some(function (r) { return r.state === 'Drifted'; }) } };
@@ -1296,7 +1334,7 @@ function openDeployWizard(opts) {
     var short = (W.mode === 'settings' || W.mode === 'breakglass'); var by = {}; var items = short ? [] : W.sel; items.forEach(function (r) { (by[r.tenantId || r.tenant] = by[r.tenantId || r.tenant] || { name: r.tenant, rows: [] }).rows.push(r); });
     var cust = {}; customerRows().forEach(function (c) { cust[c.tenantId] = c; });
     var t = el('table', { class: 'kvt' });
-    if (short) { chosen().forEach(function (id) { var c = cust[id] || {}; t.appendChild(el('tr', {}, [el('th', { text: c.name || id }), el('td', { text: W.mode === 'breakglass' ? 'Break-glass group' + ((W.bgAcc === undefined || W.bgAcc) ? ' + ' + (W.bgN || 2) + ' emergency account(s)' : '') : W.setIds.length + ' tenant-wide setting(s)' }), el('td', {}, [el('span', { class: 'badge ' + (c.write ? 'b-ok' : ''), text: c.write ? 'Sign-in ready' : 'You will be asked to approve the write permission' })])])); }); }
+    if (short) { chosen().forEach(function (id) { var c = cust[id] || {}; t.appendChild(el('tr', {}, [el('th', { text: c.name || id }), el('td', { text: W.mode === 'breakglass' ? 'Break-glass group' + ((W.bgAcc === undefined || W.bgAcc) ? ' + ' + (W.bgN || 2) + ' emergency account(s)' : '') : W.setIds.length + ' tenant-wide setting(s)' + (W.pim && W.pim.on && W.pim.choice && W.pim.choice[id] ? ' + PIM activation requires authentication context ' + W.pim.choice[id] + ' (' + W.pim.roles.join(', ') + ')' : '') }), el('td', {}, [el('span', { class: 'badge ' + (c.write ? 'b-ok' : ''), text: c.write ? 'Sign-in ready' : 'You will be asked to approve the write permission' })])])); }); }
     else { Object.keys(by).forEach(function (id) { var g = by[id]; var ca = g.rows.filter(function (r) { return r.type === 'ConditionalAccessPolicy'; }).length; var oth = g.rows.length - ca; var c = cust[id] || {}; t.appendChild(el('tr', {}, [el('th', { text: g.name }), el('td', { text: g.rows.length + ' item(s): ' + typeSummary(g.rows) }), el('td', {}, [el('span', { class: 'badge ' + (c.write ? 'b-ok' : ''), text: c.write ? 'Sign-in ready' : 'You will be asked to approve the write permission' })])])); }); }
     sh.body.appendChild(t);
     sh.body.appendChild(note(W.mode === 'breakglass' ? 'Existing accounts and groups are skipped. Passwords of new accounts are shown once after creation. A restore point is saved so the setup can be undone.' : W.mode === 'settings' ? 'The previous values are saved in a restore point so every change can be undone.' : applyNote(W.sel)));
