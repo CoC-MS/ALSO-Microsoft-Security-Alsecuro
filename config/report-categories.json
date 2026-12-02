@@ -324,57 +324,12 @@
     },
     {
       "key": "inactiveDevices",
-      "label": "Inactive managed devices",
+      "label": "Inactive devices",
       "field": "inactiveDevices",
       "sev": "warn",
       "cat": "M365",
       "sub": "Devices",
       "drill": "devInactive"
-    },
-    {
-      "key": "unencryptedWindows",
-      "label": "Windows devices without encryption",
-      "field": "unencWindows",
-      "sev": "bad",
-      "cat": "M365",
-      "sub": "Devices",
-      "drill": "devUnencWindows"
-    },
-    {
-      "key": "unencryptedMacOS",
-      "label": "macOS devices without encryption",
-      "field": "unencMacOS",
-      "sev": "bad",
-      "cat": "M365",
-      "sub": "Devices",
-      "drill": "devUnencMacOS"
-    },
-    {
-      "key": "unencryptedAndroid",
-      "label": "Android devices without encryption",
-      "field": "unencAndroid",
-      "sev": "bad",
-      "cat": "M365",
-      "sub": "Devices",
-      "drill": "devUnencAndroid"
-    },
-    {
-      "key": "unencryptedIos",
-      "label": "iOS / iPadOS devices without encryption",
-      "field": "unencIos",
-      "sev": "bad",
-      "cat": "M365",
-      "sub": "Devices",
-      "drill": "devUnencIos"
-    },
-    {
-      "key": "notUpdated",
-      "label": "Devices not updated (behind newest OS)",
-      "field": "notUpdated",
-      "sev": "warn",
-      "cat": "M365",
-      "sub": "Devices",
-      "drill": "devNotUpdated"
     },
     {
       "key": "vulnCritical",
@@ -556,14 +511,8 @@
       "sub": "Devices"
     },
     {
-      "field": "unencTotal",
-      "label": "Not encrypted",
-      "cat": "M365",
-      "sub": "Devices"
-    },
-    {
-      "field": "notUpdated",
-      "label": "Not updated",
+      "field": "inactiveDevices",
+      "label": "Inactive devices",
       "cat": "M365",
       "sub": "Devices"
     },

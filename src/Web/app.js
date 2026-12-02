@@ -640,7 +640,7 @@ function drawDashboard() {
     var def = DASHCOLS.filter(function (x) { return x.k === cc.field; })[0];
     var gname = (cc.cat === 'Azure' ? 'Azure' : cc.sub);
     if (def) { var cp = {}; Object.keys(def).forEach(function (k) { cp[k] = def[k]; }); cp.grp = gname; cp.l = cc.label || def.l; cols.push(cp); }
-    else { var drill = { unencTotal: 'devUnencWindows', notUpdated: 'devNotUpdated', inactiveSites: 'inactiveSites', m365NoOwner: 'm365NoOwner' }[cc.field]; var f = cc.field; cols.push({ k: f, l: cc.label, num: true, grp: gname, render: hot(f, 'hoth'), go: drill ? function (row) { dashDetail(row.name, 'drill:' + drill, row.tenantId); } : null }); }
+    else { var drill = { inactiveDevices: 'devInactive', inactiveSites: 'inactiveSites', m365NoOwner: 'm365NoOwner' }[cc.field]; var f = cc.field; cols.push({ k: f, l: cc.label, num: true, grp: gname, render: hot(f, 'hoth'), go: drill ? function (row) { dashDetail(row.name, 'drill:' + drill, row.tenantId); } : null }); }
   });
   ['ageMinutes', 'plan', 'tenantId'].forEach(function (k) { var c = DASHCOLS.filter(function (x) { return x.k === k; })[0]; if (c) { cols.push(c); } });
   view.dcustBox.textContent = ''; view.dcust = makeTable({ key: 'tenantId', columns: cols, empty: 'No customers yet. Add customers on the Customers page.' }); view.dcustBox.appendChild(view.dcust.el); view.dcust.set(rows);

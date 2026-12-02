@@ -33,8 +33,6 @@ $script:AsoDashColumns = @(
     @{ A = 'SitesGroups'; K = 'inactiveSites'; H = 'Inactive sites' }
     @{ A = 'Devices'; K = 'nonCompliant'; H = 'Non-compliant' }
     @{ A = 'Devices'; K = 'inactiveIntune'; H = 'Inactive devices' }
-    @{ A = 'Devices'; K = 'unencryptedAll'; H = 'Not encrypted' }
-    @{ A = 'Devices'; K = 'notUpdated'; H = 'Not updated' }
     @{ A = 'AzureBaseline'; K = 'nonCompliant'; H = 'Azure findings' }
 )
 
