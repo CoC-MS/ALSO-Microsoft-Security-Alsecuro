@@ -284,7 +284,15 @@ param(
     [System.Security.SecureString]$AccessToken,
 
     [Parameter()]
-    [System.Security.SecureString]$GraphAccessToken
+    [System.Security.SecureString]$GraphAccessToken,
+
+    # Unattended mode used by ALSecuro (the GUI collected every decision up front): no prompts at all. Every selected auto-remediable finding is applied, the values the controls need come
+    # from the parameters above (a control with a missing value is skipped), and -ConfirmHighImpact stands in for typing YES on HighImpact / Irreversible / Paid controls.
+    [Parameter()]
+    [switch]$NonInteractive,
+
+    [Parameter()]
+    [switch]$ConfirmHighImpact
 )
 
 $ErrorActionPreference = 'Stop'
@@ -580,6 +588,19 @@ function Request-ValidatedControlInput {
     )
 
     $opts = $Context.Options
+    if ($NonInteractive) {
+        foreach ($need in @($Preview.NeedsInput)) {
+            $have = switch ($need) {
+                'DiagnosticDestination' { (-not [string]::IsNullOrWhiteSpace($opts.LogAnalyticsWorkspaceId)) -or (-not [string]::IsNullOrWhiteSpace($opts.DiagnosticStorageAccountId)) }
+                'LogAnalyticsWorkspaceId' { -not [string]::IsNullOrWhiteSpace($opts.LogAnalyticsWorkspaceId) }
+                'FlowLogStorage' { (-not [string]::IsNullOrWhiteSpace($opts.FlowLogStorageAccountId)) -or ($opts.FlowLogStorageByRegion -and $opts.FlowLogStorageByRegion.Count -gt 0) }
+                'SecurityContactEmail' { -not [string]::IsNullOrWhiteSpace($opts.SecurityContactEmail) }
+                default { $true }
+            }
+            if (-not $have) { $script:NonIntWhy = "Needs a value that was not provided: $need"; return $false }
+        }
+        return $true
+    }
     foreach ($need in @($Preview.NeedsInput)) {
         switch ($need) {
             'DiagnosticDestination' {
@@ -834,7 +855,8 @@ for ($idx = 0; $idx -lt $total; $idx++) {
             $promptStr = "  Reconfigure this setting? [Y] Yes  [N] No  [S] Skip $ctrl  [Q] Quit & checkpoint"
         }
 
-        $ans = Read-MenuChoice -Prompt $promptStr -ValidChoices $validOpts
+        $script:NonIntWhy = 'Not applied'
+        $ans = if ($NonInteractive) { 'Y' } else { Read-MenuChoice -Prompt $promptStr -ValidChoices $validOpts }
 
         if ($ans -eq 'Q') {
             $quitEarly = $true
@@ -862,8 +884,9 @@ for ($idx = 0; $idx -lt $total; $idx++) {
 
         if ($proceed -and $preview.RequireTypeYes) {
             Write-UiLine ("  ! {0}" -f $preview.Warning) -ForegroundColor Red
-            $confirmWord = Read-Host '  Type YES to confirm this high-impact/irreversible/paid change (or press Enter to cancel)'
+            $confirmWord = if ($NonInteractive) { if ($ConfirmHighImpact) { 'YES' } else { '' } } else { Read-Host '  Type YES to confirm this high-impact/irreversible/paid change (or press Enter to cancel)' }
             if ($confirmWord.Trim() -cne 'YES') {
+                $script:NonIntWhy = 'High-impact / irreversible / paid change: the confirmation (YES) was not given'
                 Write-UiLine '  Confirmation not provided; reconfiguration cancelled.' -ForegroundColor DarkYellow
                 $proceed = $false
             }
@@ -878,6 +901,10 @@ for ($idx = 0; $idx -lt $total; $idx++) {
             $completedKeys.Add($fKey)
             $c = if ($res.Category -eq 'Remediated') { 'Green' } elseif ($res.Category -eq 'ManualActionRequired') { 'Yellow' } else { 'Red' }
             Write-UiLine ("  -> [{0}] {1}" -f $res.NewStatus.ToUpperInvariant(), $res.Details) -ForegroundColor $c
+        } elseif ($NonInteractive) {
+            $reviewedResults.Add((New-RemediationResult -Finding $finding -NewStatus 'NonCompliant' -Category 'OpenNonCompliant' -ActionTaken 'Not applied' -Details ([string]$script:NonIntWhy) -ReviewedBy $reviewer))
+            $completedKeys.Add($fKey)
+            Write-UiLine ("  -> [SKIPPED] {0}" -f $script:NonIntWhy) -ForegroundColor Yellow
         } else {
             $dec = Invoke-RiskDecisionDialog -Finding $finding -IsManualControl $false -Context $remContext
             $reviewedResults.Add($dec.Result)
@@ -891,6 +918,11 @@ for ($idx = 0; $idx -lt $total; $idx++) {
     } else {
         Write-UiLine '   NOTE     : Cannot be remediated automatically - requires manual action.' -ForegroundColor Yellow
         Write-UiLine ("   Guidance : {0}" -f $finding.RemediationHint) -ForegroundColor Gray
+        if ($NonInteractive) {
+            $reviewedResults.Add((New-RemediationResult -Finding $finding -NewStatus 'ManualActionRequired' -Category 'ManualActionRequired' -ActionTaken 'Manual action required (cannot be auto-remediated)' -Details "Manual action required. $($finding.RemediationHint)" -ReviewedBy $reviewer))
+            $completedKeys.Add($fKey)
+            continue
+        }
 
         $dec = Invoke-RiskDecisionDialog -Finding $finding -IsManualControl $true -Context $remContext
         if ($dec.ControlSignal -eq 'QUIT') {

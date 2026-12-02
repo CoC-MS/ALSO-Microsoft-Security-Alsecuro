@@ -81,9 +81,11 @@ function Start-AsoAzureAudit {
     Start-AsoHiddenRun -Title "ALSecuro - Azure baseline - $($Tenant.DisplayName)" -Command $cmd -WorkingDirectory (Get-AsoAzureDir) -LogFile (Get-AsoAzureAuditLog $Tenant)
 }
 
+function Get-AsoAzureRemediationLog($Tenant) { Join-Path (Join-Path (Get-AsoTenantDir $Tenant.TenantId) 'azure') 'remediation-log.txt' }
 function Start-AsoAzureRemediation {
-    # Interactive, per-finding remediation (never unattended; every change is confirmed in the window). Uses the newest audit JSON of the tenant, optionally limited to some controls.
-    param([Parameter(Mandatory)]$Tenant, [switch]$WhatIf, [string[]]$ControlIds)
+    # Unattended remediation of the findings the GUI selected (nothing is asked in a window): HIDDEN run, output in remediation-log.txt, rollback snapshot + review JSON written by the toolkit.
+    # -Inputs carries the values some controls need (workspace / storage ids, contact email); -ConfirmHighImpact is passed only when the operator typed YES in the app.
+    param([Parameter(Mandatory)]$Tenant, [switch]$WhatIf, [string[]]$ControlIds, [hashtable]$Inputs = @{}, [switch]$ConfirmHighImpact)
     $ready = Get-AsoAzureRemediationReadiness
     if (-not $ready.Ready) { throw "Azure remediation needs these files in vendor/azure: $($ready.Missing -join ', ')" }
     $out = Join-Path (Get-AsoTenantDir $Tenant.TenantId) 'azure'
@@ -91,12 +93,19 @@ function Start-AsoAzureRemediation {
     if (-not $audit) { throw 'Run the Azure audit first.' }
     $script = Join-Path (Get-AsoAzureDir) 'Invoke-AzureSecurityRemediation.ps1'
     if (-not $WhatIf -and -not (Test-AsoSignedIn -Tenant $Tenant -Client ArmWrite)) { throw 'NeedsAzureWrite: sign in for Azure changes first.' }
-    $cmd = "$(New-AsoAzAuthSnippet -Tenant $Tenant -Write:(-not $WhatIf)); & $(ConvertTo-AsoPsLiteral $script) @auth -AuditReportPath $(ConvertTo-AsoPsLiteral $audit.FullName) -OutputPath $(ConvertTo-AsoPsLiteral $out) -WaiverPath $(ConvertTo-AsoPsLiteral (Join-Path $out 'waivers.json'))"
+    $cmd = "$(New-AsoAzAuthSnippet -Tenant $Tenant -Write:(-not $WhatIf)); & $(ConvertTo-AsoPsLiteral $script) @auth -NonInteractive -AuditReportPath $(ConvertTo-AsoPsLiteral $audit.FullName) -OutputPath $(ConvertTo-AsoPsLiteral $out) -WaiverPath $(ConvertTo-AsoPsLiteral (Join-Path $out 'waivers.json'))"
     $ids = @($ControlIds | Where-Object { $_ -match '^[A-Z]{2,4}-\d{2}$' }); if ($ids.Count) { $cmd += ' -ControlId ' + (($ids | ForEach-Object { "'$_'" }) -join ',') }
+    $arm = '^/subscriptions/[0-9a-fA-F\-]{36}/resourceGroups/[A-Za-z0-9_.()\-]+/providers/[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+/[A-Za-z0-9_.()\-]+$'
+    if ([string]$Inputs.logDest -match $arm) { if ([string]$Inputs.logDest -match '/Microsoft\.Storage/storageAccounts/') { $cmd += " -DiagnosticStorageAccountId $(ConvertTo-AsoPsLiteral ([string]$Inputs.logDest))" } else { $cmd += " -LogAnalyticsWorkspaceId $(ConvertTo-AsoPsLiteral ([string]$Inputs.logDest))" } }
+    if ([string]$Inputs.la -match $arm) { $cmd += " -LogAnalyticsWorkspaceId $(ConvertTo-AsoPsLiteral ([string]$Inputs.la))" }
+    if ([string]$Inputs.flow -match $arm) { $cmd += " -FlowLogStorageAccountId $(ConvertTo-AsoPsLiteral ([string]$Inputs.flow))" }
+    if ([string]$Inputs.email -match '^[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+$') { $cmd += " -SecurityContactEmail $(ConvertTo-AsoPsLiteral ([string]$Inputs.email))" }
+    if ($ConfirmHighImpact) { $cmd += ' -ConfirmHighImpact' }
     if ($WhatIf) { $cmd += ' -WhatIf' }
-    Start-AsoConsole -Title "ALSecuro - Azure remediation - $($Tenant.DisplayName)" -Command $cmd -WorkingDirectory (Get-AsoAzureDir)
+    Start-AsoHiddenRun -Title "ALSecuro - Azure remediation - $($Tenant.DisplayName)" -Command $cmd -WorkingDirectory (Get-AsoAzureDir) -LogFile (Get-AsoAzureRemediationLog $Tenant)
 }
 
+function Get-AsoAzureRollbackLog($Tenant) { Join-Path (Join-Path (Get-AsoTenantDir $Tenant.TenantId) 'azure') 'rollback-log.txt' }
 function Start-AsoAzureRollback {
     param([Parameter(Mandatory)]$Tenant, [switch]$WhatIf)
     $ready = Get-AsoAzureRemediationReadiness
@@ -106,8 +115,8 @@ function Start-AsoAzureRollback {
     if (-not $snap) { throw 'No remediation snapshot found for this customer.' }
     if (-not $WhatIf -and -not (Test-AsoSignedIn -Tenant $Tenant -Client ArmWrite)) { throw 'NeedsAzureWrite: sign in for Azure changes first.' }
     $cmd = "$(New-AsoAzAuthSnippet -Tenant $Tenant -Write:(-not $WhatIf)); & $(ConvertTo-AsoPsLiteral (Join-Path (Get-AsoAzureDir) 'Invoke-AzureSecurityRollback.ps1')) @auth -SnapshotPath $(ConvertTo-AsoPsLiteral $snap.FullName) -OutputPath $(ConvertTo-AsoPsLiteral $out)"
-    if ($WhatIf) { $cmd += ' -WhatIf' }
-    Start-AsoConsole -Title "ALSecuro - Azure rollback - $($Tenant.DisplayName)" -Command $cmd -WorkingDirectory (Get-AsoAzureDir)
+    if ($WhatIf) { $cmd += ' -WhatIf' } else { $cmd += ' -Force' }   # the app already asked for the typed UNDO: no prompt in a window
+    Start-AsoHiddenRun -Title "ALSecuro - Azure rollback - $($Tenant.DisplayName)" -Command $cmd -WorkingDirectory (Get-AsoAzureDir) -LogFile (Get-AsoAzureRollbackLog $Tenant)
 }
 
 function Get-AsoAzSevRank([string]$s) { switch ($s) { 'Critical' { 0 } 'High' { 1 } 'Medium' { 2 } 'Low' { 3 } default { 4 } } }

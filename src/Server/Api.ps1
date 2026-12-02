@@ -216,14 +216,9 @@ function Invoke-AsoApi {
         'GET ping' { return @{ ok = $true } }
         'POST quit' { $script:Web.Running = $false; return @{ ok = $true } }
         'GET purview/log' { return Api-PurviewLog $Query }
-        'GET azure/plan' {
-            # Failing controls of the latest Azure baseline audit of the chosen customers (what Azure remediation can work on)
-            $rows = @(); foreach ($id in @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' })) {
-                $c = Get-AsoCustomer $id; if (-not $c) { continue }; $r = Get-AsoResult $id 'AzureBaseline'; if (-not $r) { continue }
-                $tb = @($r.Tables | Where-Object { $_.Id -eq 'bycontrol' })[0]; if (-not $tb) { continue }
-                foreach ($x in @($tb.Rows)) { $rows += [pscustomobject]@{ id = "$id|$($x.ControlId)"; tenantId = $id; tenant = $c.DisplayName; controlId = [string]$x.ControlId; check = [string]$x.ControlName; area = [string]$x.Area; severity = [string]$x.Severity; resources = [int]$x.Resources; auto = ([string]$x.AutoRemediable -in 'True', 'Yes', 'true'); impact = [string]$x.Impact; hint = [string]$x.Hint } }
-            }
-            return @{ ok = $true; rows = $rows } }
+        'GET azure/plan' { return @{ ok = $true; rows = @(Get-AsoAzurePlanRows (([string]$Query['tenants']) -split ',')) } }
+        'GET azure/rollback' { return Api-AzureRollback $Query }
+        'GET azure/remediation' { return Api-AzureRemediation $Query }
         'GET messages' { return @{ ok = $true; jobs = @(Get-AsoJobHistoryPersisted) } }
         'GET log' {
             $f = Join-Path (Get-AsoSubDir 'logs') ('aso-{0}.log' -f (Get-Date).ToString('yyyyMMdd')); $pos = [long]($Query['pos']); if (-not $pos) { $pos = 0 }
@@ -850,25 +845,77 @@ function Api-Import($Body) {
     @{ ok = $true; message = "Imported $n of $($t.Count) report(s). Open the Dashboard to see them." }
 }
 
+function Get-AsoAzurePlanRows([string[]]$Ids) {
+    # Failing controls of the latest Azure baseline audit of the chosen customers (what Azure remediation can work on)
+    $meta = Read-AsoJson (Join-Path (Get-AsoRoot) 'config/azure-remediation-controls.json')
+                $rows = @(); foreach ($id in @($Ids | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' })) {
+                $c = Get-AsoCustomer $id; if (-not $c) { continue }; $r = Get-AsoResult $id 'AzureBaseline'; if (-not $r) { continue }
+                $tb = @($r.Tables | Where-Object { $_.Id -eq 'bycontrol' })[0]; if (-not $tb) { continue }
+                foreach ($x in @($tb.Rows)) { $rows += [pscustomobject]@{ id = "$id|$($x.ControlId)"; tenantId = $id; tenant = $c.DisplayName; controlId = [string]$x.ControlId; check = [string]$x.ControlName; area = [string]$x.Area; severity = [string]$x.Severity; resources = [int]$x.Resources; auto = ([string]$x.AutoRemediable -in 'True', 'Yes', 'true'); impact = [string]$x.Impact; hint = [string]$x.Hint; change = [string]$meta.controls.([string]$x.ControlId).change; needs = @($meta.controls.([string]$x.ControlId).needs | Where-Object { $_ }) } }
+            }
+    $rows
+}
+
+$script:AzureRemStart = @{}; $script:AzureRemPlan = @{}
 function Api-Azure($Body) {
     $t = @(Get-AsoTenantsFromBody $Body); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
     $what = [string]$Body.what; $whatIf = [bool]$Body.whatIf
     $subs = @(([string]$Body.subs -split '[,;\s]+') | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' })
     if ($what -eq 'Rollback' -and -not $whatIf -and -not (Test-AsoConfirmed $Body 'UNDO')) { return New-AsoNeedConfirm -Typed 'UNDO' "Roll back the last Azure remediation of: $(($t | ForEach-Object { $_.DisplayName }) -join ', ')? The resources are put back to their saved values (changes since then are overwritten)." }
-    if ($what -eq 'Remediate' -and -not $whatIf -and -not $Body.confirmed) { return New-AsoNeedConfirm "Remediate will CHANGE Azure resources (interactive per finding, with rollback snapshot) for: $(($t | ForEach-Object { $_.DisplayName }) -join ', '). Continue?" }
+    $ctlSel = @($Body.controls | Where-Object { $_ -match '^[A-Z]{2,4}-\d{2}$' }); $risky = @()
+    if ($what -eq 'Remediate') {
+        if (-not $ctlSel.Count) { return New-AsoErr 'Tick at least one control to remediate.' }
+        $risky = @(Get-AsoAzurePlanRows @($t | ForEach-Object { $_.TenantId }) | Where-Object { $_.controlId -in $ctlSel -and [string]$_.impact -in 'HighImpact', 'Irreversible', 'Paid' } | ForEach-Object { "$($_.controlId) ($($_.impact))" } | Select-Object -Unique)
+        if (-not $whatIf -and $risky.Count -and -not (Test-AsoConfirmed $Body 'YES')) { return New-AsoNeedConfirm -Typed 'YES' "These changes are high-impact, irreversible or paid: $($risky -join ', '). They change Azure resources of $(($t | ForEach-Object { $_.DisplayName }) -join ', ') and a rollback snapshot is written." }
+        if (-not $whatIf -and -not $risky.Count -and -not $Body.confirmed) { return New-AsoNeedConfirm "Apply $($ctlSel.Count) Azure control(s) to: $(($t | ForEach-Object { $_.DisplayName }) -join ', ')? A rollback snapshot is written first." }
+    }
     if ($what -in 'Remediate', 'Rollback' -and -not $whatIf) { $nw = @($t | Where-Object { $_.Source -ne 'Demo' -and -not (Test-AsoSignedIn -Tenant $_ -Client ArmWrite) }); if ($nw.Count) { return @{ ok = $false; needsAzureWrite = $true; tenantIds = @($nw | ForEach-Object { $_.TenantId }); error = "Sign in for Azure changes: $(($nw | ForEach-Object { $_.DisplayName }) -join ', ')" } } }
     foreach ($c in $t) {
         $tt = $c; $s = $subs; $w = $whatIf
         switch ($what) {
             'Audit' { Add-AsoAzureAuditTask $tt $s }
-            'Remediate' { $ctl = @($Body.controls | Where-Object { $_ }); $sb = { Start-AsoAzureRemediation -Tenant $tt -WhatIf:$w -ControlIds $ctl }.GetNewClosure(); Add-AsoConsoleTask "Azure remediation - $($tt.DisplayName)" $sb }
-            'Rollback' { $sb = { Start-AsoAzureRollback -Tenant $tt -WhatIf:$w }.GetNewClosure(); Add-AsoConsoleTask "Azure rollback - $($tt.DisplayName)" $sb }
+            'Remediate' {
+                $script:AzureRemStart[$tt.TenantId] = Get-Date; $script:AzureRemPlan[$tt.TenantId] = @{ controls = $ctlSel; whatIf = $w }
+                if ($tt.Source -eq 'Demo') { continue }
+                $inp = @{}; foreach ($k in 'logDest', 'la', 'flow', 'email') { if ($Body.inputs -and $Body.inputs.$k) { $inp[$k] = [string]$Body.inputs.$k } }
+                try { Start-AsoAzureRemediation -Tenant $tt -WhatIf:$w -ControlIds $ctlSel -Inputs $inp -ConfirmHighImpact:($risky.Count -gt 0 -and -not $w) | Out-Null } catch { return New-AsoErr $_.Exception.Message } }
+            'Rollback' { $script:AzureRemStart["$($tt.TenantId)|rb"] = Get-Date; if ($tt.Source -eq 'Demo') { continue }; try { Start-AsoAzureRollback -Tenant $tt -WhatIf:$w | Out-Null } catch { return New-AsoErr $_.Exception.Message } }
             default { return New-AsoErr 'Unknown Azure action.' }
         }
         if ($subs.Count) { [void](Set-AsoCustomer -TenantId $c.TenantId -AzureSubscriptionIds $subs) }
     }
-    @{ ok = $true; message = "$($t.Count) console(s) queued." }
+    @{ ok = $true; message = $(if ($what -eq 'Remediate') { "Azure remediation $(if ($whatIf) { 'preview' } else { 'run' }) started in the background for $($t.Count) customer(s)." } elseif ($what -eq 'Rollback') { "Azure rollback $(if ($whatIf) { 'preview' } else { 'run' }) started in the background." } else { "$($t.Count) console(s) queued." }) }
 }
+
+function Api-AzureRollback($Query) {
+    $out = @(); foreach ($id in @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' })) {
+        $c = Get-AsoCustomer $id; if (-not $c -or -not $script:AzureRemStart.ContainsKey("$id|rb")) { continue }
+        if ($c.Source -eq 'Demo') { $out += [pscustomobject]@{ tenantId = $id; name = $c.DisplayName; done = $true; log = 'Demo customer - nothing was changed in Azure.' }; continue }
+        $li = Get-AsoPurviewLogInfoFile (Get-AsoAzureRollbackLog $c); $lg = $li.text; if ($lg.Length -gt 6000) { $lg = '...' + $lg.Substring($lg.Length - 6000) }
+        $out += [pscustomobject]@{ tenantId = $id; name = $c.DisplayName; done = $li.done; log = $lg }
+    }
+    @{ ok = $true; tenants = $out }
+}
+function Api-AzureRemediation($Query) {
+    # Progress + per-finding result of the unattended Azure remediation / preview (log of the hidden run + the toolkit's review JSON)
+    $out = @()
+    foreach ($id in @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' })) {
+        $c = Get-AsoCustomer $id; if (-not $c -or -not $script:AzureRemStart.ContainsKey($id)) { continue }
+        $plan = $script:AzureRemPlan[$id]; $rows = @(); $done = $false; $log = ''
+        if ($c.Source -eq 'Demo') {
+            $done = $true; $log = 'Demo customer - nothing was changed in Azure.'
+            $rows = @(Get-AsoAzurePlanRows @($id) | Where-Object { $_.controlId -in $plan.controls } | ForEach-Object { [pscustomobject]@{ control = $_.controlId; resource = "$($_.resources) resource(s)"; status = $(if ($plan.whatIf) { 'WhatIf' } else { 'Remediated' }); action = $_.change; details = 'Demo' } })
+        } else {
+            $li = Get-AsoPurviewLogInfoFile (Get-AsoAzureRemediationLog $c); $done = $li.done; $log = $li.text; if ($log.Length -gt 6000) { $log = '...' + $log.Substring($log.Length - 6000) }
+            $dir = Join-Path (Get-AsoTenantDir $id) 'azure'
+            $f = Get-ChildItem $dir -Filter 'AzureSecurityReview*.json' -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $script:AzureRemStart[$id].AddSeconds(-2) } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+            if ($f) { $doc = Read-AsoJson $f.FullName; $rows = @(@($doc.Results) | Where-Object { [string]$_.ControlId -in $plan.controls -and [string]$_.Category -ne 'Unreviewed' } | ForEach-Object { [pscustomobject]@{ control = [string]$_.ControlId; resource = [string]$_.ResourceName; status = [string]$_.NewStatus; action = [string]$_.ActionTaken; details = [string]$_.Details } }) }
+        }
+        $out += [pscustomobject]@{ tenantId = $id; name = $c.DisplayName; done = $done; whatIf = [bool]$plan.whatIf; log = $log; rows = $rows; failed = ($done -and -not $rows.Count -and $c.Source -ne 'Demo') }
+    }
+    @{ ok = $true; tenants = $out }
+}
+
 
 function Api-SecAssess {
     $rows = foreach ($c in Get-AsoCustomers) {

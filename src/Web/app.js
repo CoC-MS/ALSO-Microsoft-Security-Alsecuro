@@ -1081,17 +1081,58 @@ function openDeployWizard(opts) {
     sh.body.appendChild(el('p', { class: 'muted', text: 'To remove what was deployed: Undo / Delete > Delete > Purview.' }));
     var pvClose = sh.nav(null, function () { sh.close(); }, 'Close', false, 'Close'); sh.foot.firstChild.style.display = 'none'; sh.setStatus(''); addContinue(pvClose);
   }
+  var AZ_INPUT_LABEL = { logDest: 'Log Analytics workspace ARM resource ID (or a storage account ARM resource ID)', la: 'Log Analytics workspace ARM resource ID', flow: 'Storage account ARM resource ID for flow logs', email: 'Security contact email' };
+  function azResultsView(box, tenants, whatIf) {
+    box.textContent = '';
+    (tenants || []).forEach(function (t) {
+      var card = el('div', { class: 'card' }); card.appendChild(el('b', { text: t.name }));
+      if (!t.done) { card.appendChild(el('p', { class: 'muted' }, [el('span', { class: 'spin' }), document.createTextNode(' Running in the background - nothing opens on screen.')])); }
+      else if (t.failed) { card.appendChild(note('The run ended without a result - read the log below.', 'warn')); }
+      else { card.appendChild(note(whatIf ? 'Preview finished - nothing was changed.' : 'Finished.', 'ok')); }
+      if ((t.rows || []).length) { var tb = makeTable({ key: 'k', search: false, max: 320, columns: [{ k: 'control', l: 'Control' }, { k: 'resource', l: 'Resource' }, { k: 'status', l: 'Result', t: 'badge' }, { k: 'action', l: 'What was done' }, { k: 'details', l: 'Details' }], rows: [], empty: '' }); tb.set(t.rows.map(function (r, i) { var o = Object.assign({}, r); o.k = i; return o; })); card.appendChild(tb.el); }
+      if (t.log) { card.appendChild(el('details', {}, [el('summary', { text: 'Log' }), el('pre', { class: 'log', style: 'max-height:200px;overflow:auto', text: t.log })])); }
+      box.appendChild(card);
+    });
+  }
+  function azPoll(box, whatIf, onDone) {
+    var t0 = Date.now();
+    (function poll() {
+      if (!sh.alive() || !document.body.contains(box)) { return; }
+      api('GET', 'azure/remediation?tenants=' + encodeURIComponent(chosen().join(','))).then(function (r) {
+        var ts = (r && r.tenants) || []; azResultsView(box, ts, whatIf); W.azRes = ts;
+        var all = ts.length && ts.every(function (x) { return x.done; });
+        if (all) { sh.setStatus(''); if (onDone) { onDone(ts); } } else if (Date.now() - t0 < 3600000) { sh.setStatus('Azure ' + (whatIf ? 'preview' : 'remediation') + ' is running in the background (' + Math.round((Date.now() - t0) / 1000) + ' s)...', 'busy'); setTimeout(poll, 2500); }
+      });
+    })();
+  }
   function dAzureOptions() {
-    sh.body.appendChild(el('h4', { text: 'Azure remediation' })); if (W.azControls && W.azControls.length) { sh.body.appendChild(el('p', { text: 'Controls: ' + W.azControls.join(', ') })); } else { sh.body.appendChild(note('No control was ticked - the window will walk through ALL failing controls one by one.', 'warn')); }
-    sh.body.appendChild(note('Azure remediation CHANGES Azure resources of the customer (interactive, per finding, with a rollback snapshot). It runs in a console window and asks for a separate Azure sign-in. The account needs Contributor or Owner on the subscriptions. Always start with the preview.', 'warn'));
-    var t = el('table', { class: 'kvt' }); var cust = {}; customerRows().forEach(function (c) { cust[c.tenantId] = c; });
-    chosen().forEach(function (id) { var c = cust[id] || {}; t.appendChild(el('tr', {}, [el('th', { text: c.name || id }), el('td', { text: 'Azure status: ' + (AZ_LABEL[c.azureStatus] || 'not checked') })])); }); sh.body.appendChild(t);
-    var dry = check('Preview only (-WhatIf): change nothing', W.azDry === undefined ? true : W.azDry); dry.input.onchange = function () { W.azDry = dry.input.checked; }; W.azDry = dry.input.checked; sh.body.appendChild(dry.el);
-    var nb = sh.nav(function () { go('what'); }, function () { sh.setStatus('Starting the Azure console...', 'busy'); act('azure', { tenantIds: chosen(), what: 'Remediate', whatIf: W.azDry, controls: W.azControls || [] }).then(function (r) { sh.setStatus(''); if (!r || r.ok === false) { sh.setStatus((r && r.error) || 'Cancelled.', r && r.error ? 'warn' : ''); return; } W.azMsg = r.message || 'Started.'; go('result'); }); }, 'Start Azure remediation');
+    var sel = W.azControls || [], rows = (W.azRows || []).filter(function (r) { return sel.indexOf(r.controlId) >= 0; });
+    sh.body.appendChild(el('h4', { text: 'Azure remediation' }));
+    if (!sel.length) { sh.body.appendChild(note('No control was ticked. Go back and tick the controls to remediate.', 'warn')); sh.nav(function () { go('what'); }, null); return; }
+    var byCtl = {}; rows.forEach(function (r) { var c = byCtl[r.controlId] = byCtl[r.controlId] || { id: r.controlId, change: r.change || r.check, impact: r.impact, severity: r.severity, tenants: [], needs: r.needs || [] }; if (c.tenants.indexOf(r.tenant) < 0) { c.tenants.push(r.tenant); } });
+    var list = Object.keys(byCtl).map(function (k) { var c = byCtl[k]; return { k: c.id, control: c.id, change: c.change, impact: c.impact || 'Safe', customers: c.tenants.join(', ') }; });
+    var tb = makeTable({ key: 'k', search: false, max: 260, columns: [{ k: 'control', l: 'Control' }, { k: 'change', l: 'What it changes' }, { k: 'impact', l: 'Impact' }, { k: 'customers', l: 'Customers' }], rows: [], empty: '' }); tb.set(list); sh.body.appendChild(el('div', { class: 'wzscroll' }, [tb.el]));
+    var risky = list.filter(function (x) { return x.impact !== 'Safe'; });
+    sh.body.appendChild(note('The changes run in the background (no window opens) with the customer\'s Azure write sign-in, one customer after the other, and a rollback snapshot is written first. The preview changes nothing.' + (risky.length ? ' ' + risky.map(function (x) { return x.control + ' is ' + x.impact; }).join(', ') + ' - you will be asked to type YES before it is applied.' : ''), risky.length ? 'warn' : ''));
+    var need = {}; Object.keys(byCtl).forEach(function (k) { byCtl[k].needs.forEach(function (n) { if (n) { need[n] = true; } }); });
+    W.azInputs = W.azInputs || {}; var fields = {};
+    Object.keys(need).forEach(function (n) { var inp = el('input', { type: 'text', style: 'width:100%', placeholder: AZ_INPUT_LABEL[n] || n }); inp.value = W.azInputs[n] || ''; inp.oninput = function () { W.azInputs[n] = inp.value.trim(); }; fields[n] = inp; sh.body.appendChild(el('label', { class: 'field' }, [el('span', { class: 'muted', text: AZ_INPUT_LABEL[n] || n }), inp])); });
+    var box = el('div', { class: 'wzpreview' }); sh.body.appendChild(box);
+    function missing() { return Object.keys(need).filter(function (n) { return !(W.azInputs[n] || '').trim(); }); }
+    function run(whatIf) {
+      var m = missing(); if (m.length) { sh.setStatus('Fill in: ' + m.map(function (n) { return AZ_INPUT_LABEL[n] || n; }).join('; ') + '.', 'warn'); return; }
+      sh.setStatus(whatIf ? 'Starting the preview...' : 'Starting the remediation...', 'busy');
+      act('azure', { tenantIds: chosen(), what: 'Remediate', whatIf: whatIf, controls: sel, inputs: W.azInputs }).then(function (r) {
+        if (!r || r.ok === false) { sh.setStatus((r && r.error) || 'Cancelled.', r && r.error ? 'warn' : ''); return; }
+        W.azMsg = r.message; W.azWhatIf = whatIf; azPoll(box, whatIf, function (ts) { if (!whatIf) { go('result'); } });
+      });
+    }
+    var nb = sh.nav(function () { go('what'); }, function () { run(false); }, 'Apply changes');
+    sh.foot.insertBefore(btn('Preview (changes nothing)', '', function () { run(true); }), nb);
   }
   function dAzureResult() {
-    sh.body.appendChild(el('h4', { text: 'Azure remediation started' })); sh.body.appendChild(note(W.azMsg || 'Started.', 'ok'));
-    sh.body.appendChild(el('p', { class: 'muted', text: 'Follow the console window: it asks which findings to fix. A rollback snapshot is written for each customer.' }));
+    sh.body.appendChild(el('h4', { text: 'Azure remediation finished' })); sh.body.appendChild(note('Results per customer. A rollback snapshot was written before anything was changed; roll back under Undo / Delete.', 'ok'));
+    var box = el('div'); sh.body.appendChild(box); azResultsView(box, W.azRes || [], false);
     var azClose = sh.nav(null, function () { sh.close(); }, 'Close', false, 'Close'); sh.foot.firstChild.style.display = 'none'; sh.setStatus(''); addContinue(azClose);
   }
   function dCustomers() { wzCustomerStep(sh, W, function () { go('what'); }); }
@@ -1158,10 +1199,11 @@ function openDeployWizard(opts) {
       sh.body.appendChild(el('p', { class: 'muted', text: 'These are the failing controls of the latest Azure baseline audit. Tick the controls to work on (nothing is selected by default). Only controls the toolkit can fix automatically are listed, per customer; you confirm each finding in the window. HighImpact, Irreversible and Paid changes need you to type YES in the window.' }));
       var azBox = el('div'); sh.body.appendChild(azBox); azBox.appendChild(el('p', { class: 'muted', text: 'Loading the audit findings...' }));
       api('GET', 'azure/plan?tenants=' + encodeURIComponent(chosen().join(','))).then(function (r) {
-        if (!sh.alive() || cur !== 'what') { return; } azBox.textContent = ''; var rows = (r.rows || []).filter(function (x) { return x.auto; }).sort(function (a, b) { return a.tenant < b.tenant ? -1 : a.tenant > b.tenant ? 1 : 0; });
+        if (!sh.alive() || cur !== 'what') { return; } azBox.textContent = ''; W.azPlanAll = r.rows || []; var rows = (r.rows || []).filter(function (x) { return x.auto; }); W.azRows = rows.sort(function (a, b) { return a.tenant < b.tenant ? -1 : a.tenant > b.tenant ? 1 : 0; });
         if (!rows.length) { azBox.appendChild(note('No automatically remediable Azure findings for the selected customers (or no Azure audit yet - run an assessment first; customers with Azure subscriptions get the full Azure baseline automatically). for the selected customers. Run an assessment first (customers with Azure subscriptions get the full Azure baseline automatically).', 'warn')); W.azControls = []; return; }
-        var tb = makeTable({ key: 'id', select: 'multi', max: 380, columns: [{ k: 'tenant', l: 'Customer' }, { k: 'controlId', l: 'Control' }, { k: 'check', l: 'Check' }, { k: 'area', l: 'Area' }, { k: 'severity', l: 'Severity', t: 'badge' }, { k: 'resources', l: 'Resources', num: true }, { k: 'impact', l: 'Impact' }], empty: 'Nothing to remediate.', onChange: function (ids) { W.azControls = Object.keys(rows.filter(function (x) { return ids.indexOf(x.id) >= 0; }).reduce(function (m, x) { m[x.controlId] = 1; return m; }, {})); } });
-        tb.set(rows); azBox.appendChild(el('div', { class: 'wzscroll' }, [tb.el])); azBox.appendChild(el('div', { class: 'toolbar' }, [btn('Select all safe', 'sm', function () { tb.setSelected(rows.filter(function (x) { return x.impact === 'Safe'; }).map(function (x) { return x.id; })); }), btn('Select none', 'sm', function () { tb.setSelected([]); })].concat(Object.keys(rows.reduce(function (m, x) { m[x.tenant] = 1; return m; }, {})).map(function (tn) { return btn('Select all for ' + tn, 'sm', function () { tb.setSelected(rows.filter(function (x) { return x.tenant === tn; }).map(function (x) { return x.id; })); }); }))));
+        var tb = makeTable({ key: 'id', select: 'multi', max: 380, columns: [{ k: 'tenant', l: 'Customer' }, { k: 'controlId', l: 'Control' }, { k: 'check', l: 'Check' }, { k: 'area', l: 'Area' }, { k: 'severity', l: 'Severity', t: 'badge' }, { k: 'resources', l: 'Resources', num: true }, { k: 'impact', l: 'Impact' }], empty: 'Nothing to remediate.', onChange: function (ids) { azSync(ids); } });
+        function azSync(ids) { W.azControls = Object.keys(rows.filter(function (x) { return ids.indexOf(x.id) >= 0; }).reduce(function (m, x) { m[x.controlId] = 1; return m; }, {})); }
+        tb.set(rows); azBox.appendChild(el('div', { class: 'wzscroll' }, [tb.el])); azBox.appendChild(el('div', { class: 'toolbar' }, [btn('Select all safe', 'sm', function () { var ids = rows.filter(function (x) { return x.impact === 'Safe'; }).map(function (x) { return x.id; }); tb.setSelected(ids); azSync(ids); }), btn('Select none', 'sm', function () { tb.setSelected([]); azSync([]); })].concat(Object.keys(rows.reduce(function (m, x) { m[x.tenant] = 1; return m; }, {})).map(function (tn) { return btn('Select all for ' + tn, 'sm', function () { var ids = rows.filter(function (x) { return x.tenant === tn; }).map(function (x) { return x.id; }); tb.setSelected(ids); azSync(ids); }); }))));
       });
     }
     if (W.mode === 'purview') {
@@ -1444,13 +1486,25 @@ function openUndoWizard(opts) {
 
 
 /* ----- undo / delete chooser and delete wizard ----- */
+function openAzureRollback() {
+  var ids = selIds(); if (!ids.length) { toast('Select the customers first on the Customers page.', true); return; }
+  var ov = el('div', { class: 'modal' }), box = el('div', { class: 'modalbox wide' }); ov.appendChild(box);
+  box.appendChild(el('h3', { text: 'Undo Azure remediation' }));
+  box.appendChild(el('p', { class: 'muted', text: 'Puts the Azure resources back to the values saved before the last remediation of each selected customer. It runs in the background - no window opens. The preview changes nothing.' }));
+  var out = el('div'); box.appendChild(out);
+  function poll() { api('GET', 'azure/rollback?tenants=' + encodeURIComponent(ids.join(','))).then(function (r) { var ts = (r && r.tenants) || []; out.textContent = ''; ts.forEach(function (t) { out.appendChild(el('div', { class: 'card' }, [el('b', { text: t.name }), el('p', { class: 'muted', text: t.done ? 'Finished.' : 'Running in the background...' }), el('pre', { class: 'log', style: 'max-height:200px;overflow:auto', text: t.log || '' })])); if (ts.some(function (t) { return !t.done; }) && document.body.contains(ov)) { setTimeout(poll, 2500); } }); }); }
+  function run(whatIf) { act('azure', { tenantIds: ids, what: 'Rollback', whatIf: whatIf }).then(function (r) { if (r && r.ok !== false) { poll(); } }); }
+  box.appendChild(el('div', { class: 'mactions' }, [btn('Close', 'ghost', function () { ov.remove(); }), btn('Preview', '', function () { run(true); }), btn('Roll back', 'primary', function () { run(false); })]));
+  document.body.appendChild(ov);
+}
 function openUndoDeleteChooser() {
   var ov = el('div', { class: 'modal' }), box = el('div', { class: 'modalbox wide' }); ov.appendChild(box);
   box.appendChild(el('h3', { text: 'Undo / Delete' }));
   function big(title, text, fn) { return el('button', { class: 'bigbtn', type: 'button', onclick: function () { ov.remove(); fn(); } }, [el('b', { text: title }), el('span', { text: text })]); }
   box.appendChild(el('div', { class: 'bigbtns' }, [
     big('Undo', 'Undo the last deployment: removes what ALSecuro created (policies, settings, and the Purview objects of the ALSO baseline) and puts changed settings back. A preview comes first.', function () { openUndoWizard({ last: true }); }),
-    big('Delete', 'Delete selected policies in a customer tenant. Shows everything that is there - whether it came from the ALSO templates or not. A copy is saved so Undo can recreate it.', function () { openDeleteWizard(); })]));
+    big('Delete', 'Delete selected policies in a customer tenant. Shows everything that is there - whether it came from the ALSO templates or not. A copy is saved so Undo can recreate it.', function () { openDeleteWizard(); }),
+    big('Undo Azure remediation', 'Puts Azure resources back to the values saved before the last Azure remediation of the selected customers. A preview comes first.', function () { openAzureRollback(); })]));
   box.appendChild(el('div', { class: 'mactions' }, [btn('Cancel', 'ghost', function () { ov.remove(); })]));
   document.body.appendChild(ov);
 }

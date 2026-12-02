@@ -79,6 +79,20 @@ $pvL = New-AsoPurviewListCommand -Tenant $pvT -OutFile (Join-Path $pvDir 'x.json
 $invTypes = @(Get-AsoInventoryTypes); $secs = @($invTypes | Select-Object -ExpandProperty section -Unique)
 Write-Host ("Purview: deploy command ok={0}, list/remove commands built={1}; inventory: {2} types in {3} sections" -f $pvOk, ($pvL.Command -match 'Get-DlpCompliancePolicy' -and $pvR.Command -match 'Remove-DlpCompliancePolicy'), $invTypes.Count, $secs.Count)
 if (-not $pvOk -or $secs.Count -lt 6 -or -not ($pvL.Command -match 'Get-Label') -or -not ($pvR.Command -match 'WhatIf')) { Write-Host '  purview / inventory check failed' -ForegroundColor Red; $fail++ }
+# ---- Azure remediation: unattended (-NonInteractive) run needs no window and no prompt; missing input / missing YES are skipped with a reason ----
+$azd = Join-Path ([IO.Path]::GetTempPath()) ('aso-azrem-' + [guid]::NewGuid().ToString('N')); New-Item -ItemType Directory -Path $azd -Force | Out-Null
+$azF = { param($c, $n, $a, $res, $rt) [pscustomobject]@{ SubscriptionId = '11111111-1111-1111-1111-111111111111'; SubscriptionName = 'Sub1'; ControlId = $c; Area = $a; ControlName = $n; Severity = 'High'; Status = 'NonCompliant'; OriginalStatus = 'NonCompliant'; ResourceName = $res; ResourceGroup = 'rg1'; ResourceType = $rt; ResourceId = "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg1/providers/$rt/$res"; CurrentValue = 'x'; ExpectedValue = 'y'; AutoRemediable = $true; RemediationHint = 'hint'; WaiverStatus = 'None' } }
+@{ Results = @((& $azF 'LOG-01' 'Activity log' 'Logging & Auditing' 'sub1' 'Microsoft.Resources/subscriptions'), (& $azF 'CMP-04' 'HTTPS only' 'Compute' 'app1' 'Microsoft.Web/sites'), (& $azF 'MDC-01' 'Defender plan' 'Defender for Cloud' 'VirtualMachines' 'Microsoft.Security/pricings')) } | ConvertTo-Json -Depth 6 | Set-Content (Join-Path $azd 'audit.json') -Encoding UTF8
+$b64 = { param($o) [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($o | ConvertTo-Json -Compress))).TrimEnd('=').Replace('+', '-').Replace('/', '_') }
+$azJwt = "$(& $b64 @{ alg = 'none' }).$(& $b64 @{ upn = 'tester@contoso.com'; tid = '11111111-1111-1111-1111-111111111111'; oid = '22222222-2222-2222-2222-222222222222'; exp = ([int][double]::Parse((Get-Date -UFormat %s)) + 3600) }).sig"
+$azRun = "`$t = ConvertTo-SecureString '$azJwt' -AsPlainText -Force; & '$(Join-Path (Get-AsoAzureDir) 'Invoke-AzureSecurityRemediation.ps1')' -AuditReportPath '$(Join-Path $azd 'audit.json')' -OutputPath '$azd' -WaiverPath '$(Join-Path $azd 'w.json')' -AuthMethod AccessToken -AccessToken `$t -TenantId 11111111-1111-1111-1111-111111111111 -NonInteractive -SkipHtmlReport -WhatIf"
+$azP = Start-Process -FilePath (Get-AsoPwsh -MinVersion ([version]'7.0')) -ArgumentList @('-NoProfile', '-NonInteractive', '-Command', $azRun) -PassThru -RedirectStandardOutput (Join-Path $azd 'out.txt') -RedirectStandardError (Join-Path $azd 'err.txt')
+$azDone = $azP.WaitForExit(150000); if (-not $azDone) { try { $azP.Kill() } catch { } }
+$azJ = Get-ChildItem $azd -Filter 'AzureSecurityReview*.json' | Select-Object -First 1; $azOut = if (Test-Path (Join-Path $azd 'out.txt')) { Get-Content (Join-Path $azd 'out.txt') -Raw } else { '' }
+$azOk = $azDone -and $azJ -and ($azOut -match 'Needs a value that was not provided: DiagnosticDestination') -and ($azOut -match 'confirmation \(YES\) was not given') -and ($azOut -match '\[WHATIF\]')
+Write-Host ("Azure remediation unattended: finished={0}, review written={1}, input/YES skips reported={2}" -f $azDone, [bool]$azJ, [bool]$azOk)
+if (-not $azOk) { Write-Host '  azure unattended remediation check failed' -ForegroundColor Red; $fail++ }
+Remove-Item $azd -Recurse -Force -ErrorAction SilentlyContinue
 # ---- tenant-wide settings: portal wording, new settings, application policies ----
 $tsReg = @(Get-AsoTSettingRegistry)
 $tsNoPortal = @($tsReg | Where-Object { -not $_.portal }).Count

@@ -1,0 +1,118 @@
+{
+ "controls": {
+  "CMP-02": {
+   "change": "Managed disks: block public network access (network access policy DenyAll)",
+   "needs": []
+  },
+  "CMP-03": {
+   "change": "Virtual machines: turn on the system-assigned managed identity",
+   "needs": []
+  },
+  "CMP-04": {
+   "change": "App Service: HTTPS only",
+   "needs": []
+  },
+  "CMP-05": {
+   "change": "App Service: minimum TLS 1.2 and FTPS disabled",
+   "needs": []
+  },
+  "CMP-08": {
+   "change": "Container registry: disable the local admin user (clients using admin credentials stop working)",
+   "needs": []
+  },
+  "NET-03": {
+   "change": "Storage accounts: HTTPS only and minimum TLS 1.2",
+   "needs": []
+  },
+  "NET-04": {
+   "change": "Storage accounts: disable anonymous public blob access",
+   "needs": []
+  },
+  "NET-07": {
+   "change": "Storage accounts: disable Shared Key authorization (breaks SAS / account-key clients)",
+   "needs": []
+  },
+  "LOG-01": {
+   "change": "Subscription Activity Log: diagnostic setting to a Log Analytics workspace or storage account",
+   "needs": [
+    "diag"
+   ]
+  },
+  "LOG-02": {
+   "change": "Key Vault: AuditEvent diagnostic setting",
+   "needs": [
+    "diag"
+   ]
+  },
+  "LOG-03": {
+   "change": "Virtual networks: flow logs to a storage account",
+   "needs": [
+    "flow"
+   ]
+  },
+  "LOG-04": {
+   "change": "Log Analytics workspaces: retention 90 days",
+   "needs": []
+  },
+  "RES-01": {
+   "change": "Key Vault: purge protection (cannot be turned off again)",
+   "needs": []
+  },
+  "RES-02": {
+   "change": "Storage blobs: soft delete (7 days)",
+   "needs": []
+  },
+  "RES-05": {
+   "change": "Management lock (CanNotDelete) on the resource",
+   "needs": []
+  },
+  "AKS-05": {
+   "change": "AKS: Container Insights monitoring add-on",
+   "needs": [
+    "la"
+   ]
+  },
+  "DB-01": {
+   "change": "Azure SQL: Transparent Data Encryption",
+   "needs": []
+  },
+  "DB-02": {
+   "change": "Azure SQL: auditing and diagnostic setting",
+   "needs": [
+    "diag"
+   ]
+  },
+  "MDC-01": {
+   "change": "Defender for Cloud: enable the plan (Standard tier - paid)",
+   "needs": []
+  },
+  "MDC-02": {
+   "change": "Defender for Cloud: security contact email and High+ alert notifications",
+   "needs": [
+    "email"
+   ]
+  }
+ },
+ "inputs": {
+  "diag": {
+   "id": "diag",
+   "label": "Log Analytics workspace ARM resource ID (or a storage account ARM resource ID)",
+   "kind": "logDest"
+  },
+  "la": {
+   "id": "la",
+   "label": "Log Analytics workspace ARM resource ID",
+   "kind": "la"
+  },
+  "flow": {
+   "id": "flow",
+   "label": "Storage account ARM resource ID for flow logs",
+   "kind": "flow"
+  },
+  "email": {
+   "id": "email",
+   "label": "Security contact email",
+   "kind": "email"
+  }
+ }
+}
