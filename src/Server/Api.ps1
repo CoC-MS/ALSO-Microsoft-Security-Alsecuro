@@ -1107,12 +1107,22 @@ function Api-PurviewLog($Query) {
     $out = @(); foreach ($id in @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' })) { $c = Get-AsoCustomer $id; if (-not $c) { continue }; $i = Get-AsoPurviewLogInfo $kind $id; $out += [pscustomobject]@{ tenantId = $id; name = $c.DisplayName; exists = $i.exists; done = $i.done; failed = $i.failed; text = $i.text } }
     @{ ok = $true; logs = $out }
 }
+function Get-AsoPurviewGraphItems($Tenant) {
+    # Sensitivity labels and retention labels straight from Microsoft Graph (no module, no extra sign-in): shown at once while the Purview session is still connecting.
+    # Only used when the read scopes are already granted; the Purview session stays authoritative and replaces these rows when it has read the same kind.
+    $out = New-Object System.Collections.Generic.List[object]; $tag = $script:AsoPurviewTag
+    $miss = @(Get-AsoMissingScopes -Tenant $Tenant -Needed @('InformationProtectionPolicy.Read.All', 'RecordsManagement.Read.All'))
+    $mk = { param($kind, $name, $id, $state, $info) [pscustomobject]@{ kind = $kind; name = [string]$name; identity = [string]$id; guid = [string]$id; info = [string]$info; managed = [bool](([string]$info -like "*$tag*") -or ([string]$name -match '^(BP|E5-PS)-ALSO')); state = [string]$state; readonly = $false } }
+    if ('InformationProtectionPolicy.Read.All' -notin $miss) { try { foreach ($l in @(Invoke-AsoGraph -Tenant $Tenant -Uri 'security/informationProtection/sensitivityLabels' -Beta)) { $out.Add((& $mk 'Sensitivity label' $l.name $l.id $(if ($l.isActive -eq $false) { 'Disabled' } else { 'Active' }) $l.description)) } } catch { } }
+    if ('RecordsManagement.Read.All' -notin $miss) { try { foreach ($l in @(Invoke-AsoGraph -Tenant $Tenant -Uri 'security/labels/retentionLabels' -Beta)) { $out.Add((& $mk 'Retention label' $l.displayName $l.displayName ([string]$l.actionAfterRetentionPeriod) $l.descriptionForAdmins)) } } catch { } }
+    $out.ToArray()
+}
 function Api-PurviewList($Body) {
     $t = @(Get-AsoPurviewTenants $Body); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
     $queued = 0
     foreach ($c in $t) {
         if ($c.Source -eq 'Demo') { $script:PurviewStart[$c.TenantId] = Get-Date; $script:PurviewAllMode[$c.TenantId] = [bool]$Body.all; continue }
-        try { $f = Join-Path (Get-AsoPurviewDir) "inventory-$($c.TenantId).json"; if (Test-Path $f) { Remove-Item $f -Force }; $script:PurviewStart[$c.TenantId] = Get-Date; Add-AsoPurviewConsole (New-AsoPurviewListCommand -Tenant $c -OutFile $f -All:([bool]$Body.all)); $queued++ }
+        try { $gf = Join-Path (Get-AsoPurviewDir) "inventory-graph-$($c.TenantId).json"; if (Test-Path $gf) { Remove-Item $gf -Force }; $script:PurviewAllMode[$c.TenantId] = [bool]$Body.all; $f = Join-Path (Get-AsoPurviewDir) "inventory-$($c.TenantId).json"; if (Test-Path $f) { Remove-Item $f -Force }; $script:PurviewStart[$c.TenantId] = Get-Date; if ($Body.all) { try { $gi = @(Get-AsoPurviewGraphItems $c); if ($gi.Count) { Save-AsoJson -Object $gi -Path $gf -Depth 4 } } catch { } }; Add-AsoPurviewConsole (New-AsoPurviewListCommand -Tenant $c -OutFile $f -All:([bool]$Body.all)); $queued++ }
         catch { return New-AsoErr $_.Exception.Message }
     }
     @{ ok = $true; queued = $queued; message = $(if ($queued) { "ALSecuro reads what ALSO deployed in Purview in the background. A Microsoft sign-in window may open - sign in there. This list fills in by itself." } else { '' }) }
@@ -1132,6 +1142,10 @@ function Api-PurviewRows($Query) {
         if ($c.Source -ne 'Demo' -and $script:PurviewStart.ContainsKey($id)) {
             $li = Get-AsoPurviewLogInfo 'list' $id; $stillReading = -not $li.done
             if ($stillReading) { $pf = (Join-Path (Get-AsoPurviewDir) "inventory-$id.json.progress"); $ptxt = if (Test-Path -LiteralPath $pf) { (Get-Content -LiteralPath $pf -Raw).Trim() } else { 'Connecting to Security & Compliance...' }; $progress += "$($c.DisplayName): $ptxt" }
+        }
+        if ($c.Source -ne 'Demo' -and $stillReading -and $script:PurviewAllMode[$id]) {
+            $g = Read-AsoPurviewJson (Join-Path (Get-AsoPurviewDir) "inventory-graph-$id.json") $script:PurviewStart[$id]
+            if ($g) { $have = @(@($src) | Where-Object { $_ } | ForEach-Object { [string]$_.kind } | Select-Object -Unique); $extra = @($g | Where-Object { $_ -and [string]$_.kind -notin $have }); if ($extra.Count) { $src = @(@($src) | Where-Object { $_ }) + $extra } }
         }
         if ($null -eq $src) { if ($script:PurviewStart.ContainsKey($id)) { $pending += $c.DisplayName }; continue }
         if ($stillReading) { $pending += $c.DisplayName }

@@ -62,6 +62,7 @@ $script:AsoSectionScopes = @{
     Vulnerabilities   = @('ThreatHunting.Read.All')
     InvIntune         = @('DeviceManagementConfiguration.Read.All', 'DeviceManagementApps.Read.All', 'DeviceManagementServiceConfig.Read.All')
     InvConditionalAccess = @('Policy.Read.All', 'Application.Read.All')
+    PurviewLabels     = @('InformationProtectionPolicy.Read.All', 'RecordsManagement.Read.All')
     InvGroups         = @('Group.Read.All')
     InvUsers          = @('User.Read.All')
     InvApplications   = @('Application.Read.All')
