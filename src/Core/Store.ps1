@@ -1,15 +1,23 @@
 # Customer registry + assessment result store (all local files, per-user data dir).
 
 function Get-AsoCustomerFile { Join-Path (Get-AsoSubDir 'store') 'customers.json' }
+function Invoke-AsoStoreLocked([scriptblock]$Script) {
+    # the customer list is changed by the server AND by parallel background jobs: one change at a time (named mutex, also across processes), so no update is ever lost
+    $m = New-Object System.Threading.Mutex($false, 'ALSecuro-store-customers'); $got = $false
+    try { try { $got = $m.WaitOne(15000) } catch [System.Threading.AbandonedMutexException] { $got = $true }; & $Script } finally { if ($got) { try { $m.ReleaseMutex() } catch { } }; $m.Dispose() }
+}
 
 function Get-AsoCustomers {
-    $raw = Read-AsoJson (Get-AsoCustomerFile)
+    $f = Get-AsoCustomerFile; $raw = Read-AsoJson $f
+    if ($null -eq $raw -and (Test-Path -LiteralPath $f)) { $raw = Read-AsoJson ($f -replace '\.json$', '.backup.json'); if ($null -ne $raw) { Write-AsoLog 'customers.json could not be read - the last good copy (customers.backup.json) is used' 'WARN' } }
     if ($null -eq $raw) { return @() }
     @($raw) | Where-Object { $_ -and $_.TenantId }
 }
 
 function Save-AsoCustomers([object[]]$Customers) {
-    Save-AsoJson -Object @($Customers) -Path (Get-AsoCustomerFile) -Depth 6
+    $f = Get-AsoCustomerFile
+    Save-AsoJson -Object @($Customers) -Path $f -Depth 6
+    if (@($Customers).Count) { try { Save-AsoJson -Object @($Customers) -Path ($f -replace '\.json$', '.backup.json') -Depth 6 } catch { } }   # last good copy
 }
 
 function Get-AsoCustomer([string]$TenantId) {
@@ -18,6 +26,15 @@ function Get-AsoCustomer([string]$TenantId) {
 
 function Set-AsoCustomer {
     # Upsert. Unspecified properties of an existing customer are preserved.
+    param(
+        [Parameter(Mandatory)][string]$TenantId, [string]$DisplayName, [string]$DefaultDomain,
+        [ValidateSet('Direct', 'GDAP', 'Demo')][string]$Source, [string]$Via, [string[]]$Tags, [string]$Notes,
+        [string]$SignedInAs, [string[]]$AzureSubscriptionIds, [string]$LicenseOverride, [string]$AzureCheckedUtc, $AzureSubCount, [string]$AzureStatus, [string]$AzureMessage
+    )
+    $bp = $PSBoundParameters
+    Invoke-AsoStoreLocked { Set-AsoCustomerUnlocked @bp }
+}
+function Set-AsoCustomerUnlocked {
     param(
         [Parameter(Mandatory)][string]$TenantId, [string]$DisplayName, [string]$DefaultDomain,
         [ValidateSet('Direct', 'GDAP', 'Demo')][string]$Source, [string]$Via, [string[]]$Tags, [string]$Notes,
@@ -41,7 +58,7 @@ function Set-AsoCustomer {
 }
 
 function Remove-AsoCustomer([string]$TenantId, [switch]$DeleteData) {
-    Save-AsoCustomers @(Get-AsoCustomers | Where-Object { $_.TenantId -ine $TenantId })
+    Invoke-AsoStoreLocked { Save-AsoCustomers @(Get-AsoCustomers | Where-Object { $_.TenantId -ine $TenantId }) }
     if ($DeleteData) {
         $d = Get-AsoTenantDir $TenantId
         if (Test-Path $d) { Remove-Item $d -Recurse -Force }
@@ -59,6 +76,17 @@ function Get-AsoTenantDir([string]$TenantId) {
 function Save-AsoResult($Result) {
     $dir = Get-AsoTenantDir $Result.TenantId
     $name = ConvertTo-AsoSlug $Result.Id
+    if ([string]$Result.Status -eq 'Failed') {
+        # never replace good data with an empty failed run: keep the last good result and only record why the latest refresh failed
+        $prev = Read-AsoJson (Join-Path $dir "$name.json")
+        if ($prev -and [string]$prev.Status -in 'Completed', 'Partial') {
+            $why = (@($Result.Notes) -join ' ') -replace '\s+', ' '; if ($why.Length -gt 400) { $why = $why.Substring(0, 400) }
+            $prev | Add-Member -NotePropertyName LastRefreshError -NotePropertyValue ([pscustomobject]@{ Utc = (Get-Date).ToUniversalTime().ToString('o'); Message = $why }) -Force
+            Save-AsoJson -Object $prev -Path (Join-Path $dir "$name.json") -Depth 14
+            Write-AsoLog "Refresh of $($Result.Id) for $($Result.TenantName) failed - the last good result from $($prev.GeneratedUtc) is kept: $why" 'WARN'
+            return
+        }
+    } else { $Result.PSObject.Properties.Remove('LastRefreshError') }
     Save-AsoJson -Object $Result -Path (Join-Path $dir "$name.json") -Depth 14
     # Append compact KPI history for trending (kept to the last 120 entries per assessment).
     $histFile = Join-Path $dir "$name.history.json"

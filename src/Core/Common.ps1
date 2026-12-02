@@ -38,15 +38,24 @@ function Save-AsoJson {
     $dir = Split-Path -Parent $Path
     if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
     $json = $Object | ConvertTo-Json -Depth $Depth
-    $tmp = "$Path.tmp"
+    # crash- and concurrency-safe: a UNIQUE temp file, then an atomic replace (the file is never missing or half-written, even with parallel jobs)
+    $Path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)   # .NET file calls need a full path
+    $tmp = "$Path.$([guid]::NewGuid().ToString('N')).tmp"
     [IO.File]::WriteAllText($tmp, $json, (New-Object Text.UTF8Encoding($false)))
-    Move-Item -Path $tmp -Destination $Path -Force
+    for ($i = 1; $i -le 5; $i++) {
+        try { if ([IO.File]::Exists($Path)) { try { [IO.File]::Replace($tmp, $Path, [NullString]::Value) } catch [System.PlatformNotSupportedException] { [IO.File]::Move($tmp, $Path, $true) } } else { [IO.File]::Move($tmp, $Path, $true) }; return }
+        catch { if ($i -eq 5) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue; throw }; Start-Sleep -Milliseconds (60 * $i) }
+    }
 }
 
 function Read-AsoJson {
     param([Parameter(Mandatory)][string]$Path)
-    if (-not (Test-Path $Path)) { return $null }
-    try { Get-Content -Path $Path -Raw -Encoding UTF8 | ConvertFrom-Json } catch { Write-AsoLog "Cannot read $Path : $($_.Exception.Message)" 'WARN'; $null }
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    # a file that is just being replaced by another job can be locked for a moment: retry before giving up
+    for ($i = 1; $i -le 4; $i++) {
+        try { return (Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json) }
+        catch { if ($i -eq 4) { Write-AsoLog "Cannot read $Path : $($_.Exception.Message)" 'WARN'; return $null }; Start-Sleep -Milliseconds (50 * $i) }
+    }
 }
 
 function ConvertTo-AsoHtml([object]$Text) {

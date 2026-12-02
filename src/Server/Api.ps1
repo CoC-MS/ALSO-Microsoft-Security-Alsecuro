@@ -170,7 +170,8 @@ function Get-AsoCustomerRows {
             $r365 = @($results | Where-Object { $_.Id -notin 'AzureBaseline', 'SecurityAssessment' }); $f365 = @($r365 | ForEach-Object { $_.Findings } | Where-Object { $_ })
             $last = ($results | ForEach-Object { [datetime]$_.GeneratedUtc } | Sort-Object -Descending | Select-Object -First 1)
             $lic = $results | Where-Object { $_.Id -eq 'Licensing' } | Select-Object -First 1
-            $h = @{ sig = $sig; last = $last; score = $(if ($results.Count) { Get-AsoHealthScore $f } else { $null }); critical = @($f | Where-Object Severity -eq 'Critical').Count; high = @($f | Where-Object Severity -eq 'High').Count
+            $errs = @($results | Where-Object { $_.PSObject.Properties['LastRefreshError'] -and $_.LastRefreshError } | ForEach-Object { "$($_.Title): $($_.LastRefreshError.Message)" })
+            $h = @{ sig = $sig; last = $last; refreshError = ($errs -join ' | '); score = $(if ($results.Count) { Get-AsoHealthScore $f } else { $null }); critical = @($f | Where-Object Severity -eq 'Critical').Count; high = @($f | Where-Object Severity -eq 'High').Count
                 m365Score = $(if ($r365.Count) { Get-AsoHealthScore $f365 } else { $null }); m365Critical = @($f365 | Where-Object Severity -eq 'Critical').Count; m365High = @($f365 | Where-Object Severity -eq 'High').Count
                 plan = $(if ($lic -and $lic.Profile) { [string]$lic.Profile.BaseLabel + $(if (@($lic.Profile.Addons).Count) { ' + ' + (@($lic.Profile.Addons) -join ' + ') } else { '' }) } else { '' }) }
             $script:AsoRowCache[$c.TenantId] = $h
@@ -186,7 +187,7 @@ function Get-AsoCustomerRows {
             critical = $h.critical; high = $h.high
             m365Score = $h.m365Score; m365Critical = $h.m365Critical; m365High = $h.m365High
             azureStatus = $(if ($demo) { $(if ($null -eq $c.AzureSubCount) { '' } elseif ([int]$c.AzureSubCount -gt 0) { 'Connected' } else { 'NoSubscriptions' }) } else { [string]$c.AzureStatus }); azureMessage = $(if ($demo) { $(if ($null -eq $c.AzureSubCount) { '' } else { (Get-AsoAzureOutcome -Count ([int]$c.AzureSubCount)).Message }) } else { [string]$c.AzureMessage }); readScopes = $(if ($demo) { 0 } else { @((Get-AsoAuthState).Sessions["Graph|$(([string]$c.TenantId).ToLowerInvariant())"].Scopes).Count })
-            plan = $h.plan
+            plan = $h.plan; refreshError = $h.refreshError
         }
     }
 }
