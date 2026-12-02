@@ -1088,7 +1088,7 @@ function Send-AsoPurviewJob($Cmd) {
 function Add-AsoPurviewConsole($Cmd) {
     # Runs hidden (no console window): the output goes to a log file the app shows; Microsoft sign-in windows still open where a service needs them.
     $c = $Cmd
-    if ($c.Kind -in 'list', 'remove') { Send-AsoPurviewJob $c; return }
+    if ($c.Kind -in 'list', 'remove', 'deploy') { Send-AsoPurviewJob $c; return }
     if ($c.Log -and (Test-Path -LiteralPath $c.Log)) { Remove-Item -LiteralPath $c.Log -Force -ErrorAction SilentlyContinue }
     $sb = { Start-AsoHiddenRun -Title $c.Title -Command $c.Command -WorkingDirectory $c.WorkingDirectory -LogFile $c.Log }.GetNewClosure(); Add-AsoConsoleTask $c.Title $sb
 }
@@ -1105,7 +1105,7 @@ function Api-PurviewRun($Body) {
     $what = [bool]$Body.whatIf; $reports = @(); $queued = 0; $notes = @()
     foreach ($c in $t) {
         if ($c.Source -eq 'Demo') { $notes += "$($c.DisplayName): demo customer - nothing to run."; continue }
-        try { $cmd = New-AsoPurviewDeployCommand -Tenant $c -Options $opt -WhatIf $what; Add-AsoPurviewConsole $cmd; $queued++; $reports += [pscustomobject]@{ tenant = $c.DisplayName; url = ('/reports/tenants/' + $c.TenantId + '/' + (Split-Path $cmd.Report -Leaf)) } }
+        try { $cmd = New-AsoPurviewNativeDeployCommand -Tenant $c -Options $opt -WhatIf $what; Add-AsoPurviewConsole $cmd; $queued++; $reports += [pscustomobject]@{ tenant = $c.DisplayName; url = ('/reports/tenants/' + $c.TenantId + '/' + (Split-Path $cmd.Report -Leaf)) } }
         catch { return New-AsoErr $_.Exception.Message }
     }
     @{ ok = $true; queued = $queued; reports = $reports; message = (@("$queued Purview $(if ($what) { 'preview' } else { 'deployment' }) run(s) started in the background. The progress is shown here; a Microsoft sign-in window may open - sign in there when asked.") + $notes) -join ' ' }

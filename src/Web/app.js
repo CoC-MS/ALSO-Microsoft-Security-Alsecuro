@@ -1055,9 +1055,9 @@ function openDeployWizard(opts) {
   function pvOptions() { var p = W.pv || {}; return { skipTenantSettings: !p.tenantSettings, skipLabels: !p.labels, skipDlp: !p.dlp, applyRetention: !!p.retention, skipAi: !p.ai, adoptExisting: !!p.adopt, bpOnly: !!p.bp }; }
   function dPurviewOptions() {
     sh.body.appendChild(el('h4', { text: 'Preview and deploy Purview' }));
-    sh.body.appendChild(note('Purview runs in the background - no console window. A Microsoft sign-in window may open for each service: sign in as a Purview / Compliance administrator of that customer. The preview (-WhatIf) changes nothing and writes an HTML report.'));
+    sh.body.appendChild(note('Purview runs in the background - no console window - in ONE Security & Compliance session: one Microsoft sign-in as a Purview / Compliance administrator of that customer. Things that already exist are left alone. The preview changes nothing and writes an HTML report.'));
     var t = el('table', { class: 'kvt' }); var cust = {}; customerRows().forEach(function (c) { cust[c.tenantId] = c; });
-    chosen().forEach(function (id) { var c = cust[id] || {}; t.appendChild(el('tr', {}, [el('th', { text: c.name || id }), el('td', { text: 'Background run: Exchange Online, Security & Compliance, SharePoint' })])); }); sh.body.appendChild(t);
+    chosen().forEach(function (id) { var c = cust[id] || {}; t.appendChild(el('tr', {}, [el('th', { text: c.name || id }), el('td', { text: 'Background run: Security & Compliance (one sign-in)' })])); }); sh.body.appendChild(t);
     var pv = el('div', { class: 'wzpreview' }); sh.body.appendChild(pv);
     function start(what) {
       sh.setStatus(what ? 'Starting the preview in the background...' : 'Starting the deployment in the background...', 'busy');
@@ -1164,10 +1164,10 @@ function openDeployWizard(opts) {
       });
     }
     if (W.mode === 'purview') {
-      W.pv = W.pv || { tenantSettings: true, labels: true, dlp: true, retention: false, ai: true, adopt: false, bp: false };
+      W.pv = W.pv || { tenantSettings: true, labels: true, dlp: true, retention: false, ai: false, adopt: false, bp: false };
       var mkc = function (label, key) { var c = check(label, W.pv[key]); c.input.onchange = function () { W.pv[key] = c.input.checked; }; return c.el; };
       sh.body.appendChild(note('The ALSO Purview toolkit (repository CoC-MS/ALSO-Microsoft-Security-Purview) runs in the background (no console window); Microsoft sign-in windows open for Exchange Online, Security & Compliance and SharePoint. Always start with the preview (-WhatIf). The toolkit needs Purview licences - Business Premium customers get the BP subset.'));
-      [['Tenant settings (audit, label co-authoring ...)', 'tenantSettings'], ['Sensitivity labels and label policies', 'labels'], ['Data loss prevention (DLP) policies', 'dlp'], ['Retention (optional, off by default)', 'retention'], ['AI governance controls (Copilot)', 'ai'], ['Adopt existing objects with the same names', 'adopt'], ['Only the Business Premium subset (BP)', 'bp']].forEach(function (x) { sh.body.appendChild(mkc(x[0], x[1])); });
+      [['Audit log (turn unified audit logging on)', 'tenantSettings'], ['Sensitivity labels (Public, General, Confidential, Highly Confidential) and a label policy', 'labels'], ['Data loss prevention (DLP) policy for financial and national ID data - starts in test mode', 'dlp'], ['Retention: keep mail 7 years (optional, off by default)', 'retention'], ['Only the Business Premium subset (no Teams location in DLP)', 'bp']].forEach(function (x) { sh.body.appendChild(mkc(x[0], x[1])); });
     }
     if (W.mode === 'manual') { var clr = el('a', { href: '#', text: 'Clear all ticked solutions', onclick: function (e) { e.preventDefault(); view.solSel = {}; S.ui.sol = {}; saveUi({ sol: {} }); draw(); } }); sh.body.appendChild(el('p', {}, [clr])); }
     if (W.mode === 'manual') { sh.body.appendChild(platformBoxes()); }

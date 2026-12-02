@@ -53,7 +53,7 @@ function Get-AsoPurviewConnectArgs($Tenant, [string]$Upn) {
 function Get-AsoPurviewSessionConnect($Tenant, [string]$Upn) {
     # Security & Compliance (IPPS) only: that is all the list / remove jobs need, one sign-in instead of three.
     # -CommandName loads only the cmdlets the jobs use (the full Security & Compliance proxy has ~1000 and takes much longer); format data is skipped when this module version can
-    $cmds = 'Get-AdminAuditLogConfig,Get-AutoSensitivityLabelPolicy,Get-AutoSensitivityLabelRule,Get-ComplianceTag,Get-DlpCompliancePolicy,Get-DlpComplianceRule,Get-InsiderRiskPolicy,Get-Label,Get-LabelPolicy,Get-RetentionCompliancePolicy,Get-SupervisoryReviewPolicyV2,Get-SupervisoryReviewRule,Remove-AutoSensitivityLabelPolicy,Remove-AutoSensitivityLabelRule,Remove-ComplianceTag,Remove-DlpCompliancePolicy,Remove-InsiderRiskPolicy,Remove-Label,Remove-LabelPolicy,Remove-RetentionCompliancePolicy,Remove-SupervisoryReviewPolicyV2,Remove-SupervisoryReviewRule'
+    $cmds = 'Set-AdminAuditLogConfig,New-Label,New-LabelPolicy,New-DlpCompliancePolicy,New-DlpComplianceRule,Get-DlpSensitiveInformationType,New-RetentionCompliancePolicy,New-RetentionComplianceRule,Get-RetentionComplianceRule,Get-AdminAuditLogConfig,Get-AutoSensitivityLabelPolicy,Get-AutoSensitivityLabelRule,Get-ComplianceTag,Get-DlpCompliancePolicy,Get-DlpComplianceRule,Get-InsiderRiskPolicy,Get-Label,Get-LabelPolicy,Get-RetentionCompliancePolicy,Get-SupervisoryReviewPolicyV2,Get-SupervisoryReviewRule,Remove-AutoSensitivityLabelPolicy,Remove-AutoSensitivityLabelRule,Remove-ComplianceTag,Remove-DlpCompliancePolicy,Remove-InsiderRiskPolicy,Remove-Label,Remove-LabelPolicy,Remove-RetentionCompliancePolicy,Remove-SupervisoryReviewPolicyV2,Remove-SupervisoryReviewRule'
     $c = "Import-Module ExchangeOnlineManagement -ErrorAction Stop`
 `$ippsOpt = @{ CommandName = '$cmds' -split ','; ShowBanner = `$false }; if ((Get-Command Connect-IPPSSession).Parameters.ContainsKey('SkipLoadingFormatData')) { `$ippsOpt['SkipLoadingFormatData'] = `$true }`
 Connect-IPPSSession @ippsOpt -UserPrincipalName $(ConvertTo-AsoPsLiteral $Upn)"
@@ -101,6 +101,83 @@ function New-AsoPurviewDeployCommand {
     if ($WhatIf) { $args += '-WhatIf' }
     $line = "& $(ConvertTo-AsoPsLiteral (Join-Path $root 'Deploy-PurviewBestPractice.ps1')) $($args -join ' ')"
     [pscustomobject]@{ Title = "ALSecuro - Purview $(if ($WhatIf) { 'preview (-WhatIf)' } else { 'deployment' }) - $($Tenant.DisplayName)"; Command = (@($pre.Lines) + "Set-Location $(ConvertTo-AsoPsLiteral $root)" + $line) -join '; '; Report = $report; WorkingDirectory = $root; Log = (Get-AsoPurviewLogFile 'run' $Tenant.TenantId) }
+}
+
+function New-AsoPurviewNativeDeployCommand {
+    # ALSecuro's own Purview baseline (no ALSO toolkit, no extra modules): runs in the hidden Security & Compliance session (ONE sign-in). Idempotent: objects that already exist are skipped.
+    param([Parameter(Mandatory)]$Tenant, [hashtable]$Options = @{}, [bool]$WhatIf = $true)
+    $upn = Get-AsoPurviewAdmin $Tenant; $root = Get-AsoPurviewDir
+    $report = Join-Path (Join-Path (Get-AsoSubDir 'reports') "tenants/$($Tenant.TenantId)") ("purview-$($(if ($WhatIf) { 'preview' } else { 'deploy' }))-$((Get-Date).ToString('yyyyMMdd-HHmm')).html")
+    $null = New-Item -ItemType Directory -Path (Split-Path $report) -Force
+    $opt = "@{ audit = $(if ($Options['skipTenantSettings']) { '$false' } else { '$true' }); labels = $(if ($Options['skipLabels']) { '$false' } else { '$true' }); dlp = $(if ($Options['skipDlp']) { '$false' } else { '$true' }); retention = $(if ($Options['applyRetention']) { '$true' } else { '$false' }); bp = $(if ($Options['bpOnly']) { '$true' } else { '$false' }) }"
+    $body = @'
+$ErrorActionPreference = 'Stop'
+$whatIf = __WHATIF__; $o = __OPTS__; $tag = '__TAG__'
+$res = New-Object System.Collections.Generic.List[object]
+function Add-Res($area, $name, $outcome, $detail = '') { $res.Add([pscustomobject]@{ Area = $area; Name = $name; Outcome = $outcome; Detail = [string]$detail }); Write-Host ('{0,-14} {1}: {2} {3}' -f $outcome, $area, $name, $detail) }
+function Step($area, $name, [scriptblock]$exists, [scriptblock]$create) {
+    try {
+        if (& $exists) { Add-Res $area $name 'Exists' 'already there - not changed'; return $false }
+        if ($whatIf) { Add-Res $area $name 'Would create'; return $true }
+        & $create | Out-Null; Add-Res $area $name 'Created'; $true
+    } catch { Add-Res $area $name 'Failed' $_.Exception.Message; $false }
+}
+function Present([scriptblock]$get) { try { [bool](& $get) } catch { $false } }
+if ($o.audit) {
+    try { $c = Get-AdminAuditLogConfig; if ([bool]$c.UnifiedAuditLogIngestionEnabled) { Add-Res 'Audit log' 'Unified audit log' 'Exists' 'already on' }
+          elseif ($whatIf) { Add-Res 'Audit log' 'Unified audit log' 'Would change' 'turn unified audit logging on' }
+          else { Set-AdminAuditLogConfig -UnifiedAuditLogIngestionEnabled $true; Add-Res 'Audit log' 'Unified audit log' 'Changed' 'turned on (can take up to 60 minutes to start)' } }
+    catch { Add-Res 'Audit log' 'Unified audit log' 'Failed' ($_.Exception.Message + ' - turn it on in the Purview portal under Audit.') }
+}
+if ($o.labels) {
+    $labels = @(
+        @{ n = 'BP-ALSO-Public'; d = 'Public'; t = 'Information that may be shared freely.'; mark = '' },
+        @{ n = 'BP-ALSO-General'; d = 'General'; t = 'Everyday business information, not meant for the public.'; mark = '' },
+        @{ n = 'BP-ALSO-Confidential'; d = 'Confidential'; t = 'Sensitive business information. Share only with those who need it.'; mark = 'Confidential' },
+        @{ n = 'BP-ALSO-Highly-Confidential'; d = 'Highly Confidential'; t = 'Business-critical or regulated information. Strictly limited sharing.'; mark = 'Highly Confidential' })
+    $made = @()
+    foreach ($l in $labels) {
+        $ln = $l
+        $ok = Step 'Sensitivity label' $ln.d { Present { Get-Label -Identity $ln.n -ErrorAction Stop } } {
+            $p = @{ Name = $ln.n; DisplayName = $ln.d; Tooltip = $ln.t; Comment = $tag; ContentType = 'File, Email' }
+            if ($ln.mark) { $p.ApplyContentMarkingFooterEnabled = $true; $p.ApplyContentMarkingFooterText = $ln.mark; $p.ApplyContentMarkingFooterFontSize = 10; $p.ApplyContentMarkingFooterAlignment = 'Center' }
+            New-Label @p }
+        $made += $ln.n
+    }
+    $defId = ''; if (-not $whatIf) { try { $defId = [string](Get-Label -Identity 'BP-ALSO-General' -ErrorAction Stop).Guid } catch { } }
+    [void](Step 'Label policy' 'ALSO label policy' { Present { Get-LabelPolicy -Identity 'BP-ALSO-Label-Policy' -ErrorAction Stop } } {
+        $settings = @{ mandatory = 'false'; requiredowngradejustification = 'true' }; if ($defId) { $settings.defaultlabelid = $defId }
+        New-LabelPolicy -Name 'BP-ALSO-Label-Policy' -Labels $made -ExchangeLocation All -Comment $tag -Settings $settings })
+}
+if ($o.dlp) {
+    $known = @(); try { $known = @(Get-DlpSensitiveInformationType | ForEach-Object { [string]$_.Name }) } catch { }
+    $want = 'Credit Card Number', 'International Banking Account Number (IBAN)', 'EU Debit Card Number', 'Norway National Identity (ID) Number', 'Sweden National ID', 'Denmark Personal Identification Number'
+    $sits = @($want | Where-Object { -not $known.Count -or $_ -in $known } | ForEach-Object { @{ Name = $_; minCount = '1' } })
+    $pol = 'BP-ALSO-DLP-Sensitive-Information'
+    $created = Step 'DLP policy' $pol { Present { Get-DlpCompliancePolicy -Identity $pol -ErrorAction Stop } } {
+        $p = @{ Name = $pol; Comment = $tag; Mode = 'TestWithNotifications'; ExchangeLocation = 'All'; SharePointLocation = 'All'; OneDriveLocation = 'All' }
+        if (-not $o.bp) { $p.TeamsLocation = 'All' }
+        New-DlpCompliancePolicy @p }
+    if ($sits.Count -and ($created -or $whatIf -or (Present { Get-DlpCompliancePolicy -Identity $pol -ErrorAction Stop }))) {
+        [void](Step 'DLP rule' 'Financial and national ID data' { Present { Get-DlpComplianceRule -Identity 'BP-ALSO-DLP-Rule-Financial-and-ID' -ErrorAction Stop } } {
+            New-DlpComplianceRule -Name 'BP-ALSO-DLP-Rule-Financial-and-ID' -Policy $pol -ContentContainsSensitiveInformation $sits -NotifyUser 'Owner' -Comment $tag })
+    } elseif (-not $sits.Count) { Add-Res 'DLP rule' 'Financial and national ID data' 'Skipped' 'none of the sensitive information types were found in this tenant' }
+}
+if ($o.retention) {
+    [void](Step 'Retention policy' 'Mail 7 years' { Present { Get-RetentionCompliancePolicy -Identity 'BP-ALSO-Retention-Mail-7y' -ErrorAction Stop } } {
+        New-RetentionCompliancePolicy -Name 'BP-ALSO-Retention-Mail-7y' -ExchangeLocation All -Enabled $true -Comment $tag
+        New-RetentionComplianceRule -Name 'BP-ALSO-Retention-Mail-7y-Rule' -Policy 'BP-ALSO-Retention-Mail-7y' -RetentionDuration 2555 -RetentionComplianceAction Keep -ExpirationDateOption CreationAgeInDays })
+}
+# report
+$enc = { param($t) [System.Net.WebUtility]::HtmlEncode([string]$t) }
+$rows = ($res | ForEach-Object { '<tr><td>' + (& $enc $_.Area) + '</td><td>' + (& $enc $_.Name) + '</td><td>' + (& $enc $_.Outcome) + '</td><td>' + (& $enc $_.Detail) + '</td></tr>' }) -join "`n"
+$html = '<!doctype html><meta charset="utf-8"><title>Purview ' + $(if ($whatIf) { 'preview' } else { 'deployment' }) + '</title><style>body{font:14px Segoe UI,Arial;margin:24px}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:6px 10px;text-align:left}th{background:#f3f2f1}</style><h2>Purview ' + $(if ($whatIf) { 'preview (nothing was changed)' } else { 'deployment' }) + ' - __TENANT__</h2><table><tr><th>Area</th><th>Name</th><th>Outcome</th><th>Detail</th></tr>' + $rows + '</table>'
+Set-Content -LiteralPath '__REPORT__' -Value $html -Encoding UTF8
+Write-Host ('Done: {0} created / changed, {1} already there, {2} failed.' -f @($res | Where-Object { $_.Outcome -in 'Created', 'Changed', 'Would create', 'Would change' }).Count, @($res | Where-Object Outcome -eq 'Exists').Count, @($res | Where-Object Outcome -eq 'Failed').Count) -ForegroundColor Green
+'@
+    $body = $body.Replace('__WHATIF__', $(if ($WhatIf) { '$true' } else { '$false' })).Replace('__OPTS__', $opt).Replace('__TAG__', $script:AsoPurviewTag).Replace('__REPORT__', ($report -replace "'", "''")).Replace('__TENANT__', ([string]$Tenant.DisplayName -replace '[<>&"'']', ''))
+    $body = (($body -split "`r?`n") -join "`n")
+    [pscustomobject]@{ Title = "ALSecuro - Purview $(if ($WhatIf) { 'preview' } else { 'deployment' }) - $($Tenant.DisplayName)"; Body = $body; Report = $report; Log = (Get-AsoPurviewLogFile 'run' $Tenant.TenantId); Kind = 'deploy'; Tenant = $Tenant }
 }
 
 function New-AsoPurviewListCommand {
