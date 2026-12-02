@@ -12,15 +12,9 @@ $script:AsoArmAppId = '797f4846-ba00-4fd7-ba43-dac1f8f63013'          # Azure Se
 $script:AsoArmScopeId = '41094075-9dad-400e-a0bd-54e686782033'         # user_impersonation (delegated)
 $script:AsoAppsVersion = 4
 
-function Get-AsoDeepScanScopes {
-    # The read-only Graph permissions the deep scan asks for: taken from the bundled module when present, otherwise this list.
-    $f = Join-Path (Get-AsoRoot) 'vendor/zerotrust/ZeroTrustAssessment/public/Get-ZtGraphScope.ps1'
-    if (Test-Path $f) { $m = @([IO.File]::ReadAllLines($f) | ForEach-Object { if ($_ -match "^\s*'([A-Za-z0-9\.\-]+\.[A-Za-z0-9\.\-]+)'\s*$") { $Matches[1] } }); if ($m.Count -gt 10) { return $m } }
-    @('Application.Read.All', 'AttackSimulation.Read.All', 'AuditLog.Read.All', 'CopilotPackages.Read.All', 'CrossTenantInformation.ReadBasic.All', 'CustomSecAttributeAssignment.Read.All', 'DeviceManagementApps.Read.All', 'DeviceManagementConfiguration.Read.All', 'DeviceManagementManagedDevices.Read.All', 'DeviceManagementRBAC.Read.All', 'DeviceManagementServiceConfig.Read.All', 'Directory.Read.All', 'DirectoryRecommendations.Read.All', 'EntitlementManagement.Read.All', 'IdentityRiskEvent.Read.All', 'IdentityRiskyServicePrincipal.Read.All', 'IdentityRiskyUser.Read.All', 'LifecycleWorkflows-Workflow.Read.All', 'NetworkAccess.Read.All', 'Policy.Read.All', 'Policy.Read.ConditionalAccess', 'Policy.Read.PermissionGrant', 'PrivilegedAccess.Read.AzureAD', 'PrivilegedAssignmentSchedule.Read.AzureADGroup', 'PrivilegedEligibilitySchedule.Read.AzureADGroup', 'Reports.Read.All', 'RoleManagement.Read.All', 'SecurityAlert.Read.All', 'SecurityEvents.Read.All', 'SecurityIdentitiesHealth.Read.All', 'SecurityIdentitiesSensors.Read.All', 'SecurityIncident.Read.All', 'ThreatHunting.Read.All', 'UserAuthenticationMethod.Read.All')
-}
 
 function Get-AsoAppScopesFor([string]$Key) {
-    if ($Key -eq 'Assessment') { return @($script:AsoGraphScopes + $script:AsoPartnerScopes + (Get-AsoDeepScanScopes) | Select-Object -Unique) }
+    if ($Key -eq 'Assessment') { return @($script:AsoGraphScopes + $script:AsoPartnerScopes | Select-Object -Unique) }
     @($script:AsoWriteScopes | Select-Object -Unique)
 }
 

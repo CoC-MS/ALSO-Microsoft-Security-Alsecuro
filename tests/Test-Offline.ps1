@@ -20,7 +20,7 @@ foreach ($c in Get-AsoCustomers) {
         Write-Host ('{0,-26} {1,-18} {2,-9} KPIs={3} Findings={4} Rows={5}{6}' -f $c.DisplayName, $x.Id, $x.Status, $x.Kpis.Count, $x.Findings.Count, $rc, $note)
     }
 }
-# ---- combined security assessment (engine + ALSO baseline + tenant settings), demo samples ----
+# ---- combined security assessment (Azure baseline + tenant settings), demo samples ----
 foreach ($c in Get-AsoCustomers) { Set-AsoDemoTenant $c; $script:AsoCurrentTenantId = $c.TenantId; New-AsoDemoSecurityReports -Tenant $c -Azure
     $sa = Get-AsoResult $c.TenantId 'SecurityAssessment'; $ts = Get-AsoResult $c.TenantId 'TenantSettings'
     $k = @{}; foreach ($x in $sa.Kpis) { $k[$x.Key] = $x.Value }; $tk = @{}; foreach ($x in $ts.Kpis) { $tk[$x.Key] = $x.Value }

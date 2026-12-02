@@ -9,7 +9,7 @@ $script:AsoClients = @{
     GraphWrite = '14d82eec-204b-4c2f-b7e8-296a70dab67e'   # same public client, separate session with WRITE scopes (clone / restore only)
 }
 function Get-AsoGraphScopeList([string]$Kind) {
-    # With ALSecuro's own apps the sign-in asks for everything the app was registered with (.default): the customer approves ONCE, including what the deep scan needs.
+    # With ALSecuro's own apps the sign-in asks for everything the app was registered with (.default): the customer approves ONCE.
     $own = if ($Kind -eq 'GraphWrite') { (Get-AsoAppId 'Enforce') } else { (Get-AsoAppId 'Assessment') }
     if ($own) { return @('https://graph.microsoft.com/.default') }   # only when entraApps.enabled = true
     $null

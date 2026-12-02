@@ -1,4 +1,4 @@
-# Launch the interactive tools (Azure audit/remediation, deep scan) in their own visible PowerShell window.
+# Launch the interactive tools (Azure audit/remediation) in their own visible PowerShell window.
 
 function Find-AsoPwsh {
     <# Finds a PowerShell 7 executable that is at least -MinVersion (this one, one on PATH, the per-user copy installed by Start.cmd, or Program Files). Returns $null when none is new enough. #>

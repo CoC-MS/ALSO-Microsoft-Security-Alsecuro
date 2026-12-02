@@ -107,10 +107,6 @@
       "cat": "Azure",
       "sub": "Other"
     },
-    "ZeroTrust": {
-      "cat": "M365",
-      "sub": "Identity"
-    },
     "SecureScore": {
       "cat": "Overview",
       "sub": ""

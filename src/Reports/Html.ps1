@@ -139,7 +139,6 @@ function Get-AsoReportPortalLinks {
         'Vulnerabilities' { & $add 'Defender: Vulnerability management dashboard' "https://security.microsoft.com/vulnerabilities/vulnerability-management?tid=$TenantId"; & $add 'Defender: Weaknesses' "https://security.microsoft.com/vulnerabilities/vulnerability-management-weaknesses?tid=$TenantId" }
         'AzureBaseline' { & $add 'Azure portal' "https://portal.azure.com/$TenantId"; & $add 'Defender for Cloud' "https://portal.azure.com/$TenantId/#view/Microsoft_Azure_Security/SecurityMenuBlade/~/0" }
         'SecurityAssessment' { & $add 'Entra overview' "https://entra.microsoft.com/$TenantId"; & $add 'Defender portal' $d }
-        'ZeroTrust' { & $add 'Entra overview' "https://entra.microsoft.com/$TenantId" }
         default { & $add 'Entra' "https://entra.microsoft.com/$TenantId" }
     }
     $out = @($script:__l); $script:__l = @(); $out

@@ -117,10 +117,6 @@
     "intervalMinutes": 60,
     "minMinutesBetweenChecks": 30
   },
-  "deepScan": {
-    "enabled": true,
-    "days": 30
-  },
   "refresh": {
     "assessmentHours": 6,
     "alertsSeconds": 90,

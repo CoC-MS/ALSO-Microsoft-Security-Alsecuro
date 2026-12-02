@@ -1,7 +1,7 @@
 (function () {
 'use strict';
 var S = { state: null, selected: {}, page: 'home', seen: {}, first: true, cache: {}, timer: null, autoAlerts: null, logPos: 0, ui: {}, uiPatch: {}, uiTimer: null, alertSeq: null };
-var PAGES = [['home', 'Home'], ['dashboard', 'Dashboard'], ['customers', 'Customers'], ['assessment', 'Assessment'], ['reports', 'Reports'], ['docs', 'Documentation'], ['alerts', 'Alerts'], ['vulns', 'Vulnerabilities'], ['packages', 'Remediation / Deployment'], ['clone', 'Clone & Backup'], ['deepscan', 'Deep scan'], ['security', 'Security'], ['settings', 'Settings']];
+var PAGES = [['home', 'Home'], ['dashboard', 'Dashboard'], ['customers', 'Customers'], ['assessment', 'Assessment'], ['reports', 'Reports'], ['docs', 'Documentation'], ['alerts', 'Alerts'], ['vulns', 'Vulnerabilities'], ['packages', 'Remediation / Deployment'], ['clone', 'Clone & Backup'], ['security', 'Security'], ['settings', 'Settings']];
 
 /* ---------- helpers ---------- */
 function $(s, r) { return (r || document).querySelector(s); }
@@ -142,12 +142,6 @@ function act(path, body) {
       return api('POST', 'azurewritesignin', { tenantIds: r.tenantIds }).then(function () {
         return new Promise(function (resolve) { var t0 = Date.now(); (function wait() { api('GET', 'state').then(function (s) { var rows = (s.customers || []).filter(function (c) { return r.tenantIds.indexOf(c.tenantId) >= 0; }); if (rows.length && rows.every(function (c) { return c.azureWrite; })) { resolve(true); } else if (Date.now() - t0 > 300000) { resolve(false); } else { setTimeout(wait, 1500); } }); })(); });
       }).then(function (ok) { return ok ? act(path, body) : null; });
-    }
-    if (r && r.needsVcRedist) {
-      return modal('One more component is needed', 'The deep scan needs the Microsoft Visual C++ Redistributable (a standard Microsoft runtime). ALSecuro can download it from Microsoft, check its signature and install it. Windows will ask for administrator approval once. After that, start the deep scan again.', { ok: 'Install now', cancel: 'Not now' }).then(function (ok) {
-        if (!ok) { return null; } toast('Installing - approve the Windows administrator prompt.');
-        return api('POST', 'zt/vcredist', { confirmed: true }).then(function () { return waitJobs('Install Visual C++').then(function () { return api('GET', 'state').then(function (s) { var j = (s.jobs || []).filter(function (x) { return x.name.indexOf('Install Visual C++') === 0; })[0]; if (j && j.state === 'failed') { toast('Install failed: ' + j.error, true); return null; } toast('Installed. Starting the deep scan...'); return act(path, body); }); }); });
-      });
     }
     if (r && r.needsScopes) {
       body._sc = (body._sc || 0) + 1;
@@ -760,6 +754,10 @@ var pageBuilders = {
       big('Manual deployment (JSON files)', 'Choose a folder of policy JSON files, compare it with the customers and deploy what is missing.', function () { openDeployWizard({ mode: 'import' }); }),
       big('Undo / Delete', 'Undo the last deployment, or delete selected policies in a customer tenant - everything that is there, whether it came from the ALSO templates or not.', function () { openUndoDeleteChooser(); })]));
     m.appendChild(el('p', { class: 'muted', text: 'Policies come from the ALSO GitHub repositories (see the status line at the bottom for the last sync).' }));
+    var azDry = check('Preview only (-WhatIf): change nothing', true);
+    function azAct(w) { var s = needSel(); if (s.length) { act('azure', { tenantIds: s, what: w, whatIf: azDry.input.checked }); } }
+    m.appendChild(el('details', { class: 'card' }, [el('summary', { text: 'Azure remediation and rollback (changes Azure resources) - select the customers first on the Customers page' }), el('p', { class: 'muted', text: 'Azure baseline findings are detected automatically during every assessment. Remediation fixes them interactively per finding and writes a rollback snapshot; it asks for a separate Azure sign-in. You need Contributor or Owner on the subscriptions. Run the Azure part of an assessment first.' }), el('div', { class: 'toolbar' }, [btn('Remediate (interactive)', '', function () { azAct('Remediate'); }), btn('Rollback last remediation', 'danger', function () { azAct('Rollback'); }), azDry.el])]));
+
   },
   reports: function (m) {
     m.appendChild(heading('REPORTS', 'Customer reports', 'The full report per customer: every assessment with its findings and detailed tables (admins, apps and permissions, MFA, devices, Conditional Access, alerts, tenant settings). Reports are rebuilt from the latest results every time you open one.'));
@@ -819,24 +817,9 @@ var pageBuilders = {
     ((S.state && S.state.assessments) || []).forEach(function (a) { var c = check(a.title, saved[a.id] !== false); c.input.onchange = function () { var o = {}; Object.keys(view.ac).forEach(function (k) { o[k] = view.ac[k].checked; }); saveUi({ assess: o }); }; view.ac[a.id] = c.input; checks.appendChild(c.el); });
     function run(all) { var ids = Object.keys(view.ac).filter(function (k) { return view.ac[k].checked; }); act('assess', { tenantIds: all ? [] : needSel(), all: all, ids: ids, skipSignedOut: all }); }
     m.appendChild(card([el('div', { class: 'toolbar' }, [btn('Assess selected customers', 'primary', function () { run(false); }), btn('Assess all customers', '', function () { run(true); }), btn('Open dashboard', '', function () { location.hash = '#dashboard'; })]), el('details', {}, [el('summary', { text: 'Choose what to assess (all selected by default)' }), checks]), el('p', { class: 'muted', text: 'Read-only. Takes a few minutes per customer. Customers that need a re-authentication are skipped and flagged.' })]));
-    var cols = [{ k: 'name', l: 'Customer' }, { k: 'secureScore', l: 'Microsoft Secure Score %', num: true }, { k: 'overallPct', l: 'ALSecuro score %', num: true }, { k: 'settings', l: 'Tenant settings with drift', num: true }, { k: 'azure', l: 'Azure', num: true }, { k: 'engine', l: 'Deep scan failures (high)', num: true }, { k: 'sources', l: 'Covers' }, { k: 'when', l: 'Last run' }];
+    var cols = [{ k: 'name', l: 'Customer' }, { k: 'secureScore', l: 'Microsoft Secure Score %', num: true }, { k: 'overallPct', l: 'ALSecuro score %', num: true }, { k: 'settings', l: 'Tenant settings with drift', num: true }, { k: 'azure', l: 'Azure', num: true }, { k: 'sources', l: 'Covers' }, { k: 'when', l: 'Last run' }];
     view.sa = makeTable({ key: 'tenantId', columns: cols, empty: 'No assessment yet. Click Assess.' });
     m.appendChild(el('h2', { text: 'Results per customer' })); m.appendChild(view.sa.el);
-  },
-  deepscan: function (m) {
-    m.appendChild(heading('DEEP SCAN', 'Deeper scans', 'A much deeper, slower scan of a tenant (hundreds of identity, device and data checks). Run it on selected customers or on all of them. Everything it needs is inside the ALSecuro folder - nothing is installed or downloaded. Its findings are merged into the Assessment score. Assessments never start a deep scan.'));
-    view.zst = el('div'); m.appendChild(view.zst);
-    view.dsel = makeTable({ key: 'tenantId', select: 'multi', max: 280, columns: [{ k: 'name', l: 'Customer' }, { k: 'domain', l: 'Domain' }, { k: 'source', l: 'Source' }, { k: 'session', l: 'Sign-in', render: sessionCell }], empty: 'No customers yet. Add customers on the Customers page.', onChange: function (ids) { S.selected = {}; ids.forEach(function (i) { S.selected[i] = true; }); persistSelected(); updateChrome(); } });
-    m.appendChild(card([el('h2', { text: 'Choose customers' }), el('div', { class: 'toolbar' }, [btn('Select all', '', function () { view.dsel.selectAll(); })]), view.dsel.el]));
-    m.appendChild(card([el('h2', { text: 'Run a deep scan' }), el('div', { class: 'toolbar' }, [btn('Deep scan selected customers', 'primary', function () { var s = needSel(); if (s.length) { act('zt/run', { tenantIds: s }); } }), btn('Deep scan all customers', '', function () { act('zt/run', { all: true }); }), btn('Open full report (first selected)', '', function () { var s = needSel(); if (s.length) { window.open('/ztreport/' + encodeURIComponent(s[0]), '_blank', 'noopener'); } })]), el('p', { class: 'muted', text: 'Each customer opens one sign-in window; scans run one after another and the results import automatically.' })]));
-    var req = el('div', {}, [
-      el('p', { text: 'To scan a customer the account you sign in with needs:' }),
-      (function () { var ul = el('ul'); ['Microsoft Entra: Global Reader and Security Reader (Global Administrator also works).', 'Permission to consent to the read-only Microsoft Graph permissions the scan asks for - the first time this needs a Global Administrator or Application Administrator (or an admin who has already approved them for the tenant).', 'Azure resources (only if the customer has subscriptions): Reader on the subscriptions, so the Azure checks can read them.', 'Exchange Online and Teams checks: a read-only role such as View-Only Organization Management and Teams Reader (Global Reader covers most of it).', 'For GDAP customers: the GDAP relationship must include Global Reader and Security Reader (and Reader on Azure for the Azure part).', 'On this computer: PowerShell 7.6 or newer (the tool installs it for your user if it is older) and internet access to the customer tenant.', 'Sign-in: Microsoft Graph and Azure use the ALSecuro by ALSO Group Assessment app (approved once per customer, no extra Microsoft app). Exchange Online, Security & Compliance (Purview), SharePoint admin and Azure Information Protection checks use the sign-in built into Microsoft\u2019s own modules for those services; those modules are included in the ALSecuro folder. Each scan writes a log (see the Security page: Activity log folder).'].forEach(function (t) { ul.appendChild(el('li', { text: t })); }); return ul; })(),
-      el('p', { class: 'muted', text: 'The scan is read-only: it never changes anything in the customer tenant. Azure is detected automatically - customers without subscriptions are skipped for the Azure part.' })]);
-    var azDry = check('Preview only (-WhatIf): change nothing', true);
-    function azAct(w) { var s = needSel(); if (s.length) { act('azure', { tenantIds: s, what: w, whatIf: azDry.input.checked }); } }
-    m.appendChild(el('details', { class: 'card' }, [el('summary', { text: 'Azure remediation and rollback (changes Azure resources)' }), el('p', { class: 'muted', text: 'Azure baseline findings are detected automatically during every assessment. Remediation fixes them interactively per finding and writes a rollback snapshot; it asks for a separate Azure sign-in. You need Contributor or Owner on the subscriptions. Run the Azure part of an assessment first.' }), el('div', { class: 'toolbar' }, [btn('Remediate (interactive)', '', function () { azAct('Remediate'); }), btn('Rollback last remediation', 'danger', function () { azAct('Rollback'); }), azDry.el])]));
-    m.appendChild(card([el('h2', { text: 'Requirements' }), req]));
   },
   security: function (m) {
     m.appendChild(heading('SECURITY', 'Security and data locations', 'ALSecuro runs only on this computer. This page shows exactly where data and sign-in tokens are stored, what is kept in memory only, and what ever leaves the PC.'));
@@ -886,18 +869,8 @@ var pageRefresh = {
   clone: function () {
     api('GET', 'backup/location').then(function (r) { if (view.bkloc && r) { view.bkloc.textContent = 'Backups are stored in: ' + (r.dir ? r.dir + '  (trusted location confirmed)' : 'the ALSecuro data folder on this PC (' + r.effective + ')  - choose a trusted location in "Back up customers".'); } });
   },
-  deepscan: function () {
-    if (view.dsel) { var rows = customerRows(), sig = JSON.stringify(rows.map(function (c) { return c.tenantId + c.session; })); if (S.cache.dsSig !== sig) { S.cache.dsSig = sig; view.dsel.set(rows); view.dsel.setSelected(selIds().filter(function (i) { return rows.some(function (c) { return c.tenantId === i; }); })); } }
-    api('GET', 'zt/status').then(function (r) {
-      if (!view.zst) { return; } var s = r.status; view.zst.textContent = '';
-      var c = card([]); view.zst.appendChild(c);
-      c.appendChild(el('h2', { text: s.Ready ? 'Deep scan is ready' : (s.NeedsPwsh ? 'A newer PowerShell is needed' : 'Deep scan components missing') }));
-      c.appendChild(note(s.Message, s.Ready ? '' : 'warn'));
-      if (s.NeedsPwsh) { c.appendChild(el('div', { class: 'toolbar' }, [btn('Install the newest PowerShell for me (no admin rights)', 'primary', function () { act('zt/pwsh'); })])); }
-    });
-  },
   assessment: function () {
-    api('GET', 'secassess').then(function (r) { if (view.sa) { view.sa.set((r.rows || []).map(function (x) { if (x.engine === null || x.engine === undefined) { x.engine = '-'; } return x; })); } });
+    api('GET', 'secassess').then(function (r) { if (view.sa) { view.sa.set((r.rows || []).map(function (x) { return x; })); } });
   },
   security: function () {
     api('GET', 'security').then(function (r) {

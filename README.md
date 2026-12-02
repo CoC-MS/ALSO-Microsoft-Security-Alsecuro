@@ -18,7 +18,7 @@ Everything you set up is remembered when you close and re-open the window (selec
 | | |
 |---|---|
 | **Dashboard** | One wide page: critical and high Defender alerts first, then findings sorted critical → high, then every customer sorted by risk (score, critical/high, alerts, apps with owners, tenant-setting drift, MFA, Azure, freshness). Updates itself. |
-| **Customer picker** | The "N customers selected" button in the header opens a list on any page; Clone & Backup and Deep scan also show the customers directly. |
+| **Customer picker** | The "N customers selected" button in the header opens a list on any page; Clone & Backup also shows the customers directly. |
 | **Customers** | Sign-in state per customer. **Re-authenticate** button for direct customers whose sign-in expired (GDAP customers use your partner sign-in and never need it). |
 | **Assessment** | One score per customer from tenant-wide settings (incl. SPF/DMARC/DKIM), enterprise apps and permissions, who owns which apps, admin roles, MFA methods, inactive users/guests, sites and groups, devices, Conditional Access, licences and Defender alerts. Azure is checked automatically for customers that have subscriptions (skipped for those that do not) using the Azure REST APIs only - Azure Resource Graph and Azure Resource Manager, no PowerShell modules; the full 47-control script baseline runs with the deep scan. |
 | **Alerts** | Defender XDR alerts from all customers, fetched incrementally about every 90 seconds. New high/critical alerts pop up and can raise desktop notifications. |
@@ -28,7 +28,6 @@ Everything you set up is remembered when you close and re-open the window (selec
 | **Secure Score** | The customer's own Microsoft Secure Score exactly as the Defender portal shows it (current score / maximum points), with its improvement actions, next to ALSecuro's own health score. |
 | **Dashboard boxes** | Every box (top row and category sections) comes from `config/report-categories.json`. "Customize dashboard boxes" lets each user hide, pin to the top row and reorder boxes (saved on this PC). New boxes added to the file appear automatically, marked New; unmapped results land in Microsoft 365 / Other. |
 | **Clone & Backup** | Big-button page with Next / Back windows like the policy templates: (1) create a golden tenant snapshot, (2) choose a golden configuration + customers, compare and apply the difference (preview first), (3) back up customers to a location you choose (folder browser + "trusted location" confirmation), (4) restore a chosen customer from a chosen backup. Undo (typed UNDO) and golden import/export/delete (typed DELETE) are on the same page. |
-| **Deep scan** | A slower, much deeper scan on selected or all customers, only when you start it (assessments never do). Everything it needs is inside the ALSecuro folder (`vendor/zerotrust`); nothing is installed or downloaded on the PC. The page lists the roles and consents the account needs. |
 
 Changes to a customer tenant are always: dry run first, Conditional Access policies created **off**, Intune policies unassigned, nothing deleted, restore point written, **undo** available. Changes need a separate admin sign-in per customer, which the tool opens automatically the first time you deploy or change something.
 
@@ -75,7 +74,6 @@ The data folder is locked to your Windows account (and SYSTEM). Keep the disk en
 - Reports are served from a path-traversal-guarded folder; the server stops after 30 idle minutes; only one instance runs at a time.
 - Every change to a tenant is re-checked on the server (`confirmed: true`), not just in the UI.
 - Read-only by default: sign-ins use read scopes; write scopes are requested separately and only when you click **Enable changes**.
-- Deep-scan components are verified against a SHA-256 manifest before every run and run with telemetry disabled.
 
 **Permissions model (v2).** Onboarding asks ONCE for the full set of READ-ONLY Microsoft Graph permissions (about 27, no write scope), so assessments, compare and deployment previews never interrupt you with extra prompts; if something is missing it is requested once, all together. WRITE permissions are asked only when you deploy, undo or delete, and only for the policy types you chose. Every consent window reports its real outcome (approved, cancelled, partly granted, error with advice) in the window you are working in - no silent loops. Azure problems are never sign-in errors: each customer shows an Azure status (Connected / No subscriptions / No access / Not connected) with an explanation and a Connect / Re-check button.
 
@@ -103,24 +101,23 @@ src/Web          the user interface (plain HTML/CSS/JS)
 src/Assessments  read-only assessments
 src/Packages     licence detection, policy packages, remediation plan
 src/Clone        snapshot / compare / apply / undo engine
-src/Integrations policy sync, Azure baseline, deep scan
+src/Integrations policy sync, Azure baseline, Purview
 vendor/azure     Azure audit / remediation / rollback scripts
-vendor/zerotrust deep-scan components (committed by the GitHub Action, hash-verified)
+vendor/zerotrust PowerShell modules shipped with the tool (Exchange Online, Az ...), reused by the Purview toolkit and the Azure audit
 config           thresholds, licence map, package map, remediation map
 tests            Test-Offline.ps1, Test-Packages.ps1
 ```
 
 ## Known limits
 
-- Azure **remediation and rollback** need `lib\*.ps1`, `handlers\RemediationHandlers.ps1` and `config\remediation.json` next to the scripts in `vendor/azure/` (the Deep scan page shows what is missing). The audit works without them.
+- Azure **remediation and rollback** need `lib\*.ps1`, `handlers\RemediationHandlers.ps1` and `config\remediation.json` next to the scripts in `vendor/azure/`. The audit works without them.
 - Sign-in activity needs Entra ID P1/P2, PIM data needs P2/Governance, Intune data needs Intune; sections degrade with a note.
-- Deep scans need PowerShell 7.6+ (the tool offers to install it for your user if older). The deep-scan components (`vendor/zerotrust`, Microsoft's module plus dependencies) are created by the GitHub Action *Build deep-scan bundle*, which runs automatically after the first push and monthly and commits the folder; if you run from a copy without that folder, run the Action once (Actions > Build deep-scan bundle > Run workflow) and download again.
 - Remembered sign-ins use Windows DPAPI; on other operating systems sign-ins stay in memory only.
 - Tested against a fake Graph and the real policy content (`tests/`) and by driving the UI in a browser. **Not yet verified against live tenants on Windows**: treat first use as a smoke test.
 
 ## Credits and licences
 
-The deep-scan engine is Microsoft's open-source *Zero Trust Assessment* module (MIT, https://github.com/microsoft/zerotrustassessment); it is presented in the tool simply as a deep scan. Policy packages come from the CoC-MS ALSO repositories. See `LICENSE`.
+Policy packages come from the CoC-MS ALSO repositories. See `LICENSE`.
 
 
 **Dashboard and reports in two sections.** The Dashboard and the customer reports are grouped as **Microsoft 365** (Identity, Devices, Apps, Data) and **Azure** (sub-categories by area), with filters for category, sub-category and customer. Secure Score, licences and alert counts stay in an overview strip. Devices include encryption per OS and devices not updated (behind the newest OS version in the same customer) next to the Intune and vulnerability data. The grouping lives in `config/report-categories.json` - move a result, an area or a tile to another category there; no re-assessment is needed.

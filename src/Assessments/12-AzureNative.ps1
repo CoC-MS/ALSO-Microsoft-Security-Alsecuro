@@ -1,5 +1,5 @@
 # Azure security checks for the basic assessment, done with Azure REST APIs only (Azure Resource Graph + Azure Resource Manager): no PowerShell modules, no console window.
-# Customers without subscriptions are skipped. The full 47-control script baseline stays available with the deep scan.
+# Customers without subscriptions are skipped.
 
 function Invoke-AsoArmPost {
     param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)][string]$Uri, [Parameter(Mandatory)]$Body)
@@ -80,7 +80,7 @@ function Invoke-AsoAzureNativeAssessment {
         $res.Findings.Add((New-AsoFinding -Severity $(if ($hi) { 'High' } else { 'Medium' }) -Title "Azure: $($grp.Name)" -Detail ((@($grp.Group | Select-Object -ExpandProperty ControlName -Unique | Select-Object -First 4)) -join '; ') -Count $grp.Count -Recommendation 'Fix these Azure settings (see the findings table); most are one-click portal settings.'))
     }
     if ($errors) { $res.Notes.Add("$errors check(s) could not be read (the signed-in account needs at least Reader on the subscriptions).") }
-    $res.Notes.Add('Native Azure checks read Azure Resource Graph and Azure Resource Manager only (no PowerShell modules). The full 47-control script baseline is part of the deep scan.')
+    $res.Notes.Add('Native Azure checks read Azure Resource Graph and Azure Resource Manager only (no PowerShell modules).')
     $res.Tables.Add((New-AsoTable 'findings' 'Azure findings' @((New-AsoCol ControlId 'Control'), (New-AsoCol Status 'Status' badge), (New-AsoCol Severity 'Severity' badge), (New-AsoCol Area 'Area'), (New-AsoCol ControlName 'Check'), (New-AsoCol SubscriptionName 'Subscription'), (New-AsoCol ResourceName 'Resource'), (New-AsoCol CurrentValue 'Current'), (New-AsoCol ExpectedValue 'Expected')) @($rows | Sort-Object @{e = { if ($_.Status -eq 'NonCompliant') { 0 } else { 1 } } }, @{e = { switch ($_.Severity) { 'High' { 0 } 'Medium' { 1 } default { 2 } } } } | Select-Object -First 3000)))
     $res
 }

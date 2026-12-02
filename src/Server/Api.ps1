@@ -302,7 +302,6 @@ function Invoke-AsoApi {
         # --- azure / zero trust ---
         'GET azure/ready' { $r = Get-AsoAzureRemediationReadiness; return @{ ok = $true; ready = $r.Ready; missing = @($r.Missing) } }
         'POST azure' { return Api-Azure $Body }
-        'GET zt/status' { return @{ ok = $true; status = (Get-AsoZtBundleStatus) } }
         'POST signin/cancel' { (Get-AsoAuthState).CancelSignIn = $true; return @{ ok = $true } }
         'GET writeneed' {
             $ids = @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' }); $ty = @(([string]$Query['types']) -split ',' | Where-Object { $_ -match '^[A-Za-z0-9]+$' })
@@ -320,14 +319,9 @@ function Invoke-AsoApi {
         'POST breakglass/setup' { return Api-BreakGlassSetup $Body }
         'GET breakglass/credentials' { $c = @($script:BgCreds); $script:BgCreds = @(); return @{ ok = $true; rows = $c } }
         'POST pkg/stop' { $script:ApplyStop.stop = $true; return @{ ok = $true; message = 'Stopping after the current policy...' } }
-        'POST zt/vcredist' {
-            if (-not $Body.confirmed) { return New-AsoNeedConfirm 'Download the Microsoft Visual C++ Redistributable from Microsoft and install it? Windows will ask for administrator approval. Only the installer signed by Microsoft is run.' }
-            [void](Add-AsoWebJob -Name 'Install Visual C++ Redistributable' -Script { Install-AsoVcRedist | Out-Null } -OnDone { param($s) 'Visual C++ Redistributable installed - you can start the deep scan now.' }); return @{ ok = $true } }
-        'POST zt/run' { if ((Get-AsoConfig).deepScan.enabled -eq $false) { return New-AsoErr 'Deep scans are switched off in config/app.json.' }; return Api-ZeroTrust $Body }
         'GET secassess' { return Api-SecAssess }
         'GET licinfo' { return Api-LicInfo $Query }
         'GET fix/export' { $md = ConvertTo-AsoFixMarkdown @($script:LastFix); Send-AsoBytes $Ctx ([Text.Encoding]::UTF8.GetBytes($md)) 'text/markdown; charset=utf-8' 200 $script:CspApp 'ALSecuro-remediation-plan.md'; return [pscustomobject]@{ __sent = $true } }
-        'POST zt/pwsh' { [void](Add-AsoWebJob -Name 'Install newer PowerShell' -Script { Install-AsoNewPwsh } -OnDone { param($s) $script:ZtVerifiedStamp = $null; 'PowerShell installed for your user.' }); return @{ ok = $true } }
         # --- clone / backup ---
         'GET golden' { return @{ ok = $true; items = @(Get-AsoGoldenSnapshots | ForEach-Object { [pscustomobject]@{ id = [IO.Path]::GetFileName($_.File); name = $_.Name; source = $_.Source; created = $_.Created; resources = $_.Resources } }); types = @(Get-AsoCloneTypes | ForEach-Object { [pscustomobject]@{ id = $_.Id; title = $_.Title } }) } }
         'POST golden/create' { return Api-GoldenCreate $Body }
@@ -385,7 +379,7 @@ function Api-Security {
     $locs = @(
         @{ what = 'Program'; path = (Get-AsoRoot); note = 'The ALSecuro files themselves (scripts and UI). No customer data is stored here.' }
         @{ what = 'Customer list'; path = (Join-Path $d 'store'); note = 'Customer names, tenant IDs, domains, notes.'; size = & $mb (Get-AsoFolderSize (Join-Path $d 'store')) }
-        @{ what = 'Assessment results, backups, restore points'; path = (Join-Path $d 'tenants'); note = 'JSON per customer: findings, settings, backups of tenant configuration, restore points, deep-scan output. Sensitive - treat like customer data.'; size = & $mb (Get-AsoFolderSize (Join-Path $d 'tenants')) }
+        @{ what = 'Assessment results, backups, restore points'; path = (Join-Path $d 'tenants'); note = 'JSON per customer: findings, settings, backups of tenant configuration, restore points. Sensitive - treat like customer data.'; size = & $mb (Get-AsoFolderSize (Join-Path $d 'tenants')) }
         @{ what = 'Reports'; path = (Join-Path $d 'reports'); note = 'Generated HTML reports.'; size = & $mb (Get-AsoFolderSize (Join-Path $d 'reports')) }
         @{ what = 'Golden configurations'; path = (Join-Path $d 'golden'); note = 'Tenant configuration snapshots you created.'; size = & $mb (Get-AsoFolderSize (Join-Path $d 'golden')) }
         @{ what = 'Policy library cache'; path = (Join-Path $d 'sources'); note = 'ALSO policies and licensing guides downloaded one-way from GitHub.'; size = & $mb (Get-AsoFolderSize (Join-Path $d 'sources')) }
@@ -409,7 +403,6 @@ function Get-AsoApiState {
         assessments = @(Get-AsoAssessmentCatalog | ForEach-Object { [pscustomobject]@{ id = $_.Id; title = $_.Title } })
         busy = ($script:ActiveJobs.Count -gt 0)
         policyUpdates = @($script:PolicyUpdates); alertSeq = $script:AlertSeq; newAlerts = @($script:NewAlerts.ToArray() | Select-Object -Last 5); alertsText = $script:AlertsText
-        deepScan = @{ enabled = ((Get-AsoConfig).deepScan.enabled -ne $false) }
     }
 }
 
@@ -438,9 +431,8 @@ function Api-Assess($Body) {
         $targets = @($keepT); if (-not $targets.Count) { return @{ ok = $true } }
     }
     if (-not $auto) { $script:Progress.value = 0 }
-    $deepOn = $false   # assessments never start deep scans; those only run from the Deep scan page
-    $script:PendingConsole = @{ deep = $deepOn; tenants = @($targets | Where-Object { $_.Source -ne 'Demo' }); auto = $auto }
-    [void](Add-AsoWebJob -Quiet:$auto -Name $(if ($auto) { 'Assessment (auto-refresh)' } else { 'Assessment' }) -Arguments @{ Tenants = @($targets); Ids = @($ids); IdsBy = $idsBy; Deep = $deepOn; Auto = $auto } -Script {
+    $script:PendingConsole = @{ tenants = @($targets | Where-Object { $_.Source -ne 'Demo' }); auto = $auto }
+    [void](Add-AsoWebJob -Quiet:$auto -Name $(if ($auto) { 'Assessment (auto-refresh)' } else { 'Assessment' }) -Arguments @{ Tenants = @($targets); Ids = @($ids); IdsBy = $idsBy; Auto = $auto } -Script {
             $cfg = Get-AsoConfig; $n = @($AsoArgs.Tenants).Count; $i = 0
             foreach ($t in @($AsoArgs.Tenants)) {
                 $i++
@@ -453,7 +445,7 @@ function Api-Assess($Body) {
                 # Azure: pre-check for subscriptions. None -> skipped silently (re-checked weekly). Some -> baseline queued.
                 if ($t.Source -eq 'Demo') {
                     [void](Set-AsoCustomer -TenantId $t.TenantId -AzureCheckedUtc (Get-Date).ToUniversalTime().ToString('o') -AzureSubCount $(if ((Get-AsoDemoConfig).HasAzure) { 2 } else { 0 }))
-                    if ($AsoArgs.Deep -or (Get-AsoDemoConfig $t).HasAzure) { try { New-AsoDemoSecurityReports -Tenant $t -Engine:([bool]$AsoArgs.Deep) -Azure:([bool](Get-AsoDemoConfig $t).HasAzure) } catch { Write-AsoLog "Demo reports: $($_.Exception.Message)" 'WARN' } }
+                    if ((Get-AsoDemoConfig $t).HasAzure) { try { New-AsoDemoSecurityReports -Tenant $t -Azure } catch { Write-AsoLog "Demo reports: $($_.Exception.Message)" 'WARN' } }
                 } else {
                     if ($pre) { if ($pre.Count -gt 0) { try { $nr = Invoke-AsoAzureNativeAssessment -Tenant (Get-AsoCustomer $t.TenantId); if ($nr) { Save-AsoResult $nr } } catch { Write-AsoLog "Azure checks failed for $($t.DisplayName): $($_.Exception.Message)" 'WARN' } }; [pscustomobject]@{ AzureCheck = $t.TenantId; Count = $pre.Count; Error = $pre.Error } }
                 }
@@ -463,10 +455,8 @@ function Api-Assess($Body) {
             $pc = $script:PendingConsole; $script:PendingConsole = $null; $notes = @(); $n = 0
             if ($pc -and -not $s.Failed -and @($pc.tenants).Count) {
                 $azure = @{}; foreach ($o in @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['AzureCheck'] })) { $azure[[string]$o.AzureCheck] = $o }
-                $ztReady = $true; if ($pc.deep) { $ztReady = (Get-AsoZtBundleStatus).Ready; if (-not $ztReady) { $notes += 'Deep scan skipped: its components are not part of this copy of ALSecuro.' } }
                 foreach ($c in @($pc.tenants)) {
                     $t = $c
-                    if ($pc.deep -and $ztReady) { $sb = { Start-AsoZeroTrustRun -Tenant $t }.GetNewClosure(); $ex = { [void](Import-AsoZeroTrustReport -Tenant $t) }.GetNewClosure(); Add-AsoConsoleTask "Deep scan - $($t.DisplayName)" $sb $ex; $n++ }
                 }
             }
             if ($s.Failed -or $pc.auto) { '' } else { (@('Assessment finished.') + $(if ($n) { "$n extra scan(s) queued; results import automatically." }) + $notes) -join ' ' } })
@@ -782,7 +772,7 @@ function Api-AlertsRefresh($Body) {
 function Api-Import($Body) {
     $t = @(Get-AsoTenantsFromBody $Body); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
     $n = 0
-    foreach ($c in $t) { $r = switch ([string]$Body.kind) { 'azure' { Import-AsoAzureReport -Tenant $c } 'zt' { Import-AsoZeroTrustReport -Tenant $c } }; if ($r) { $n++ } }
+    foreach ($c in $t) { $r = switch ([string]$Body.kind) { 'azure' { Import-AsoAzureReport -Tenant $c } }; if ($r) { $n++ } }
     @{ ok = $true; message = "Imported $n of $($t.Count) report(s). Open the Dashboard to see them." }
 }
 
@@ -805,21 +795,11 @@ function Api-Azure($Body) {
     @{ ok = $true; message = "$($t.Count) console(s) queued." }
 }
 
-function Api-ZeroTrust($Body) {
-    $t = @(Get-AsoTenantsFromBody $Body); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
-    $demo = @($t | Where-Object { $_.Source -eq 'Demo' }); $real = @($t | Where-Object { $_.Source -ne 'Demo' })
-    foreach ($d in $demo) { Set-AsoDemoTenant $d; try { New-AsoDemoSecurityReports -Tenant $d -Engine -Azure } catch { Write-AsoLog "Demo reports: $($_.Exception.Message)" 'WARN' } }
-    $n = 0; $st = Get-AsoZtBundleStatus
-    if ($real.Count -and -not (Test-AsoVcRedist)) { return @{ ok = $false; needsVcRedist = $true; error = 'The deep scan needs the Microsoft Visual C++ Redistributable, which is not installed on this computer.' } }
-    if ($st.Ready) { foreach ($c in $real) { $tt = $c; $sb = { Start-AsoZeroTrustRun -Tenant $tt }.GetNewClosure(); $ex = { [void](Import-AsoZeroTrustReport -Tenant $tt) }.GetNewClosure(); Add-AsoConsoleTask "Deep scan - $($tt.DisplayName)" $sb $ex; $n++; if ([int]$tt.AzureSubCount -gt 0 -and -not @(Test-AsoAzureModules).Count) { $sb2 = { Start-AsoAzureAudit -Tenant $tt }.GetNewClosure(); $ex2 = { [void](Import-AsoAzureReport -Tenant $tt) }.GetNewClosure(); Add-AsoConsoleTask "Azure full baseline (47 controls) - $($tt.DisplayName)" $sb2 $ex2; $n++ } } }
-    @{ ok = $true; message = ((@("$n console check(s) queued.") + $(if ($demo.Count) { 'Demo customers updated.' }) + $(if (-not $st.Ready -and $real.Count) { "$($st.Message)" })) -join ' ') }
-}
-
 function Api-SecAssess {
     $rows = foreach ($c in Get-AsoCustomers) {
         $r = Get-AsoResult $c.TenantId 'SecurityAssessment'; if (-not $r) { continue }
         $k = @{}; foreach ($x in @($r.Kpis)) { $k[$x.Key] = $x.Value }
-        $ss = Get-AsoKpiMap (Get-AsoResult $c.TenantId 'SecureScore'); [pscustomobject]@{ tenantId = $c.TenantId; name = $c.DisplayName; secureScore = $ss['percent']; overallPct = $k['overallPct']; settings = $k['settingsDrift']; azure = $(if ($null -ne $k['azureFindings']) { $k['azureFindings'] } elseif ($c.AzureCheckedUtc -and [int]$c.AzureSubCount -eq 0) { 'no subscriptions' } else { 'not checked' }); engine = $k['engineHigh']; also = $k['alsoDrift']; sources = $k['sources']; when = ([datetime]$r.GeneratedUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm') }
+        $ss = Get-AsoKpiMap (Get-AsoResult $c.TenantId 'SecureScore'); [pscustomobject]@{ tenantId = $c.TenantId; name = $c.DisplayName; secureScore = $ss['percent']; overallPct = $k['overallPct']; settings = $k['settingsDrift']; azure = $(if ($null -ne $k['azureFindings']) { $k['azureFindings'] } elseif ($c.AzureCheckedUtc -and [int]$c.AzureSubCount -eq 0) { 'no subscriptions' } else { 'not checked' }); also = $k['alsoDrift']; sources = $k['sources']; when = ([datetime]$r.GeneratedUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm') }
     }
     @{ ok = $true; rows = @($rows) }
 }
