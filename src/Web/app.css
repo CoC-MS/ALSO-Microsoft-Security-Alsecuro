@@ -152,3 +152,7 @@ header.top .wm .wA{color:#4fd18b}header.top .wm .wL{color:#a98bff}header.top .wm
 .tile.first{background:var(--primary);border-color:var(--primary);--rc:#fff}.tile.first .ring::before{background:var(--primary)}.tile.first .ring .v,.tile.first .tbody .l,.tile.first .tbody .hint{color:#fff}
 .tile.na .ring{background:color-mix(in srgb,var(--muted) 30%,transparent);box-shadow:none}
 .score.ok{box-shadow:0 0 10px color-mix(in srgb,var(--ok) 55%,transparent)}.score.warn{box-shadow:0 0 10px color-mix(in srgb,var(--warn) 55%,transparent)}.score.bad{box-shadow:0 0 10px color-mix(in srgb,var(--bad) 55%,transparent)}
+
+.osico{display:inline-flex;width:18px;height:18px;margin:0 7px 0 2px;vertical-align:-3px;flex:none}.osico svg{width:100%;height:100%;fill:currentColor}.osico-windows,.osico-azure{color:#0078d4}.osico-android{color:#3ddc84}.osico-shield{color:#107c10}.osico-key{color:#c19c00}
+[data-theme=dark] .osico-windows,[data-theme=dark] .osico-azure{color:#4aa3ff}
+.azstep{margin-top:10px}.azstep h3{margin:0 0 8px}.azrow{display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--line,#e1dfdd)}.azrow:last-child{border-bottom:0}.azctl{font-weight:600;min-width:64px}.azwhat{flex:1}.azcust{max-width:260px}.azpick{display:flex;flex-direction:column;gap:3px;margin:4px 0}.azpick select{max-width:100%}

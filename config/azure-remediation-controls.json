@@ -35,13 +35,13 @@
   "LOG-01": {
    "change": "Subscription Activity Log: diagnostic setting to a Log Analytics workspace or storage account",
    "needs": [
-    "diag"
+    "logDest"
    ]
   },
   "LOG-02": {
    "change": "Key Vault: AuditEvent diagnostic setting",
    "needs": [
-    "diag"
+    "logDest"
    ]
   },
   "LOG-03": {
@@ -79,7 +79,7 @@
   "DB-02": {
    "change": "Azure SQL: auditing and diagnostic setting",
    "needs": [
-    "diag"
+    "logDest"
    ]
   },
   "MDC-01": {
@@ -94,20 +94,20 @@
   }
  },
  "inputs": {
-  "diag": {
-   "id": "diag",
-   "label": "Log Analytics workspace ARM resource ID (or a storage account ARM resource ID)",
-   "kind": "logDest"
+  "logDest": {
+   "id": "logDest",
+   "label": "Where to send the logs (Log Analytics workspace or storage account)",
+   "kind": "workspaceOrStorage"
   },
   "la": {
    "id": "la",
-   "label": "Log Analytics workspace ARM resource ID",
-   "kind": "la"
+   "label": "Log Analytics workspace",
+   "kind": "workspace"
   },
   "flow": {
    "id": "flow",
-   "label": "Storage account ARM resource ID for flow logs",
-   "kind": "flow"
+   "label": "Storage account for flow logs",
+   "kind": "storage"
   },
   "email": {
    "id": "email",

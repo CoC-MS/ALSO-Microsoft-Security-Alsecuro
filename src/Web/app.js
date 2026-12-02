@@ -360,19 +360,32 @@ function makeTSView() {
   return { el: wrap, set: function (rows, manual) { st.rows = rows || []; st.manual = manual || []; draw(); }, selected: function () { return Object.keys(st.sel); }, choice: function (id) { return st.choice[id] || 'recommended'; }, selectAll: function () { st.rows.forEach(function (r) { st.sel[r.id] = true; }); draw(); } };
 }
 function openCustomerPickerPlaceholder() { }
+var OS_ICON = {
+  windows: '<svg viewBox="0 0 24 24"><path d="M3 5l8-1.2V11H3zM12 3.6L21 2v9h-9zM3 12h8v7.2L3 18zM12 12h9v10l-9-1.4z"/></svg>',
+  apple: '<svg viewBox="0 0 24 24"><path d="M16.4 12.6c0-2.4 2-3.5 2-3.6-1.1-1.6-2.8-1.8-3.4-1.8-1.4-.1-2.8.9-3.5.9s-1.9-.9-3.1-.8C6.8 7.3 5.3 8.2 4.5 9.6c-1.7 2.9-.4 7.2 1.2 9.6.8 1.2 1.7 2.4 2.9 2.4 1.2 0 1.6-.8 3-.8s1.8.8 3 .8 2-1.2 2.8-2.3c.9-1.3 1.2-2.6 1.3-2.7-.1 0-2.3-.9-2.3-4zM14.2 5.6c.6-.8 1.1-1.9 1-3-1 0-2.1.6-2.8 1.4-.6.7-1.1 1.8-1 2.9 1 .1 2.1-.5 2.8-1.3z"/></svg>',
+  android: '<svg viewBox="0 0 24 24"><path d="M6 9.5h12V17a1 1 0 0 1-1 1h-1v3h-2v-3h-4v3H8v-3H7a1 1 0 0 1-1-1zM3.5 9.5h1.5v6.5H3.5zM19 9.5h1.5v6.5H19zM6.3 8.5a5.8 5.8 0 0 1 11.4 0zM9.3 4.6L8.2 2.8l.6-.3 1.1 1.8zM14.7 4.6l1.1-1.8-.6-.3-1.1 1.8z"/></svg>',
+  linux: '<svg viewBox="0 0 24 24"><path d="M12 2c-2.2 0-3.5 1.9-3.5 4.3 0 1.4-.6 2.4-1.5 3.7-1.2 1.7-2.5 3.7-2.5 6.3 0 .7.2 1.4.5 2-.9.4-1.5 1.1-1.5 2 0 1.2 1.2 1.7 2.7 1.7 1.2 0 2.2-.4 2.8-1 .7.2 1.4.3 2 .3s1.3-.1 2-.3c.6.6 1.6 1 2.8 1 1.5 0 2.7-.5 2.7-1.7 0-.9-.6-1.6-1.5-2 .3-.6.5-1.3.5-2 0-2.6-1.3-4.6-2.5-6.3-.9-1.3-1.5-2.3-1.5-3.7C15.5 3.9 14.2 2 12 2zm-1.5 4a.8.8 0 1 1 0 1.6.8.8 0 0 1 0-1.6zm3 0a.8.8 0 1 1 0 1.6.8.8 0 0 1 0-1.6zM12 8.4l1.3.8L12 10l-1.3-.8z"/></svg>',
+  azure: '<svg viewBox="0 0 24 24"><path d="M9.6 3h5.2L8.9 20.6c-.1.4-.5.6-.9.6H3.9c-.6 0-1-.6-.8-1.2zM15.6 13.8H7.9l4.6 5.4c.2.2.4.3.7.3h7.8z"/></svg>',
+  shield: '<svg viewBox="0 0 24 24"><path d="M12 2l8 3v6c0 5-3.4 9.4-8 11-4.6-1.6-8-6-8-11V5z"/></svg>',
+  server: '<svg viewBox="0 0 24 24"><path d="M4 4h16v6H4zM4 14h16v6H4zM6.5 6.3h2.5v1.4H6.5zM6.5 16.3h2.5v1.4H6.5z"/></svg>',
+  key: '<svg viewBox="0 0 24 24"><path d="M14.5 3a6.5 6.5 0 0 0-6.2 8.5L2 17.8V22h4.2v-2.2h2.2v-2.2h2.2l1.4-1.4A6.5 6.5 0 1 0 14.5 3zm2 6a1.8 1.8 0 1 1 0-3.6 1.8 1.8 0 0 1 0 3.6z"/></svg>',
+  settings: '<svg viewBox="0 0 24 24"><path d="M3 6h11v2H3zM17 4h2v6h-2zM3 16h5v2H3zM11 14h2v6h-2zM15 16h6v2h-6zM21 6v2h-1V6z"/></svg>'
+};
+var FAMILY_ICON = { ConditionalAccess: 'shield', Windows: 'windows', AIWindows11: 'windows', MacOS: 'apple', iOS: 'apple', Android: 'android', WindowsServer: 'server', LinuxServer: 'linux', LinuxDesktop: 'linux' };
+function osIcon(kind) { var s = el('span', { class: 'osico osico-' + kind }); s.innerHTML = OS_ICON[kind] || ''; return s; }
 function buildSolutionMenu(rows) {
   var menu = view.menu; menu.textContent = ''; var fams = {}, order = [];
   rows.forEach(function (r) { if (!fams[r.family]) { fams[r.family] = { id: r.family, title: r.title, tiers: [] }; order.push(r.family); } fams[r.family].tiers.push({ tier: r.tier, files: r.deployable, version: r.version }); });
-  var groups = [['Identity and access', ['ConditionalAccess']], ['Windows', ['Windows', 'AIWindows11']], ['Apple (macOS, iOS, iPadOS)', ['MacOS', 'iOS']], ['Android', ['Android']], ['Servers and Linux', ['WindowsServer', 'LinuxServer', 'LinuxDesktop']]];
+  var groups = [['Identity and access', ['ConditionalAccess'], 'shield'], ['Windows', ['Windows', 'AIWindows11'], 'windows'], ['Apple (macOS, iOS, iPadOS)', ['MacOS', 'iOS'], 'apple'], ['Android', ['Android'], 'android'], ['Servers and Linux', ['WindowsServer', 'LinuxServer', 'LinuxDesktop'], 'linux']];
   var used = {}; groups.forEach(function (g) { g[1].forEach(function (f) { used[f] = true; }); }); var rest = order.filter(function (f) { return !used[f]; }); if (rest.length) { groups.push(['Other', rest]); }
   groups.forEach(function (g) {
     var ids = g[1].filter(function (f) { return fams[f]; }); if (!ids.length) { return; }
-    var box = el('div', { class: 'solgroup' }); box.appendChild(el('h3', { text: g[0] })); var grid = el('div', { class: 'solgrid' });
+    var box = el('div', { class: 'solgroup' }); box.appendChild(el('h3', {}, [g[2] ? osIcon(g[2]) : document.createTextNode(''), document.createTextNode(g[0])])); var grid = el('div', { class: 'solgrid' });
     ids.forEach(function (f) {
       var fam = fams[f]; var cur = view.solSel[f] || { on: false, tier: 'auto' }; view.solSel[f] = cur;
       var cb = el('input', { type: 'checkbox' }); cb.checked = !!cur.on; cb.onchange = function () { cur.on = cb.checked; saveUi({ sol: view.solSel }); };
       var sel = el('select', {}, [el('option', { value: 'auto', text: 'Tier from licence (recommended)' })].concat(fam.tiers.map(function (t) { return el('option', { value: t.tier, text: 'Tier ' + t.tier + ' - ' + t.files + ' policies' }); }))); sel.value = cur.tier || 'auto'; sel.onchange = function () { cur.tier = sel.value; saveUi({ sol: view.solSel }); };
-      grid.appendChild(el('div', { class: 'solcard' }, [el('label', { class: 'solhead' }, [cb, el('b', { text: fam.title })]), sel]));
+      grid.appendChild(el('div', { class: 'solcard' }, [el('label', { class: 'solhead' }, [cb, FAMILY_ICON[f] ? osIcon(FAMILY_ICON[f]) : document.createTextNode(''), el('b', { text: fam.title })]), sel]));
     });
     box.appendChild(grid); menu.appendChild(box);
   });
@@ -959,7 +972,7 @@ function wzWaitJob(namePrefix, t0, onTick) {
 }
 function purviewLogBox(kind, tids, onFinish) {
   // Live output of the hidden Purview run (no console window): polls the log until it is finished.
-  var box = el('div', { class: 'card' }), status = el('div', { class: 'muted', text: 'Starting in the background...' }), pre = el('pre', { class: 'log', style: 'max-height:260px;overflow:auto' }); box.appendChild(status); box.appendChild(pre);
+  var box = el('div', { class: 'card' }), status = el('div', { class: 'muted', text: 'Starting in the background...' }), pre = el('pre', { class: 'log', style: 'max-height:260px;overflow:auto;display:none' }); box.appendChild(status); box.appendChild(pre);
   var t0 = Date.now(), stopped = false, fin = false;
   (function poll() {
     if (stopped || !document.body.contains(box)) { return; }
@@ -1099,7 +1112,7 @@ function openDeployWizard(opts) {
         sh.setStatus('');
         if (!r || r.ok === false) { sh.setStatus((r && r.error) || 'Cancelled.', r && r.error ? 'warn' : ''); return; }
         W.pvMsg = r.message; W.pvReports = r.reports || []; W.pvWhat = what;
-        if (what) { pv.textContent = ''; pv.appendChild(note(r.message, 'ok')); pv.appendChild(purviewLogBox('run', chosen())); (r.reports || []).forEach(function (x) { pv.appendChild(el('p', {}, [el('span', { text: x.tenant + ': when the preview has finished the report is here: ' }), el('a', { href: x.url, target: '_blank', rel: 'noopener noreferrer', text: 'Open report' })])); }); }
+        if (what) { pv.textContent = ''; pv.appendChild(note(r.message, 'ok')); var links = el('div'); pv.appendChild(purviewLogBox('run', chosen(), function (bad) { (r.reports || []).forEach(function (x) { links.appendChild(el('p', {}, [el('b', { text: x.tenant + ': ' }), el('a', { href: x.url, target: '_blank', rel: 'noopener noreferrer', text: 'Open the preview report' })])); }); })); pv.appendChild(links); }
         else { go('result'); }
       });
     }
@@ -1108,13 +1121,14 @@ function openDeployWizard(opts) {
   }
   function dPurviewResult() {
     sh.body.appendChild(el('h4', { text: 'Purview deployment started' })); sh.body.appendChild(note(W.pvMsg || 'Started.', 'ok'));
-    sh.body.appendChild(purviewLogBox('run', chosen()));
-    sh.body.appendChild(el('p', { class: 'muted', text: 'When it has finished, the HTML report listed below shows everything that was created.' }));
-    (W.pvReports || []).forEach(function (x) { sh.body.appendChild(el('p', {}, [el('b', { text: x.tenant + ': ' }), el('a', { href: x.url, target: '_blank', rel: 'noopener noreferrer', text: 'Open the deployment report' })])); });
+    var links = el('div');
+    sh.body.appendChild(purviewLogBox('run', chosen(), function () { (W.pvReports || []).forEach(function (x) { links.appendChild(el('p', {}, [el('b', { text: x.tenant + ': ' }), el('a', { href: x.url, target: '_blank', rel: 'noopener noreferrer', text: 'Open the deployment report' })])); }); }));
+    sh.body.appendChild(links);
     sh.body.appendChild(el('p', { class: 'muted', text: 'To remove what was deployed: Undo / Delete > Delete > Purview.' }));
     var pvClose = sh.nav(null, function () { sh.close(); }, 'Close', false, 'Close'); sh.foot.firstChild.style.display = 'none'; sh.setStatus(''); addContinue(pvClose);
   }
-  var AZ_INPUT_LABEL = { logDest: 'Log Analytics workspace ARM resource ID (or a storage account ARM resource ID)', la: 'Log Analytics workspace ARM resource ID', flow: 'Storage account ARM resource ID for flow logs', email: 'Security contact email' };
+  var AZ_INPUT_LABEL = { logDest: 'Where to send the logs (Log Analytics workspace or storage account)', la: 'Log Analytics workspace', flow: 'Storage account for flow logs', email: 'Security contact email' };
+  var AZ_RISKY = ['HighImpact', 'Irreversible', 'Paid'];
   function azResultsView(box, tenants, whatIf) {
     box.textContent = '';
     (tenants || []).forEach(function (t) {
@@ -1139,25 +1153,67 @@ function openDeployWizard(opts) {
     })();
   }
   function dAzureOptions() {
+    // three clear steps: 1 choose the fixes, 2 pick the values some fixes need (from the customer's own Azure resources), 3 preview, then apply
     var sel = W.azControls || [], rows = (W.azRows || []).filter(function (r) { return sel.indexOf(r.controlId) >= 0; });
     sh.body.appendChild(el('h4', { text: 'Azure remediation' }));
-    if (!sel.length) { sh.body.appendChild(note('No control was ticked. Go back and tick the controls to remediate.', 'warn')); sh.nav(function () { go('what'); }, null); return; }
-    var byCtl = {}; rows.forEach(function (r) { var c = byCtl[r.controlId] = byCtl[r.controlId] || { id: r.controlId, change: r.change || r.check, impact: r.impact, severity: r.severity, tenants: [], needs: r.needs || [] }; if (c.tenants.indexOf(r.tenant) < 0) { c.tenants.push(r.tenant); } });
-    var list = Object.keys(byCtl).map(function (k) { var c = byCtl[k]; return { k: c.id, control: c.id, change: c.change, impact: c.impact || 'Safe', customers: c.tenants.join(', ') }; });
-    var tb = makeTable({ key: 'k', search: false, max: 260, columns: [{ k: 'control', l: 'Control' }, { k: 'change', l: 'What it changes' }, { k: 'impact', l: 'Impact' }, { k: 'customers', l: 'Customers' }], rows: [], empty: '' }); tb.set(list); sh.body.appendChild(el('div', { class: 'wzscroll' }, [tb.el]));
-    var risky = list.filter(function (x) { return x.impact !== 'Safe'; });
-    sh.body.appendChild(note('The changes run in the background (no window opens) with the customer\'s Azure write sign-in, one customer after the other, and a rollback snapshot is written first. The preview changes nothing.' + (risky.length ? ' ' + risky.map(function (x) { return x.control + ' is ' + x.impact; }).join(', ') + ' - you will be asked to type YES before it is applied.' : ''), risky.length ? 'warn' : ''));
-    var need = {}; Object.keys(byCtl).forEach(function (k) { byCtl[k].needs.forEach(function (n) { if (n) { need[n] = true; } }); });
-    W.azInputs = W.azInputs || {}; var fields = {};
-    Object.keys(need).forEach(function (n) { var inp = el('input', { type: 'text', style: 'width:100%', placeholder: AZ_INPUT_LABEL[n] || n }); inp.value = W.azInputs[n] || ''; inp.oninput = function () { W.azInputs[n] = inp.value.trim(); }; fields[n] = inp; sh.body.appendChild(el('label', { class: 'field' }, [el('span', { class: 'muted', text: AZ_INPUT_LABEL[n] || n }), inp])); });
-    var box = el('div', { class: 'wzpreview' }); sh.body.appendChild(box);
-    function missing() { return Object.keys(need).filter(function (n) { return !(W.azInputs[n] || '').trim(); }); }
+    if (!sel.length) { sh.body.appendChild(note('No control was ticked. Go back and tick the findings to fix.', 'warn')); sh.nav(function () { go('what'); }, null); return; }
+    W.azOn = W.azOn || {}; W.azIn = W.azIn || {}; W.azEmail = W.azEmail || '';
+    var byCtl = {}; rows.forEach(function (r) { var c = byCtl[r.controlId] = byCtl[r.controlId] || { id: r.controlId, change: r.change || r.check, impact: r.impact || 'Safe', tenants: {}, needs: (r.needs || []).filter(function (n) { return n; }) }; c.tenants[r.tenantId] = r.tenant; });
+    var ctls = Object.keys(byCtl).map(function (k) { if (W.azOn[k] === undefined) { W.azOn[k] = true; } return byCtl[k]; });
+    var tenants = {}; rows.forEach(function (r) { tenants[r.tenantId] = r.tenant; });
+    var s1 = el('div', { class: 'card azstep' }), s2 = el('div', { class: 'card azstep' }), s3 = el('div', { class: 'card azstep' }), res = el('div', { class: 'wzpreview' });
+    sh.body.appendChild(s1); sh.body.appendChild(s2); sh.body.appendChild(s3); sh.body.appendChild(res);
+    var targets = null;
+    function on() { return ctls.filter(function (c) { return W.azOn[c.id]; }); }
+    function needs() { var n = {}; on().forEach(function (c) { c.needs.forEach(function (x) { n[x] = true; }); }); return Object.keys(n); }
+    function drawS1() {
+      s1.textContent = ''; s1.appendChild(el('h3', { text: '1. What will be fixed' }));
+      ctls.forEach(function (c) {
+        var cb = el('input', { type: 'checkbox' }); cb.checked = !!W.azOn[c.id]; cb.onchange = function () { W.azOn[c.id] = cb.checked; drawS2(); drawS3(); };
+        var risky = AZ_RISKY.indexOf(c.impact) >= 0;
+        s1.appendChild(el('label', { class: 'azrow' }, [cb, osIcon('azure'), el('span', { class: 'azctl', text: c.id }), el('span', { class: 'azwhat', text: c.change }), el('span', { class: 'badge ' + (risky ? 'b-bad' : c.impact === 'Safe' ? 'b-ok' : 'b-warn'), text: risky ? c.impact + ' - asks for YES' : c.impact }), el('span', { class: 'muted azcust', text: Object.keys(c.tenants).map(function (k) { return c.tenants[k]; }).join(', ') })]));
+      });
+    }
+    function pick(tid, key, list, placeholder) {
+      W.azIn[tid] = W.azIn[tid] || {};
+      var s = el('select', {}); s.appendChild(el('option', { value: '', text: placeholder }));
+      (list || []).forEach(function (o) { s.appendChild(el('option', { value: o.id, text: o.name })); });
+      if (W.azIn[tid][key] === undefined && list && list.length === 1) { W.azIn[tid][key] = list[0].id; }
+      s.value = W.azIn[tid][key] || ''; s.onchange = function () { W.azIn[tid][key] = s.value; drawS3(); }; return s;
+    }
+    function drawS2() {
+      var n = needs(); s2.textContent = ''; s2.style.display = n.length ? '' : 'none'; if (!n.length) { return; }
+      s2.appendChild(el('h3', { text: '2. Values some fixes need' }));
+      s2.appendChild(el('p', { class: 'muted', text: 'Pick them from the customer\'s own Azure resources. A fix whose value is not chosen is simply skipped for that customer (nothing breaks).' }));
+      if (n.indexOf('email') >= 0) { var em = el('input', { type: 'email', placeholder: 'security@customer.com', value: W.azEmail }); em.oninput = function () { W.azEmail = em.value.trim(); drawS3(); }; s2.appendChild(el('label', { class: 'field' }, [el('span', { class: 'muted', text: AZ_INPUT_LABEL.email + ' (MDC-02, all customers)' }), em])); }
+      var per = n.filter(function (x) { return x !== 'email'; }); if (!per.length) { return; }
+      if (!targets) { s2.appendChild(el('p', { class: 'muted' }, [el('span', { class: 'spin' }), document.createTextNode(' Reading the customers\' workspaces and storage accounts...')])); return; }
+      var t = el('table', { class: 'kvt' });
+      (targets.tenants || []).filter(function (x) { return tenants[x.tenantId]; }).forEach(function (x) {
+        var td = el('td');
+        if (x.error) { td.appendChild(el('div', { class: 'muted', text: x.error })); }
+        per.forEach(function (k) {
+          var list = k === 'la' ? x.workspaces : k === 'flow' ? x.storage : (x.workspaces || []).concat(x.storage || []);
+          td.appendChild(el('div', { class: 'azpick' }, [el('span', { class: 'muted', text: AZ_INPUT_LABEL[k] }), pick(x.tenantId, k, list, list && list.length ? '- skip these fixes for this customer -' : 'Nothing found in this customer - these fixes are skipped')]));
+        });
+        t.appendChild(el('tr', {}, [el('th', { text: x.name }), td]));
+      });
+      s2.appendChild(t);
+    }
+    function drawS3() {
+      s3.textContent = ''; s3.appendChild(el('h3', { text: (needs().length ? '3' : '2') + '. Preview, then apply' }));
+      var c = on(), risky = c.filter(function (x) { return AZ_RISKY.indexOf(x.impact) >= 0; });
+      s3.appendChild(el('p', { text: c.length + ' fix(es) for ' + Object.keys(tenants).length + ' customer(s). Preview first: it changes nothing and shows per resource what would happen. Apply changes runs in the background (no window), writes a rollback snapshot first and shows the result per resource.' }));
+      if (risky.length) { s3.appendChild(note(risky.map(function (x) { return x.id + ' (' + x.impact + ')'; }).join(', ') + ': you will be asked to type YES before these are applied.', 'warn')); }
+    }
+    drawS1(); drawS2(); drawS3();
+    if (needs().some(function (n) { return n !== 'email'; })) { api('GET', 'azure/targets?tenants=' + encodeURIComponent(Object.keys(tenants).join(','))).then(function (r) { targets = r || { tenants: [] }; if (sh.alive()) { drawS2(); } }); }
     function run(whatIf) {
-      var m = missing(); if (m.length) { sh.setStatus('Fill in: ' + m.map(function (n) { return AZ_INPUT_LABEL[n] || n; }).join('; ') + '.', 'warn'); return; }
+      var ctl = on().map(function (x) { return x.id; }); if (!ctl.length) { sh.setStatus('Tick at least one fix.', 'warn'); return; }
       sh.setStatus(whatIf ? 'Starting the preview...' : 'Starting the remediation...', 'busy');
-      act('azure', { tenantIds: chosen(), what: 'Remediate', whatIf: whatIf, controls: sel, inputs: W.azInputs }).then(function (r) {
+      act('azure', { tenantIds: Object.keys(tenants), what: 'Remediate', whatIf: whatIf, controls: ctl, inputs: { email: W.azEmail }, inputsByTenant: W.azIn }).then(function (r) {
         if (!r || r.ok === false) { sh.setStatus((r && r.error) || 'Cancelled.', r && r.error ? 'warn' : ''); return; }
-        W.azMsg = r.message; W.azWhatIf = whatIf; azPoll(box, whatIf, function (ts) { if (!whatIf) { go('result'); } });
+        W.azMsg = r.message; W.azWhatIf = whatIf; azPoll(res, whatIf, function () { if (!whatIf) { go('result'); } });
       });
     }
     var nb = sh.nav(function () { go('what'); }, function () { run(false); }, 'Apply changes');
@@ -1179,9 +1235,9 @@ function openDeployWizard(opts) {
   function platformBoxes() {
     W.addon = W.addon || { bg: false, ts: false, pv: false, az: false };
     var box = el('div', { class: 'solgroup' }); box.appendChild(el('h3', { text: 'Tenant and platform' })); var grid = el('div', { class: 'solgrid' });
-    [['bg', 'Break-glass accounts', 'Two emergency Global Administrator accounts and the group every ALSO Conditional Access policy excludes. Works for every tenant.'], ['ts', 'Tenant-wide settings', 'Guest access, consent, passkeys and more - you choose the settings in the next window.'], ['pv', 'Purview', 'Sensitivity labels, label policies, DLP, retention and AI governance (runs the ALSO Purview toolkit in a console window).'], ['az', 'Azure remediation', 'Fixes Azure baseline findings in the customer\'s subscriptions. Changes Azure resources; a preview comes first.']].filter(function (x) { return x[0] !== 'az' || W.mode === 'manual'; }).forEach(function (x) {
+    [['bg', 'Break-glass accounts', 'Two emergency Global Administrator accounts and the group every ALSO Conditional Access policy excludes. Works for every tenant.'], ['ts', 'Tenant-wide settings', 'Guest access, consent, passkeys and more - you choose the settings in the next window.'], ['pv', 'Purview', 'Audit log, sensitivity labels and label policy, DLP and optional retention - in the background, one Microsoft sign-in.'], ['az', 'Azure remediation', 'Fixes Azure baseline findings in the customer\'s subscriptions. Changes Azure resources; a preview comes first.']].filter(function (x) { return x[0] !== 'az' || W.mode === 'manual'; }).forEach(function (x) {
       var cb = el('input', { type: 'checkbox' }); cb.checked = !!W.addon[x[0]] && (x[0] !== 'az' || W.mode === 'manual'); cb.onchange = function () { W.addon[x[0]] = cb.checked; if (x[0] === 'pv' && cb.checked) { api('POST', 'purview/warm', { tenantIds: chosen() }); } };
-      grid.appendChild(el('div', { class: 'solcard' }, [el('label', { class: 'solhead' }, [cb, el('b', { text: x[1] })]), el('span', { class: 'muted soldesc', text: x[2] })]));
+      grid.appendChild(el('div', { class: 'solcard' }, [el('label', { class: 'solhead' }, [cb, osIcon({ bg: 'key', ts: 'settings', pv: 'shield', az: 'azure' }[x[0]]), el('b', { text: x[1] })]), el('span', { class: 'muted soldesc', text: x[2] })]));
     });
     box.appendChild(grid); return box;
   }
@@ -1199,6 +1255,7 @@ function openDeployWizard(opts) {
     var needContent = W.mode === 'auto' || W.mode === 'manual' || W.mode === 'import';
     var cc = check(W.mode === 'import' ? 'Also compare policy content (recommended for imports)' : 'Also compare policy content (find settings that differ, not only missing policies)', W.content === undefined ? W.mode === 'import' : W.content); cc.input.onchange = function () { W.content = cc.input.checked; };
     if (W.mode === 'manual') {
+      sh.body.appendChild(platformBoxes()); sh.body.appendChild(cc.el);
       var menu = el('div', { class: 'solmenu' }); sh.body.appendChild(menu); view.solSel = view.solSel || S.ui.sol || {};
       var fill = function (rows) { var saved = view.menu; view.menu = menu; try { buildSolutionMenu(rows); } finally { view.menu = saved; } };
       if (W.lib) { fill(W.lib); } else { menu.appendChild(el('p', { class: 'muted', text: 'Loading the list of solutions...' })); api('GET', 'library').then(function (r) { W.lib = r.rows || []; menu.textContent = ''; fill(W.lib); }); }
@@ -1247,8 +1304,7 @@ function openDeployWizard(opts) {
       [['Audit log (turn unified audit logging on)', 'tenantSettings'], ['Sensitivity labels (Public, General, Confidential, Highly Confidential) and a label policy', 'labels'], ['Data loss prevention (DLP) policy for financial and national ID data - starts in test mode', 'dlp'], ['Retention: keep mail 7 years (optional, off by default)', 'retention'], ['Only the Business Premium subset (no Teams location in DLP)', 'bp']].forEach(function (x) { sh.body.appendChild(mkc(x[0], x[1])); });
     }
     if (W.mode === 'manual') { var clr = el('a', { href: '#', text: 'Clear all ticked solutions', onclick: function (e) { e.preventDefault(); view.solSel = {}; S.ui.sol = {}; saveUi({ sol: {} }); draw(); } }); sh.body.appendChild(el('p', {}, [clr])); }
-    if (W.mode === 'manual') { sh.body.appendChild(platformBoxes()); }
-    if (needContent) { sh.body.appendChild(cc.el); }
+    if (needContent && W.mode !== 'manual') { sh.body.appendChild(cc.el); }
     var nextBtn = sh.nav(prev('what'), function () {
       var pend = (W.mode === 'auto' || W.mode === 'manual') ? addonList() : null;
       if (W.mode === 'manual' && !manualFams().length) { if (pend && pend.length) { startAddons(pend); return; } toast('Tick at least one solution or an item under "Also include".', true); return; }

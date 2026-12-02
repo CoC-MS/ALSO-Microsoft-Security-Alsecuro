@@ -5,7 +5,18 @@ $script:AsoPurviewTag = '[Managed by SMBTool Purview Toolkit]'
 function Get-AsoPurviewRoot { Get-AsoPurviewDir }   # no GitHub toolkit any more: jobs run from ALSecuro's own Purview folder
 function Get-AsoPurviewDir { $d = Join-Path (Get-AsoDataDir) 'purview'; if (-not (Test-Path $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }; $d }
 
-function Get-AsoPurviewLogFile([string]$Kind, [string]$TenantId) { Join-Path (Get-AsoPurviewDir) ("log-$Kind-$TenantId.txt") }
+function Get-AsoPurviewLogFile([string]$Kind, [string]$TenantId) {
+    # Every job writes its OWN log file (a second run never fights over a file the first one still has open); this returns the newest one of that kind for the customer.
+    $base = Join-Path (Get-AsoPurviewDir) ("log-$Kind-$TenantId.txt")
+    if ($script:PurviewLogPtr -and $script:PurviewLogPtr.ContainsKey($base)) { return $script:PurviewLogPtr[$base] }
+    $base
+}
+function New-AsoPurviewJobLog([string]$Base) {
+    if (-not $script:PurviewLogPtr) { $script:PurviewLogPtr = @{} }
+    $stem = [IO.Path]::GetFileNameWithoutExtension($Base); $dir = Split-Path $Base
+    foreach ($old in @(Get-ChildItem -LiteralPath $dir -Filter "$stem-*.txt" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -Skip 4)) { Remove-Item -LiteralPath $old.FullName -Force -ErrorAction SilentlyContinue }
+    $f = Join-Path $dir ("{0}-{1}.txt" -f $stem, (Get-Date).Ticks); $script:PurviewLogPtr[$Base] = $f; $f
+}
 
 function Get-AsoPurviewPrelude {
     # The bundled Exchange Online / SharePoint modules are reused so nothing has to be downloaded. The bundled Microsoft.Graph.* modules are NOT exposed: the toolkit needs a matching SET of Graph modules

@@ -217,6 +217,7 @@ function Invoke-AsoApi {
         'POST quit' { $script:Web.Running = $false; return @{ ok = $true } }
         'GET purview/log' { return Api-PurviewLog $Query }
         'GET azure/plan' { return @{ ok = $true; rows = @(Get-AsoAzurePlanRows (([string]$Query['tenants']) -split ',')) } }
+        'GET azure/targets' { return Api-AzureTargets $Query }
         'GET azure/rollback' { return Api-AzureRollback $Query }
         'GET azure/remediation' { return Api-AzureRemediation $Query }
         'GET messages' { return @{ ok = $true; jobs = @(Get-AsoJobHistoryPersisted) } }
@@ -932,7 +933,8 @@ function Api-Azure($Body) {
             'Remediate' {
                 $script:AzureRemStart[$tt.TenantId] = Get-Date; $script:AzureRemPlan[$tt.TenantId] = @{ controls = $ctlSel; whatIf = $w }
                 if ($tt.Source -eq 'Demo') { continue }
-                $inp = @{}; foreach ($k in 'logDest', 'la', 'flow', 'email') { if ($Body.inputs -and $Body.inputs.$k) { $inp[$k] = [string]$Body.inputs.$k } }
+                $inp = @{}; $per = $null; if ($Body.inputsByTenant) { $per = $Body.inputsByTenant.([string]$tt.TenantId) }
+                foreach ($k in 'logDest', 'la', 'flow', 'email') { if ($per -and $per.$k) { $inp[$k] = [string]$per.$k } elseif ($Body.inputs -and $Body.inputs.$k) { $inp[$k] = [string]$Body.inputs.$k } }
                 try { Start-AsoAzureRemediation -Tenant $tt -WhatIf:$w -ControlIds $ctlSel -Inputs $inp -ConfirmHighImpact:($risky.Count -gt 0 -and -not $w) | Out-Null } catch { return New-AsoErr $_.Exception.Message } }
             'Rollback' { $script:AzureRemStart["$($tt.TenantId)|rb"] = Get-Date; if ($tt.Source -eq 'Demo') { continue }; try { Start-AsoAzureRollback -Tenant $tt -WhatIf:$w | Out-Null } catch { return New-AsoErr $_.Exception.Message } }
             default { return New-AsoErr 'Unknown Azure action.' }
@@ -942,6 +944,24 @@ function Api-Azure($Body) {
     @{ ok = $true; message = $(if ($what -eq 'Remediate') { "Azure remediation $(if ($whatIf) { 'preview' } else { 'run' }) started in the background for $($t.Count) customer(s)." } elseif ($what -eq 'Rollback') { "Azure rollback $(if ($whatIf) { 'preview' } else { 'run' }) started in the background." } else { "$($t.Count) console(s) queued." }) }
 }
 
+function Api-AzureTargets($Query) {
+    # The customer's Log Analytics workspaces and storage accounts, so the operator PICKS where logs go instead of typing ARM resource ids
+    $out = @()
+    foreach ($id in @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' })) {
+        $c = Get-AsoCustomer $id; if (-not $c) { continue }
+        $o = [ordered]@{ tenantId = $id; name = $c.DisplayName; workspaces = @(); storage = @(); error = '' }
+        if ($c.Source -eq 'Demo') { $sid = '00000000-0000-0000-0000-0000000000d1'; $o.workspaces = @([pscustomobject]@{ id = "/subscriptions/$sid/resourceGroups/rg-monitor/providers/Microsoft.OperationalInsights/workspaces/law-security"; name = 'law-security (Prod, westeurope)' }); $o.storage = @([pscustomobject]@{ id = "/subscriptions/$sid/resourceGroups/rg-monitor/providers/Microsoft.Storage/storageAccounts/stlogsdemo"; name = 'stlogsdemo (Prod, westeurope)' }); $out += [pscustomobject]$o; continue }
+        try {
+            $subs = @(Invoke-AsoArm -Tenant $c -Path '/subscriptions' -ApiVersion '2022-12-01' | Where-Object { $_.state -eq 'Enabled' })
+            foreach ($s in $subs) {
+                $o.workspaces += @(Invoke-AsoArm -Tenant $c -Path "/subscriptions/$($s.subscriptionId)/providers/Microsoft.OperationalInsights/workspaces" -ApiVersion '2023-09-01' | ForEach-Object { [pscustomobject]@{ id = [string]$_.id; name = "$($_.name) ($($s.displayName), $($_.location))" } })
+                $o.storage += @(Invoke-AsoArm -Tenant $c -Path "/subscriptions/$($s.subscriptionId)/providers/Microsoft.Storage/storageAccounts" -ApiVersion '2023-01-01' | ForEach-Object { [pscustomobject]@{ id = [string]$_.id; name = "$($_.name) ($($s.displayName), $($_.location))" } })
+            }
+        } catch { $o.error = "Azure resources could not be listed: $($_.Exception.Message)" }
+        $out += [pscustomobject]$o
+    }
+    @{ ok = $true; tenants = $out }
+}
 function Api-AzureRollback($Query) {
     $out = @(); foreach ($id in @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' })) {
         $c = Get-AsoCustomer $id; if (-not $c -or -not $script:AzureRemStart.ContainsKey("$id|rb")) { continue }
@@ -1174,7 +1194,9 @@ $script:PurviewAllMode = @{}; $script:PurviewIndex = @{}; $script:PurviewStart =
 function Get-AsoPurviewTenants($Body) { @(Get-AsoTenantsFromBody $Body) }
 $script:PurviewWorkers = @{}
 function Test-AsoPurviewWorkerAlive([string]$TenantId) {
-    $p = $script:PurviewWorkers[$TenantId]; if (-not $p -or $p.HasExited) { return $false }
+    # the worker this app started is alive as long as its process runs - also while it still waits for the Microsoft sign-in (so a second click never starts a second sign-in)
+    $p = $script:PurviewWorkers[$TenantId]; if ($p -and -not $p.HasExited) { return $true }
+    if ($p) { return $false }
     $f = Join-Path (Get-AsoPurviewJobDir $TenantId) 'worker.alive'; (Test-Path -LiteralPath $f) -and (((Get-Date) - (Get-Item -LiteralPath $f).LastWriteTime).TotalSeconds -lt 45)
 }
 function Start-AsoPurviewWorker($Tenant) {
@@ -1190,8 +1212,9 @@ function Send-AsoPurviewJob($Cmd) {
     # list / remove jobs go to ONE hidden worker per customer that stays signed in to Security & Compliance (no new sign-in per step)
     $tid = [string]$Cmd.Tenant.TenantId; $dir = Get-AsoPurviewJobDir $tid
     Start-AsoPurviewWorker $Cmd.Tenant
-    if (Test-Path -LiteralPath $Cmd.Log) { Remove-Item -LiteralPath $Cmd.Log -Force -ErrorAction SilentlyContinue }
-    Set-Content -LiteralPath $Cmd.Log -Value 'Waiting for the Purview session (a Microsoft sign-in window may open - sign in there)...' -Encoding UTF8
+    $base = Join-Path (Get-AsoPurviewDir) ((([IO.Path]::GetFileNameWithoutExtension([string]$Cmd.Log)) -replace '-\d{15,}$', '') + '.txt')
+    $Cmd.Log = New-AsoPurviewJobLog $base
+    [IO.File]::WriteAllText($Cmd.Log, "Waiting for the Purview session (a Microsoft sign-in tab may open in the browser - sign in there)...`r`n", (New-Object Text.UTF8Encoding($false)))
     $f = Join-Path $dir ('job-{0}-{1}.ps1' -f (Get-Date).Ticks, $Cmd.Kind)
     [IO.File]::WriteAllText($f, ("#LOG=$($Cmd.Log)`n" + $Cmd.Body), (New-Object Text.UTF8Encoding($false)))
     Write-AsoLog "Purview job queued: $($Cmd.Title)"
