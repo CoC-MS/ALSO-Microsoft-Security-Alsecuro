@@ -287,6 +287,7 @@ function Invoke-AsoApi {
         'POST assess' { return Api-Assess $Body }
         'POST dashboard' { $p = Export-AsoDashboard; return @{ ok = $true; url = '/reports/dashboard.html' } }   # printable HTML report
         'POST report' { $c = Get-AsoCustomer ([string]$Body.tenantId); if (-not $c) { return New-AsoErr 'Unknown customer.' }; [void](Export-AsoDashboard); $f = Join-Path (Get-AsoSubDir 'reports') "tenants/$($c.TenantId)/index.html"; if (-not (Test-Path $f)) { return New-AsoErr 'No assessment results for this customer yet - run an assessment first.' }; $pg = [string]$Body.page; if ($pg -match '^[A-Za-z0-9]+$' -and (Test-Path (Join-Path (Get-AsoSubDir 'reports') "tenants/$($c.TenantId)/$pg.html"))) { return @{ ok = $true; url = "/reports/tenants/$($c.TenantId)/$pg.html" } }; return @{ ok = $true; url = "/reports/tenants/$($c.TenantId)/index.html" } }
+        'POST boxreport' { return Api-BoxReport $Body }
         'GET tsettings' { return Api-TSettings $Query }
         'POST tsettings/apply' { return Api-TSettingsApply $Body }
         'POST pkg/import' { return Api-PkgImport $Body }
@@ -512,8 +513,7 @@ function Get-AsoDashboardTiles {
     $cfg = Get-AsoCategoryConfig; $defs = Get-AsoDrillDefs
     foreach ($t in @($cfg.tiles)) {
         $o = $t.PSObject.Copy(); $rep = $null; $dd = if ($t.drill) { $defs[[string]$t.drill] } else { $null }
-        if ($t.PSObject.Properties['noReport'] -and $t.noReport) { $rep = $null }
-        elseif ($dd) { $rep = [pscustomobject]@{ result = [string]$dd.R; table = [string]$dd.T } }
+        if ($dd) { $rep = [pscustomobject]@{ result = [string]$dd.R; table = [string]$dd.T } }
         else {
             foreach ($p in $cfg.resultDefaults.PSObject.Properties) { if ([string]$p.Value.cat -eq [string]$t.cat -and ([string]$p.Value.sub -eq [string]$t.sub -or [string]$t.sub -in '*', 'Pinned')) { $rep = [pscustomobject]@{ result = [string]$p.Name; table = '' }; break } }
         }
@@ -594,21 +594,51 @@ function Get-AsoDrillDefs {
         caGaps        = @{ Title = 'Conditional Access gaps'; R = 'ConditionalAccess'; T = 'gaps'; F = { $_.Status -notin 'Covered', 'OK', 'Pass' }; C = 'Check', 'Severity', 'Status', 'Detail' }
     }
 }
-function Api-Drill($Query) {
+function Get-AsoDrillData([string]$Metric, [string]$Sub = '', [string[]]$TenantIds = @()) {
     $defs = Get-AsoDrillDefs
-    $d = $defs[[string]$Query['metric']]; if (-not $d) { return New-AsoErr 'Unknown metric.' }
-    $rows = New-Object System.Collections.Generic.List[object]; $cols = $null; $sub = [string]$Query['sub']
+    $d = $defs[$Metric]; if (-not $d) { return $null }
+    $rows = New-Object System.Collections.Generic.List[object]; $cols = $null
     foreach ($c in Get-AsoCustomers) {
+        if ($TenantIds.Count -and $c.TenantId -notin $TenantIds) { continue }
         $r = Get-AsoResult $c.TenantId $d.R; if (-not $r) { continue }
         $t = @($r.Tables | Where-Object { $_.Id -eq $d.T })[0]; if (-not $t) { continue }
-        if (-not $cols) { $cols = @($d.C | ForEach-Object { $k = $_; $lab = @($t.Columns | Where-Object { $_.key -eq $k })[0]; @{ k = $k; l = $(if ($lab) { [string]$lab.label } else { $k }) } }) }
+        if (-not $cols) { $cols = @($d.C | ForEach-Object { $k = $_; $lab = @($t.Columns | Where-Object { $_.key -eq $k })[0]; @{ k = $k; l = $(if ($lab) { [string]$lab.label } else { $k }); t = $(if ($lab) { [string]$lab.type } else { 'text' }) } }) }
         foreach ($row in @($t.Rows | Where-Object $d.F)) {
-            if ($sub -and $d.T -in 'findings', 'drift') { if ((Get-AsoCategory $d.R -Area ([string]$row.Area) -Control ([string]$row.ControlId)).Sub -ne $sub) { continue } }
+            if ($Sub -and $d.T -in 'findings', 'drift') { if ((Get-AsoCategory $d.R -Area ([string]$row.Area) -Control ([string]$row.ControlId)).Sub -ne $Sub) { continue } }
             $o = [ordered]@{ tenant = $c.DisplayName; tenantId = $c.TenantId }; foreach ($k in $d.C) { $v = $row.$k; $o[$k] = $(if ($v -is [array]) { $v -join ', ' } else { $v }) }; $rows.Add([pscustomobject]$o) }
     }
-    @{ ok = $true; title = $d.Title; columns = @($cols); rows = $rows.ToArray() }
+    @{ title = $d.Title; columns = @($cols); rows = $rows.ToArray() }
 }
-
+function Api-Drill($Query) {
+    $x = Get-AsoDrillData ([string]$Query['metric']) ([string]$Query['sub']); if (-not $x) { return New-AsoErr 'Unknown metric.' }
+    @{ ok = $true; title = $x.title; columns = @($x.columns); rows = $x.rows }
+}
+function Api-BoxReport($Body) {
+    # A dashboard box as a report page across the chosen customers (new window): the box's own drill table, else the table of the report the box belongs to.
+    $tids = @(@($Body.tenantIds) | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' }); $label = [string]$Body.label; if (-not $label) { $label = 'Dashboard box' }
+    $drill = [string]$Body.drill; $x = $null
+    if ($drill -and $drill -notlike 'cat:*') { $x = Get-AsoDrillData $drill ([string]$Body.sub) $tids }
+    if (-not $x -and $Body.result) {
+        $res = [string]$Body.result; $tab = [string]$Body.table; $rows = New-Object System.Collections.Generic.List[object]; $cols = $null
+        foreach ($c in Get-AsoCustomers) {
+            if ($tids.Count -and $c.TenantId -notin $tids) { continue }
+            $r = Get-AsoResult $c.TenantId $res; if (-not $r) { continue }
+            $t = if ($tab) { @($r.Tables | Where-Object { $_.Id -eq $tab })[0] } else { @($r.Tables)[0] }; if (-not $t) { continue }
+            if (-not $cols) { $cols = @($t.Columns | ForEach-Object { @{ k = [string]$_.key; l = [string]$_.label; t = [string]$_.type } }) }
+            foreach ($row in @($t.Rows)) {
+                if ($Body.sub -and $t.Id -in 'findings', 'drift') { if ((Get-AsoCategory $res -Area ([string]$row.Area) -Control ([string]$row.ControlId)).Sub -ne [string]$Body.sub) { continue } }
+                $o = [ordered]@{ tenant = $c.DisplayName; tenantId = $c.TenantId }; foreach ($k in $cols) { $v = $row.($k.k); $o[$k.k] = $(if ($v -is [array]) { $v -join ', ' } else { $v }) }; $rows.Add([pscustomobject]$o) }
+        }
+        $x = @{ title = $label; columns = @($cols); rows = $rows.ToArray() }
+    }
+    if (-not $x -or -not @($x.columns).Count) { return New-AsoErr 'No data for this box yet - run an assessment first.' }
+    $dir = Join-Path (Get-AsoSubDir 'reports') 'boxes'; $null = New-Item -ItemType Directory -Path $dir -Force
+    foreach ($old in @(Get-ChildItem $dir -Filter 'box-*.html' -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt (Get-Date).AddHours(-12) })) { Remove-Item $old.FullName -Force -ErrorAction SilentlyContinue }
+    $cols2 = @(@{ key = 'tenant'; label = 'Customer'; type = 'text' }) + @($x.columns | ForEach-Object { @{ key = [string]$_.k; label = [string]$_.l; type = $(if ([string]$_.t -in 'number', 'badge', 'date', 'list') { [string]$_.t } else { 'text' }) } })
+    $f = Join-Path $dir ('box-' + [guid]::NewGuid().ToString('N') + '.html')
+    Export-AsoBoxReport -Title $(if ($x.title) { [string]$x.title } else { $label }) -Columns $cols2 -Rows @($x.rows) -Path $f -SubTitle "$(@($x.rows | Select-Object -ExpandProperty tenantId -Unique).Count) customer(s) | $label"
+    @{ ok = $true; url = '/reports/boxes/' + (Split-Path $f -Leaf) }
+}
 
 function Api-DocsBuild($Body) {
     $t = @(Get-AsoTenantsFromBody $Body); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }

@@ -14,9 +14,15 @@ function Get-AsoAlertAssets($a) {
     if (-not $out.Count -and $a.assets) { foreach ($x in @($a.assets)) { if ($x -and -not $out.Contains([string]$x)) { $out.Add([string]$x) } } }
     @($out | Select-Object -First 8)
 }
+function ConvertTo-AsoIsoUtc($v) {
+    # Graph dates arrive as DateTime objects (Kind depends on the PowerShell version): keep them as an unambiguous UTC ISO string so a later parse can never shift them by the time-zone offset (negative alert ages)
+    if ($null -eq $v -or [string]$v -eq '') { return '' }
+    if ($v -is [datetime]) { $d = $v; if ($d.Kind -eq [DateTimeKind]::Unspecified) { $d = [datetime]::SpecifyKind($d, [DateTimeKind]::Utc) }; return $d.ToUniversalTime().ToString('o') }
+    try { [datetime]::Parse([string]$v, [cultureinfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal).ToString('o') } catch { [string]$v }
+}
 function ConvertTo-AsoAlertRaw($a) {
     [pscustomobject]@{ id = [string]$a.id; title = [string]$a.title; severity = [string]$a.severity; status = [string]$a.status; serviceSource = [string]$a.serviceSource; category = [string]$a.category
-        createdDateTime = [string]$a.createdDateTime; lastUpdateDateTime = [string]$a.lastUpdateDateTime; assignedTo = [string]$a.assignedTo; classification = [string]$a.classification; incidentId = [string]$a.incidentId; alertWebUrl = [string]$a.alertWebUrl
+        createdDateTime = (ConvertTo-AsoIsoUtc $a.createdDateTime); lastUpdateDateTime = (ConvertTo-AsoIsoUtc $a.lastUpdateDateTime); assignedTo = [string]$a.assignedTo; classification = [string]$a.classification; incidentId = [string]$a.incidentId; alertWebUrl = [string]$a.alertWebUrl
         detectionSource = [string]$a.detectionSource; determination = [string]$a.determination; mitreTechniques = @($a.mitreTechniques | ForEach-Object { [string]$_ }); threatName = $(if ($a.threatDisplayName) { [string]$a.threatDisplayName } else { [string]$a.threatFamilyName })
         tags = @($a.systemTags | ForEach-Object { [string]$_ }); assets = @(Get-AsoAlertAssets $a) }
 }
@@ -30,7 +36,7 @@ function New-AsoAlertsResult {
             $created = ([datetime]$_.createdDateTime).ToUniversalTime(); $open = [string]$_.status -ne 'resolved'
             [pscustomobject]@{
                 Id = [string]$_.id; Severity = [string]$_.severity; Status = [string]$_.status; Title = [string]$_.title; Source = [string]$_.serviceSource; Category = [string]$_.category
-                Created = $created.ToString('yyyy-MM-dd HH:mm'); AgeHours = [int]($now - $created).TotalHours
+                Created = $created.ToLocalTime().ToString('yyyy-MM-dd HH:mm'); AgeHours = [math]::Max(0, [int][math]::Floor(($now - $created).TotalHours))
                 Updated = if ($_.lastUpdateDateTime) { ([datetime]$_.lastUpdateDateTime).ToString('yyyy-MM-dd HH:mm') } else { '' }
                 AssignedTo = [string]$_.assignedTo; Classification = [string]$_.classification; IncidentId = [string]$_.incidentId; Open = $open; Link = [string]$_.alertWebUrl
                 DetectionSource = [string]$_.detectionSource; Determination = [string]$_.determination; Mitre = (@($_.mitreTechniques) -join ', '); ThreatName = [string]$_.threatName; Tags = (@($_.tags) -join ', '); Assets = (@($_.assets) -join ', ') } })

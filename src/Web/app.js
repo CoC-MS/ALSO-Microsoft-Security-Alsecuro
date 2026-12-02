@@ -593,20 +593,16 @@ function exportAlertsCsv() {
 /* ---------- Dashboard: Microsoft 365 / Azure sections with category, sub-category and customer filters ---------- */
 function dashState() { var s = S.ui.dashFilter; if (!s || typeof s !== 'object') { s = { cat: '', sub: '', customers: [] }; } s.customers = s.customers || []; return s; }
 function dashOpen(label, tile, tids, action, fb) {
-  // a box opens the detailed report it stands for in a NEW WINDOW: directly for one customer, otherwise a per-customer list (worst first) with an Open report button each
+  // a box opens the detailed report it stands for in a NEW WINDOW: one customer -> that customer's report at the right table; several customers -> one report page with the box's table for all of them
   var rep = tile && tile.report && tile.report.result ? tile.report : null; var d = view.dlast || {};
   if (!rep) { dashDetail(label, action, tids, fb); return; }
   var scope = (d.customers || []).filter(function (c) { return !tids || tids.indexOf(c.tenantId) >= 0; });
   if (scope.length === 1) { openReport(scope[0].tenantId, rep.result, rep.table); return; }
-  var field = tile.field && tile.field.charAt(0) !== '@' ? tile.field : '';
-  var rows = scope.map(function (c, i) { var v = field ? Number(c[field]) : NaN; return { k: i, tenantId: c.tenantId, name: c.name, value: isNaN(v) ? '' : v }; }).sort(function (a, b) { return (b.value === '' ? -1 : b.value) - (a.value === '' ? -1 : a.value); });
-  var box = view.ddetail; if (!box) { return; }
-  box.textContent = ''; box.appendChild(el('div', { class: 'detailhead' }, [el('h2', { text: label + ' - open the detailed report' }), btn('Close', 'sm', function () { box.textContent = ''; })]));
-  box.appendChild(el('p', { class: 'muted', text: 'Choose a customer: the report opens in a new window at the table behind this box.' }));
-  var tb = makeTable({ key: 'k', search: false, max: 360, columns: [{ k: 'name', l: 'Customer' }, { k: 'value', l: 'This box', num: true }, { k: 'tenantId', l: 'Report', render: function (td, r) { td.appendChild(btn('Open report', 'sm primary', function (e) { e.stopPropagation(); openReport(r.tenantId, rep.result, rep.table); })); } }], rows: rows, empty: 'No customers.' });
-  box.appendChild(tb.el);
-  box.appendChild(el('div', { class: 'toolbar' }, [btn('Show the combined list instead', '', function () { dashDetail(label, action, tids, fb); })]));
-  box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  var w = window.open('about:blank', '_blank');
+  api('POST', 'boxreport', { label: label, drill: tile.drill || '', result: rep.result, table: rep.table, cat: tile.cat || '', sub: tile.sub && tile.sub !== '*' && tile.sub !== 'Pinned' ? tile.sub : '', tenantIds: scope.map(function (c) { return c.tenantId; }) }).then(function (r) {
+    if (r && r.ok !== false && r.url) { w.location = r.url + '#theme=' + document.documentElement.getAttribute('data-theme'); }
+    else { try { w.close(); } catch (e) { } toast((r && r.error) || 'The report could not be created.', true); dashDetail(label, action, tids, fb); }
+  });
 }
 function clickTileMulti(label, value, cls, drill, tids, fb, tile) {
   var t = el('div', { class: 'tile click small ' + (cls || ''), tabindex: '0', role: 'button', title: 'Click for details' }, [el('div', { class: 'v', text: String(value) }), el('div', { class: 'l', text: label }), el('div', { class: 'hint', text: 'Click for details' })]);
@@ -696,7 +692,7 @@ function drawDashboard() {
       if (D.sub && D.sub !== sub.id) { return; }
       var blk = el('div', { class: 'catblk' }); blk.appendChild(el('h3', { text: sub.title })); var grid = el('div', { class: 'tiles wide' });
       dashOrdered(tiles.filter(function (t) { return !t.pinned && !t.hidden && t.cat === cat.id && t.sub === sub.id; }), cat.id + '|' + sub.id, L).forEach(function (t) { var n = sum(t.field); grid.appendChild(newBadge(clickTileMulti(t.label, n, n ? t.sev : 'ok', t.drill || ('cat:' + t.cat + '|' + (t.sub || '')), tids, 'cat:' + t.cat + '|' + (t.sub || ''), t), t)); });
-      if (cat.id === 'Azure') { var az = 0; rows.forEach(function (c) { if (c.azSubs && c.azSubs[sub.id]) { az += Number(c.azSubs[sub.id]); } }); if (az || !grid.childNodes.length) { grid.appendChild(clickTileMulti(sub.title + ' - baseline findings', az, az ? 'warn' : 'ok', 'azureFindings|' + sub.id, tids)); } }
+      if (cat.id === 'Azure') { var az = 0; rows.forEach(function (c) { if (c.azSubs && c.azSubs[sub.id]) { az += Number(c.azSubs[sub.id]); } }); if (az || !grid.childNodes.length) { grid.appendChild(clickTileMulti(sub.title + ' - baseline findings', az, az ? 'warn' : 'ok', 'azureFindings|' + sub.id, tids, null, { label: sub.title + ' - baseline findings', drill: 'azureFindings', cat: 'Azure', sub: sub.id, report: { result: 'AzureBaseline', table: 'findings' } })); } }
       if (grid.childNodes.length) { blk.appendChild(grid); sec.appendChild(blk); shownAny = true; }
     });
     if (!D.sub) { var all = dashOrdered(tiles.filter(function (t) { return !t.pinned && !t.hidden && t.cat === cat.id && t.sub === '*'; }), cat.id + '|*', L); if (all.length) { var g2 = el('div', { class: 'tiles wide' }); all.forEach(function (t) { var n = sum(t.field); g2.appendChild(newBadge(clickTileMulti(t.label, n, n ? t.sev : 'ok', t.drill || ('cat:' + t.cat + '|' + (t.sub || '')), tids, 'cat:' + t.cat + '|', t), t)); }); var b2 = el('div', { class: 'catblk' }, [el('h3', { text: cat.title + ' - findings and alerts' }), g2]); sec.insertBefore(b2, sec.childNodes[1] || null); shownAny = true; } }

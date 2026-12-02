@@ -257,6 +257,29 @@ draw();
     Export-Utf8NoBomFile -Path $Path -Content $html
 }
 
+function Export-AsoBoxReport {
+    # One dashboard box as its own report page (a table across the chosen customers, with search, sorting and CSV) - opened in a new window by the dashboard.
+    param([Parameter(Mandatory)][string]$Title, [Parameter(Mandatory)][object[]]$Columns, [object[]]$Rows, [Parameter(Mandatory)][string]$Path, [string]$SubTitle = '')
+    $json = ConvertTo-AsoSafeJsonForHtml ([pscustomobject]@{ Title = $Title; SubTitle = $SubTitle; Columns = @($Columns); Rows = @($Rows); Generated = (Get-Date).ToString('yyyy-MM-dd HH:mm') }) 8
+    $body = '<h1 id="h"></h1><div class="sub" id="sub"></div><div class="card"><div class="bar"><input id="q" placeholder="Search..."><button class="btn" id="csv">Export CSV</button><span class="muted" id="cnt"></span></div><div class="scroll"><table id="tbl"></table></div><div id="more"></div></div>'
+    $js = @'
+var R=DATA,sortKey=null,sortDir=1,limit=500;document.getElementById('h').textContent=R.Title;document.getElementById('sub').textContent=R.SubTitle+' | generated '+R.Generated;
+function rows(){var q=document.getElementById('q').value.toLowerCase();var r=(R.Rows||[]).filter(function(x){if(!q){return true;}for(var i=0;i<R.Columns.length;i++){var v=x[R.Columns[i].key];if(v!==null&&v!==undefined&&String(v).toLowerCase().indexOf(q)>=0){return true;}}return false;});
+if(sortKey){r=r.slice().sort(function(a,b){var x=a[sortKey],y=b[sortKey];if(x===null||x===undefined||x===''){return 1;}if(y===null||y===undefined||y===''){return -1;}if(typeof x==='number'&&typeof y==='number'){return (x-y)*sortDir;}return String(x).localeCompare(String(y))*sortDir;});}return r;}
+function draw(){var tb=document.getElementById('tbl');while(tb.firstChild){tb.removeChild(tb.firstChild);}var th=el('thead');var hr=el('tr');
+R.Columns.forEach(function(c){var h=el('th',c.type==='number'?'num':'',c.label+(sortKey===c.key?(sortDir>0?' ▲':' ▼'):''));h.onclick=function(){if(sortKey===c.key){sortDir=-sortDir;}else{sortKey=c.key;sortDir=1;}draw();};hr.appendChild(h);});th.appendChild(hr);tb.appendChild(th);
+var all=rows();var body=el('tbody');all.slice(0,limit).forEach(function(r){var tr=el('tr');R.Columns.forEach(function(c){var v=r[c.key];var td=el('td',c.type==='number'?'num':'');if(v===null||v===undefined||v===''){td.textContent='';}else if(c.type==='badge'){td.appendChild(el('span',badgeClass(v),String(v)));}else{td.textContent=String(v);}tr.appendChild(td);});body.appendChild(tr);});tb.appendChild(body);
+document.getElementById('cnt').textContent=all.length+' row(s)';var m=document.getElementById('more');while(m.firstChild){m.removeChild(m.firstChild);}if(all.length>limit){var b=el('button','btn','Show more ('+(all.length-limit)+' hidden)');b.onclick=function(){limit+=1000;draw();};m.appendChild(b);}}
+document.getElementById('q').oninput=function(){limit=500;draw();};
+document.getElementById('csv').onclick=function(){function esc(v){v=(v===null||v===undefined)?'':String(v);if(/^[=+\-@\t\r]/.test(v)){v="'"+v;}return '"'+v.replace(/"/g,'""')+'"';}
+var lines=[R.Columns.map(function(c){return esc(c.label);}).join(',')];rows().forEach(function(r){lines.push(R.Columns.map(function(c){return esc(r[c.key]);}).join(','));});
+var a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['﻿'+lines.join('\r\n')],{type:'text/csv'}));a.download=(R.Title+'').replace(/[^a-z0-9\-_]/gi,'_')+'.csv';document.body.appendChild(a);a.click();document.body.removeChild(a);};
+draw();
+'@
+    $html = Get-AsoHtmlShell -Title $Title -Crumb '' -BodyHtml $body -DataJson $json -Script $js
+    Export-Utf8NoBomFile -Path $Path -Content $html
+}
+
 function Get-AsoCategoryTitle([string]$Id) { $c = @((Get-AsoCategoryConfig).categories | Where-Object { $_.id -eq $Id })[0]; if ($c) { [string]$c.title } else { $Id } }
 
 function Export-AsoCustomerOverview {
