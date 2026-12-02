@@ -652,7 +652,7 @@ function dashTiles(r, L) {
   var out = (r.tiles || []).map(function (t) {
     var o = {}; Object.keys(t).forEach(function (k) { o[k] = t[k]; });
     var pinnedDefault = o.cat === 'Overview'; o.pinned = pinnedDefault !== (L.pin.indexOf(o.key) >= 0);
-    if (!o.pinned && o.sub !== '*' && !subKnown[o.cat + '|' + o.sub]) { o.cat = 'M365'; o.sub = 'Other'; }
+    if (!o.pinned && o.sub !== '*' && !subKnown[o.cat + '|' + o.sub]) { o.sub = '*'; }
     o.hidden = o.defaultHidden ? L.shown.indexOf(o.key) < 0 : L.hidden.indexOf(o.key) >= 0; o.isNew = !!(L.seen && L.seen.indexOf(o.key) < 0); return o;
   });
   return out;
@@ -682,6 +682,7 @@ function dashCustomize(r, rerender) {
 }
 function drawDashboard() {
   var r = view.dlast; if (!r || !view.dtiles) { return; } var D = view.DF = view.DF || dashState();
+  (function () { var cats = r.categories || [], c = cats.filter(function (x) { return x.id === D.cat; })[0]; if (D.cat && !c) { D.cat = ''; } var subs = []; cats.forEach(function (x) { if (!D.cat || x.id === D.cat) { (x.subs || []).forEach(function (y) { subs.push(y.id); }); } }); if (D.sub && subs.indexOf(D.sub) < 0) { D.sub = ''; } var ids = (r.customers || []).map(function (x) { return x.tenantId; }); D.customers = (D.customers || []).filter(function (x) { return ids.indexOf(x) >= 0; }); })();
   function rerender() { drawDashboard(); }
   dashFilterBar(r, D, rerender);
   var rows = (r.customers || []).filter(function (c) { return !D.customers.length || D.customers.indexOf(c.tenantId) >= 0; });
@@ -709,6 +710,7 @@ function drawDashboard() {
       if (grid.childNodes.length) { blk.appendChild(grid); sec.appendChild(blk); shownAny = true; }
     });
     if (!D.sub) { var all = dashOrdered(tiles.filter(function (t) { return !t.pinned && !t.hidden && t.cat === cat.id && t.sub === '*'; }), cat.id + '|*', L); if (all.length) { var g2 = el('div', { class: 'tiles wide' }); all.forEach(function (t) { var n = sum(t.field); g2.appendChild(newBadge(clickTileMulti(t.label, n, n ? t.sev : 'ok', t.drill || ('cat:' + t.cat + '|' + (t.sub || '')), tids, 'cat:' + t.cat + '|', t), t)); }); var b2 = el('div', { class: 'catblk' }, [el('h3', { text: cat.title + ' - findings and alerts' }), g2]); sec.insertBefore(b2, sec.childNodes[1] || null); shownAny = true; } }
+    if (!shownAny && !D.sub) { sec.appendChild(note('No boxes are shown for ' + cat.title + ': they are all hidden. Customize dashboard boxes > Reset to default shows them again.', 'warn')); shownAny = true; }
     if (shownAny) { box.appendChild(sec); }
   });
   if (!box.childNodes.length) { box.appendChild(note('Nothing to show for this filter.')); }

@@ -230,7 +230,7 @@ function Invoke-AsoApi {
         }
         'GET uistate' { return @{ ok = $true; state = (Get-AsoUiState) } }
         'POST uistate' {
-            $allowed = 'theme', 'page', 'selected', 'fields', 'assess', 'alertsFilter', 'dashFilter', 'dashLayout', 'alertFilters', 'scope'; $patch = @{}
+            $allowed = 'theme', 'page', 'selected', 'fields', 'assess', 'alertsFilter', 'dashFilter', 'dashLayout', 'alertFilters', 'scope', 'repFilter', 'sol'; $patch = @{}
             foreach ($k in $allowed) { if ($Body.ContainsKey($k)) { $patch[$k] = $Body[$k] } }
             if (($patch | ConvertTo-Json -Depth 6 -Compress).Length -gt 60000) { return New-AsoErr 'State too large.' }
             if ($patch.ContainsKey('theme') -and $patch.theme -notin 'light', 'dark') { $patch.Remove('theme') }
