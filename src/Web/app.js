@@ -778,9 +778,6 @@ var pageBuilders = {
       big('Manual deployment (JSON files)', 'Choose a folder of policy JSON files, compare it with the customers and deploy what is missing.', function () { openDeployWizard({ mode: 'import' }); }),
       big('Undo / Delete', 'Undo the last deployment, or delete selected policies in a customer tenant - everything that is there, whether it came from the ALSO templates or not.', function () { openUndoDeleteChooser(); })]));
     m.appendChild(el('p', { class: 'muted', text: 'Policies come from the ALSO GitHub repositories (see the status line at the bottom for the last sync).' }));
-    var azDry = check('Preview only (-WhatIf): change nothing', true);
-    function azAct(w) { var s = needSel(); if (s.length) { act('azure', { tenantIds: s, what: w, whatIf: azDry.input.checked }); } }
-    m.appendChild(el('details', { class: 'card' }, [el('summary', { text: 'Azure remediation and rollback (changes Azure resources) - select the customers first on the Customers page' }), el('p', { class: 'muted', text: 'Azure baseline findings are detected automatically during every assessment. Remediation fixes them interactively per finding and writes a rollback snapshot; it asks for a separate Azure sign-in. You need Contributor or Owner on the subscriptions. Run the Azure part of an assessment first.' }), el('div', { class: 'toolbar' }, [btn('Remediate (interactive)', '', function () { azAct('Remediate'); }), btn('Rollback last remediation', 'danger', function () { azAct('Rollback'); }), azDry.el])]));
 
   },
   reports: function (m) {
@@ -1082,11 +1079,11 @@ function openDeployWizard(opts) {
   }
   function dAzureResult() {
     sh.body.appendChild(el('h4', { text: 'Azure remediation started' })); sh.body.appendChild(note(W.azMsg || 'Started.', 'ok'));
-    sh.body.appendChild(el('p', { class: 'muted', text: 'Follow the console window: it asks which findings to fix. A rollback snapshot is written; roll back from the Azure card on this page.' }));
+    sh.body.appendChild(el('p', { class: 'muted', text: 'Follow the console window: it asks which findings to fix. A rollback snapshot is written for each customer.' }));
     var azClose = sh.nav(null, function () { sh.close(); }, 'Close', false, 'Close'); sh.foot.firstChild.style.display = 'none'; sh.setStatus(''); addContinue(azClose);
   }
   function dCustomers() { wzCustomerStep(sh, W, function () { go('what'); }); }
-  function addonList() { var l = [], a = W.addon || {}; if (a.bg) { l.push('breakglass'); } if (a.ts) { l.push('settings'); } if (a.pv) { l.push('purview'); } if (a.az) { l.push('azure'); } return l; }
+  function addonList() { var l = [], a = W.addon || {}; if (W.mode === 'auto') { a = { bg: a.bg, ts: a.ts, pv: a.pv }; } if (a.bg) { l.push('breakglass'); } if (a.ts) { l.push('settings'); } if (a.pv) { l.push('purview'); } if (a.az) { l.push('azure'); } return l; }
   var ADDON_LABEL = { breakglass: 'Break-glass accounts', settings: 'Tenant-wide settings', purview: 'Purview', azure: 'Azure remediation' };
   function addContinue(anchor) {
     if (!(W.pending && W.pending.length)) { return; }
@@ -1096,8 +1093,8 @@ function openDeployWizard(opts) {
   function platformBoxes() {
     W.addon = W.addon || { bg: false, ts: false, pv: false, az: false };
     var box = el('div', { class: 'solgroup' }); box.appendChild(el('h3', { text: 'Tenant and platform (run after the policies)' })); var grid = el('div', { class: 'solgrid' });
-    [['bg', 'Break-glass accounts', 'Two emergency Global Administrator accounts and the group every ALSO Conditional Access policy excludes. Works for every tenant.'], ['ts', 'Tenant-wide settings', 'Guest access, consent, passkeys and more - you choose the settings in the next window.'], ['pv', 'Purview', 'Sensitivity labels, label policies, DLP, retention and AI governance (runs the ALSO Purview toolkit in a console window).'], ['az', 'Azure remediation', 'Fixes Azure baseline findings in the customer\'s subscriptions. Changes Azure resources; a preview comes first.']].forEach(function (x) {
-      var cb = el('input', { type: 'checkbox' }); cb.checked = !!W.addon[x[0]]; cb.onchange = function () { W.addon[x[0]] = cb.checked; };
+    [['bg', 'Break-glass accounts', 'Two emergency Global Administrator accounts and the group every ALSO Conditional Access policy excludes. Works for every tenant.'], ['ts', 'Tenant-wide settings', 'Guest access, consent, passkeys and more - you choose the settings in the next window.'], ['pv', 'Purview', 'Sensitivity labels, label policies, DLP, retention and AI governance (runs the ALSO Purview toolkit in a console window).'], ['az', 'Azure remediation', 'Fixes Azure baseline findings in the customer\'s subscriptions. Changes Azure resources; a preview comes first.']].filter(function (x) { return x[0] !== 'az' || W.mode === 'manual'; }).forEach(function (x) {
+      var cb = el('input', { type: 'checkbox' }); cb.checked = !!W.addon[x[0]] && (x[0] !== 'az' || W.mode === 'manual'); cb.onchange = function () { W.addon[x[0]] = cb.checked; };
       grid.appendChild(el('div', { class: 'solcard' }, [el('label', { class: 'solhead' }, [cb, el('b', { text: x[1] })]), el('span', { class: 'muted soldesc', text: x[2] })]));
     });
     box.appendChild(grid); return box;
@@ -1164,7 +1161,7 @@ function openDeployWizard(opts) {
     if (W.mode === 'auto') {
       var pc = check('Deploy the ALSO policies for each customer\'s licence (Intune, Conditional Access, ...)', W.policies !== false); pc.input.onchange = function () { W.policies = pc.input.checked; draw(); };
       sh.body.insertBefore(pc.el, sh.body.children[2] || null);
-      sh.body.appendChild(note('Untick the box above to run only the platform items below (for example Azure remediation) - no policy scan is made.', 'ok'));
+      sh.body.appendChild(note('Untick the box above to run only the platform items below (for example Purview) - no policy scan is made.', 'ok'));
     }
     if (W.mode === 'manual') { sh.body.appendChild(note('Only the ticked solutions are scanned. With no solution ticked, the platform items below start on their own.', 'ok')); var clr = el('a', { href: '#', text: 'Clear all ticked solutions', onclick: function (e) { e.preventDefault(); view.solSel = {}; S.ui.sol = {}; saveUi({ sol: {} }); draw(); } }); sh.body.appendChild(el('p', {}, [clr])); }
     if (W.mode === 'auto' || W.mode === 'manual') { sh.body.appendChild(platformBoxes()); }
