@@ -99,6 +99,9 @@ Write-Host ("Authorize scopes (worst case: every write type + every read section
 if ($encLen -gt 1500 -or $sstr -match 'https://graph\.microsoft\.com/' -or $dup -or $readTwin) { Write-Host '  authorize scope string too long or not normalised' -ForegroundColor Red; $fail++ }
 $guard = $false; try { $huge = 1..120 | ForEach-Object { "Some.Made.Up$_" }; $null = Invoke-AsoBrowserSignIn -ClientId 'x' -Scopes $huge -TimeoutSeconds 1 } catch { $guard = ($_.Exception.Message -match 'Too many permissions') }
 if (-not $guard) { Write-Host '  oversize guard did not trigger' -ForegroundColor Red; $fail++ }
+# ---- every PowerShell file must parse (the server files are not dot-sourced by these tests) ----
+$parseBad = 0; foreach ($pf in (Get-ChildItem (Join-Path $root 'src') -Recurse -Filter *.ps1) + (Get-Item (Join-Path $root 'Start-ALSecuro.ps1'))) { $pe = $null; [void][Management.Automation.Language.Parser]::ParseFile($pf.FullName, [ref]$null, [ref]$pe); if ($pe -and $pe.Count) { $parseBad++; Write-Host ("  PARSE ERROR {0}:{1} {2}" -f $pf.Name, $pe[0].Extent.StartLineNumber, $pe[0].Message) -ForegroundColor Red; $fail++ } }
+Write-Host "Parse check: $parseBad file(s) with errors"
 # ---- categories (Microsoft 365 / Azure) and the new Devices content ----
 $catCfg = Get-AsoCategoryConfig; $subIds = @{}; foreach ($c in $catCfg.categories) { foreach ($sb in $c.subs) { $subIds["$($c.id)|$($sb.id)"] = $true } }
 $badRules = @(@($catCfg.areaRules) + @($catCfg.tableRules) | Where-Object { -not $subIds["$($_.cat)|$($_.sub)"] }).Count

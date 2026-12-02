@@ -991,8 +991,9 @@ function Api-TenantDelete($Body) {
                                     if ($rest -eq 'group') { $keep = 'displayName', 'description', 'mailEnabled', 'mailNickname', 'securityEnabled', 'groupTypes', 'membershipRule', 'membershipRuleProcessingState'; $b2 = [ordered]@{}; foreach ($k in $keep) { if ($body.Contains($k)) { $b2[$k] = $body[$k] } }; if (-not $b2.Contains('mailNickname')) { $b2['mailNickname'] = 'restored-' + [guid]::NewGuid().ToString('N').Substring(0, 10) }; $body = $b2 }
                                 }
                                 $rp.deleted += [ordered]@{ type = $d.id; name = $r.Name; id = $r.CurrentId; create = [string]$d.create; beta = [bool]$d.beta; restore = $rest; body = $body }
+                                $pre = ''; if ($base -eq '/users') { $pre = Remove-AsoUserFromRestrictedUnits -Tenant $t -UserId ([string]$r.CurrentId) }
                                 [void](Invoke-AsoGraph -Tenant $t -Method DELETE -Uri "$base/$($r.CurrentId)" -Write -Beta:([bool]$d.beta))
-                                $o.Outcome = 'Deleted'; $o.Detail = switch ($rest) { 'bin' { 'Deleted (restorable from the recycle bin for 30 days)' } 'none' { 'Deleted (cannot be restored by Undo)' } default { 'Deleted (a copy is saved for Undo)' } }
+                                $o.Outcome = 'Deleted'; $o.Detail = $(if ($pre) { "$pre " } else { '' }) + $(switch ($rest) { 'bin' { 'Deleted (restorable from the recycle bin for 30 days)' } 'none' { 'Deleted (cannot be restored by Undo)' } default { 'Deleted (a copy is saved for Undo)' } })
                             }
                         } catch { $o.Outcome = 'Failed'; $o.Detail = Get-AsoErrText $_ }
                         [pscustomobject]$o

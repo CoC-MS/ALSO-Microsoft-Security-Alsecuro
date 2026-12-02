@@ -477,6 +477,20 @@ function Invoke-AsoCloneApply {
     $results.ToArray()
 }
 
+function Remove-AsoUserFromRestrictedUnits {
+    <# A user that is a member of a RESTRICTED MANAGEMENT administrative unit (RMAU) cannot be deleted until it is taken out of that unit (Entra blocks it).
+       This removes the membership first and returns a message for the result row. Throws a clear error when that is not possible. #>
+    param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)][string]$UserId)
+    $units = @()
+    try { $units = @(Invoke-AsoGraph -Tenant $Tenant -Uri "/users/$UserId/memberOf/microsoft.graph.administrativeUnit?`$select=id,displayName,isMemberManagementRestricted" -Beta) } catch { return '' }
+    $names = @()
+    foreach ($au in @($units | Where-Object { $_ -and $_.isMemberManagementRestricted })) {
+        try { [void](Invoke-AsoGraph -Tenant $Tenant -Method DELETE -Uri "/directory/administrativeUnits/$($au.id)/members/$UserId/`$ref" -Write -Beta); $names += [string]$au.displayName }
+        catch { throw "The account is a member of the restricted management administrative unit '$($au.displayName)' and could not be removed from it first: $(Get-AsoErrText $_). Remove it from that unit in Entra (needs Privileged Role Administrator or an administrator scoped to the unit), then run this again." }
+    }
+    if ($names.Count) { "Removed from restricted management administrative unit(s) first: $($names -join ', ')." } else { '' }
+}
+
 function Get-AsoRestorePoints($Tenant) {
     Get-ChildItem (Get-AsoBackupDir $Tenant) -Filter 'restorepoint-*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | ForEach-Object {
         $d = Read-AsoJson $_.FullName
@@ -508,7 +522,8 @@ function Undo-AsoCloneApply {
         $o = [ordered]@{ Action = 'Delete created'; Type = $c.type; Name = $c.name; Outcome = ''; Detail = '' }
         try {
             if ($WhatIf) { $o.Outcome = 'WhatIf' } else {
-                try { [void](Invoke-AsoGraph -Tenant $Tenant -Method DELETE -Uri "$($c.uri)/$($c.id)" -Write -Beta:([bool]$c.beta)); $o.Outcome = 'Deleted' }
+                $pre = ''; if ([string]$c.uri -eq '/users') { $pre = Remove-AsoUserFromRestrictedUnits -Tenant $Tenant -UserId ([string]$c.id) }
+                try { [void](Invoke-AsoGraph -Tenant $Tenant -Method DELETE -Uri "$($c.uri)/$($c.id)" -Write -Beta:([bool]$c.beta)); $o.Outcome = 'Deleted'; if ($pre) { $o.Detail = $pre } }
                 catch {
                     $em = [string]$_.Exception.Message
                     if ((Get-AsoStatusCode $_) -eq 404) { $o.Outcome = 'AlreadyGone' }
