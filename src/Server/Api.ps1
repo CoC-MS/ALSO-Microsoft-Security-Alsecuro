@@ -339,7 +339,25 @@ function Invoke-AsoApi {
         'POST undo' { return Api-Undo $Body }
         'POST backup' { return Api-Backup $Body }
         'POST backup/compare' { return Api-BackupCompare $Body }
-        'GET backups' { $t = Get-AsoCustomer ([string]$Query['tenant']); if (-not $t) { return @{ ok = $true; backups = @(); restorePoints = @() } }; return @{ ok = $true; backups = @(Get-AsoBackups -Tenant $t | ForEach-Object { [pscustomobject]@{ created = $_.Created; resources = $_.Resources; sizeKB = $_.SizeKB; types = $_.Types } }); restorePoints = @(Get-AsoRestorePoints $t | ForEach-Object { [pscustomobject]@{ created = $_.Created; snapshot = $_.Snapshot; createdN = $_.Created_n; updatedN = $_.Updated_n } }) } }
+        'GET backup/location' { $b = Get-AsoBackupBase; return @{ ok = $true; dir = $b; trusted = [bool](Get-AsoLocalSetting 'backupTrusted' $false); default = (Join-Path (Get-AsoDataDir) 'tenants/<customer>/backups'); effective = $(if ($b) { $b } else { (Join-Path (Get-AsoDataDir) 'tenants') }) } }
+        'POST backup/location' {
+            $d = [string]$Body.dir
+            if (-not $d) { Set-AsoLocalSetting 'backupDir' ''; Set-AsoLocalSetting 'backupTrusted' $false; return @{ ok = $true; dir = '' } }
+            if (-not $Body.trusted) { return New-AsoErr 'Confirm that this is a trusted, access-controlled (preferably encrypted) location first.' }
+            $r = Test-AsoBackupLocation $d; if (-not $r.ok) { return New-AsoErr $r.error }
+            Set-AsoLocalSetting 'backupDir' $r.path; Set-AsoLocalSetting 'backupTrusted' $true; Write-AsoLog "Backup location set to $($r.path)"; return @{ ok = $true; dir = $r.path } }
+        'GET fs/dirs' {
+            # Folder picker for the backup location. Directory names only; the page is served to this PC only (token cookie).
+            $p = [string]$Query['path']; $out = @()
+            if (-not $p) {
+                if ($IsWindows -or $env:OS -eq 'Windows_NT') { $out = @([IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady } | ForEach-Object { [pscustomobject]@{ name = $_.Name; path = $_.Name } }); return @{ ok = $true; path = ''; parent = ''; dirs = $out } }
+                $p = [Environment]::GetFolderPath('UserProfile'); if (-not $p) { $p = '/' }
+            }
+            try { $full = [IO.Path]::GetFullPath($p) } catch { return New-AsoErr 'Invalid path.' }
+            if (-not (Test-Path -LiteralPath $full -PathType Container)) { return New-AsoErr 'Folder not found.' }
+            $out = @(Get-ChildItem -LiteralPath $full -Directory -ErrorAction SilentlyContinue | Where-Object { -not $_.Name.StartsWith('.') } | Sort-Object Name | Select-Object -First 400 | ForEach-Object { [pscustomobject]@{ name = $_.Name; path = $_.FullName } })
+            $par = [IO.Path]::GetDirectoryName($full); return @{ ok = $true; path = $full; parent = [string]$par; dirs = $out } }
+        'GET backups' { $t = Get-AsoCustomer ([string]$Query['tenant']); if (-not $t) { return @{ ok = $true; backups = @(); restorePoints = @() } }; return @{ ok = $true; backups = @(Get-AsoBackups -Tenant $t | ForEach-Object { [pscustomobject]@{ id = [IO.Path]::GetFileName($_.File); where = [IO.Path]::GetDirectoryName($_.File); created = $_.Created; resources = $_.Resources; sizeKB = $_.SizeKB; types = $_.Types } }); restorePoints = @(Get-AsoRestorePoints $t | ForEach-Object { [pscustomobject]@{ created = $_.Created; snapshot = $_.Snapshot; createdN = $_.Created_n; updatedN = $_.Updated_n } }) } }
         # --- packages / fixes ---
         'POST lic/detect' { return Api-LicDetect $Body }
         'GET recs' { return Api-Recs $Query }
@@ -840,10 +858,11 @@ function Api-CloneCompare($Body) {
 function Api-BackupCompare($Body) {
     $t = @(Get-AsoTenantsFromBody $Body); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
     $script:CloneSets = @{}
-    [void](Add-AsoWebJob -Name 'Compare backup with live' -Arguments @{ Tenants = @($t) } -Script {
+    $bf = ''; if ($Body.file) { if ($t.Count -ne 1) { return New-AsoErr 'Choose exactly one customer to restore.' }; $m = @(Get-AsoBackups -Tenant $t[0] | Where-Object { [IO.Path]::GetFileName($_.File) -eq [string]$Body.file } | Select-Object -First 1); if (-not $m.Count) { return New-AsoErr 'That backup file was not found.' }; $bf = [string]$m[0].File }
+    [void](Add-AsoWebJob -Name 'Compare backup with live' -Arguments @{ Tenants = @($t); File = $bf } -Script {
             foreach ($t in @($AsoArgs.Tenants)) {
                 if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
-                $f = (Get-AsoBackups -Tenant $t | Select-Object -First 1).File; if (-not $f) { continue }
+                $f = if ($AsoArgs.File) { $AsoArgs.File } else { (Get-AsoBackups -Tenant $t | Select-Object -First 1).File }; if (-not $f) { continue }
                 $snap = Read-AsoJson $f; $rows = Compare-AsoBackupWithLive -Tenant $t -BackupFile $f -OnProgress { param($m) Send-AsoMessage $m }
                 [pscustomobject]@{ Tenant = $t; Snapshot = $snap; Rows = @($rows) }
             }
@@ -854,13 +873,16 @@ function Api-BackupCompare($Body) {
 function Api-Backup($Body) {
     $t = @(Get-AsoTenantsFromBody $Body); if (-not $t.Count) { return New-AsoErr 'Select customers (or choose all).' }
     $t = @($t | Where-Object { $_.Source -eq 'Demo' -or (Test-AsoSignedIn -Tenant $_) }); if (-not $t.Count) { return New-AsoErr 'No signed-in customers to back up.' }
+    if (Get-AsoBackupBase) { $chk = Test-AsoBackupLocation (Get-AsoBackupBase); if (-not $chk.ok) { return New-AsoErr "The backup location is not available: $($chk.error)" } }
     [void](Add-AsoWebJob -Name 'Configuration backup' -Arguments @{ Tenants = @($t) } -Script {
             foreach ($t in @($AsoArgs.Tenants)) {
                 if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
                 Send-AsoMessage "Backing up $($t.DisplayName)"
-                try { [void](New-AsoTenantBackup -Tenant $t -OnProgress { param($m) Send-AsoMessage $m }); [void](Save-AsoCloneStateResult -Tenant $t -Rows @() -Kind Backup -Name 'backup') } catch { Write-AsoLog "Backup failed for $($t.DisplayName): $($_.Exception.Message)" 'ERROR' }
+                try { $b = New-AsoTenantBackup -Tenant $t -OnProgress { param($m) Send-AsoMessage $m }; [void](Save-AsoCloneStateResult -Tenant $t -Rows @() -Kind Backup -Name 'backup')
+                    [pscustomobject]@{ Tenant = [string]$t.DisplayName; Type = 'Backup'; Name = [IO.Path]::GetFileName($b.File); Outcome = 'Created'; Detail = "$($b.Resources) resources saved to $([IO.Path]::GetDirectoryName($b.File))$(if (@($b.Errors).Count) { '; ' + @($b.Errors).Count + ' area(s) could not be read' })" }
+                } catch { Write-AsoLog "Backup failed for $($t.DisplayName): $($_.Exception.Message)" 'ERROR'; [pscustomobject]@{ Tenant = [string]$t.DisplayName; Type = 'Backup'; Name = ''; Outcome = 'Failed'; Detail = $_.Exception.Message } }
             }
-            Stop-AsoDemo } -OnDone { param($s) 'Backup finished.' })
+            Stop-AsoDemo } -OnDone { param($s) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); 'Backup finished.' })
     @{ ok = $true }
 }
 

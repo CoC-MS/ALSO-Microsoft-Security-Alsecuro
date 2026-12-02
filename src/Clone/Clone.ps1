@@ -191,6 +191,30 @@ function Export-AsoTenantSnapshot {
 function Get-AsoGoldenDir { Get-AsoSubDir 'golden' }
 function Get-AsoBackupDir($Tenant) { $d = Join-Path (Get-AsoTenantDir $Tenant.TenantId) 'backups'; if (-not (Test-Path $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }; $d }
 
+# Backup FILES can live in a folder the operator chose (local setting 'backupDir', e.g. an encrypted drive / trusted location): <base>\<customer>-<tenantId>\.
+# Restore points (needed for Undo) always stay in the per-customer data folder above.
+function Get-AsoBackupBase { $b = [string](Get-AsoLocalSetting 'backupDir' ''); if ($b) { $b } else { '' } }
+function Get-AsoBackupFilesDir($Tenant) {
+    $b = Get-AsoBackupBase; if (-not $b) { return (Get-AsoBackupDir $Tenant) }
+    $d = Join-Path $b ((ConvertTo-AsoSlug ([string]$Tenant.DisplayName)) + '-' + [string]$Tenant.TenantId)
+    if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }; $d
+}
+function Get-AsoBackupFileList($Tenant) {
+    $dirs = @(Get-AsoBackupDir $Tenant); $b = Get-AsoBackupBase
+    if ($b) { $c = Join-Path $b ((ConvertTo-AsoSlug ([string]$Tenant.DisplayName)) + '-' + [string]$Tenant.TenantId); if (Test-Path -LiteralPath $c) { $dirs += $c } }
+    $dirs | Select-Object -Unique | ForEach-Object { Get-ChildItem -LiteralPath $_ -Filter 'backup-*.json' -ErrorAction SilentlyContinue } | Sort-Object LastWriteTime -Descending
+}
+function Test-AsoBackupLocation([string]$Path) {
+    # Returns @{ ok; error; path } - the folder must exist (or be creatable) and be writable.
+    if (-not $Path) { return @{ ok = $false; error = 'Enter a folder.' } }
+    try {
+        $full = [IO.Path]::GetFullPath($Path)
+        if (-not (Test-Path -LiteralPath $full)) { New-Item -ItemType Directory -Path $full -Force | Out-Null }
+        $probe = Join-Path $full ('.alsecuro-write-test-' + [guid]::NewGuid().ToString('N')); Set-Content -LiteralPath $probe -Value 'x'; Remove-Item -LiteralPath $probe -Force
+        @{ ok = $true; path = $full }
+    } catch { @{ ok = $false; error = "Cannot write to that folder: $($_.Exception.Message)" } }
+}
+
 function Save-AsoGoldenSnapshot($Doc) {
     $f = Join-Path (Get-AsoGoldenDir) ((ConvertTo-AsoSlug $Doc.name) + '.json')
     Save-AsoJson -Object $Doc -Path $f -Depth 30; $f
@@ -262,7 +286,7 @@ function Save-AsoCloneStateResult {
     $res.Kpis.Add((New-AsoKpi 'missing' $(if ($Kind -eq 'Golden') { 'Missing vs golden' } else { 'Deleted since backup' }) (& $g 'Missing') $(if (& $g 'Missing') { 'bad' } else { 'ok' })))
     $res.Kpis.Add((New-AsoKpi 'drifted' $(if ($Kind -eq 'Golden') { 'Drifted vs golden' } else { 'Changed since backup' }) (& $g 'Drifted') $(if (& $g 'Drifted') { 'warn' } else { 'ok' })))
     $res.Kpis.Add((New-AsoKpi 'needsMapping' 'Need manual mapping' (& $g 'NeedsMapping') 'info'))
-    $bk = @(Get-ChildItem (Get-AsoBackupDir $Tenant) -Filter 'backup-*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)
+    $bk = @(Get-AsoBackupFileList $Tenant)
     if ($Kind -ne 'Golden') {
         $age = if ($bk.Count) { [int]((Get-Date) - $bk[0].LastWriteTime).TotalDays } else { $null }
         $res.Kpis.Add((New-AsoKpi 'backupAgeDays' 'Days since last backup' $age $(if ($null -eq $age -or $age -gt 14) { 'bad' } elseif ($age -gt 7) { 'warn' } else { 'ok' })))
@@ -517,7 +541,7 @@ function Undo-AsoCloneApply {
 # ---------- backups ----------
 function Get-AsoBackups {
     param([Parameter(Mandatory)]$Tenant)
-    Get-ChildItem (Get-AsoBackupDir $Tenant) -Filter 'backup-*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | ForEach-Object {
+    Get-AsoBackupFileList $Tenant | ForEach-Object {
         $d = Read-AsoJson $_.FullName
         [pscustomobject]@{ File = $_.FullName; Created = ([datetime]$d.createdUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm'); Resources = @($d.resources).Count; SizeKB = [int]($_.Length / 1KB); Types = (@($d.types) -join ', ') }
     }
@@ -527,9 +551,9 @@ function New-AsoTenantBackup {
     <# Exact (non-portable) snapshot of the tenant configuration. Read-only against the tenant. Keeps the newest -Keep backups. #>
     param([Parameter(Mandatory)]$Tenant, [string[]]$Types, [int]$Keep = 30, [scriptblock]$OnProgress)
     $doc = Export-AsoTenantSnapshot -Tenant $Tenant -Types $Types -Mode Backup -Name "Backup $($Tenant.DisplayName)" -OnProgress $OnProgress
-    $f = Join-Path (Get-AsoBackupDir $Tenant) ("backup-{0}.json" -f (Get-Date).ToString('yyyyMMdd-HHmmss'))
+    $bdir = Get-AsoBackupFilesDir $Tenant; $f = Join-Path $bdir ("backup-{0}.json" -f (Get-Date).ToString('yyyyMMdd-HHmmss'))
     Save-AsoJson -Object $doc -Path $f -Depth 40
-    $all = @(Get-ChildItem (Get-AsoBackupDir $Tenant) -Filter 'backup-*.json' | Sort-Object LastWriteTime -Descending)
+    $all = @(Get-ChildItem -LiteralPath $bdir -Filter 'backup-*.json' | Sort-Object LastWriteTime -Descending)
     if ($all.Count -gt $Keep) { $all | Select-Object -Skip $Keep | Remove-Item -Force }
     Write-AsoLog "Backup saved for $($Tenant.DisplayName): $($doc.resources.Count) resources"
     [pscustomobject]@{ File = $f; Resources = @($doc.resources).Count; Errors = @($doc.errors) }

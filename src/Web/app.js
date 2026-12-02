@@ -708,19 +708,17 @@ var pageBuilders = {
     m.appendChild(view.afBar); m.appendChild(view.asum); m.appendChild(view.alerts.el);
   },
   clone: function (m) {
-    m.appendChild(heading('CONFIGURATION AS CODE', 'Clone and backup tenant configuration', 'Snapshot one properly configured tenant (golden), compare any customer against it and apply the difference. Nothing is deleted. New Conditional Access policies are created report-only, Intune policies unassigned, and every apply writes a restore point you can undo. Backups keep an exact copy of a tenant’s own configuration for comparison and restore.'));
-    view.csel = makeTable({ key: 'tenantId', select: 'multi', max: 260, columns: [{ k: 'name', l: 'Customer' }, { k: 'domain', l: 'Domain' }, { k: 'source', l: 'Source' }, { k: 'session', l: 'Sign-in', render: sessionCell }, { k: 'plan', l: 'Licence plan' }], empty: 'No customers yet. Add customers on the Customers page.', onChange: function (ids) { S.selected = {}; ids.forEach(function (i) { S.selected[i] = true; }); persistSelected(); updateChrome(); if (view.bk) { pageRefresh.clone(); } } });
-    m.appendChild(card([el('h2', { text: 'Customers' }), el('p', { class: 'muted', text: 'Tick the customers to snapshot, back up, compare or apply to. A golden snapshot needs exactly one customer ticked.' }), el('div', { class: 'toolbar' }, [btn('Select all', '', function () { view.csel.selectAll(); }), btn('Select none', '', function () { view.csel.setSelected([]); S.selected = {}; persistSelected(); updateChrome(); })]), view.csel.el]));
-    var types = el('div', { class: 'checks' }); view.types = {}; view.typeBox = types;
-    view.golden = makeTable({ key: 'id', select: 'single', max: 200, columns: [{ k: 'name', l: 'Golden configuration' }, { k: 'source', l: 'Source tenant' }, { k: 'created', l: 'Created' }, { k: 'resources', l: 'Resources', num: true }], empty: 'No golden configurations yet. Select ONE well configured customer and create one.' });
-    var file = el('input', { type: 'file', accept: '.json', style: 'display:none' });
-    file.onchange = function () { var f = file.files[0]; if (!f) { return; } var r = new FileReader(); r.onload = function () { act('golden/import', { content: String(r.result) }).then(refreshPage); }; r.readAsText(f); file.value = ''; };
-    m.appendChild(card([el('h2', { text: '1  Golden configurations' }), types, el('div', { class: 'toolbar' }, [btn('Snapshot selected customer as golden', 'primary', function () { var s = needSel(); if (s.length !== 1) { toast('Select exactly ONE customer.', true); return; } var ty = Object.keys(view.types).filter(function (k) { return view.types[k].checked; }); modal('Name this golden configuration', 'Give the snapshot a name:', { input: true, value: 'Golden - ' + ((customerRows().filter(function (c) { return c.tenantId === s[0]; })[0] || {}).name || ''), ok: 'Create snapshot' }).then(function (n) { if (n) { act('golden/create', { tenantIds: s, name: n, types: ty }); } }); }), btn('Import file', '', function () { file.click(); }), btn('Export file', '', function () { var g = view.golden.selected()[0]; if (!g) { toast('Select a golden configuration.', true); return; } window.location = '/api/golden/export?id=' + encodeURIComponent(g); }), btn('Delete', 'danger', function () { var g = view.golden.selected()[0]; if (g) { act('golden/delete', { id: g }).then(refreshPage); } }), btn('Open folder', '', function () { api('POST', 'openfolder', { what: 'golden' }); }), file]), view.golden.el]));
-    var dry = check('Dry run (no changes)', true), bg = el('input', { type: 'text', placeholder: 'break-glass group id (GUID)' }); view.cdry = dry.input;
-    view.res = makeTable({ key: 'id', select: 'multi', max: 360, columns: [{ k: 'tenant', l: 'Customer' }, { k: 'state', l: 'State', t: 'badge' }, { k: 'type', l: 'Type' }, { k: 'name', l: 'Resource' }, { k: 'risk', l: 'Risk' }, { k: 'detail', l: 'Detail' }], empty: 'Compare to see differences.' });
-    m.appendChild(card([el('h2', { text: '2  Compare and apply to selected customers' }), el('div', { class: 'toolbar' }, [btn('Compare with golden', 'primary', function () { var s = needSel(); var g = view.golden.selected()[0]; if (!s.length) { return; } if (!g) { toast('Select a golden configuration first.', true); return; } act('clone/compare', { tenantIds: s, golden: g }); }), btn('Apply selected results', '', function () { var r = view.res.selected(); if (!r.length) { toast('Select Missing / Drifted rows.', true); return; } act('clone/apply', { rowIds: r, dry: dry.input.checked, bg: bg.value.trim() }); }), btn('Undo last apply', 'danger', function () { var s = needSel(); if (s.length) { act('undo', { tenantIds: s, dry: dry.input.checked }); } }), dry.el, bg]), view.res.el]));
-    view.bk = makeTable({ key: 'created', max: 200, columns: [{ k: 'created', l: 'Backup (first selected customer)' }, { k: 'resources', l: 'Resources', num: true }, { k: 'sizeKB', l: 'Size KB', num: true }, { k: 'types', l: 'Areas' }], empty: 'No backups for the first selected customer.' });
-    m.appendChild(card([el('h2', { text: '3  Backups (exact copy of a customer’s own configuration)' }), el('div', { class: 'toolbar' }, [btn('Back up selected now', 'primary', function () { var s = needSel(); if (s.length) { act('backup', { tenantIds: s }); } }), btn('Back up all customers', '', function () { act('backup', { all: true }); }), btn('Compare latest backup with live', '', function () { var s = needSel(); if (s.length) { act('backup/compare', { tenantIds: s }); } })]), el('p', { class: 'muted', text: 'To restore: Compare latest backup with live, select the rows to bring back in the results table above, and Apply. Restored Conditional Access policies come back report-only. Backups contain tenant configuration - keep this PC encrypted.' }), view.bk.el]));
+    m.appendChild(heading('CONFIGURATION AS CODE', 'Clone and backup', 'Copy a well configured customer (golden tenant) to other customers, or back up and restore a customer. Nothing is deleted, new Conditional Access policies are created off and Intune policies unassigned, every apply writes a restore point so it can be undone, and you see every difference before anything changes.'));
+    function big(title, text, fn) { return el('button', { class: 'bigbtn', type: 'button', onclick: fn }, [el('b', { text: title }), el('span', { text: text })]); }
+    m.appendChild(el('div', { class: 'bigbtns' }, [
+      big('1  Create golden tenant', 'Pick ONE well configured customer and save a portable snapshot of its configuration (read-only).', function () { openGoldenWizard(); }),
+      big('2  Compare and apply golden', 'Choose a golden configuration and the customers to compare with, review the differences and apply what is missing.', function () { openCompareWizard('golden'); }),
+      big('3  Back up customers', 'Choose a trusted location, pick customers and save an exact copy of their configuration.', function () { openBackupWizard(); }),
+      big('4  Restore from a backup', 'Choose a customer and one of its backups, compare it with the live tenant and bring back what changed or was deleted.', function () { openCompareWizard('backup'); }),
+      big('Undo', 'Undo a previous apply or restore. A preview comes first.', function () { openUndoWizard({ last: true }); }),
+      big('Golden configurations', 'Import, export or delete golden configuration files.', function () { openGoldenManager(); })]));
+    view.bkloc = el('p', { class: 'muted', text: '' }); m.appendChild(view.bkloc);
+    m.appendChild(el('div', { class: 'toolbar' }, [btn('Open golden folder', 'sm', function () { api('POST', 'openfolder', { what: 'golden' }); })]));
   },
   assessment: function (m) {
     m.appendChild(heading('DETECT', 'Assessment', 'One security score per customer: tenant-wide settings (including email authentication), apps and permissions, admin roles, MFA, inactive users, devices, Conditional Access, licences and Defender alerts. Azure is added automatically for customers that have subscriptions. Assessments also refresh in the background.'));
@@ -793,14 +791,7 @@ var pageRefresh = {
     api('GET', 'alerts?filter=all').then(function (r) { if (!view.alerts) { return; } S.cache.alertsHigh = r.high; updateChrome(); view.alertRows = r.rows || []; drawAlertFilters(); });
   },
   clone: function () {
-    if (view.csel) { var rows = customerRows(), sg = JSON.stringify(rows.map(function (c) { return c.tenantId + c.session + c.plan; })); if (S.cache.cselSig !== sg) { S.cache.cselSig = sg; view.csel.set(rows); view.csel.setSelected(selIds().filter(function (i) { return rows.some(function (c) { return c.tenantId === i; }); })); } }
-    api('GET', 'golden').then(function (r) {
-      if (!view.golden) { return; }
-      if (!Object.keys(view.types).length) { (r.types || []).forEach(function (t) { var c = check(t.title, true); view.types[t.id] = c.input; view.typeBox.appendChild(c.el); }); }
-      view.golden.set(r.items || []);
-    });
-    api('GET', 'clone').then(function (r) { if (view.res) { view.res.set(r.rows || []); } });
-    var s = selIds(); if (s.length) { api('GET', 'backups?tenant=' + encodeURIComponent(s[0])).then(function (r) { if (view.bk) { view.bk.set(r.backups || []); } }); } else if (view.bk) { view.bk.set([]); }
+    api('GET', 'backup/location').then(function (r) { if (view.bkloc && r) { view.bkloc.textContent = 'Backups are stored in: ' + (r.dir ? r.dir + '  (trusted location confirmed)' : 'the ALSecuro data folder on this PC (' + r.effective + ')  - choose a trusted location in "Back up customers".'); } });
   },
   deepscan: function () {
     if (view.dsel) { var rows = customerRows(), sig = JSON.stringify(rows.map(function (c) { return c.tenantId + c.session; })); if (S.cache.dsSig !== sig) { S.cache.dsSig = sig; view.dsel.set(rows); view.dsel.setSelected(selIds().filter(function (i) { return rows.some(function (c) { return c.tenantId === i; }); })); } }
@@ -1372,6 +1363,198 @@ function openDeleteWizard() {
     sh.nav(null, function () { sh.close(); }, 'Close', false, 'Close'); sh.foot.firstChild.style.display = 'none'; sh.setStatus('');
   }
   draw();
+}
+
+
+/* ---------- Clone and backup: golden tenant, compare and apply, backup, restore - Next / Back windows ---------- */
+function wzRun(sh, prefix, label, path, body, done, back) {
+  sh.busy = true; var t0 = Date.now(); sh.setStatus(label + '...', 'busy');
+  sh.foot.querySelectorAll('button').forEach(function (b) { if (b.textContent !== 'Cancel') { b.disabled = true; } });
+  return act(path, body).then(function (r) {
+    if (!r || r.ok === false) { sh.busy = false; sh.setStatus((r && r.error) || 'Cancelled before anything was changed.', r && r.error ? 'warn' : ''); back(); return; }
+    return wzWaitJob(prefix, t0, function (run, pr, ms) { sh.setStatus(label + ': ' + (pr.text || 'working...') + '  (' + Math.round(ms / 1000) + ' s)', 'busy'); }).then(function (job) { sh.busy = false; done(job); });
+  });
+}
+function wzSinglePicker(sh, W, title, text, next) {
+  sh.body.appendChild(el('h4', { text: title })); sh.body.appendChild(el('p', { class: 'muted', text: text }));
+  var q = el('input', { type: 'text', placeholder: 'Search customers...', style: 'width:100%;margin:6px 0' }); sh.body.appendChild(q);
+  var list = el('div', { class: 'pickerlist' }), rows = customerRows(), items = [];
+  if (!W.tenant) { var pre = selIds(); if (pre.length === 1) { W.tenant = pre[0]; } }
+  rows.forEach(function (c) {
+    var rb = el('input', { type: 'radio', name: 'wzone' }); rb.checked = W.tenant === c.tenantId; rb.onchange = function () { W.tenant = c.tenantId; nb.disabled = false; };
+    var row = el('label', { class: 'pickrow' }, [rb, el('span', { text: c.name }), el('span', { class: 'muted', text: '  ' + (c.domain || '') }), el('span', { class: 'badge', text: c.session || '' })]); list.appendChild(row); items.push({ c: c, row: row });
+  });
+  if (!rows.length) { list.appendChild(el('p', { class: 'muted', text: 'No customers yet - add them on the Customers page first.' })); }
+  q.oninput = function () { var t = q.value.toLowerCase(); items.forEach(function (x) { x.row.style.display = (x.c.name + ' ' + (x.c.domain || '')).toLowerCase().indexOf(t) >= 0 ? '' : 'none'; }); };
+  sh.body.appendChild(list); var nb = sh.nav(null, next, 'Next', !W.tenant);
+}
+function wzCustName(id) { return (customerRows().filter(function (c) { return c.tenantId === id; })[0] || {}).name || ''; }
+function wzFolderBrowser(start) {
+  return new Promise(function (resolve) {
+    var ov = el('div', { class: 'modal' }), box = el('div', { class: 'modalbox wide' }); ov.appendChild(box); box.appendChild(el('h3', { text: 'Choose a folder' }));
+    var cur = el('code', { text: '' }), list = el('div', { class: 'pickerlist' }), path = '';
+    box.appendChild(el('p', {}, [document.createTextNode('Current folder: '), cur])); box.appendChild(list);
+    var useb = btn('Use this folder', 'primary', function () { ov.remove(); resolve(path); });
+    box.appendChild(el('div', { class: 'mactions' }, [btn('Cancel', 'ghost', function () { ov.remove(); resolve(null); }), useb]));
+    function load(p) {
+      api('GET', 'fs/dirs?path=' + encodeURIComponent(p || '')).then(function (r) {
+        if (!r || r.ok === false) { toast((r && r.error) || 'Cannot open that folder.', true); return; }
+        path = r.path || ''; cur.textContent = path || '(drives)'; list.textContent = ''; useb.disabled = !path;
+        if (path) { list.appendChild(el('div', { class: 'pickrow', style: 'cursor:pointer', onclick: function () { load(r.parent || ''); } }, [el('span', { text: '⬆  Up' })])); }
+        (r.dirs || []).forEach(function (d) { list.appendChild(el('div', { class: 'pickrow', style: 'cursor:pointer', onclick: function () { load(d.path); } }, [el('span', { text: '📁  ' + d.name })])); });
+        if (!(r.dirs || []).length) { list.appendChild(el('p', { class: 'muted', text: 'No sub-folders here.' })); }
+      });
+    }
+    document.body.appendChild(ov); load(start || '');
+  });
+}
+function wzLocationStep(sh, W, next) {
+  sh.body.appendChild(el('h4', { text: 'Where should the backups be stored?' }));
+  sh.body.appendChild(note('A backup is an exact copy of a customer’s configuration (policies, groups, settings) and can contain sensitive information. Store it only in a TRUSTED, access-controlled location - ideally an encrypted drive or share that only your team can reach.', 'warn'));
+  var inp = el('input', { type: 'text', placeholder: 'Default: ALSecuro data folder on this PC', style: 'width:100%' }), trust = check('I confirm this is a trusted, access-controlled (preferably encrypted) location.', false);
+  var info = el('p', { class: 'muted', text: 'Loading...' });
+  sh.body.appendChild(info); sh.body.appendChild(inp);
+  sh.body.appendChild(el('div', { class: 'toolbar' }, [btn('Browse...', '', function () { wzFolderBrowser(inp.value.trim()).then(function (p) { if (p) { inp.value = p; upd(); } }); }), btn('Use the default location', '', function () { inp.value = ''; upd(); })]));
+  sh.body.appendChild(trust.el);
+  var nb = sh.nav(null, function () {
+    var d = inp.value.trim();
+    if (d === (W.dir || '')) { next(); return; }
+    sh.setStatus('Checking the folder...', 'busy'); nb.disabled = true;
+    api('POST', 'backup/location', { dir: d, trusted: trust.input.checked }).then(function (r) { nb.disabled = false; if (!r || r.ok === false) { sh.setStatus((r && r.error) || 'Could not use that folder.', 'warn'); return; } W.dir = r.dir || ''; sh.setStatus('Backup location saved.', 'ok'); next(); });
+  }, 'Next', false);
+  function upd() { var d = inp.value.trim(); trust.el.style.display = d && d !== (W.dir || '') ? '' : 'none'; nb.disabled = !!(d && d !== (W.dir || '') && !trust.input.checked); }
+  trust.input.onchange = upd; inp.oninput = upd;
+  api('GET', 'backup/location').then(function (r) {
+    if (!sh.alive()) { return; } W.dir = r.dir || ''; inp.value = W.dir;
+    info.textContent = W.dir ? 'Current location: ' + W.dir + '  (one sub-folder per customer). Keep it, or choose another one.' : 'Current location: the ALSecuro data folder on this PC (' + r.effective + '\\<customer>\\backups). Choose a trusted location below, or keep this one.';
+    upd();
+  });
+}
+
+/* ----- golden tenant snapshot ----- */
+function openGoldenWizard() {
+  var W = { tenant: '', name: '', types: {}, typeList: [], result: null }, cur = 'customer';
+  var sh = wzShell('Create a golden tenant snapshot'); var STEPS = [['customer', 'Customer'], ['what', 'What to copy'], ['create', 'Create'], ['result', 'Result']];
+  function go(n) { cur = n; draw(); }
+  function draw() { sh.steps = STEPS; sh.idx = STEPS.map(function (x) { return x[0]; }).indexOf(cur); sh.drawHead(); sh.body.textContent = ''; ({ customer: dCust, what: dWhat, create: dCreate, result: dResult })[cur](); }
+  function dCust() { wzSinglePicker(sh, W, 'Which customer is the golden (well configured) tenant?', 'The snapshot is read-only: nothing is changed in that tenant. The portable copy can later be compared with and applied to other customers.', function () { W.name = 'Golden - ' + wzCustName(W.tenant); go('what'); }); }
+  function dWhat() {
+    sh.body.appendChild(el('h4', { text: 'Name and areas' }));
+    var nm = el('input', { type: 'text', value: W.name, style: 'width:100%' }); nm.oninput = function () { W.name = nm.value; upd(); }; sh.body.appendChild(nm);
+    var box = el('div', { class: 'checks' }); sh.body.appendChild(box);
+    function build() { W.typeList.forEach(function (t) { if (!(t.id in W.types)) { W.types[t.id] = true; } var c = check(t.title, W.types[t.id]); c.input.onchange = function () { W.types[t.id] = c.input.checked; upd(); }; box.appendChild(c.el); }); upd(); }
+    var nb = sh.nav(function () { go('customer'); }, function () { go('create'); }, 'Next: create', true);
+    function upd() { nb.disabled = !W.name.trim() || !Object.keys(W.types).some(function (k) { return W.types[k]; }); }
+    if (W.typeList.length) { build(); } else { api('GET', 'golden').then(function (r) { W.typeList = r.types || []; if (sh.alive()) { build(); } }); }
+  }
+  function dCreate() {
+    sh.body.appendChild(el('h4', { text: 'Creating the snapshot' })); sh.body.appendChild(el('p', { class: 'muted', text: 'Reading ' + wzCustName(W.tenant) + ' (read-only). If Microsoft asks for a sign-in or permission, approve it in the browser window that opens.' })); sh.nav(null, null);
+    wzRun(sh, 'Snapshot golden tenant', 'Snapshot', 'golden/create', { tenantIds: [W.tenant], name: W.name.trim(), types: Object.keys(W.types).filter(function (k) { return W.types[k]; }) }, function (job) { W.result = job; go('result'); }, function () { go('what'); });
+  }
+  function dResult() {
+    var j = W.result, bad = j && j.state === 'failed';
+    sh.body.appendChild(el('h4', { text: bad ? 'The snapshot failed' : 'Golden snapshot saved' }));
+    sh.body.appendChild(note(bad ? (j.error || 'Unknown error') : '"' + W.name + '" is now available. Next: compare other customers with it and apply what is missing.', bad ? 'warn' : 'ok'));
+    var nb = sh.nav(null, function () { sh.close(); setTimeout(function () { openCompareWizard('golden'); }, 50); }, 'Compare customers with it...'); sh.foot.firstChild.textContent = 'Close'; sh.setStatus('');
+    if (bad) { nb.style.display = 'none'; }
+  }
+  draw();
+}
+
+/* ----- compare with golden (apply) / compare with backup (restore) ----- */
+function openCompareWizard(mode) {
+  var restore = mode === 'backup', W = { cust: {}, tenant: '', golden: '', goldenName: '', backup: '', rows: [], sel: [], skipGroups: false, preview: null, result: null }, cur = restore ? 'customer' : 'golden';
+  var sh = wzShell(restore ? 'Restore a customer from a backup' : 'Compare customers with the golden tenant and apply');
+  var STEPS = restore ? [['customer', 'Customer'], ['backup', 'Backup'], ['compare', 'Compare'], ['review', 'Review'], ['apply', restore ? 'Restore' : 'Apply'], ['result', 'Result']] : [['golden', 'Golden'], ['customers', 'Customers'], ['compare', 'Compare'], ['review', 'Review'], ['apply', 'Apply'], ['result', 'Result']];
+  var verb = restore ? 'Restore' : 'Apply';
+  if (!restore) { selIds().forEach(function (i) { W.cust[i] = true; }); }
+  function chosen() { return restore ? [W.tenant] : Object.keys(W.cust).filter(function (k) { return W.cust[k]; }); }
+  function go(n) { cur = n; draw(); }
+  function draw() { sh.steps = STEPS; sh.idx = STEPS.map(function (x) { return x[0]; }).indexOf(cur); sh.drawHead(); sh.body.textContent = ''; ({ golden: dGolden, customers: dCusts, customer: dCust, backup: dBackup, compare: dCompare, review: dReview, apply: dApply, result: dResult })[cur](); }
+  function dGolden() {
+    sh.body.appendChild(el('h4', { text: 'Which golden configuration?' }));
+    var nb; W.items = W.items || [];
+    var tb = makeTable({ key: 'id', select: 'single', max: 320, columns: [{ k: 'name', l: 'Golden configuration' }, { k: 'source', l: 'Source tenant' }, { k: 'created', l: 'Created' }, { k: 'resources', l: 'Resources', num: true }], empty: 'No golden configuration yet. Close this window and create one first.', onChange: function (ids) { if (nb) { nb.disabled = !ids.length; } } });
+    sh.body.appendChild(el('div', { class: 'wzscroll' }, [tb.el])); nb = sh.nav(null, function () { var g = tb.selected()[0]; W.golden = g; W.goldenName = (W.items.filter(function (x) { return x.id === g; })[0] || {}).name || g; go('customers'); }, 'Next', true);
+    api('GET', 'golden').then(function (r) { if (!sh.alive()) { return; } W.items = r.items || []; tb.set(W.items); if (W.golden) { tb.setSelected([W.golden]); nb.disabled = false; } });
+  }
+  function dCusts() { wzCustomerStep(sh, W, function () { go('compare'); }); var back = btn('Back', '', function () { go('golden'); }); sh.foot.insertBefore(back, sh.foot.lastChild); }
+  function dCust() { wzSinglePicker(sh, W, 'Which customer should be restored?', 'Only this customer is touched. You choose the backup next, and see every difference before anything is changed.', function () { go('backup'); }); }
+  function dBackup() {
+    sh.body.appendChild(el('h4', { text: 'Which backup of ' + wzCustName(W.tenant) + '?' }));
+    var nb; var tb = makeTable({ key: 'id', select: 'single', max: 320, onChange: function (ids) { if (nb) { nb.disabled = !ids.length; } }, columns: [{ k: 'created', l: 'Backup taken' }, { k: 'resources', l: 'Resources', num: true }, { k: 'sizeKB', l: 'Size KB', num: true }, { k: 'where', l: 'Stored in' }, { k: 'types', l: 'Areas' }], empty: 'No backup exists for this customer yet. Close this window and make one first (Back up customers).' });
+    sh.body.appendChild(el('div', { class: 'wzscroll' }, [tb.el])); nb = sh.nav(function () { go('customer'); }, function () { W.backup = tb.selected()[0]; go('compare'); }, 'Next: compare', true);
+    api('GET', 'backups?tenant=' + encodeURIComponent(W.tenant)).then(function (r) { if (!sh.alive()) { return; } var b = r.backups || []; tb.set(b); if (b.length) { tb.setSelected([W.backup || b[0].id]); nb.disabled = false; } });
+  }
+  function dCompare() {
+    sh.body.appendChild(el('h4', { text: 'Comparing' })); sh.body.appendChild(el('p', { class: 'muted', text: 'Reading ' + chosen().length + ' customer(s) (read-only) and comparing with ' + (restore ? 'the backup' : '"' + W.goldenName + '"') + '. Microsoft may ask for a read permission the first time.' })); sh.nav(null, null);
+    var body = restore ? { tenantIds: [W.tenant], file: W.backup } : { tenantIds: chosen(), golden: W.golden };
+    wzRun(sh, restore ? 'Compare backup with live' : 'Compare with golden', 'Comparing', restore ? 'backup/compare' : 'clone/compare', body, function (job) {
+      api('GET', 'clone').then(function (r) { W.rows = r.rows || []; W.job = job; go('review'); });
+    }, function () { go(restore ? 'backup' : 'customers'); });
+  }
+  function dReview() {
+    var diff = W.rows.filter(function (r) { return r.state === 'Missing' || r.state === 'Drifted'; }); if (!W.preview) { sh.setStatus(''); }
+    sh.body.appendChild(el('h4', { text: 'Differences found' }));
+    if (W.job && W.job.state === 'failed') { sh.body.appendChild(note('The comparison reported an error: ' + W.job.error, 'warn')); }
+    var cnt = {}; W.rows.forEach(function (r) { cnt[r.state] = (cnt[r.state] || 0) + 1; });
+    sh.body.appendChild(el('p', { class: 'muted', text: Object.keys(cnt).map(function (k) { return cnt[k] + ' ' + k.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase(); }).join(', ') + '.  Tick what should be ' + (restore ? 'restored' : 'applied') + ' (Missing = not in the customer; Drifted = different). Nothing is deleted. New Conditional Access policies are created off and Intune policies unassigned.' }));
+    var nb; var tb = makeTable({ key: 'id', select: 'multi', max: 380, onChange: function (ids) { if (nb) { nb.disabled = !ids.length; } }, columns: [{ k: 'tenant', l: 'Customer' }, { k: 'state', l: 'State', t: 'badge' }, { k: 'type', l: 'Type' }, { k: 'name', l: 'Resource' }, { k: 'risk', l: 'Risk' }, { k: 'detail', l: 'Detail' }], empty: 'No differences - the customer already matches.' });
+    tb.set(W.rows); tb.setSelected(W.sel.length ? W.sel : diff.map(function (r) { return r.id; }));
+    sh.body.appendChild(el('div', { class: 'wzscroll' }, [tb.el]));
+    var sg = check('Do not use Entra exclusion groups (policies that need named locations may then fail)', W.skipGroups); sg.input.onchange = function () { W.skipGroups = sg.input.checked; }; sh.body.appendChild(sg.el);
+    nb = sh.nav(function () { go(restore ? 'backup' : 'customers'); }, function () { W.sel = tb.selected(); go('apply'); }, 'Next: ' + verb.toLowerCase(), !diff.length);
+    sh.foot.insertBefore(btn('Preview (no changes)', '', function () {
+      W.sel = tb.selected(); if (!W.sel.length) { toast('Tick at least one row.', true); return; }
+      wzRun(sh, 'Dry run', 'Preview', 'clone/apply', { rowIds: W.sel, dry: true, bg: '', skipGroups: W.skipGroups }, function (job) { api('GET', 'applylog').then(function (a) { W.preview = a.rows || []; go('review'); sh.setStatus('Preview finished - nothing was changed: ' + wzCounts(W.preview) + '.', 'ok'); }); }, function () { go('review'); });
+    }), nb);
+    if (W.preview) { sh.body.appendChild(el('h4', { text: 'Preview result' })); sh.body.appendChild(wzResultTable(W.preview).el); }
+  }
+  function dApply() {
+    sh.body.appendChild(el('h4', { text: (restore ? 'Restoring' : 'Applying') + ' ' + W.sel.length + ' item(s)' })); sh.body.appendChild(el('p', { class: 'muted', text: 'Please keep this window open. If Microsoft asks for a sign-in or permission, approve it in the browser window that opens. A restore point is saved so this can be undone.' }));
+    sh.body.appendChild(el('div', { class: 'wzbar' }, [el('div', { class: 'wzfill', style: 'width:10%' })])); sh.nav(null, null);
+    wzRun(sh, 'Apply configuration', (restore ? 'Restoring' : 'Applying'), 'clone/apply', { rowIds: W.sel, dry: false, bg: '', skipGroups: W.skipGroups }, function (job) { api('GET', 'applylog').then(function (a) { W.result = { job: job, rows: a.rows || [] }; go('result'); }); }, function () { go('review'); });
+  }
+  function dResult() {
+    var r = W.result || { rows: [] }, failed = r.rows.filter(function (x) { return x.outcome === 'Failed'; }).length;
+    sh.body.appendChild(el('h4', { text: 'Done' })); sh.body.appendChild(note((failed ? failed + ' item(s) failed.  ' : '') + '(' + wzCounts(r.rows) + ')' + '  Changed your mind? Use Undo on the Clone and backup page.', failed ? 'warn' : 'ok'));
+    if (r.job && r.job.state === 'failed') { sh.body.appendChild(note('The job reported an error: ' + r.job.error, 'warn')); }
+    sh.body.appendChild(wzResultTable(r.rows).el); sh.nav(null, function () { sh.close(); }, 'Close', false, 'Close'); sh.foot.firstChild.style.display = 'none'; sh.setStatus('');
+  }
+  draw();
+}
+
+/* ----- backup ----- */
+function openBackupWizard() {
+  var W = { cust: {}, dir: '', result: null }, cur = 'location';
+  selIds().forEach(function (i) { W.cust[i] = true; });
+  var sh = wzShell('Back up customer configuration'); var STEPS = [['location', 'Location'], ['customers', 'Customers'], ['backup', 'Back up'], ['result', 'Result']];
+  function go(n) { cur = n; draw(); }
+  function draw() { sh.steps = STEPS; sh.idx = STEPS.map(function (x) { return x[0]; }).indexOf(cur); sh.drawHead(); sh.body.textContent = ''; ({ location: function () { wzLocationStep(sh, W, function () { go('customers'); }); }, customers: dCusts, backup: dBackup, result: dResult })[cur](); }
+  function dCusts() { wzCustomerStep(sh, W, function () { go('backup'); }); sh.foot.insertBefore(btn('Back', '', function () { go('location'); }), sh.foot.lastChild); sh.body.insertBefore(el('p', { class: 'muted', text: 'Backups are read-only copies; nothing changes in the customer tenants.' }), sh.body.children[1]); }
+  function dBackup() {
+    var ids = Object.keys(W.cust).filter(function (k) { return W.cust[k]; });
+    sh.body.appendChild(el('h4', { text: 'Backing up ' + ids.length + ' customer(s)' })); sh.body.appendChild(el('p', { class: 'muted', text: 'Read-only. Customers that are not signed in are skipped - sign in on the Customers page first.' })); sh.nav(null, null);
+    wzRun(sh, 'Configuration backup', 'Backing up', 'backup', { tenantIds: ids }, function (job) { api('GET', 'applylog').then(function (a) { W.result = { job: job, rows: a.rows || [] }; go('result'); }); }, function () { go('customers'); });
+  }
+  function dResult() {
+    var r = W.result || { rows: [] }, failed = r.rows.filter(function (x) { return x.outcome === 'Failed'; }).length;
+    sh.body.appendChild(el('h4', { text: 'Done' })); sh.body.appendChild(note(failed ? failed + ' backup(s) failed.  (' + wzCounts(r.rows) + ')' : 'Backups saved.  (' + wzCounts(r.rows) + ')', failed ? 'warn' : 'ok'));
+    sh.body.appendChild(wzResultTable(r.rows).el); sh.nav(null, function () { sh.close(); }, 'Close', false, 'Close'); sh.foot.firstChild.style.display = 'none'; sh.setStatus('');
+  }
+  draw();
+}
+
+/* ----- manage golden configurations (import / export / delete) ----- */
+function openGoldenManager() {
+  var ov = el('div', { class: 'modal' }), box = el('div', { class: 'modalbox wide' }); ov.appendChild(box); box.appendChild(el('h3', { text: 'Golden configurations' }));
+  var tb = makeTable({ key: 'id', select: 'single', max: 320, columns: [{ k: 'name', l: 'Golden configuration' }, { k: 'source', l: 'Source tenant' }, { k: 'created', l: 'Created' }, { k: 'resources', l: 'Resources', num: true }], empty: 'No golden configurations yet.' });
+  function load() { api('GET', 'golden').then(function (r) { tb.set(r.items || []); }); }
+  var file = el('input', { type: 'file', accept: '.json', style: 'display:none' });
+  file.onchange = function () { var f = file.files[0]; if (!f) { return; } var r = new FileReader(); r.onload = function () { act('golden/import', { content: String(r.result) }).then(load); }; r.readAsText(f); file.value = ''; };
+  box.appendChild(tb.el);
+  box.appendChild(el('div', { class: 'mactions' }, [btn('Close', 'ghost', function () { ov.remove(); refreshPage(); }), btn('Import file', '', function () { file.click(); }), btn('Export file', '', function () { var g = tb.selected()[0]; if (!g) { toast('Select a golden configuration.', true); return; } window.location = '/api/golden/export?id=' + encodeURIComponent(g); }), btn('Delete', 'danger', function () { var g = tb.selected()[0]; if (g) { act('golden/delete', { id: g }).then(load); } }), file]));
+  document.body.appendChild(ov); load();
 }
 
 })();

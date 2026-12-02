@@ -50,6 +50,17 @@ $rows3 = Test-AsoTenantAgainstSnapshot -Tenant $target -Snapshot $doc
 Write-Host ('After undo:   ' + ((($rows3 | Group-Object State | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ' ')))
 [void](Save-AsoCloneStateResult -Tenant $target -Rows $rows -Kind Golden -Name $doc.name)
 foreach ($c in $tenants) { Set-AsoDemoTenant $c; $script:AsoCurrentTenantId = $c.TenantId; $b = New-AsoTenantBackup -Tenant $c -Keep 3; $cmp = Compare-AsoBackupWithLive -Tenant $c; Write-Host ("Backup {0}: {1} resources; vs live: {2}" -f $c.DisplayName, $b.Resources, ((($cmp | Group-Object State | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ' ')) ) }
+# Backup location: files go to the chosen folder (one sub-folder per customer), restore points stay in the data folder, both are listed
+$bkBase = Join-Path ([IO.Path]::GetTempPath()) ('aso-bk-' + [guid]::NewGuid().ToString('N'))
+$chk = Test-AsoBackupLocation $bkBase; if (-not $chk.ok) { throw "Backup location check failed: $($chk.error)" }
+Set-AsoLocalSetting 'backupDir' $chk.path
+$c0 = $tenants | Select-Object -First 1; Set-AsoDemoTenant $c0; $script:AsoCurrentTenantId = $c0.TenantId
+$nb = New-AsoTenantBackup -Tenant $c0 -Keep 3
+if (-not $nb.File.StartsWith($chk.path)) { throw "Backup was not written to the chosen location: $($nb.File)" }
+$listed = @(Get-AsoBackups -Tenant $c0); if (-not ($listed | Where-Object { $_.File -eq $nb.File })) { throw 'Backup in the chosen location is not listed' }
+$cmpF = Compare-AsoBackupWithLive -Tenant $c0 -BackupFile $nb.File
+Write-Host ("Backup location: {0} -> {1} backup(s) listed, compare rows={2}" -f $chk.path, $listed.Count, @($cmpF).Count)
+Set-AsoLocalSetting 'backupDir' ''; Remove-Item -LiteralPath $bkBase -Recurse -Force -ErrorAction SilentlyContinue
 $dash = Export-AsoDashboard
 Write-Host "Dashboard: $dash ($([int]((Get-Item $dash).Length/1KB)) KB)"
 # ---- break-glass package ----

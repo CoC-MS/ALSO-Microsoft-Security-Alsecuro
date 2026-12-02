@@ -26,7 +26,7 @@ Everything you set up is remembered when you close and re-open the window (selec
 | **Documentation** | Setting-level documentation per customer, in the spirit of IntuneManagement: every Conditional Access policy (names resolved), every Intune / Defender policy with readable setting names and values and its assignments, tenant-wide settings and, for customers with Azure, the Azure settings. Word file plus a print-ready page (Save as PDF). Read-only. |
 | **Vulnerabilities** | Critical and high CVEs from Defender Vulnerability Management across customers (read through Advanced Hunting), with a dashboard of the most important CVEs, software and devices. Customers without Defender for Endpoint / Defender Vulnerability Management are skipped. |
 | **Secure Score** | The customer's own Microsoft Secure Score exactly as the Defender portal shows it (current score / maximum points), with its improvement actions, next to ALSecuro's own health score. |
-| **Clone & Backup** | Snapshot a well-configured tenant, compare other tenants to it and apply the difference; back up and restore a tenant's own configuration. |
+| **Clone & Backup** | Big-button page with Next / Back windows like the policy templates: (1) create a golden tenant snapshot, (2) choose a golden configuration + customers, compare and apply the difference (preview first), (3) back up customers to a location you choose (folder browser + "trusted location" confirmation), (4) restore a chosen customer from a chosen backup. Undo (typed UNDO) and golden import/export/delete (typed DELETE) are on the same page. |
 | **Deep scan** | A slower, much deeper scan on selected or all customers, only when you start it (assessments never do). Everything it needs is inside the ALSecuro folder (`vendor/zerotrust`); nothing is installed or downloaded on the PC. The page lists the roles and consents the account needs. |
 
 Changes to a customer tenant are always: dry run first, Conditional Access policies created **off**, Intune policies unassigned, nothing deleted, restore point written, **undo** available. Changes need a separate admin sign-in per customer, which the tool opens automatically the first time you deploy or change something.
@@ -49,7 +49,7 @@ Configurable in `config/app.json` → `refresh`:
 | Remembered sign-ins | `tokens\graph-sessions.dpapi` | **Read-only** Microsoft Graph refresh tokens, encrypted with Windows DPAPI: only your Windows account on this PC can decrypt them. Switch off or **Forget all sign-ins** on the Security page. |
 | Write sign-ins (deployments), Azure sign-ins | memory only | Never stored; you sign in again each session when you want to change something. For the Azure audit window only, short-lived (about 1 hour) tokens are handed over in a file in the locked `tokens\` folder that the window deletes within seconds (leftovers are removed after 3 minutes). |
 | Customer list | `store\` | Names, tenant IDs, domains, notes. |
-| Assessment results, backups, restore points | `tenants\<tenant-id>\` | JSON. Sensitive: treat like customer data. |
+| Assessment results, backups, restore points | `tenants\<tenant-id>\` | JSON. Sensitive: treat like customer data. Backup files can be moved to a trusted folder of your choice (Clone & Backup > Back up customers); restore points always stay here so Undo keeps working. |
 | Reports | `reports\` | Generated HTML. |
 | Golden configurations | `golden\` | Snapshots you created. |
 | Policy library cache | `sources\` | ALSO policies and licensing guides. |
