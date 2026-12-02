@@ -468,7 +468,7 @@ function Undo-AsoCloneApply {
     if (-not $rp -or $rp.schema -ne 'alsecuro.restore-point/1') { throw 'Not a restore point file.' }
     if ($rp.tenantId -ne $Tenant.TenantId) { throw 'This restore point belongs to a different tenant.' }
     $out = New-Object System.Collections.Generic.List[object]
-    foreach ($u in @($rp.updated)) {
+    foreach ($u in @($rp.updated | Where-Object { $_ })) {
         $o = [ordered]@{ Action = 'Revert'; Type = $u.type; Name = $u.name; Outcome = ''; Detail = '' }
         try {
             if ($WhatIf) { $o.Outcome = 'WhatIf' } else {
@@ -478,17 +478,25 @@ function Undo-AsoCloneApply {
         } catch { $o.Outcome = 'Failed'; $o.Detail = $_.Exception.Message }
         $out.Add([pscustomobject]$o)
     }
-    foreach ($c in @($rp.created)) {
+    # newest first: policies are removed before the locations / authentication contexts / groups they use
+    $createdRev = @($rp.created | Where-Object { $_ }); [array]::Reverse($createdRev)
+    foreach ($c in $createdRev) {
         $o = [ordered]@{ Action = 'Delete created'; Type = $c.type; Name = $c.name; Outcome = ''; Detail = '' }
         try {
             if ($WhatIf) { $o.Outcome = 'WhatIf' } else {
                 try { [void](Invoke-AsoGraph -Tenant $Tenant -Method DELETE -Uri "$($c.uri)/$($c.id)" -Write -Beta:([bool]$c.beta)); $o.Outcome = 'Deleted' }
-                catch { if ((Get-AsoStatusCode $_) -eq 404) { $o.Outcome = 'AlreadyGone' } else { throw } }
+                catch {
+                    $em = [string]$_.Exception.Message
+                    if ((Get-AsoStatusCode $_) -eq 404) { $o.Outcome = 'AlreadyGone' }
+                    elseif ($em -match 'Deletion of .{0,3}Compliant Network.{0,3} named location is not allowed') { $o.Outcome = 'Skipped'; $o.Detail = 'The built-in "All Compliant Network locations" cannot be deleted (it belongs to Global Secure Access). It was left in place.' }
+                    elseif ($em -match 'cannot be deleted because it is referenced') { $o.Outcome = 'Skipped'; $o.Detail = 'Still used by other policies, so it was left in place.' }
+                    else { throw }
+                }
             }
-        } catch { $o.Outcome = 'Failed'; $o.Detail = $_.Exception.Message }
+        } catch { $o.Outcome = 'Failed'; $o.Detail = Get-AsoErrText $_ }
         $out.Add([pscustomobject]$o)
     }
-    foreach ($dl in @($rp.deleted)) {
+    foreach ($dl in @($rp.deleted | Where-Object { $_ })) {
         $o = [ordered]@{ Action = 'Restore deleted'; Type = $dl.type; Name = $dl.name; Outcome = ''; Detail = '' }
         try {
             if ($WhatIf) { $o.Outcome = 'WhatIf' }

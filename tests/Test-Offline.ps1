@@ -45,6 +45,7 @@ $rp = Get-AsoRestorePoints $target | Select-Object -First 1
 if (-not $rp) { Write-Host 'No restore point written' -ForegroundColor Red; $fail++ }
 $undo = Undo-AsoCloneApply -Tenant $target -RestorePointFile $rp.File
 Write-Host ('Undo: ' + ((($undo | Group-Object Outcome | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ' ')))
+if (@($undo | Where-Object { $_.Outcome -eq 'Failed' -or -not $_.Type }).Count) { Write-Host '  undo produced a failed or empty row' -ForegroundColor Red; $fail++ }
 $rows3 = Test-AsoTenantAgainstSnapshot -Tenant $target -Snapshot $doc
 Write-Host ('After undo:   ' + ((($rows3 | Group-Object State | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ' ')))
 [void](Save-AsoCloneStateResult -Tenant $target -Rows $rows -Kind Golden -Name $doc.name)
