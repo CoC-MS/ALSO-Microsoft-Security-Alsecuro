@@ -1031,12 +1031,15 @@ function openDeployWizard(opts) {
     sh.nav(null, function () { sh.close(); }, 'Close', false, 'Close'); sh.foot.firstChild.style.display = 'none'; sh.setStatus('');
   }
   function dCustomers() { wzCustomerStep(sh, W, function () { go('what'); }); }
+  function addonList() { var l = []; if (W.addon && W.addon.bg) { l.push('breakglass'); } if (W.addon && W.addon.ts) { l.push('settings'); } return l; }
+  var ADDON_LABEL = { breakglass: 'Break-glass accounts', settings: 'Tenant-wide settings' };
+  function startAddons(list) { W.pending = list.slice(); var n = W.pending.shift(); W.mode = n; opts.lock = true; W.rows = []; W.sel = []; W.preview = null; W.result = null; go('what'); }
   function manualFams() { var f = []; Object.keys(view.solSel || {}).forEach(function (k) { if (view.solSel[k] && view.solSel[k].on) { f.push(k); } }); return f; }
   function dWhat() {
     var isImport = opts.mode === 'import';
     sh.body.appendChild(el('h4', { text: isImport ? 'Choose the folder with the JSON files' : 'What should be deployed?' }));
     if (!isImport && !opts.lock) {
-      var modes = [['auto', 'Automatic - by licence', 'Picks the matching ALSO tier for every solution from each customer’s licences.'], ['manual', 'Choose solutions', 'Pick exactly what is needed, for example only Windows or only Conditional Access.'], ['settings', 'Tenant-wide settings', 'Tick settings such as guest access, consent or passkeys and apply them.'], ['fixes', 'Fixes from findings', 'Deploy the ALSO policies that close the gaps found by the assessment.'], ['breakglass', 'Break-glass accounts', 'Create two emergency Global Administrator accounts and the group that all ALSO Conditional Access policies exclude. Works for every tenant, no licence needed.'], ['purview', 'Purview', 'Deploy the ALSO Purview baseline: sensitivity labels, label policies, DLP, retention and AI governance. Runs the ALSO Purview toolkit in a console window.']];
+      var modes = [['auto', 'Automatic - by licence', 'Picks the matching ALSO tier for every solution from each customer’s licences. You can add break-glass accounts and tenant-wide settings below.'], ['manual', 'Choose solutions', 'Pick exactly what is needed, for example only Windows or only Conditional Access - plus, if you like, break-glass accounts and tenant-wide settings.'], ['purview', 'Purview', 'Deploy the ALSO Purview baseline: sensitivity labels, label policies, DLP, retention and AI governance. Runs the ALSO Purview toolkit in a console window.']];
       var cards = el('div', { class: 'wzmodes' });
       modes.forEach(function (m) { cards.appendChild(el('div', { class: 'wzmode' + (W.mode === m[0] ? ' on' : ''), onclick: function () { W.mode = m[0]; draw(); } }, [el('b', { text: m[1] }), el('span', { class: 'muted', text: m[2] })])); });
       sh.body.appendChild(cards);
@@ -1078,9 +1081,18 @@ function openDeployWizard(opts) {
       sh.body.appendChild(note('The ALSO Purview toolkit (repository CoC-MS/ALSO-Microsoft-Security-Purview) runs in a console window and asks you to sign in there to Exchange Online, Security & Compliance and SharePoint. Always start with the preview (-WhatIf). The toolkit needs Purview licences - Business Premium customers get the BP subset.'));
       [['Tenant settings (audit, label co-authoring ...)', 'tenantSettings'], ['Sensitivity labels and label policies', 'labels'], ['Data loss prevention (DLP) policies', 'dlp'], ['Retention (optional, off by default)', 'retention'], ['AI governance controls (Copilot)', 'ai'], ['Adopt existing objects with the same names', 'adopt'], ['Only the Business Premium subset (BP)', 'bp']].forEach(function (x) { sh.body.appendChild(mkc(x[0], x[1])); });
     }
+    if (W.mode === 'auto' || W.mode === 'manual') {
+      W.addon = W.addon || { bg: false, ts: false };
+      var ab = el('div', { class: 'card', style: 'margin-top:12px' }); ab.appendChild(el('b', { text: 'Also include (after the policies)' }));
+      var abg = check('Break-glass accounts: the emergency Global Administrator accounts and the group every ALSO Conditional Access policy excludes (works for every tenant, no licence needed)', W.addon.bg); abg.input.onchange = function () { W.addon.bg = abg.input.checked; };
+      var ats = check('Tenant-wide settings: guest access, consent, passkeys and more - you choose the settings in the next window', W.addon.ts); ats.input.onchange = function () { W.addon.ts = ats.input.checked; };
+      ab.appendChild(abg.el); ab.appendChild(ats.el); sh.body.appendChild(ab);
+    }
     if (needContent) { sh.body.appendChild(cc.el); }
     sh.nav(prev('what'), function () {
-      if (W.mode === 'manual' && !manualFams().length) { toast('Tick at least one solution.', true); return; }
+      var pend = (W.mode === 'auto' || W.mode === 'manual') ? addonList() : null;
+      if (W.mode === 'manual' && !manualFams().length) { if (pend && pend.length) { startAddons(pend); return; } toast('Tick at least one solution or an item under "Also include".', true); return; }
+      if (pend) { W.pending = pend; }
       if (W.mode === 'import' && !S.importId) { toast('Choose a folder first.', true); return; }
       if (W.mode === 'settings') { W.setIds = W.tset.selected(); if (!W.setIds.length) { toast('Tick at least one setting.', true); return; } }
       go(nextOf('what'));
@@ -1239,7 +1251,11 @@ function openDeployWizard(opts) {
     if (failed.length) { sh.body.appendChild(note('Failed items are listed below with the reason. Fix the cause (often a missing permission, a missing app in the tenant, or a role) and run the deployment again: items that already exist are skipped automatically.', 'warn')); }
     if (W.mode === 'breakglass' && !r.stopped) { api('GET', 'breakglass/credentials').then(function (c) { if ((c.rows || []).length) { wzShowCreds(c.rows); } }); }
     sh.body.appendChild(wzResultTable(r.rows).el); sh.body.appendChild(el('p', { class: 'muted', text: 'Everything created can be removed again with Undo deployment.' }));
-    sh.nav(null, function () { sh.close(); openUndoWizard(); }, 'Open Undo deployment', false, 'Close');
+    var undoBtn = sh.nav(null, function () { sh.close(); openUndoWizard(); }, 'Open Undo deployment', false, 'Close');
+    if (W.pending && W.pending.length && !r.stopped) {
+      var nextKey = W.pending[0]; sh.body.appendChild(note('Next: ' + ADDON_LABEL[nextKey] + (W.pending.length > 1 ? ' (then ' + W.pending.slice(1).map(function (k) { return ADDON_LABEL[k]; }).join(', ') + ')' : '') + '. Press "Continue" when you are ready.', 'ok'));
+      undoBtn.classList.remove('primary'); sh.foot.insertBefore(btn('Continue: ' + ADDON_LABEL[nextKey], 'primary', function () { var n = W.pending.shift(); W.mode = n; opts.lock = true; W.rows = []; W.sel = []; W.preview = null; W.result = null; go('what'); }), undoBtn);
+    }
     if (failed.length || skipped) { sh.foot.insertBefore(btn('Deploy again', '', function () { W.rows = []; go((W.mode === 'settings' || W.mode === 'breakglass') ? 'what' : 'check'); }), sh.foot.lastChild); }
     sh.setStatus('');
   }
