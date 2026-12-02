@@ -163,6 +163,13 @@ $plRows = @(); if (Test-Path $plOut) { $plRows = @(Get-Content $plOut -Raw | Con
 $wk = New-AsoPurviewWorkerCommand -Tenant $pvT; $wkParse = $null; [void][Management.Automation.Language.Parser]::ParseInput($wk.Command, [ref]$null, [ref]$wkParse)
 Write-Host ("Purview list job: error='{0}', rows={1}, kinds={2}, IPPS-only={3}, worker script parses={4}" -f $plErr, $plRows.Count, (@($plRows | ForEach-Object { $_.kind } | Select-Object -Unique).Count), (($plJob.Command -like '*Connect-IPPSSession*') -and ($plJob.Command -notlike '*Connect-ExchangeOnline*') -and ($plJob.Command -notlike '*Connect-SPOService*')), (-not $wkParse.Count))
 if ($plErr -or $plRows.Count -lt 8 -or $plJob.Command -notlike '*Connect-IPPSSession*' -or $wkParse.Count) { Write-Host '  Purview list job check FAILED' -ForegroundColor Red; $fail++ }
+# ---- configuration documentation: Word file is valid XML with an Azure section and percentage-width tables (no cut-off on the right) ----
+$docR = Export-AsoConfigDocument -Tenant $azDemo
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$dz = [IO.Compression.ZipFile]::OpenRead($docR.Docx); $de = $dz.GetEntry('word/document.xml'); $dsr = New-Object IO.StreamReader($de.Open()); $dx = $dsr.ReadToEnd(); $dsr.Close(); $dz.Dispose()
+$dxOk = $true; try { [xml]$null = $dx } catch { $dxOk = $false }
+Write-Host ("Documentation: xml valid={0}, Azure section={1}, Defender section={2}, pct widths={3}" -f $dxOk, ($dx -match '>Azure<'), ($dx -match 'Microsoft Defender for Cloud'), ($dx -match 'w:type="pct"'))
+if (-not $dxOk -or $dx -notmatch '>Azure<' -or $dx -notmatch 'w:type="pct"') { Write-Host '  documentation check FAILED' -ForegroundColor Red; $fail++ }
 # ---- every PowerShell file must parse (the server files are not dot-sourced by these tests) ----
 $parseBad = 0; foreach ($pf in (Get-ChildItem (Join-Path $root 'src') -Recurse -Filter *.ps1) + (Get-Item (Join-Path $root 'Start-ALSecuro.ps1'))) { $pe = $null; [void][Management.Automation.Language.Parser]::ParseFile($pf.FullName, [ref]$null, [ref]$pe); if ($pe -and $pe.Count) { $parseBad++; Write-Host ("  PARSE ERROR {0}:{1} {2}" -f $pf.Name, $pe[0].Extent.StartLineNumber, $pe[0].Message) -ForegroundColor Red; $fail++ } }
 Write-Host "Parse check: $parseBad file(s) with errors"

@@ -199,13 +199,44 @@ function Get-AsoConfigDocData {
         }
     }
 
-    # --- Azure (only customers that have subscriptions) ---
+    # --- Azure: subscriptions, Defender for Cloud and the result of every baseline control (47 controls) ---
+    $azc = Get-AsoCustomer $Tenant.TenantId
+    $azDir = Join-Path (Get-AsoTenantDir $Tenant.TenantId) 'azure'
+    $auditF = Get-ChildItem $azDir -Filter 'AzureSecurityAudit_*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    $azDoc = if ($auditF) { try { Read-AsoJson $auditF.FullName } catch { $null } } else { $null }
     $az = Get-AsoResult $Tenant.TenantId 'AzureBaseline'
-    if ($az) {
-        $b.Add(@{ t = 'h1'; x = 'Azure settings (baseline)' }); $k = @{}; foreach ($x in @($az.Kpis)) { $k[[string]$x.Key] = $x.Value }
-        $b.Add(@{ t = 'kv'; rows = @(@('Compliance score', "$($k['score']) %"), @('Compliant checks', [string]$k['compliantCount']), @('Non-compliant findings', [string]$k['nonCompliant'])) })
-        $ft = @($az.Tables | Where-Object { $_.Id -eq 'findings' })[0]
-        if ($ft) { foreach ($grp in @($ft.Rows | Group-Object Area)) { $b.Add(@{ t = 'h2'; x = [string]$grp.Name }); $b.Add(@{ t = 'table'; cols = @('Check', 'Status', 'Severity', 'Subscription', 'Resource', 'Current value', 'Expected'); rows = @($grp.Group | ForEach-Object { , @([string]$_.ControlName, [string]$_.Status, [string]$_.Severity, [string]$_.SubscriptionName, [string]$_.ResourceName, (Get-AsoDocValue $_.CurrentValue), (Get-AsoDocValue $_.ExpectedValue)) }) }); $count += @($grp.Group).Count } }
+    $b.Add(@{ t = 'h1'; x = 'Azure' })
+    if (-not $azDoc -and -not $az) {
+        $b.Add(@{ t = 'p'; x = $(if ($azc.AzureMessage) { [string]$azc.AzureMessage } elseif ($null -ne $azc.AzureSubCount -and [int]$azc.AzureSubCount -eq 0) { 'No Azure subscriptions were found for this customer, so there is no Azure configuration to document.' } else { 'Azure has not been checked for this customer yet. Run an assessment (customers with Azure subscriptions get the full Azure baseline automatically).' }) })
+    }
+    else {
+        $k = @{}; if ($az) { foreach ($x in @($az.Kpis)) { $k[[string]$x.Key] = $x.Value } }
+        $azRows = @(); if ($azDoc) { $azRows = @($azDoc.Results | Where-Object { $_ }) }
+        $sumRows = @(@('Compliance score', $(if ($null -ne $k['score']) { "$($k['score']) %" } else { 'n/a' })), @('Compliant checks', [string]$k['compliantCount']), @('Non-compliant findings', [string]$k['nonCompliant']), @('Source', $(if ($auditF) { "Azure security baseline audit, $($auditF.LastWriteTime.ToString('yyyy-MM-dd HH:mm'))" } else { 'Azure security checks (basic assessment)' })))
+        $b.Add(@{ t = 'h2'; x = 'Overview' }); $b.Add(@{ t = 'kv'; rows = $sumRows })
+        if ($azDoc -and $azDoc.Metadata -and @($azDoc.Metadata.Subscriptions).Count) {
+            $b.Add(@{ t = 'h2'; x = 'Subscriptions' }); $b.Add(@{ t = 'table'; cols = @('Subscription', 'Subscription ID'); rows = @($azDoc.Metadata.Subscriptions | ForEach-Object { , @([string]$(if ($_.Name) { $_.Name } else { $_.DisplayName }), [string]$(if ($_.Id) { $_.Id } else { $_.SubscriptionId })) }) })
+        }
+        $mdc = @(); if ($azDoc) { $mdc = @($azDoc.DefenderForCloud | Where-Object { $_ }) }
+        if ($mdc.Count) {
+            $b.Add(@{ t = 'h2'; x = 'Microsoft Defender for Cloud' })
+            $b.Add(@{ t = 'table'; cols = @('Subscription', 'Status', 'Plans / tier', 'Secure score', 'Open recommendations', 'High', 'Active alerts'); rows = @($mdc | ForEach-Object { , @([string]$_.SubscriptionName, [string]$_.Status, [string]$_.Tier, $(if ($_.SecureScore -and $_.SecureScore.Available) { "$($_.SecureScore.Percentage) %" } else { 'n/a' }), [string]$_.RecommendationSummary.Unhealthy, [string]$_.RecommendationSummary.High, [string]$_.AlertSummary.Active) }) })
+            $recs = @(); foreach ($m in $mdc) { foreach ($r in @($m.Recommendations)) { $recs += , @([string]$m.SubscriptionName, [string]$r.Recommendation, [string]$r.Severity, [string]$r.UnhealthyResources) } }
+            if ($recs.Count) { $b.Add(@{ t = 'h3'; x = 'Open recommendations' }); $b.Add(@{ t = 'table'; cols = @('Subscription', 'Recommendation', 'Severity', 'Unhealthy resources'); rows = @($recs | Select-Object -First 150) }) }
+        }
+        if ($azRows.Count) {
+            $b.Add(@{ t = 'h2'; x = 'Baseline controls by area (current configuration)' })
+            foreach ($grp in @($azRows | Group-Object Area)) {
+                $b.Add(@{ t = 'h3'; x = [string]$grp.Name })
+                $b.Add(@{ t = 'table'; cols = @('Control', 'Check', 'Status', 'Severity', 'Subscription', 'Resource', 'Current value', 'Expected'); rows = @($grp.Group | ForEach-Object { , @([string]$_.ControlId, [string]$_.ControlName, [string]$_.Status, [string]$_.Severity, [string]$_.SubscriptionName, [string]$_.ResourceName, (Get-AsoDocValue $_.CurrentValue), (Get-AsoDocValue $_.ExpectedValue)) }) }); $count += @($grp.Group).Count
+            }
+            $fail = @($azRows | Where-Object { $_.Status -eq 'NonCompliant' } | Group-Object ControlId)
+            if ($fail.Count) { $b.Add(@{ t = 'h2'; x = 'Failing controls and how to fix them' }); $b.Add(@{ t = 'table'; cols = @('Control', 'Check', 'Severity', 'Resources', 'How to fix'); rows = @($fail | ForEach-Object { $f0 = $_.Group[0]; , @([string]$_.Name, [string]$f0.ControlName, [string]$f0.Severity, [string]$_.Count, [string]$f0.RemediationHint) }) }) }
+        }
+        elseif ($az) {
+            $ft = @($az.Tables | Where-Object { $_.Id -eq 'findings' })[0]
+            if ($ft) { foreach ($grp in @($ft.Rows | Group-Object Area)) { $b.Add(@{ t = 'h2'; x = [string]$grp.Name }); $b.Add(@{ t = 'table'; cols = @('Check', 'Status', 'Severity', 'Subscription', 'Resource', 'Current value', 'Expected'); rows = @($grp.Group | ForEach-Object { , @([string]$_.ControlName, [string]$_.Status, [string]$_.Severity, [string]$_.SubscriptionName, [string]$_.ResourceName, (Get-AsoDocValue $_.CurrentValue), (Get-AsoDocValue $_.ExpectedValue)) }) }); $count += @($grp.Group).Count } }
+        }
     }
     if ($errors.Count) { $b.Add(@{ t = 'h1'; x = 'Not readable' }); foreach ($e in $errors) { $b.Add(@{ t = 'p'; x = $e }) } }
     $now = Get-Date; $tz = [TimeZoneInfo]::Local
@@ -243,14 +274,14 @@ function Save-AsoDocx($Model, [string]$Path) {
     $run = { param($t, [bool]$bold = $false, [int]$size = 0)
         $rpr = ''; if ($bold) { $rpr += '<w:b/>' }; if ($size) { $rpr += ('<w:sz w:val="' + $size + '"/>') }
         '<w:r><w:rPr>' + $rpr + '</w:rPr><w:t xml:space="preserve">' + (& $x $t) + '</w:t></w:r>' }
-    $cell = { param($t, [int]$w, [bool]$bold = $false, [string]$fill = '') $t = [string]$t; if ($t.Length -gt 1500) { $t = $t.Substring(0, 1500) + '...' }; '<w:tc><w:tcPr><w:tcW w:w="' + $w + '" w:type="dxa"/>' + $(if ($fill) { '<w:shd w:val="clear" w:fill="' + $fill + '"/>' } else { '' }) + '</w:tcPr><w:p>' + (& $run $t $bold 16) + '</w:p></w:tc>' }
+    $cell = { param($t, [int]$w, [bool]$bold = $false, [string]$fill = '') $t = [string]$t; if ($t.Length -gt 1500) { $t = $t.Substring(0, 1500) + '...' }; '<w:tc><w:tcPr><w:tcW w:w="' + $w + '" w:type="pct"/>' + $(if ($fill) { '<w:shd w:val="clear" w:fill="' + $fill + '"/>' } else { '' }) + '</w:tcPr><w:p>' + (& $run $t $bold 16) + '</w:p></w:tc>' }
     $body = New-Object Text.StringBuilder
     $logoF = Get-AsoDocLogoPath; $hasLogo = Test-Path $logoF
     if ($hasLogo) { $cx = 2400000; $cy = [int]($cx * 164 / 900); [void]$body.Append('<w:p><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="' + $cx + '" cy="' + $cy + '"/><wp:docPr id="1" name="ALSecuro logo"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="0" name="alsecuro-logo.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="' + $cx + '" cy="' + $cy + '"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>') }
     [void]$body.Append("<w:p><w:pPr><w:pStyle w:val=`"Title`"/></w:pPr>$(& $run $Model.Title)</w:p>")
     if ($Model.Meta) {
         [void]$body.Append('<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="5000" w:type="pct"/><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="4200"/><w:gridCol w:w="10800"/></w:tblGrid>')
-        foreach ($r in $Model.Meta) { [void]$body.Append('<w:tr><w:trPr><w:cantSplit/></w:trPr>' + (& $cell $r[0] 4200 $true 'F5F8FA') + (& $cell $r[1] 10800) + '</w:tr>') }
+        foreach ($r in $Model.Meta) { [void]$body.Append('<w:tr><w:trPr><w:cantSplit/></w:trPr>' + (& $cell $r[0] 1400 $true 'F5F8FA') + (& $cell $r[1] 3600) + '</w:tr>') }
         [void]$body.Append('</w:tbl><w:p/>')
     }
     $h1 = @($Model.Blocks | Where-Object { $_.t -eq 'h1' }); if ($h1.Count) { [void]$body.Append("<w:p><w:pPr><w:pStyle w:val=`"Heading2`"/></w:pPr>$(& $run 'Contents')</w:p>"); foreach ($h in $h1) { [void]$body.Append("<w:p>$(& $run $h.x)</w:p>") } }
@@ -262,12 +293,12 @@ function Save-AsoDocx($Model, [string]$Path) {
             'p' { [void]$body.Append("<w:p>$(& $run $bl.x)</w:p>") }
             'kv' {
                 [void]$body.Append('<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="5000" w:type="pct"/><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="4200"/><w:gridCol w:w="10800"/></w:tblGrid>')
-                foreach ($r in $bl.rows) { [void]$body.Append('<w:tr><w:trPr><w:cantSplit/></w:trPr>' + (& $cell $r[0] 4200 $true 'F5F8FA') + (& $cell $r[1] 10800) + '</w:tr>') }
+                foreach ($r in $bl.rows) { [void]$body.Append('<w:tr><w:trPr><w:cantSplit/></w:trPr>' + (& $cell $r[0] 1400 $true 'F5F8FA') + (& $cell $r[1] 3600) + '</w:tr>') }
                 [void]$body.Append('</w:tbl><w:p/>')
             }
             'table' {
                 [void]$body.Append('<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="5000" w:type="pct"/><w:tblLayout w:type="fixed"/></w:tblPr>')
-                $n = @($bl.cols).Count; $w = [int](15000 / [math]::Max(1, $n)); [void]$body.Append('<w:tblGrid>' + ((1..$n | ForEach-Object { "<w:gridCol w:w=`"$w`"/>" }) -join '') + '</w:tblGrid>')
+                $n = @($bl.cols).Count; $w = [int](5000 / [math]::Max(1, $n)); $gw = $w * 3; [void]$body.Append('<w:tblGrid>' + ((1..$n | ForEach-Object { "<w:gridCol w:w=`"$gw`"/>" }) -join '') + '</w:tblGrid>')
                 [void]$body.Append('<w:tr><w:trPr><w:tblHeader/></w:trPr>' + (($bl.cols | ForEach-Object { & $cell $_ $w $true 'E3F4F8' }) -join '') + '</w:tr>')
                 foreach ($r in $bl.rows) { [void]$body.Append('<w:tr><w:trPr><w:cantSplit/></w:trPr>' + (($r | ForEach-Object { & $cell $_ $w }) -join '') + '</w:tr>') }
                 [void]$body.Append('</w:tbl><w:p/>')
