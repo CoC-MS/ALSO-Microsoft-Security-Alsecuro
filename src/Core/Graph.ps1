@@ -114,19 +114,27 @@ function Invoke-AsoArm {
 }
 
 function Get-AsoDirectoryObjectNames {
-    # Resolve principal ids -> {id, displayName, type, upn}. Uses directoryObjects/getByIds in chunks of 1000.
+    # Resolve principal ids -> {id, displayName, type, upn}. directoryObjects/getByIds in chunks; ids it does not return (or when the call fails) are looked up one by one as group / user / service principal / device.
     param([Parameter(Mandatory)]$Tenant, [string[]]$Ids)
     $map = @{}
     $ids = @($Ids | Where-Object { $_ } | Select-Object -Unique)
     for ($i = 0; $i -lt $ids.Count; $i += 500) {
         $chunk = @($ids[$i..([math]::Min($i + 499, $ids.Count - 1))])
         try {
-            $r = Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri '/directoryObjects/getByIds?$select=id,displayName,userPrincipalName,userType,accountEnabled,appId' -Body @{ ids = $chunk }
+            $r = Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri '/directoryObjects/getByIds' -Body @{ ids = $chunk; types = @('user', 'group', 'servicePrincipal', 'device', 'application', 'orgContact', 'directoryRole') }
             foreach ($o in @($r.value)) {
                 $type = ([string]$o.'@odata.type') -replace '#microsoft.graph.', ''
                 $map[[string]$o.id] = [pscustomobject]@{ Id = $o.id; Name = $o.displayName; Upn = $o.userPrincipalName; Type = $type; UserType = $o.userType; Enabled = $o.accountEnabled }
             }
         } catch { Write-AsoLog "getByIds failed: $($_.Exception.Message)" 'WARN' }
+    }
+    $miss = @($ids | Where-Object { -not $map.ContainsKey([string]$_) } | Select-Object -First 250)
+    if ($miss.Count) {
+        $reqs = @(); foreach ($id in $miss) { $reqs += @{ id = "g|$id"; url = "/groups/$id`?`$select=id,displayName" }; $reqs += @{ id = "u|$id"; url = "/users/$id`?`$select=id,displayName,userPrincipalName,userType,accountEnabled" }; $reqs += @{ id = "s|$id"; url = "/servicePrincipals/$id`?`$select=id,displayName" }; $reqs += @{ id = "d|$id"; url = "/devices/$id`?`$select=id,displayName" } }
+        try {
+            $res = Invoke-AsoGraphBatch -Tenant $Tenant -Requests $reqs
+            foreach ($id in $miss) { foreach ($k in 'g', 'u', 's', 'd') { $o = $res["$k|$id"]; if ($o -and $o.displayName) { $map[[string]$id] = [pscustomobject]@{ Id = $id; Name = $o.displayName; Upn = $o.userPrincipalName; Type = @{ g = 'group'; u = 'user'; s = 'servicePrincipal'; d = 'device' }[$k]; UserType = $o.userType; Enabled = $o.accountEnabled }; break } } }
+        } catch { Write-AsoLog "Name lookup by id failed: $($_.Exception.Message)" 'WARN' }
     }
     $map
 }

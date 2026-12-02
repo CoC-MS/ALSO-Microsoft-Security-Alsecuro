@@ -170,6 +170,13 @@ $dz = [IO.Compression.ZipFile]::OpenRead($docR.Docx); $de = $dz.GetEntry('word/d
 $dxOk = $true; try { [xml]$null = $dx } catch { $dxOk = $false }
 Write-Host ("Documentation: xml valid={0}, Azure section={1}, Defender section={2}, pct widths={3}" -f $dxOk, ($dx -match '>Azure<'), ($dx -match 'Microsoft Defender for Cloud'), ($dx -match 'w:type="pct"'))
 if (-not $dxOk -or $dx -notmatch '>Azure<' -or $dx -notmatch 'w:type="pct"') { Write-Host '  documentation check FAILED' -ForegroundColor Red; $fail++ }
+# ---- documentation: ids that are still GUIDs get replaced by names (groups, apps, filters ...), ID columns are left alone ----
+$gL = @{ Dir = @{ '11111111-2222-3333-4444-555555555555' = 'Finance group' }; Roles = @{}; Locs = @{}; Apps = @{ '66666666-7777-8888-9999-000000000000' = 'Contoso App' }; Filters = @{ 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' = 'Win11 filter' }; Defs = @{}; DefFetched = 0 }
+$gB = @(@{ t = 'kv'; rows = @(, @('Assigned to', 'Group: 11111111-2222-3333-4444-555555555555 (filter include: aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee)')) }, @{ t = 'table'; cols = @('Setting', 'Value'); rows = @(, @('App', '66666666-7777-8888-9999-000000000000')) }, @{ t = 'table'; cols = @('Subscription', 'Subscription ID'); rows = @(, @('Prod', '11111111-2222-3333-4444-555555555555')) })
+Resolve-AsoDocBlocks $azDemo $gL $gB
+$gOk = ($gB[0].rows[0][1] -like '*Finance group*') -and ($gB[0].rows[0][1] -like '*Win11 filter*') -and ($gB[1].rows[0][1] -eq 'Contoso App') -and ($gB[2].rows[0][1] -like '1111*')
+Write-Host ("Documentation names: resolved={0}" -f $gOk)
+if (-not $gOk) { Write-Host '  documentation name resolution FAILED' -ForegroundColor Red; $fail++ }
 # ---- every PowerShell file must parse (the server files are not dot-sourced by these tests) ----
 $parseBad = 0; foreach ($pf in (Get-ChildItem (Join-Path $root 'src') -Recurse -Filter *.ps1) + (Get-Item (Join-Path $root 'Start-ALSecuro.ps1'))) { $pe = $null; [void][Management.Automation.Language.Parser]::ParseFile($pf.FullName, [ref]$null, [ref]$pe); if ($pe -and $pe.Count) { $parseBad++; Write-Host ("  PARSE ERROR {0}:{1} {2}" -f $pf.Name, $pe[0].Extent.StartLineNumber, $pe[0].Message) -ForegroundColor Red; $fail++ } }
 Write-Host "Parse check: $parseBad file(s) with errors"

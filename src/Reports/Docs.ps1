@@ -39,6 +39,9 @@ function New-AsoDocLookup($Tenant) {
     $L = @{ Dir = @{}; Roles = @{}; Locs = @{}; Apps = @{}; Filters = @{}; Defs = @{}; DefFetched = 0 }
     try { foreach ($rt in @(Invoke-AsoGraph -Tenant $Tenant -Uri '/directoryRoleTemplates?$select=id,displayName')) { $L.Roles[[string]$rt.id] = [string]$rt.displayName } } catch { }
     try { foreach ($loc in @(Invoke-AsoGraph -Tenant $Tenant -Uri '/identity/conditionalAccess/namedLocations')) { $L.Locs[[string]$loc.id] = [string]$loc.displayName } } catch { }
+    try { foreach ($f in @(Invoke-AsoGraph -Tenant $Tenant -Uri '/deviceManagement/assignmentFilters?$select=id,displayName' -Beta)) { $L.Filters[[string]$f.id] = [string]$f.displayName } } catch { }
+    try { foreach ($f in @(Invoke-AsoGraph -Tenant $Tenant -Uri '/identity/conditionalAccess/authenticationStrength/policies?$select=id,displayName')) { $L.Locs[[string]$f.id] = [string]$f.displayName } } catch { }
+    try { foreach ($f in @(Invoke-AsoGraph -Tenant $Tenant -Uri '/identityGovernance/termsOfUse/agreements?$select=id,displayName')) { $L.Locs[[string]$f.id] = [string]$f.displayName } } catch { }
     $L
 }
 function Resolve-AsoDocIds($Tenant, $L, [string[]]$Ids) {
@@ -47,7 +50,7 @@ function Resolve-AsoDocIds($Tenant, $L, [string[]]$Ids) {
 }
 function Get-AsoDocName($L, [string]$Id) {
     if ($Id -eq 'All') { return 'All' }; if ($Id -eq 'None') { return 'None' }; if ($Id -eq 'GuestsOrExternalUsers') { return 'Guest or external users' }; if ($Id -eq 'AllTrusted') { return 'All trusted locations' }
-    if ($L.Dir.ContainsKey($Id)) { return $L.Dir[$Id] }; if ($L.Roles.ContainsKey($Id)) { return $L.Roles[$Id] }; if ($L.Locs.ContainsKey($Id)) { return $L.Locs[$Id] }; if ($L.Apps.ContainsKey($Id)) { return $L.Apps[$Id] }
+    if ($L.Dir.ContainsKey($Id)) { return $L.Dir[$Id] }; if ($L.Roles.ContainsKey($Id)) { return $L.Roles[$Id] }; if ($L.Locs.ContainsKey($Id)) { return $L.Locs[$Id] }; if ($L.Apps.ContainsKey($Id)) { return $L.Apps[$Id] }; if ($L.Filters.ContainsKey($Id)) { return $L.Filters[$Id] }
     $Id
 }
 $script:AsoWellKnownApps = @{ '00000002-0000-0ff1-ce00-000000000000' = 'Office 365 Exchange Online'; '00000003-0000-0ff1-ce00-000000000000' = 'Office 365 SharePoint Online'; '00000003-0000-0000-c000-000000000000' = 'Microsoft Graph'; '797f4846-ba00-4fd7-ba43-dac1f8f63013' = 'Windows Azure Service Management API'; 'd4ebce55-015a-49b5-a083-c84d1797ae8c' = 'Microsoft Intune Enrollment'; '0000000a-0000-0000-c000-000000000000' = 'Microsoft Intune'; 'Office365' = 'Office 365'; 'MicrosoftAdminPortals' = 'Microsoft Admin Portals'; '2793995e-0a7d-40d7-bd35-6968ba142197' = 'My Apps'; 'c44b4083-3bb0-49c1-b47d-974e53cbdf3c' = 'Azure portal'; '1b3c667f-cde3-4090-b60b-3d2abd0117f0' = 'Windows Azure Active Directory'; '29d9ed98-a469-4536-ade2-f981bc1d605e' = 'Microsoft Authentication Broker' }
@@ -98,7 +101,7 @@ function Get-AsoAssignmentText($Assignments, $L) {
     foreach ($a in @($Assignments)) {
         $t = $a.target; $ty = ([string]$t.'@odata.type') -replace '#microsoft.graph.', ''
         $what = switch ($ty) { 'allDevicesAssignmentTarget' { 'All devices' } 'allLicensedUsersAssignmentTarget' { 'All users' } 'groupAssignmentTarget' { "Group: $(Get-AsoDocName $L ([string]$t.groupId))" } 'exclusionGroupAssignmentTarget' { "EXCLUDE group: $(Get-AsoDocName $L ([string]$t.groupId))" } default { $ty } }
-        if ($t.deviceAndAppManagementAssignmentFilterId) { $what += " (filter $($t.deviceAndAppManagementAssignmentFilterType): $($t.deviceAndAppManagementAssignmentFilterId))" }
+        if ($t.deviceAndAppManagementAssignmentFilterId) { $what += " (filter $($t.deviceAndAppManagementAssignmentFilterType): $(Get-AsoDocName $L ([string]$t.deviceAndAppManagementAssignmentFilterId)))" }
         $out += $what
     }
     if (-not $out.Count) { 'Not assigned' } else { $out -join '; ' }
@@ -130,6 +133,34 @@ function Get-AsoCatalogRows($Settings, $L, $Tenant) {
     }
     foreach ($s in @($Settings)) { & $walk $s.settingInstance 0 }
     $rows.ToArray()
+}
+
+$script:AsoGuidRx = '[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}'
+function Resolve-AsoDocBlocks($Tenant, $L, $Blocks) {
+    # Last pass over the whole document: every id that is still a GUID (groups, users, apps, roles, filters, locations ...) is looked up and replaced by its name. Unknown ids stay as they are.
+    $skipTable = { param($bl) @($bl.cols | Where-Object { $_ -match 'ID$' }).Count -gt 0 }
+    $found = New-Object System.Collections.Generic.HashSet[string]
+    $scan = { param($t) foreach ($m in [regex]::Matches([string]$t, $script:AsoGuidRx)) { [void]$found.Add($m.Value.ToLowerInvariant()) } }
+    foreach ($bl in $Blocks) {
+        switch ($bl.t) { 'p' { & $scan $bl.x } 'kv' { foreach ($r in $bl.rows) { & $scan $r[1] } } 'table' { if (-not (& $skipTable $bl)) { foreach ($r in $bl.rows) { foreach ($c in $r) { & $scan $c } } } } }
+    }
+    $known = { param($g) $L.Dir.ContainsKey($g) -or $L.Roles.ContainsKey($g) -or $L.Locs.ContainsKey($g) -or $L.Apps.ContainsKey($g) -or $L.Filters.ContainsKey($g) }
+    $unknown = @($found | Where-Object { -not (& $known $_) } | Select-Object -First 700)
+    if ($unknown.Count) {
+        Resolve-AsoDocIds $Tenant $L $unknown
+        $apps = @($unknown | Where-Object { -not (& $known $_) } | Select-Object -First 150)
+        foreach ($a in $apps) { if ($script:AsoWellKnownApps.ContainsKey($a)) { $L.Apps[$a] = $script:AsoWellKnownApps[$a] } }
+        $reqs = @($apps | Where-Object { -not (& $known $_) } | ForEach-Object { @{ id = $_; url = "/servicePrincipals?`$filter=appId eq '$_'&`$select=appId,displayName" } })
+        if ($reqs.Count) { try { $res = Invoke-AsoGraphBatch -Tenant $Tenant -Requests $reqs; foreach ($k in $res.Keys) { $v = @($res[$k].value)[0]; if ($v -and $v.displayName) { $L.Apps[$k] = [string]$v.displayName } } } catch { } }
+    }
+    $fix = { param($t) if ($null -eq $t) { return $t }; [regex]::Replace([string]$t, $script:AsoGuidRx, { param($m) $g = $m.Value.ToLowerInvariant(); $n = Get-AsoDocName $L $g; if ($n -and $n -ne $g) { $n } else { $m.Value } }) }
+    foreach ($bl in $Blocks) {
+        switch ($bl.t) {
+            'p' { $bl.x = & $fix $bl.x }
+            'kv' { $bl.rows = @($bl.rows | ForEach-Object { , @($_[0], (& $fix $_[1])) }) }
+            'table' { if (-not (& $skipTable $bl)) { $bl.rows = @($bl.rows | ForEach-Object { , @(@($_) | ForEach-Object { & $fix $_ }) }) } }
+        }
+    }
 }
 
 function Get-AsoConfigDocData {
@@ -239,6 +270,7 @@ function Get-AsoConfigDocData {
         }
     }
     if ($errors.Count) { $b.Add(@{ t = 'h1'; x = 'Not readable' }); foreach ($e in $errors) { $b.Add(@{ t = 'p'; x = $e }) } }
+    & $say 'Resolving names...'; try { Resolve-AsoDocBlocks $Tenant $L $b } catch { Write-AsoLog "Documentation name resolution: $($_.Exception.Message)" 'WARN' }
     $now = Get-Date; $tz = [TimeZoneInfo]::Local
     $meta = @(@('Tenant name', [string]$Tenant.DisplayName), @('Tenant ID', [string]$Tenant.TenantId), @('Generated', ($now.ToString('yyyy-MM-dd HH:mm:ss') + ' (' + $(if ($tz.IsDaylightSavingTime($now)) { $tz.DaylightName } else { $tz.StandardName }) + ', UTC' + $now.ToString('zzz') + ')')), @('Generated (UTC)', $now.ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss') + ' UTC'), @('Created by', 'ALSecuro by ALSO Group (read-only)'))
     [pscustomobject]@{ Title = "Configuration documentation - $($Tenant.DisplayName)"; Blocks = $b.ToArray(); Items = $count; Meta = $meta }
