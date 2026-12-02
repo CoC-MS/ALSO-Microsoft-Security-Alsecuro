@@ -250,7 +250,8 @@ function updateChrome() {
   var al = S.cache.alertsHigh; $$nav('alerts', al ? 'Alerts (' + al + ')' : 'Alerts');
 }
 function $$nav(p, label) { var a = $('#nav a[data-p="' + p + '"]'); if (a) { a.textContent = label; } }
-function setTheme(t) { document.documentElement.setAttribute('data-theme', t); try { localStorage.setItem('aso-theme', t); } catch (e) { } $('#themebtn').textContent = t === 'dark' ? 'Light mode' : 'Dark mode'; saveUi({ theme: t }); }
+function themeIcon(t) { var b = $('#themebtn'); b.innerHTML = t === 'dark' ? '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11z"/></svg>' : '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></svg>'; var l = t === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'; b.title = l; b.setAttribute('aria-label', l); }
+function setTheme(t) { document.documentElement.setAttribute('data-theme', t); try { localStorage.setItem('aso-theme', t); } catch (e) { } themeIcon(t); saveUi({ theme: t }); }
 
 function poll() {
   clearTimeout(S.timer);
@@ -926,7 +927,7 @@ var pageRefresh = {
 
 /* ---------- boot ---------- */
 buildNav();
-$('#themebtn').textContent = document.documentElement.getAttribute('data-theme') === 'dark' ? 'Light mode' : 'Dark mode';
+themeIcon(document.documentElement.getAttribute('data-theme'));
 $('#themebtn').onclick = function () { setTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'); };
 $('#selchip').onclick = openCustomerPicker;
 window.addEventListener('hashchange', function () { show(location.hash.replace('#', '')); });
