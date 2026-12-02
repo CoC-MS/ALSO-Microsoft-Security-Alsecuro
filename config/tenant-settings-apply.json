@@ -9,7 +9,7 @@
    "path": "/policies/authorizationPolicy",
    "options": {
     "recommended": {
-     "label": "Block (admins only)",
+     "label": "No",
      "body": {
       "defaultUserRolePermissions": {
        "allowedToCreateApps": false
@@ -17,14 +17,15 @@
      }
     },
     "alternative": {
-     "label": "Allow all users",
+     "label": "Yes",
      "body": {
       "defaultUserRolePermissions": {
        "allowedToCreateApps": true
       }
      }
     }
-   }
+   },
+   "portal": "Users can register applications"
   },
   {
    "id": "TS-USERS-GROUPS",
@@ -34,7 +35,7 @@
    "path": "/policies/authorizationPolicy",
    "options": {
     "recommended": {
-     "label": "Block (admins only)",
+     "label": "No",
      "body": {
       "defaultUserRolePermissions": {
        "allowedToCreateSecurityGroups": false
@@ -42,14 +43,15 @@
      }
     },
     "alternative": {
-     "label": "Allow all users",
+     "label": "Yes",
      "body": {
       "defaultUserRolePermissions": {
        "allowedToCreateSecurityGroups": true
       }
      }
     }
-   }
+   },
+   "portal": "Users can create security groups in Azure portals, API or PowerShell"
   },
   {
    "id": "TS-TENANT-CREATE",
@@ -59,7 +61,7 @@
    "path": "/policies/authorizationPolicy",
    "options": {
     "recommended": {
-     "label": "Block (admins only)",
+     "label": "Yes",
      "body": {
       "defaultUserRolePermissions": {
        "allowedToCreateTenants": false
@@ -67,14 +69,15 @@
      }
     },
     "alternative": {
-     "label": "Allow all users",
+     "label": "No",
      "body": {
       "defaultUserRolePermissions": {
        "allowedToCreateTenants": true
       }
      }
     }
-   }
+   },
+   "portal": "Restrict non-admin users from creating tenants"
   },
   {
    "id": "TS-USERS-AGENTBP",
@@ -85,7 +88,7 @@
    "beta": true,
    "options": {
     "recommended": {
-     "label": "No (admins only)",
+     "label": "No",
      "body": {
       "defaultUserRolePermissions": {
        "allowedToCreateAgentIdentityBlueprints": false
@@ -93,14 +96,15 @@
      }
     },
     "alternative": {
-     "label": "Yes (all users)",
+     "label": "Yes",
      "body": {
       "defaultUserRolePermissions": {
        "allowedToCreateAgentIdentityBlueprints": true
       }
      }
     }
-   }
+   },
+   "portal": "Users can create agent identity blueprints"
   },
   {
    "id": "TS-AGENT-LIFECYCLE",
@@ -124,7 +128,8 @@
       "isEnabled": false
      }
     }
-   }
+   },
+   "portal": "Default agent identity inactivity lifecycle policy"
   },
   {
    "id": "TS-EMAIL-JOIN",
@@ -134,18 +139,19 @@
    "path": "/policies/authorizationPolicy",
    "options": {
     "recommended": {
-     "label": "Off",
+     "label": "No",
      "body": {
       "allowEmailVerifiedUsersToJoinOrganization": false
      }
     },
     "alternative": {
-     "label": "On",
+     "label": "Yes",
      "body": {
       "allowEmailVerifiedUsersToJoinOrganization": true
      }
     }
-   }
+   },
+   "portal": "Email-verified users can join the organization"
   },
   {
    "id": "TS-MSOL",
@@ -155,18 +161,19 @@
    "path": "/policies/authorizationPolicy",
    "options": {
     "recommended": {
-     "label": "Block",
+     "label": "Yes",
      "body": {
       "blockMsolPowerShell": true
      }
     },
     "alternative": {
-     "label": "Allow",
+     "label": "No",
      "body": {
       "blockMsolPowerShell": false
      }
     }
-   }
+   },
+   "portal": "Block MSOnline PowerShell"
   },
   {
    "id": "TS-GUEST-ROLE",
@@ -176,17 +183,21 @@
    "path": "/policies/authorizationPolicy",
    "options": {
     "recommended": {
-     "label": "Restricted (most restrictive)",
-     "body": {
-      "guestUserRoleId": "10dae51f-b6af-4016-8d66-8c2a99b929b3"
-     }
-    },
-    "alternative": {
-     "label": "Limited (Microsoft default)",
+     "label": "Guest user access is restricted to properties and memberships of their own directory objects (most restrictive)",
      "body": {
       "guestUserRoleId": "2af84b1e-32c8-42b7-82bc-daa82404023b"
      }
+    },
+    "alternative": {
+     "label": "Guest users have limited access to properties and memberships of directory objects",
+     "body": {
+      "guestUserRoleId": "10dae51f-b6af-4016-8d66-8c2a99b929b3"
+     }
     }
+   },
+   "portal": "Guest user access restrictions",
+   "other": {
+    "a0b1b346-4d3e-4e8b-98f8-753987be4970": "Guest users have the same access as members (most inclusive)"
    }
   },
   {
@@ -197,17 +208,22 @@
    "path": "/policies/authorizationPolicy",
    "options": {
     "recommended": {
-     "label": "Admins and Guest Inviters only",
+     "label": "Only users assigned to specific admin roles can invite guest users",
      "body": {
       "allowInvitesFrom": "adminsAndGuestInviters"
      }
     },
     "alternative": {
-     "label": "Everyone",
+     "label": "Anyone in the organization can invite guest users including guests and non-admins (most inclusive)",
      "body": {
       "allowInvitesFrom": "everyone"
      }
     }
+   },
+   "portal": "Guest invite restrictions",
+   "other": {
+    "adminsGuestInvitersAndAllMembers": "Member users and users assigned to specific admin roles can invite guest users including guests with member permissions",
+    "none": "No one in the organization can invite guest users including admins (most restrictive)"
    }
   },
   {
@@ -218,7 +234,7 @@
    "path": "/policies/authorizationPolicy",
    "options": {
     "recommended": {
-     "label": "Low-risk apps from verified publishers only",
+     "label": "Allow user consent for apps from verified publishers, for selected permissions (Recommended)",
      "body": {
       "permissionGrantPolicyIdsAssignedToDefaultUserRole": [
        "ManagePermissionGrantsForSelf.microsoft-user-default-low"
@@ -226,11 +242,17 @@
      }
     },
     "alternative": {
-     "label": "Users cannot consent",
+     "label": "Do not allow user consent",
      "body": {
       "permissionGrantPolicyIdsAssignedToDefaultUserRole": []
      }
     }
+   },
+   "portal": "User consent for applications",
+   "other": {
+    "ManagePermissionGrantsForSelf.microsoft-user-default-low": "Allow user consent for apps from verified publishers, for selected permissions (Recommended)",
+    "ManagePermissionGrantsForSelf.microsoft-user-default-legacy": "Allow user consent for apps",
+    "Users cannot consent to apps": "Do not allow user consent"
    }
   },
   {
@@ -254,7 +276,8 @@
       "state": "disabled"
      }
     }
-   }
+   },
+   "portal": "Passkey (FIDO2) authentication method"
   },
   {
    "id": "TS-AUTHENTICATOR",
@@ -277,7 +300,8 @@
       "state": "disabled"
      }
     }
-   }
+   },
+   "portal": "Microsoft Authenticator authentication method"
   },
   {
    "id": "TS-SMS",
@@ -300,7 +324,8 @@
       "state": "enabled"
      }
     }
-   }
+   },
+   "portal": "SMS authentication method"
   },
   {
    "id": "TS-VOICE",
@@ -323,7 +348,8 @@
       "state": "enabled"
      }
     }
-   }
+   },
+   "portal": "Voice call authentication method"
   },
   {
    "id": "TS-SECDEF",
@@ -333,18 +359,19 @@
    "path": "/policies/identitySecurityDefaultsEnforcementPolicy",
    "options": {
     "recommended": {
-     "label": "Off (Conditional Access is used instead)",
+     "label": "Disabled (Conditional Access is used instead)",
      "body": {
       "isEnabled": false
      }
     },
     "alternative": {
-     "label": "On (only for tenants without Conditional Access)",
+     "label": "Enabled (only for tenants without Conditional Access)",
      "body": {
       "isEnabled": true
      }
     }
-   }
+   },
+   "portal": "Security defaults"
   },
   {
    "id": "TS-DEVMFA",
@@ -354,18 +381,19 @@
    "path": "/policies/deviceRegistrationPolicy",
    "options": {
     "recommended": {
-     "label": "Required",
+     "label": "Yes",
      "body": {
       "multiFactorAuthConfiguration": "required"
      }
     },
     "alternative": {
-     "label": "Not required",
+     "label": "No",
      "body": {
       "multiFactorAuthConfiguration": "notRequired"
      }
     }
-   }
+   },
+   "portal": "Require multifactor authentication to register or join devices with Microsoft Entra"
   },
   {
    "id": "TS-LAPS",
@@ -375,7 +403,7 @@
    "path": "/policies/deviceRegistrationPolicy",
    "options": {
     "recommended": {
-     "label": "Enabled",
+     "label": "Yes",
      "body": {
       "localAdminPassword": {
        "isEnabled": true
@@ -383,14 +411,15 @@
      }
     },
     "alternative": {
-     "label": "Disabled",
+     "label": "No",
      "body": {
       "localAdminPassword": {
        "isEnabled": false
       }
      }
     }
-   }
+   },
+   "portal": "Enable Microsoft Entra Local Administrator Password Solution (LAPS)"
   },
   {
    "id": "TS-SPO-SHARING",
@@ -400,17 +429,22 @@
    "path": "/admin/sharepoint/settings",
    "options": {
     "recommended": {
-     "label": "New and existing guests only",
+     "label": "New and existing guests",
      "body": {
       "sharingCapability": "externalUserSharingOnly"
      }
     },
     "alternative": {
-     "label": "Anyone (anonymous links)",
+     "label": "Anyone",
      "body": {
       "sharingCapability": "externalUserAndGuestSharing"
      }
     }
+   },
+   "portal": "SharePoint external sharing",
+   "other": {
+    "existingExternalUserSharingOnly": "Existing guests",
+    "disabled": "Only people in your organization"
    }
   },
   {
@@ -421,18 +455,19 @@
    "path": "/admin/sharepoint/settings",
    "options": {
     "recommended": {
-     "label": "Blocked",
+     "label": "No",
      "body": {
       "isResharingByExternalUsersEnabled": false
      }
     },
     "alternative": {
-     "label": "Allowed",
+     "label": "Yes",
      "body": {
       "isResharingByExternalUsersEnabled": true
      }
     }
-   }
+   },
+   "portal": "Let guests share items they do not own"
   },
   {
    "id": "TS-SPO-LEGACY",
@@ -442,18 +477,19 @@
    "path": "/admin/sharepoint/settings",
    "options": {
     "recommended": {
-     "label": "Blocked",
+     "label": "No",
      "body": {
       "isLegacyAuthProtocolsEnabled": false
      }
     },
     "alternative": {
-     "label": "Allowed",
+     "label": "Yes",
      "body": {
       "isLegacyAuthProtocolsEnabled": true
      }
     }
-   }
+   },
+   "portal": "Allow apps that do not use modern authentication"
   },
   {
    "id": "TS-SPO-INVITEMATCH",
@@ -463,16 +499,327 @@
    "path": "/admin/sharepoint/settings",
    "options": {
     "recommended": {
-     "label": "Required",
+     "label": "Yes",
      "body": {
       "isRequireAcceptingUserToMatchInvitedUserEnabled": true
      }
     },
     "alternative": {
-     "label": "Not required",
+     "label": "No",
      "body": {
       "isRequireAcceptingUserToMatchInvitedUserEnabled": false
      }
+    }
+   },
+   "portal": "Guests must sign in using the same account to which sharing invitations are sent"
+  },
+  {
+   "id": "TS-GUEST-LEAVE",
+   "area": "External collaboration",
+   "title": "Allow external users to remove themselves from your organization (recommended)",
+   "portal": "Allow external users to remove themselves from your organization (recommended)",
+   "key": "TS-GUEST-LEAVE",
+   "path": "/policies/authorizationPolicy",
+   "options": {
+    "recommended": {
+     "label": "Yes",
+     "body": {
+      "allowExternalIdentitiesToLeave": true
+     }
+    },
+    "alternative": {
+     "label": "No",
+     "body": {
+      "allowExternalIdentitiesToLeave": false
+     }
+    }
+   }
+  },
+  {
+   "id": "TS-GUEST-SIGNUP",
+   "area": "External collaboration",
+   "title": "Enable guest self-service sign up via user flows",
+   "portal": "Enable guest self-service sign up via user flows",
+   "key": "TS-GUEST-SIGNUP",
+   "path": "/policies/authenticationFlowsPolicy",
+   "options": {
+    "recommended": {
+     "label": "No",
+     "body": {
+      "selfServiceSignUp": {
+       "isEnabled": false
+      }
+     }
+    },
+    "alternative": {
+     "label": "Yes",
+     "body": {
+      "selfServiceSignUp": {
+       "isEnabled": true
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "TS-ENROLL-BYOD",
+   "area": "Devices",
+   "title": "Enrollment restrictions: personally owned devices (default All users restriction)",
+   "portal": "Enrollment restrictions: personally owned devices (default All users restriction)",
+   "key": "TS-ENROLL-BYOD",
+   "path": "/deviceManagement/deviceEnrollmentConfigurations/{tenantId}_DefaultPlatformRestrictions",
+   "merge": true,
+   "options": {
+    "recommended": {
+     "label": "Block (all platforms)",
+     "body": {
+      "@odata.type": "#microsoft.graph.deviceEnrollmentPlatformRestrictionsConfiguration",
+      "iosRestriction": {
+       "personalDeviceEnrollmentBlocked": true
+      },
+      "androidRestriction": {
+       "personalDeviceEnrollmentBlocked": true
+      },
+      "androidForWorkRestriction": {
+       "personalDeviceEnrollmentBlocked": true
+      },
+      "macOSRestriction": {
+       "personalDeviceEnrollmentBlocked": true
+      },
+      "windowsRestriction": {
+       "personalDeviceEnrollmentBlocked": true
+      }
+     }
+    },
+    "alternative": {
+     "label": "Allow (Microsoft default)",
+     "body": {
+      "@odata.type": "#microsoft.graph.deviceEnrollmentPlatformRestrictionsConfiguration",
+      "iosRestriction": {
+       "personalDeviceEnrollmentBlocked": false
+      },
+      "androidRestriction": {
+       "personalDeviceEnrollmentBlocked": false
+      },
+      "androidForWorkRestriction": {
+       "personalDeviceEnrollmentBlocked": false
+      },
+      "macOSRestriction": {
+       "personalDeviceEnrollmentBlocked": false
+      },
+      "windowsRestriction": {
+       "personalDeviceEnrollmentBlocked": false
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "TS-APP-PWADD",
+   "area": "Applications",
+   "title": "Block password addition",
+   "portal": "Block password addition",
+   "key": "TS-APP-PWADD",
+   "path": "/policies/defaultAppManagementPolicy",
+   "appPolicy": {
+    "section": "applicationRestrictions",
+    "kind": "list:passwordCredentials",
+    "name": "passwordAddition"
+   },
+   "options": {
+    "recommended": {
+     "label": "On",
+     "body": {}
+    },
+    "alternative": {
+     "label": "Not configured",
+     "body": {}
+    }
+   }
+  },
+  {
+   "id": "TS-APP-PWLIFE",
+   "area": "Applications",
+   "title": "Restrict max password lifetime",
+   "portal": "Restrict max password lifetime",
+   "key": "TS-APP-PWLIFE",
+   "path": "/policies/defaultAppManagementPolicy",
+   "appPolicy": {
+    "section": "applicationRestrictions",
+    "kind": "list:passwordCredentials",
+    "name": "passwordLifetime",
+    "maxLifetime": "P180D"
+   },
+   "options": {
+    "recommended": {
+     "label": "On",
+     "body": {}
+    },
+    "alternative": {
+     "label": "Not configured",
+     "body": {}
+    }
+   }
+  },
+  {
+   "id": "TS-APP-PWCUSTOM",
+   "area": "Applications",
+   "title": "Block custom passwords",
+   "portal": "Block custom passwords",
+   "key": "TS-APP-PWCUSTOM",
+   "path": "/policies/defaultAppManagementPolicy",
+   "appPolicy": {
+    "section": "applicationRestrictions",
+    "kind": "list:passwordCredentials",
+    "name": "customPasswordAddition"
+   },
+   "options": {
+    "recommended": {
+     "label": "On",
+     "body": {}
+    },
+    "alternative": {
+     "label": "Not configured",
+     "body": {}
+    }
+   }
+  },
+  {
+   "id": "TS-APP-CERTLIFE",
+   "area": "Applications",
+   "title": "Restrict max certificate lifetime",
+   "portal": "Restrict max certificate lifetime",
+   "key": "TS-APP-CERTLIFE",
+   "path": "/policies/defaultAppManagementPolicy",
+   "appPolicy": {
+    "section": "applicationRestrictions",
+    "kind": "list:keyCredentials",
+    "name": "asymmetricKeyLifetime",
+    "maxLifetime": "P365D"
+   },
+   "options": {
+    "recommended": {
+     "label": "On",
+     "body": {}
+    },
+    "alternative": {
+     "label": "Not configured",
+     "body": {}
+    }
+   }
+  },
+  {
+   "id": "TS-APP-URI-CUSTOM",
+   "area": "Applications",
+   "title": "Block custom identifier URIs",
+   "portal": "Block custom identifier URIs",
+   "key": "TS-APP-URI-CUSTOM",
+   "path": "/policies/defaultAppManagementPolicy",
+   "appPolicy": {
+    "section": "applicationRestrictions",
+    "kind": "object:identifierUris",
+    "name": "nonDefaultUriAddition"
+   },
+   "options": {
+    "recommended": {
+     "label": "On",
+     "body": {}
+    },
+    "alternative": {
+     "label": "Not configured",
+     "body": {}
+    }
+   }
+  },
+  {
+   "id": "TS-APP-URI-TENANT",
+   "area": "Applications",
+   "title": "Block identifier URIs without unique tenant identifiers",
+   "portal": "Block identifier URIs without unique tenant identifiers",
+   "key": "TS-APP-URI-TENANT",
+   "path": "/policies/defaultAppManagementPolicy",
+   "appPolicy": {
+    "section": "applicationRestrictions",
+    "kind": "object:identifierUris",
+    "name": "uriAdditionWithoutUniqueTenantIdentifier"
+   },
+   "options": {
+    "recommended": {
+     "label": "On",
+     "body": {}
+    },
+    "alternative": {
+     "label": "Not configured",
+     "body": {}
+    }
+   }
+  },
+  {
+   "id": "TS-APP-MULTI",
+   "area": "Applications",
+   "title": "Block multitenant applications",
+   "portal": "Block multitenant applications",
+   "key": "TS-APP-MULTI",
+   "path": "/policies/defaultAppManagementPolicy",
+   "appPolicy": {
+    "section": "applicationRestrictions",
+    "kind": "object:audiences",
+    "name": "azureAdMultipleOrgs"
+   },
+   "options": {
+    "recommended": {
+     "label": "On",
+     "body": {}
+    },
+    "alternative": {
+     "label": "Not configured",
+     "body": {}
+    }
+   }
+  },
+  {
+   "id": "TS-APP-CONSUMER",
+   "area": "Applications",
+   "title": "Block consumer account applications",
+   "portal": "Block consumer account applications",
+   "key": "TS-APP-CONSUMER",
+   "path": "/policies/defaultAppManagementPolicy",
+   "appPolicy": {
+    "section": "applicationRestrictions",
+    "kind": "object:audiences",
+    "name": "personalMicrosoftAccount"
+   },
+   "options": {
+    "recommended": {
+     "label": "On",
+     "body": {}
+    },
+    "alternative": {
+     "label": "Not configured",
+     "body": {}
+    }
+   }
+  },
+  {
+   "id": "TS-APP-SPCRED",
+   "area": "Applications",
+   "title": "Block service principal credentials",
+   "portal": "Block service principal credentials",
+   "key": "TS-APP-SPCRED",
+   "path": "/policies/defaultAppManagementPolicy",
+   "appPolicy": {
+    "section": "servicePrincipalRestrictions",
+    "kind": "list:passwordCredentials",
+    "name": "passwordAddition"
+   },
+   "options": {
+    "recommended": {
+     "label": "On",
+     "body": {}
+    },
+    "alternative": {
+     "label": "Not configured",
+     "body": {}
     }
    }
   }
@@ -482,16 +829,6 @@
    "title": "Unified audit log",
    "area": "Compliance",
    "how": "Microsoft Purview portal > Audit > Start recording user and admin activity. On new tenants run Enable-OrganizationCustomization first (Exchange Online PowerShell), wait, then enable the audit log."
-  },
-  {
-   "title": "Restrict access to the Microsoft Entra admin center",
-   "area": "Users",
-   "how": "Entra admin center > Identity > Users > User settings > Restrict access to Microsoft Entra admin center = Yes. (No public API.)"
-  },
-  {
-   "title": "LinkedIn account connections and Keep me signed in",
-   "area": "Users",
-   "how": "Entra admin center > Users > User settings: turn LinkedIn account connections off and Show keep user signed in off. (No public API.)"
   },
   {
    "title": "Teams third-party and custom apps",
@@ -512,6 +849,26 @@
    "title": "Defender XDR / Defender for Endpoint advanced settings",
    "area": "Endpoint",
    "how": "Defender portal > Settings > Endpoints > Advanced features: enable Microsoft Intune connection, EDR in block mode and automated investigation. (Portal only.)"
+  },
+  {
+   "area": "Users",
+   "title": "Restrict access to Microsoft Entra admin center",
+   "how": "Entra admin center > Identity > Users > User settings > Restrict access to Microsoft Entra admin center. (No public API: set it in the portal.)"
+  },
+  {
+   "area": "Users",
+   "title": "Show keep user signed in / LinkedIn account connections",
+   "how": "Entra admin center > Identity > Users > User settings: Show keep user signed in and LinkedIn account connections. (No public API: set it in the portal.)"
+  },
+  {
+   "area": "External collaboration",
+   "title": "Collaboration restrictions (allow or deny invitations to specific domains)",
+   "how": "Entra admin center > External Identities > External collaboration settings > Collaboration restrictions. (No public API: set it in the portal.)"
+  },
+  {
+   "area": "Applications",
+   "title": "Block foreign service principal credentials",
+   "how": "Entra admin center > Enterprise applications > Application policies > Block foreign service principal credentials. (No confirmed API: set it in the portal.)"
   }
  ]
 }

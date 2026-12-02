@@ -79,6 +79,18 @@ $pvL = New-AsoPurviewListCommand -Tenant $pvT -OutFile (Join-Path $pvDir 'x.json
 $invTypes = @(Get-AsoInventoryTypes); $secs = @($invTypes | Select-Object -ExpandProperty section -Unique)
 Write-Host ("Purview: deploy command ok={0}, list/remove commands built={1}; inventory: {2} types in {3} sections" -f $pvOk, ($pvL.Command -match 'Get-DlpCompliancePolicy' -and $pvR.Command -match 'Remove-DlpCompliancePolicy'), $invTypes.Count, $secs.Count)
 if (-not $pvOk -or $secs.Count -lt 6 -or -not ($pvL.Command -match 'Get-Label') -or -not ($pvR.Command -match 'WhatIf')) { Write-Host '  purview / inventory check failed' -ForegroundColor Red; $fail++ }
+# ---- tenant-wide settings: portal wording, new settings, application policies ----
+$tsReg = @(Get-AsoTSettingRegistry)
+$tsNoPortal = @($tsReg | Where-Object { -not $_.portal }).Count
+$tsGuest = Get-AsoTSettingLabel -Key 'TS-GUEST-ROLE' -Current '10dae51f-b6af-4016-8d66-8c2a99b929b3' -Registry $tsReg
+$tsApps = Get-AsoTSettingLabel -Key 'TS-USERS-APPS' -Current $false -Registry $tsReg
+$tsPol = [pscustomobject]@{ isEnabled = $false; applicationRestrictions = [pscustomobject]@{ passwordCredentials = @() }; servicePrincipalRestrictions = $null }
+$tsSpec = @($tsReg | Where-Object id -eq 'TS-APP-PWLIFE')[0].appPolicy
+$tsPt = New-AsoAppPolicyPatch -Current $tsPol -Spec $tsSpec -On $true
+$tsE = $tsPt.Body.applicationRestrictions.passwordCredentials[0]
+$tsOk = ($tsNoPortal -eq 0) -and ($tsGuest -like 'Guest users have limited access*') -and ($tsApps -eq 'No') -and ($tsE.maxLifetime -eq 'P180D') -and ($tsE.state -eq 'enabled') -and ((Get-AsoAppPolicyEntryState $tsPt.Next $tsSpec) -eq 'On') -and ($tsPt.Prior.isEnabled -eq $false) -and (@($tsReg | Where-Object { $_.appPolicy }).Count -ge 9) -and ((Get-AsoWriteTypeForPath '/policies/defaultAppManagementPolicy') -eq 'AppManagementPolicy')
+Write-Host ("Tenant settings: {0} settings, all with portal names={1}; guest label='{2}'; application policies={3}; patch ok={4}" -f $tsReg.Count, ($tsNoPortal -eq 0), $tsGuest, @($tsReg | Where-Object { $_.appPolicy }).Count, $tsOk)
+if (-not $tsOk) { Write-Host '  tenant settings check failed' -ForegroundColor Red; $fail++ }
 # ---- write scopes: session record is merged with the token claim (no second prompt for a harmless claim difference) ----
 $savedH = $script:AsoHttpHandler; $script:AsoHttpHandler = $null
 try {

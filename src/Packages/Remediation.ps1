@@ -142,3 +142,52 @@ function Invoke-AsoRemediationPackages {
 }
 
 function Get-AsoTSettingRegistry { @((Read-AsoJson (Join-Path (Get-AsoRoot) 'config/tenant-settings-apply.json')).settings) }
+
+function Get-AsoLeafValues($o) {
+    # every leaf value of a (nested) body as lower-case text: true / false / a guid / a word
+    if ($null -eq $o) { return @('') }
+    if ($o -is [System.Collections.IDictionary]) { return @($o.Keys | Where-Object { $_ -ne '@odata.type' } | ForEach-Object { Get-AsoLeafValues $o[$_] }) }
+    if ($o -is [pscustomobject]) { return @($o.PSObject.Properties | Where-Object { $_.Name -ne '@odata.type' } | ForEach-Object { Get-AsoLeafValues $_.Value }) }
+    if ($o -is [System.Collections.IEnumerable] -and $o -isnot [string]) { return @(@($o) | ForEach-Object { Get-AsoLeafValues $_ }) }
+    @(([string]$o).ToLowerInvariant())
+}
+function Get-AsoTSettingLabel {
+    # Microsoft's own portal wording for a raw value (true / a role id / 'everyone' ...): the option label whose body holds that value, else the 'other' map, else the raw text.
+    param([Parameter(Mandatory)][string]$Key, $Current, $Registry)
+    if ($null -eq $Current) { return $null }
+    if (-not $Registry) { $Registry = Get-AsoTSettingRegistry }
+    $s = @($Registry | Where-Object { [string]$_.key -eq $Key }) | Select-Object -First 1; if (-not $s) { return [string]$Current }
+    $cur = ([string]$Current).ToLowerInvariant()
+    foreach ($n in 'recommended', 'alternative') { $o = $s.options.$n; if ($o -and $o.body -and (@(Get-AsoLeafValues $o.body) -join ',') -eq $cur) { return [string]$o.label } }
+    if ($s.other) { foreach ($p in $s.other.PSObject.Properties) { if ($p.Name.ToLowerInvariant() -eq $cur) { return [string]$p.Value } } }
+    [string]$Current
+}
+
+# ---- Enterprise applications > Application policies (/policies/defaultAppManagementPolicy): one portal row = one entry of the policy ----
+function Get-AsoAppPolicyEntryState($Policy, $Spec) {
+    $sec = $Policy.($Spec.section); if (-not $sec) { return 'Not configured' }
+    $kind, $name = ([string]$Spec.kind).Split(':')
+    if ($kind -eq 'list') { $e = @(@($sec.$name) | Where-Object { $_ -and [string]$_.restrictionType -eq [string]$Spec.name }) | Select-Object -First 1; if ($e -and [string]$e.state -eq 'enabled') { return 'On' } else { return 'Not configured' } }
+    $e = $sec.$name.($Spec.name); if ($e -and [string]$e.state -eq 'enabled') { 'On' } else { 'Not configured' }
+}
+function New-AsoAppPolicyPatch {
+    # Returns @{ Body; Prior; Next }: Body = the PATCH document, Prior = what the policy looked like before (restore point), Next = the policy after (for the next setting in the same run).
+    param($Current, $Spec, [bool]$On)
+    $h = $Current | ConvertTo-Json -Depth 20 | ConvertFrom-Json -AsHashtable
+    $keep = 'applicationRestrictions', 'servicePrincipalRestrictions'
+    $prior = [ordered]@{ isEnabled = $h['isEnabled'] }; foreach ($k in $keep) { $prior[$k] = $h[$k] }
+    foreach ($k in $keep) { if (-not $h[$k]) { $h[$k] = @{} } }
+    $sec = $h[[string]$Spec.section]; $kind, $name = ([string]$Spec.kind).Split(':')
+    $stamp = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    if ($kind -eq 'list') {
+        $list = @(@($sec[$name]) | Where-Object { $_ -and [string]$_.restrictionType -ne [string]$Spec.name })
+        if ($On) { $e = @{ restrictionType = [string]$Spec.name; maxLifetime = $(if ($Spec.maxLifetime) { [string]$Spec.maxLifetime } else { $null }); restrictForAppsCreatedAfterDateTime = $stamp; state = 'enabled' }; $list += $e }
+        $sec[$name] = @($list)
+    } else {
+        if (-not $sec[$name]) { $sec[$name] = @{} }
+        $sec[$name][[string]$Spec.name] = @{ restrictForAppsCreatedAfterDateTime = $(if ($On) { $stamp } else { $null }); state = $(if ($On) { 'enabled' } else { 'disabled' }) }
+    }
+    $body = [ordered]@{ isEnabled = $true }; foreach ($k in $keep) { $body[$k] = $h[$k] }
+    $next = @{ isEnabled = $true }; foreach ($k in $keep) { $next[$k] = $h[$k] }
+    @{ Body = $body; Prior = $prior; Next = ([pscustomobject]$next) }
+}

@@ -100,7 +100,13 @@ function Get-AsoDemoConfig {
         if (& $keep 0.5) { [void]$cfg.locations.Add(@{ '@odata.type' = '#microsoft.graph.countryNamedLocation'; id = (New-DemoGuid 'Blocked countries'); displayName = 'Blocked countries'; countriesAndRegions = @('KP', 'IR'); includeUnknownCountriesAndRegions = $false }) }
         $bad = -not (& $keep 1.0)
         $cfg.authz = @{ id = 'authorizationPolicy'; allowInvitesFrom = $(if ($bad) { 'everyone' } else { 'adminsAndGuestInviters' }); allowedToUseSSPR = $true; allowEmailVerifiedUsersToJoinOrganization = $false; blockMsolPowerShell = (-not $bad)
-            permissionGrantPolicyIdsAssignedToDefaultUserRole = @($(if ($bad) { 'ManagePermissionGrantsForSelf.microsoft-user-default-legacy' } else { 'ManagePermissionGrantsForSelf.microsoft-user-default-low' })); guestUserRoleId = $(if ($bad) { 'a0b1b346-4d3e-4e8b-98f8-753987be4970' } else { '10dae51f-b6af-4016-8d66-8c2a99b929b3' }); defaultUserRolePermissions = @{ allowedToCreateApps = $bad; allowedToCreateSecurityGroups = $bad; allowedToCreateTenants = $false; allowedToReadOtherUsers = $true } }
+            permissionGrantPolicyIdsAssignedToDefaultUserRole = @($(if ($bad) { 'ManagePermissionGrantsForSelf.microsoft-user-default-legacy' } else { 'ManagePermissionGrantsForSelf.microsoft-user-default-low' })); guestUserRoleId = $(if ($bad) { 'a0b1b346-4d3e-4e8b-98f8-753987be4970' } else { '2af84b1e-32c8-42b7-82bc-daa82404023b' }); allowExternalIdentitiesToLeave = (-not $bad); defaultUserRolePermissions = @{ allowedToCreateApps = $bad; allowedToCreateSecurityGroups = $bad; allowedToCreateTenants = $false; allowedToReadOtherUsers = $true } }
+        $cfg.xfp = @{ id = 'authenticationFlowsPolicy'; selfServiceSignUp = @{ isEnabled = $bad } }
+        $pb = (-not $bad); $cfg.enr = @{ id = "${tid}_DefaultPlatformRestrictions"; '@odata.type' = '#microsoft.graph.deviceEnrollmentPlatformRestrictionsConfiguration'; priority = 0; iosRestriction = @{ platformBlocked = $false; personalDeviceEnrollmentBlocked = $pb }; androidRestriction = @{ platformBlocked = $false; personalDeviceEnrollmentBlocked = $pb }; androidForWorkRestriction = @{ platformBlocked = $false; personalDeviceEnrollmentBlocked = $pb }; macOSRestriction = @{ platformBlocked = $false; personalDeviceEnrollmentBlocked = $pb }; windowsRestriction = @{ platformBlocked = $false; personalDeviceEnrollmentBlocked = $pb } }
+        $on = { param($b) @{ state = $(if ($b) { 'enabled' } else { 'disabled' }); restrictForAppsCreatedAfterDateTime = $(if ($b) { '2025-01-01T00:00:00Z' } else { $null }) } }
+        $cfg.appmp = @{ id = 'defaultAppManagementPolicy'; isEnabled = $true
+            applicationRestrictions = @{ passwordCredentials = @($(if (-not $bad) { @{ restrictionType = 'passwordAddition'; maxLifetime = $null; state = 'enabled'; restrictForAppsCreatedAfterDateTime = '2025-01-01T00:00:00Z' } })); keyCredentials = @(); identifierUris = @{ nonDefaultUriAddition = (& $on $false); uriAdditionWithoutUniqueTenantIdentifier = (& $on (-not $bad)) }; audiences = @{ azureAdMultipleOrgs = (& $on $false); personalMicrosoftAccount = (& $on (-not $bad)) } }
+            servicePrincipalRestrictions = @{ passwordCredentials = @(); keyCredentials = @() } }
         $cfg.HasAzure = ($rng.NextDouble() -lt 0.6)
         $cfg.sms = $(if ($bad) { 'enabled' } else { 'disabled' })
         $cfg.consent = @{ id = 'adminConsentRequestPolicy'; isEnabled = (& $keep 1.0); notifyReviewers = $true; remindersEnabled = $true; requestDurationInDays = 30; reviewers = @() }
@@ -143,7 +149,7 @@ function Invoke-AsoDemoHandler {
             $id = $path.Split('/')[-1]
             $target = $null
             if ($lists.ContainsKey($base)) { $target = @($lists[$base] | Where-Object { $_.id -eq $id }) | Select-Object -First 1 }
-            elseif ($path -like '*authorizationPolicy') { $target = $cfg.authz } elseif ($path -like '*adminConsentRequestPolicy') { $target = $cfg.consent }
+            elseif ($path -like '*authorizationPolicy') { $target = $cfg.authz } elseif ($path -like '*adminConsentRequestPolicy') { $target = $cfg.consent } elseif ($path -like '*authenticationFlowsPolicy') { $target = $cfg.xfp } elseif ($path -like '*DefaultPlatformRestrictions') { $target = $cfg.enr } elseif ($path -like '*defaultAppManagementPolicy') { $target = $cfg.appmp }
             if ($target) { foreach ($k in $bodyH.Keys) { $target[$k] = $bodyH[$k] } }
             if ($path -like '*configurations/Sms' -and $bodyH.state) { $cfg.sms = $bodyH.state }
         }
@@ -258,6 +264,10 @@ function Invoke-AsoDemoHandler {
         }
         '/security/incidents' { $out = @{ value = @(1..([int](2 + 6 * (1 - $q)))) | ForEach-Object { @{ id = "$_"; displayName = "Incident $_ - multi-stage"; severity = @('low', 'medium', 'high')[$_ % 3]; status = @('active', 'inProgress', 'resolved')[$_ % 3]; classification = 'unknown'; assignedTo = $null; createdDateTime = (New-DemoDate (2 * $_)); lastUpdateDateTime = (New-DemoDate $_); incidentWebUrl = "https://security.microsoft.com/incidents/$_" } } } }
         '/authenticationContextClassReferences|/deviceManagement/(windowsAutopilotDeploymentProfiles|deviceEnrollmentConfigurations|notificationMessageTemplates|deviceManagementScripts|deviceHealthScripts|windowsDriverUpdateProfiles|compliancePolicies)' { $out = @{ value = @() } }
+        '/policies/authenticationFlowsPolicy' { $out = (Get-AsoDemoConfig).xfp }
+        '/policies/defaultAppManagementPolicy' { $out = (Get-AsoDemoConfig).appmp }
+        '/deviceManagement/deviceEnrollmentConfigurations(\?|$)' { $out = @{ value = @((Get-AsoDemoConfig).enr) } }
+        '/deviceManagement/deviceEnrollmentConfigurations/[^/]+$' { $out = (Get-AsoDemoConfig).enr }
         '/subscribedSkus' {
             $pl = { param($n) @($n | ForEach-Object { @{ servicePlanName = $_; provisioningStatus = 'Success' } }) }
             $sk = @(@{ skuPartNumber = 'SPB'; capabilityStatus = 'Enabled'; prepaidUnits = @{ enabled = 25 }; consumedUnits = 22; servicePlans = (& $pl 'AAD_PREMIUM', 'INTUNE_A', 'WINDEFATP') })

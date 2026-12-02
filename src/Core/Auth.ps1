@@ -132,10 +132,12 @@ $script:AsoWriteScopeByType = @{
     BreakGlassUser            = @('User.ReadWrite.All', 'AdministrativeUnit.ReadWrite.All', 'Group.ReadWrite.All', 'GroupMember.ReadWrite.All', 'RoleManagement.ReadWrite.Directory')
     BreakGlassGroup           = @('Group.ReadWrite.All', 'GroupMember.ReadWrite.All', 'User.ReadWrite.All', 'RoleManagement.ReadWrite.Directory')
     AgentLifecycle            = @('LifecyclePolicies-AgentId.ReadWrite.All')
+    AppManagementPolicy       = @('Policy.Read.All', 'Policy.ReadWrite.ApplicationConfiguration')
+    AuthFlowsPolicy           = @('Policy.Read.All', 'Policy.ReadWrite.AuthenticationFlows')
     TenantSetting             = @('Policy.Read.All', 'Policy.ReadWrite.Authorization', 'Policy.ReadWrite.AuthenticationMethod', 'Policy.ReadWrite.ConsentRequest', 'Policy.ReadWrite.DeviceConfiguration', 'Policy.ReadWrite.ConditionalAccess', 'SharePointTenantSettings.ReadWrite.All', 'LifecyclePolicies-AgentId.ReadWrite.All')
 }
 function Get-AsoWriteTypeForPath([string]$Path) {
-    switch -Wildcard ($Path) { '*lifecyclePolicies*' { 'AgentLifecycle' } '*authorizationPolicy*' { 'AuthorizationPolicy' } '*authenticationMethods*' { 'AuthMethodConfig' } '*adminConsentRequest*' { 'AdminConsentRequestPolicy' } '*deviceRegistration*' { 'DeviceRegistration' } '*SecurityDefaults*' { 'SecurityDefaults' } '/admin/sharepoint*' { 'SharePointSettings' } default { 'TenantSetting' } }
+    switch -Wildcard ($Path) { '*lifecyclePolicies*' { 'AgentLifecycle' } '*authorizationPolicy*' { 'AuthorizationPolicy' } '*authenticationMethods*' { 'AuthMethodConfig' } '*adminConsentRequest*' { 'AdminConsentRequestPolicy' } '*deviceRegistration*' { 'DeviceRegistration' } '*SecurityDefaults*' { 'SecurityDefaults' } '/admin/sharepoint*' { 'SharePointSettings' } '*defaultAppManagementPolicy*' { 'AppManagementPolicy' } '*authenticationFlowsPolicy*' { 'AuthFlowsPolicy' } '*deviceEnrollmentConfigurations*' { 'EnrollmentConfiguration' } default { 'TenantSetting' } }
 }
 function Get-AsoReadScopesFor([string[]]$Sections) { @($script:AsoBaseScopes + ($Sections | ForEach-Object { $script:AsoSectionScopes[$_] }) | Where-Object { $_ } | Select-Object -Unique) }
 function Get-AsoWriteScopesFor([string[]]$Types) {

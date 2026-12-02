@@ -666,8 +666,9 @@ function Api-TSettings($Query) {
     $res = @{}; foreach ($id in $ids) { $r = Get-AsoResult $id 'TenantSettings'; if ($r) { $t = @($r.Tables | Where-Object { $_.Id -eq 'settings' })[0]; foreach ($row in @($t.Rows)) { if (-not $row.Key) { continue }; if (-not $res.ContainsKey([string]$row.Key)) { $res[$row.Key] = @() }; $res[$row.Key] += [pscustomobject]@{ tenantId = $id; status = [string]$row.Status; current = [string]$row.Current } } } }
     $rows = foreach ($s in Get-AsoTSettingRegistry) {
         $st = @($res[[string]$s.key]); $ok = @($st | Where-Object status -eq 'Compliant').Count; $drift = @($st | Where-Object status -eq 'Drift').Count
-        [pscustomobject]@{ id = [string]$s.id; area = [string]$s.area; title = [string]$s.title; recommended = [string]$s.options.recommended.label; alternative = [string]$s.options.alternative.label
-            state = $(if (-not $st.Count -or ($ok -eq 0 -and $drift -eq 0)) { 'Not assessed' } elseif ($drift) { "$drift of $($st.Count) differ from the recommendation" } else { "All $ok follow the recommendation" }) }
+        $cur = @($st | ForEach-Object { $_.current } | Where-Object { $_ } | Select-Object -Unique) -join ' / '
+        [pscustomobject]@{ id = [string]$s.id; area = [string]$s.area; title = $(if ($s.portal) { [string]$s.portal } else { [string]$s.title }); recommended = [string]$s.options.recommended.label; alternative = [string]$s.options.alternative.label; current = $cur
+            state = $(if (-not $st.Count -or ($ok -eq 0 -and $drift -eq 0)) { 'Not assessed' } elseif ($ids.Count -eq 1) { "$cur - $(if ($drift) { 'differs from the recommendation' } else { 'follows the recommendation' })" } elseif ($drift) { "$drift of $($st.Count) differ from the recommendation ($cur)" } else { "All $ok follow the recommendation ($cur)" }) }
     }
     @{ ok = $true; rows = @($rows); manual = @((Read-AsoJson (Join-Path (Get-AsoRoot) 'config/tenant-settings-apply.json')).manual | ForEach-Object { [pscustomobject]@{ area = [string]$_.area; title = [string]$_.title; how = [string]$_.how } }) }
 }
@@ -687,15 +688,22 @@ function Api-TSettingsApply($Body) {
                 $cache = @{}
                 foreach ($s in $reg) {
                     if (-not $AsoArgs.Choices.ContainsKey([string]$s.id)) { continue }
-                    $o = [ordered]@{ Type = 'TenantSetting'; Name = "$($s.title): $($s.options.($AsoArgs.Choices[[string]$s.id]).label)"; Action = "PATCH $($s.path)"; Outcome = ''; Detail = ''; Tenant = $t.DisplayName; TenantId = $t.TenantId; Id = '' }
+                    $o = [ordered]@{ Type = 'TenantSetting'; Name = "$(if ($s.portal) { $s.portal } else { $s.title }): $($s.options.($AsoArgs.Choices[[string]$s.id]).label)"; Action = "PATCH $(([string]$s.path).Replace('{tenantId}', [string]$t.TenantId))"; Outcome = ''; Detail = ''; Tenant = $t.DisplayName; TenantId = $t.TenantId; Id = '' }
                     try {
                         $body = $s.options.($AsoArgs.Choices[[string]$s.id]).body | ConvertTo-Json -Depth 10 | ConvertFrom-Json -AsHashtable
                         if ($AsoArgs.Dry) { $o.Outcome = 'WhatIf'; $o.Detail = 'Would change' }
                         else {
-                            $spath = [string]$s.path
+                            $spath = ([string]$s.path).Replace('{tenantId}', [string]$t.TenantId)
                             if ($s.itemMatch) { $it = @(Invoke-AsoGraph -Tenant $t -Uri $s.path -Beta:([bool]$s.beta)) | Where-Object { [string]$_.displayName -like [string]$s.itemMatch } | Select-Object -First 1; if (-not $it) { throw 'This policy does not exist in the tenant (agent lifecycle policies are not available for this customer yet).' }; $spath = "$($s.path)/$($it.id)" }
                             if (-not $cache.ContainsKey($spath)) { $cache[$spath] = Invoke-AsoGraph -Tenant $t -Uri $spath -Beta:([bool]$s.beta) }
                             $cur = $cache[$spath]
+                            if ($s.appPolicy) {
+                                $pt = New-AsoAppPolicyPatch -Current $cur -Spec $s.appPolicy -On ($AsoArgs.Choices[[string]$s.id] -eq 'recommended')
+                                $rp.updated += [ordered]@{ type = 'TenantSetting'; name = $o.Name; id = ''; method = 'PATCH'; path = $spath; prior = $pt.Prior; beta = [bool]$s.beta }
+                                [void](Invoke-AsoGraph -Tenant $t -Method PATCH -Uri $spath -Body $pt.Body -Write -Beta:([bool]$s.beta)); $cache[$spath] = $pt.Next
+                                $o.Outcome = 'Updated'; $o.Detail = 'Changed'; [pscustomobject]$o; continue
+                            }
+                            if ($s.merge) { foreach ($mk in @($body.Keys | Where-Object { $body[$_] -is [hashtable] })) { $base = if ($cur.$mk) { $cur.$mk | ConvertTo-Json -Depth 10 | ConvertFrom-Json -AsHashtable } else { @{} }; foreach ($k2 in $body[$mk].Keys) { $base[$k2] = $body[$mk][$k2] }; $body[$mk] = $base } }
                             $prior = [ordered]@{}; foreach ($k in $body.Keys) { if ($k -eq '@odata.type') { $prior[$k] = $body[$k] } elseif ($body[$k] -is [hashtable]) { $sub = [ordered]@{}; foreach ($k2 in $body[$k].Keys) { $sub[$k2] = $cur.$k.$k2 }; $prior[$k] = $sub } else { $prior[$k] = $cur.$k } }
                             $rp.updated += [ordered]@{ type = 'TenantSetting'; name = $o.Name; id = ''; method = 'PATCH'; path = $spath; prior = $prior; beta = [bool]$s.beta }
                             [void](Invoke-AsoGraph -Tenant $t -Method PATCH -Uri $spath -Body $body -Write -Beta:([bool]$s.beta))

@@ -15,7 +15,7 @@ function Invoke-AsoTenantSettingsAssessment {
     param([Parameter(Mandatory)]$Tenant, $Config)
     $res = New-AsoResult -Id 'TenantSettings' -Title 'Tenant-wide settings' -Tenant $Tenant
     $base = Read-AsoJson (Join-Path (Get-AsoRoot) 'config/tenant-baseline.json'); $x = $base.expected
-    $ctx = @{ authzBeta = $null; amp = $null; mdm = @(); authz = $null; sd = $null; consent = $null; dev = $null; xt = $null; org = $null; spo = $null; gs = @(); doms = @(); ca = @(); ea = @() }
+    $ctx = @{ authzBeta = $null; amp = $null; mdm = @(); authz = $null; sd = $null; consent = $null; dev = $null; xt = $null; org = $null; spo = $null; gs = @(); doms = @(); ca = @(); ea = @(); xfp = $null; enr = @(); appmp = $null }
     $unavailable = New-Object System.Collections.Generic.List[string]
     $get = { param($key, $uri, [switch]$Beta, [switch]$List)
         try { $ctx[$key] = if ($List) { @(Invoke-AsoGraph -Tenant $Tenant -Uri $uri -Beta:$Beta) } else { Invoke-AsoGraph -Tenant $Tenant -Uri $uri -Beta:$Beta } }
@@ -32,6 +32,9 @@ function Invoke-AsoTenantSettingsAssessment {
     & $get 'gs' '/groupSettings' -List
     & $get 'doms' '/domains' -List
     & $get 'ca' '/identity/conditionalAccess/policies' -List
+    & $get 'xfp' '/policies/authenticationFlowsPolicy'
+    & $get 'enr' '/deviceManagement/deviceEnrollmentConfigurations' -List
+    & $get 'appmp' '/policies/defaultAppManagementPolicy'
     & $get 'amp' '/policies/authenticationMethodsPolicy'
     & $get 'mdm' '/policies/mobileDeviceManagementPolicies' -List
     & $get 'ea' "/users?`$filter=startswith(userPrincipalName,'$($x.emergencyAccountPrefix)')&`$select=id,userPrincipalName,accountEnabled" -List
@@ -56,6 +59,7 @@ function Invoke-AsoTenantSettingsAssessment {
         $gr = @{}; foreach ($p in $base.guestRoles.PSObject.Properties) { $gr[$p.Name] = $p.Value }
         & $cmp 'External collaboration' 'Guest user access restrictions' $a.guestUserRoleId $x.guestUserRoleId 'High' 'TS-GUEST-ROLE' 'Guests should only see their own profile and memberships.' 'https://entra.microsoft.com/#view/Microsoft_AAD_IAM/AllowlistPolicyBlade' { param($v) if ($gr.ContainsKey([string]$v)) { $gr[[string]$v] } else { $v } }
         & $cmp 'External collaboration' 'Who can invite guests' $a.allowInvitesFrom @($x.allowInvitesFrom) 'Medium' 'TS-INVITES' 'Limit guest invitations to admins and the Guest Inviter role.' 'https://entra.microsoft.com/#view/Microsoft_AAD_IAM/AllowlistPolicyBlade'
+        if ($a.PSObject.Properties['allowExternalIdentitiesToLeave']) { & $cmp 'External collaboration' 'Allow external users to remove themselves from your organization' $a.allowExternalIdentitiesToLeave $x.allowExternalIdentitiesToLeave 'Low' 'TS-GUEST-LEAVE' 'Guests that no longer need access can remove themselves (GDPR-friendly, keeps the guest list clean).' 'https://entra.microsoft.com/#view/Microsoft_AAD_IAM/AllowlistPolicyBlade' }
         & $cmp 'Users' 'Email-verified users can join the organisation' $a.allowEmailVerifiedUsersToJoinOrganization $x.allowEmailVerifiedUsersToJoinOrganization 'Medium' 'TS-EMAIL-JOIN' 'Prevents self-service joining via email verification.' $ent
         & $cmp 'Users' 'Legacy MSOnline PowerShell blocked' $a.blockMsolPowerShell $x.blockMsolPowerShell 'Low' 'TS-MSOL' 'The MSOnline module is deprecated and bypasses newer controls.' $ent
         $ids = @($a.permissionGrantPolicyIdsAssignedToDefaultUserRole)
@@ -64,6 +68,18 @@ function Invoke-AsoTenantSettingsAssessment {
         & $add 'Applications' 'User consent to apps' $cur "$($x.userConsentPolicy) (or none)" $(if ($okConsent) { 'Compliant' } else { 'Drift' }) 'High' 'TS-CONSENT' 'Unrestricted user consent allows illicit consent grants.' 'https://entra.microsoft.com/#view/Microsoft_AAD_IAM/ConsentPoliciesMenuBlade/~/UserSettings'
         & $add 'Users' 'Self-service password reset allowed for users' $a.allowedToUseSSPR 'true' 'Info' '' 'TS-SSPR' 'Informational: SSPR scope is configured separately in Entra.' ''
     }
+    if ($ctx.xfp -and $ctx.xfp.PSObject.Properties['selfServiceSignUp']) { & $cmp 'External collaboration' 'Enable guest self-service sign up via user flows' $ctx.xfp.selfServiceSignUp.isEnabled $x.guestSelfServiceSignUp 'Medium' 'TS-GUEST-SIGNUP' 'Self-service sign-up lets outsiders create guest accounts without an invitation.' 'https://entra.microsoft.com/#view/Microsoft_AAD_IAM/AllowlistPolicyBlade' }
+    # Intune enrollment restrictions (the default "All users" platform restriction): personally owned devices
+    $enrCfg = @($ctx.enr | Where-Object { [string]$_.id -like '*_DefaultPlatformRestrictions' -or ([string]$_.'@odata.type' -like '*PlatformRestrictionsConfiguration' -and [int]$_.priority -eq 0) }) | Select-Object -First 1
+    if ($enrCfg) {
+        $pl = @('iosRestriction', 'androidRestriction', 'androidForWorkRestriction', 'macOSRestriction', 'windowsRestriction') | Where-Object { $enrCfg.PSObject.Properties[$_] -and $enrCfg.$_ }
+        if ($pl) { $nb = @($pl | Where-Object { $enrCfg.$_.personalDeviceEnrollmentBlocked -eq $true }).Count
+            $curE = if ($nb -eq @($pl).Count) { 'Block (all platforms)' } elseif ($nb -eq 0) { 'Allow (Microsoft default)' } else { 'Block on some platforms' }
+            & $cmp 'Devices' 'Enrollment restrictions: personally owned devices (default All users restriction)' $curE 'Block (all platforms)' 'Low' 'TS-ENROLL-BYOD' 'Personal devices enrolled as corporate devices are harder to protect and wipe.' 'https://intune.microsoft.com/#view/Microsoft_Intune_DeviceSettings/DevicesEnrollmentMenuBlade/~/restrictions' }
+    }
+    # Enterprise applications > Application policies
+    if ($ctx.appmp) { $regApp = @(Get-AsoTSettingRegistry | Where-Object { $_.appPolicy })
+        foreach ($ra in $regApp) { $stA = Get-AsoAppPolicyEntryState $ctx.appmp $ra.appPolicy; & $add 'Applications' ([string]$ra.portal) $stA 'On' $(if ($stA -eq 'On') { 'Compliant' } else { 'Drift' }) 'Low' ([string]$ra.key) 'App management policies limit how apps and service principals get credentials, identifier URIs and sign-in audiences.' 'https://entra.microsoft.com/#view/Microsoft_AAD_IAM/AppManagementPoliciesBlade' } }
     $c = $ctx.consent
     if ($c) { & $cmp 'Applications' 'Admin consent request workflow' $c.isEnabled $x.adminConsentWorkflow 'Medium' 'TS-CONSENT-WF' 'Without a workflow, users cannot request consent and admins get ad-hoc requests.' 'https://entra.microsoft.com/#view/Microsoft_AAD_IAM/ConsentPoliciesMenuBlade/~/AdminConsentSettings'
         & $add 'Applications' 'Admin consent reviewers configured' @($c.reviewers).Count '>= 1' $(if (@($c.reviewers).Count -ge 1 -or -not $c.isEnabled) { if ($c.isEnabled) { 'Compliant' } else { 'Info' } } else { 'Drift' }) 'Medium' 'TS-CONSENT-REV' 'A workflow with no reviewers goes nowhere.' '' }
@@ -139,6 +155,15 @@ function Invoke-AsoTenantSettingsAssessment {
     $ea = @($ctx.ea | Where-Object { $_.accountEnabled -ne $false })
     & $add 'Emergency access' "Emergency access accounts ($($x.emergencyAccountPrefix)*)" "$($ea.Count) found" ">= $($x.minEmergencyAccounts)" $(if ($ea.Count -ge [int]$x.minEmergencyAccounts) { 'Compliant' } else { 'Drift' }) 'Medium' 'TS-BG' 'Break-glass accounts prevent lock-out. (Detected by the ALSO naming convention; other naming schemes need a manual check.)' 'https://entra.microsoft.com/#view/Microsoft_AAD_UsersAndTenants/UserManagementMenuBlade/~/AllUsers'
 
+    # Microsoft's own portal wording for every setting and value (never raw true/false, ids or API words)
+    $regAll = @(Get-AsoTSettingRegistry)
+    foreach ($r in $rows) {
+        if (-not $r.Key) { continue }
+        $rg = @($regAll | Where-Object { [string]$_.key -eq [string]$r.Key }) | Select-Object -First 1; if (-not $rg) { continue }
+        if ($rg.portal) { $r.Setting = [string]$rg.portal }
+        if ($r.Current -ne 'unavailable') { $r.Current = [string](Get-AsoTSettingLabel -Key ([string]$r.Key) -Current $r.Current -Registry $regAll) }
+        $r.Expected = [string]$rg.options.recommended.label
+    }
     $scored = @($rows | Where-Object Status -in 'Compliant', 'Drift'); $drift = @($rows | Where-Object Status -eq 'Drift'); $hi = @($drift | Where-Object Severity -eq 'High')
     $pct = if ($scored.Count) { [math]::Round(100.0 * ($scored.Count - $drift.Count) / $scored.Count, 0) } else { $null }
     $res.Kpis.Add((New-AsoKpi 'compliancePct' 'Settings compliant' $pct $(if ($null -eq $pct) { 'info' } elseif ($pct -ge 90) { 'ok' } elseif ($pct -ge 70) { 'warn' } else { 'bad' }) '%'))
