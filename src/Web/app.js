@@ -1054,7 +1054,7 @@ function openDeployWizard(opts) {
   }
   function pvOptions() { var p = W.pv || {}; return { skipTenantSettings: !p.tenantSettings, skipLabels: !p.labels, skipDlp: !p.dlp, applyRetention: !!p.retention, skipAi: !p.ai, adoptExisting: !!p.adopt, bpOnly: !!p.bp }; }
   function dPurviewOptions() {
-    sh.body.appendChild(el('h4', { text: 'Preview and deploy Purview' }));
+    sh.body.appendChild(el('h4', { text: 'Preview and deploy Purview' })); api('POST', 'purview/warm', { tenantIds: chosen() });
     sh.body.appendChild(note('Purview runs in the background - no console window - in ONE Security & Compliance session: one Microsoft sign-in as a Purview / Compliance administrator of that customer. Things that already exist are left alone. The preview changes nothing and writes an HTML report.'));
     var t = el('table', { class: 'kvt' }); var cust = {}; customerRows().forEach(function (c) { cust[c.tenantId] = c; });
     chosen().forEach(function (id) { var c = cust[id] || {}; t.appendChild(el('tr', {}, [el('th', { text: c.name || id }), el('td', { text: 'Background run: Security & Compliance (one sign-in)' })])); }); sh.body.appendChild(t);
@@ -1105,7 +1105,7 @@ function openDeployWizard(opts) {
     W.addon = W.addon || { bg: false, ts: false, pv: false, az: false };
     var box = el('div', { class: 'solgroup' }); box.appendChild(el('h3', { text: 'Tenant and platform' })); var grid = el('div', { class: 'solgrid' });
     [['bg', 'Break-glass accounts', 'Two emergency Global Administrator accounts and the group every ALSO Conditional Access policy excludes. Works for every tenant.'], ['ts', 'Tenant-wide settings', 'Guest access, consent, passkeys and more - you choose the settings in the next window.'], ['pv', 'Purview', 'Sensitivity labels, label policies, DLP, retention and AI governance (runs the ALSO Purview toolkit in a console window).'], ['az', 'Azure remediation', 'Fixes Azure baseline findings in the customer\'s subscriptions. Changes Azure resources; a preview comes first.']].filter(function (x) { return x[0] !== 'az' || W.mode === 'manual'; }).forEach(function (x) {
-      var cb = el('input', { type: 'checkbox' }); cb.checked = !!W.addon[x[0]] && (x[0] !== 'az' || W.mode === 'manual'); cb.onchange = function () { W.addon[x[0]] = cb.checked; };
+      var cb = el('input', { type: 'checkbox' }); cb.checked = !!W.addon[x[0]] && (x[0] !== 'az' || W.mode === 'manual'); cb.onchange = function () { W.addon[x[0]] = cb.checked; if (x[0] === 'pv' && cb.checked) { api('POST', 'purview/warm', { tenantIds: chosen() }); } };
       grid.appendChild(el('div', { class: 'solcard' }, [el('label', { class: 'solhead' }, [cb, el('b', { text: x[1] })]), el('span', { class: 'muted soldesc', text: x[2] })]));
     });
     box.appendChild(grid); return box;

@@ -63,7 +63,7 @@ Write-Host 'Connected to Security & Compliance.'"
 }
 function Get-AsoPurviewJobDir($TenantId) { $d = Join-Path (Get-AsoPurviewDir) "jobs-$TenantId"; if (-not (Test-Path $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }; $d }
 function New-AsoPurviewWorkerCommand {
-    # A hidden worker keeps ONE Security & Compliance session open for a customer and runs the list / remove jobs dropped into its job folder (no new sign-in per step). Ends after 20 idle minutes.
+    # A hidden worker keeps ONE Security & Compliance session open for a customer and runs the list / remove jobs dropped into its job folder (no new sign-in per step). Ends after 4 idle hours (the module renews its own token while connected).
     param([Parameter(Mandatory)]$Tenant)
     $root = Get-AsoPurviewRoot; if (-not $root) { throw 'The Purview templates have not been downloaded yet.' }
     $upn = Get-AsoPurviewAdmin $Tenant; $pre = Get-AsoPurviewPrelude; $dir = Get-AsoPurviewJobDir $Tenant.TenantId
@@ -71,7 +71,7 @@ function New-AsoPurviewWorkerCommand {
 $jobDir = __DIR__
 $idle = Get-Date
 Set-Content -LiteralPath (Join-Path $jobDir 'worker.alive') -Value (Get-Date).ToString('o')
-while (((Get-Date) - $idle).TotalMinutes -lt 20) {
+while (((Get-Date) - $idle).TotalMinutes -lt 240) {
     Set-Content -LiteralPath (Join-Path $jobDir 'worker.alive') -Value (Get-Date).ToString('o')
     $job = Get-ChildItem -LiteralPath $jobDir -Filter 'job-*.ps1' -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -First 1
     if (-not $job) { Start-Sleep -Milliseconds 700; continue }
