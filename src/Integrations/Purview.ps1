@@ -1,15 +1,8 @@
-# Microsoft Purview: deployment and removal through the ALSO Purview toolkit (repo CoC-MS/ALSO-Microsoft-Security-Purview, synced by the policy-source sync as source 'purview').
-# The toolkit signs in itself to Exchange Online / Security & Compliance / SharePoint Online, so every run happens in a console window (like the deep scan):
-#   deploy  -> Deploy-PurviewBestPractice.ps1 (-WhatIf for a preview)
-#   list    -> lists what the toolkit created (managed tag or BP-ALSO / E5-PS-ALSO names) into a JSON file ALSecuro imports
-#   remove  -> removes the ticked objects after saving a JSON copy
+# Microsoft Purview: ALSecuro's own deployment, list and removal, all run as jobs in ONE hidden Security & Compliance session per customer (no ALSO toolkit, no GitHub source).
+#   deploy -> New-AsoPurviewNativeDeployCommand (preview or deploy)   list -> everything that exists (JSON)   remove -> removes the ticked objects after saving a JSON copy
 $script:AsoPurviewTag = '[Managed by SMBTool Purview Toolkit]'
 
-function Get-AsoPurviewRoot {
-    $src = Get-AsoPolicySources | Where-Object { $_.id -eq 'purview' } | Select-Object -First 1; if (-not $src) { return $null }
-    $c = Get-AsoSourceContent $src; if (-not $c) { return $null }
-    $r = Join-Path $c 'Purview'; if (Test-Path (Join-Path $r 'Deploy-PurviewBestPractice.ps1')) { $r } else { $null }
-}
+function Get-AsoPurviewRoot { Get-AsoPurviewDir }   # no GitHub toolkit any more: jobs run from ALSecuro's own Purview folder
 function Get-AsoPurviewDir { $d = Join-Path (Get-AsoDataDir) 'purview'; if (-not (Test-Path $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }; $d }
 
 function Get-AsoPurviewLogFile([string]$Kind, [string]$TenantId) { Join-Path (Get-AsoPurviewDir) ("log-$Kind-$TenantId.txt") }
@@ -89,20 +82,6 @@ Remove-Item -LiteralPath (Join-Path $jobDir 'worker.alive') -Force -ErrorAction 
     [pscustomobject]@{ Title = "ALSecuro - Purview session - $($Tenant.DisplayName)"; Command = (@($pre.Lines) + (Get-AsoPurviewSessionConnect $Tenant $upn) + $loop) -join "`
 "; WorkingDirectory = $root; JobDir = $dir; Log = (Get-AsoPurviewLogFile 'worker' $Tenant.TenantId) }
 }
-function New-AsoPurviewDeployCommand {
-    param([Parameter(Mandatory)]$Tenant, [hashtable]$Options = @{}, [bool]$WhatIf = $true)
-    $root = Get-AsoPurviewRoot; if (-not $root) { throw 'The Purview templates have not been downloaded yet. Open Settings > Policy sources and run "Check for updates now".' }
-    $upn = Get-AsoPurviewAdmin $Tenant; $pre = Get-AsoPurviewPrelude
-    $report = Join-Path (Join-Path (Get-AsoSubDir 'reports') "tenants/$($Tenant.TenantId)") ("purview-$($(if ($WhatIf) { 'preview' } else { 'deploy' }))-$((Get-Date).ToString('yyyyMMdd-HHmm')).html")
-    $null = New-Item -ItemType Directory -Path (Split-Path $report) -Force
-    $args = @((Get-AsoPurviewConnectArgs $Tenant $upn), "-ReportPath $(ConvertTo-AsoPsLiteral $report)")
-    foreach ($pair in @(@('skipTenantSettings', 'SkipTenantSettings'), @('skipLabels', 'SkipLabels'), @('skipDlp', 'SkipDLP'), @('applyRetention', 'ApplyRetention'), @('skipAi', 'SkipAIControls'), @('adoptExisting', 'AdoptExisting'), @('bpOnly', 'BPOnly'))) { if ($Options[$pair[0]]) { $args += "-$($pair[1])" } }
-    $args += '-AutoInstallModules'   # installs missing Microsoft Graph modules for the current user (never prompts)
-    if ($WhatIf) { $args += '-WhatIf' }
-    $line = "& $(ConvertTo-AsoPsLiteral (Join-Path $root 'Deploy-PurviewBestPractice.ps1')) $($args -join ' ')"
-    [pscustomobject]@{ Title = "ALSecuro - Purview $(if ($WhatIf) { 'preview (-WhatIf)' } else { 'deployment' }) - $($Tenant.DisplayName)"; Command = (@($pre.Lines) + "Set-Location $(ConvertTo-AsoPsLiteral $root)" + $line) -join '; '; Report = $report; WorkingDirectory = $root; Log = (Get-AsoPurviewLogFile 'run' $Tenant.TenantId) }
-}
-
 function New-AsoPurviewNativeDeployCommand {
     # ALSecuro's own Purview baseline (no ALSO toolkit, no extra modules): runs in the hidden Security & Compliance session (ONE sign-in). Idempotent: objects that already exist are skipped.
     param([Parameter(Mandatory)]$Tenant, [hashtable]$Options = @{}, [bool]$WhatIf = $true)

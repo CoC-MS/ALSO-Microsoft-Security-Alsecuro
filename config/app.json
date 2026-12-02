@@ -91,24 +91,6 @@
       "type": "package",
       "enabled": true,
       "family": "AIWindows11"
-    },
-    {
-      "id": "purview",
-      "name": "Purview (reference)",
-      "repo": "CoC-MS/ALSO-Microsoft-Security-Purview",
-      "branch": "main",
-      "type": "reference",
-      "enabled": true,
-      "family": "Purview"
-    },
-    {
-      "id": "attackprevention",
-      "name": "Attack Prevention templates",
-      "repo": "CoC-MS/CoC-MS-ALSO-Microsoft-Security-AttackPrevention",
-      "branch": "main",
-      "type": "reference",
-      "enabled": true,
-      "family": "AttackPrevention"
     }
   ],
   "autoSync": {

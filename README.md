@@ -91,7 +91,7 @@ The optional own-app mode (`entraApps.enabled` in `config/app.json`, default `fa
 
 ## Policy library and sync
 
-The ALSO repositories (Conditional Access, Windows, Windows Server, Linux, macOS, iOS/iPadOS, Android, AI security for Windows 11, Purview, Attack Prevention) are **not stored in the tool's folder**. ALSecuro connects to GitHub, downloads them once into its data folder (`sources\`) and keeps them there. Sync is strictly **one way: GitHub → this computer**; nothing is uploaded.
+The ALSO repositories (Conditional Access, Windows, Windows Server, Linux, macOS, iOS/iPadOS, Android, AI security for Windows 11) are **not stored in the tool's folder**. ALSecuro connects to GitHub, downloads them once into its data folder (`sources\`) and keeps them there. Sync is strictly **one way: GitHub → this computer**; nothing is uploaded.
 
 - On start and then hourly it checks whether a repo changed and, if so, shows a banner: **Updated policies are available**. Nothing changes until you click **Update now** (or **Check for updates now** in Settings / ALSO policy templates).
 - Licensing guides in the repo READMEs are re-read after every update, so a change in GitHub changes the recommendation.
