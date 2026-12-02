@@ -1353,6 +1353,7 @@ function openUndoDeleteChooser() {
   function big(title, text, fn) { return el('button', { class: 'bigbtn', type: 'button', onclick: function () { ov.remove(); fn(); } }, [el('b', { text: title }), el('span', { text: text })]); }
   box.appendChild(el('div', { class: 'bigbtns' }, [
     big('Undo', 'Undo the last deployment: removes what ALSecuro created and puts changed settings back. A preview comes first.', function () { openUndoWizard({ last: true }); }),
+    big('Undo Purview deployment', 'Finds what the ALSO Purview baseline created in a customer tenant (DLP, labels, label policies, retention) and removes it. Runs in the background; a preview comes first.', function () { openPurviewUndoWizard(); }),
     big('Delete', 'Delete selected policies in a customer tenant. Shows everything that is there - whether it came from the ALSO templates or not. A copy is saved so Undo can recreate it.', function () { openDeleteWizard(); })]));
   box.appendChild(el('div', { class: 'mactions' }, [btn('Cancel', 'ghost', function () { ov.remove(); })]));
   document.body.appendChild(ov);
@@ -1737,5 +1738,76 @@ function msgToggle(open) {
 }
 msgLoad();
 $('#msgbtn').onclick = function () { msgToggle(); };
+
+
+/* ----- Undo Purview deployment (hidden background runs, everything shown in the window) ----- */
+function purviewPollResult(tids, t0, alive, onTick) {
+  return new Promise(function (resolve) { (function poll() { api('GET', 'purview/result?tenants=' + encodeURIComponent(tids.join(','))).then(function (p) { if (!alive()) { resolve([]); return; } if ((p.pending || []).length && Date.now() - t0 < 1800000) { onTick(p.pending); setTimeout(poll, 3000); } else { resolve(p.rows || []); } }); })(); });
+}
+function openPurviewUndoWizard() {
+  var W = { cust: {}, rows: [], sel: [], preview: null, result: null }, cur = 'customers';
+  selIds().forEach(function (i) { W.cust[i] = true; });
+  var sh = wzShell('Undo Purview deployment'); var STEPS = [['customers', 'Customers'], ['find', 'Find'], ['choose', 'Choose'], ['preview', 'Preview'], ['undo', 'Undo'], ['result', 'Result']];
+  function chosen() { return Object.keys(W.cust).filter(function (k) { return W.cust[k]; }); }
+  function go(n) { cur = n; draw(); }
+  function draw() { sh.steps = STEPS; sh.idx = STEPS.map(function (x) { return x[0]; }).indexOf(cur); sh.drawHead(); sh.body.textContent = ''; ({ customers: dCust, find: dFind, choose: dChoose, preview: dPreview, undo: dUndo, result: dResult })[cur](); }
+  function dCust() { wzCustomerStep(sh, W, function () { go('find'); }); }
+  function dFind() {
+    sh.body.appendChild(el('h4', { text: 'Finding what the ALSO Purview baseline created' }));
+    sh.body.appendChild(el('p', { class: 'muted', text: 'Read-only, in the background (no console window). A Microsoft sign-in window may open for Exchange Online and Security & Compliance - sign in there as a Purview / Compliance administrator.' }));
+    var logBox = purviewLogBox('list', chosen()); sh.body.appendChild(logBox);
+    sh.busy = true; var t0 = Date.now(); sh.nav(function () { logBox.stop(); sh.busy = false; go('customers'); }, null); sh.setStatus('Starting...', 'busy');
+    act('purview/list', { tenantIds: chosen() }).then(function (r) {
+      if (cur !== 'find' || !sh.alive()) { return; }
+      if (!r || r.ok === false) { sh.busy = false; sh.setStatus((r && r.error) || 'Could not start.', 'warn'); return; }
+      sh.setStatus('');
+      (function poll() {
+        if (cur !== 'find' || !sh.alive()) { return; }
+        Promise.all([api('GET', 'purview/rows?tenants=' + encodeURIComponent(chosen().join(','))), api('GET', 'purview/log?kind=list&tenants=' + encodeURIComponent(chosen().join(',')))]).then(function (x) {
+          if (cur !== 'find' || !sh.alive()) { return; } var p = x[0], lg = (x[1] && x[1].logs) || [], bad = lg.filter(function (l) { return l.done && l.failed; })[0];
+          if ((p.pending || []).length && bad) { sh.busy = false; sh.setStatus('Purview could not be read for ' + bad.name + ' - see the output above.', 'warn'); sh.nav(function () { go('customers'); }, function () { go('find'); }, 'Try again'); return; }
+          if ((p.pending || []).length && Date.now() - t0 < 900000) { setTimeout(poll, 3000); return; }
+          sh.busy = false; logBox.stop(); W.rows = p.rows || []; go('choose');
+        });
+      })();
+    });
+  }
+  function dChoose() {
+    sh.body.appendChild(el('h4', { text: 'Which Purview objects should be removed?' }));
+    if (!W.rows.length) { sh.body.appendChild(note('Nothing created by the ALSO Purview baseline was found in the selected customers.', 'ok')); sh.nav(function () { go('customers'); }, function () { sh.close(); }, 'Close', false, 'Close'); sh.foot.firstChild.style.display = 'none'; return; }
+    sh.body.appendChild(el('p', { class: 'muted', text: 'These objects carry the ALSO Purview toolkit tag. Everything is selected; untick what should stay. Labels that are still published or in use can only be removed after their label policy.' }));
+    var nb; var tb = makeTable({ key: 'id', select: 'multi', max: 380, onChange: function (ids) { if (nb) { nb.disabled = !ids.length; } }, columns: [{ k: 'tenant', l: 'Customer' }, { k: 'typeTitle', l: 'Kind' }, { k: 'name', l: 'Name' }, { k: 'info', l: 'Description', pre: true }], empty: 'Nothing found.' });
+    tb.set(W.rows); tb.setSelected(W.rows.map(function (r) { return r.id; })); sh.body.appendChild(el('div', { class: 'wzscroll' }, [tb.el]));
+    nb = sh.nav(function () { go('customers'); }, function () { W.sel = tb.selected(); W.preview = null; go('preview'); }, 'Next: preview', false);
+  }
+  function runIt(dry, done) {
+    sh.busy = true; var t0 = Date.now(); sh.foot.querySelectorAll('button').forEach(function (b) { if (b.textContent !== 'Cancel') { b.disabled = true; } });
+    var body = { rowIds: W.sel, whatIf: dry, undo: true }; if (!dry) { body.confirmed = true; body.typed = 'UNDO'; }
+    sh.setStatus(dry ? 'Starting the preview in the background...' : 'Removing in the background...', 'busy');
+    return act('purview/remove', body).then(function (r) {
+      if (!r || r.ok === false) { sh.busy = false; sh.setStatus((r && r.error) || 'Cancelled before anything was changed.', r && r.error ? 'warn' : ''); go(dry ? 'choose' : 'preview'); return; }
+      var tids = Object.keys(W.rows.filter(function (x) { return W.sel.indexOf(x.id) >= 0; }).reduce(function (m, x) { m[x.tenantId] = 1; return m; }, {}));
+      return purviewPollResult(tids, t0, sh.alive, function (pend) { sh.setStatus((dry ? 'Preview: ' : 'Removing: ') + 'running in the background (' + pend.join(', ') + ') - if a Microsoft sign-in window opens, sign in there.', 'busy'); }).then(function (rows) { sh.busy = false; done(rows); });
+    });
+  }
+  function dPreview() {
+    sh.body.appendChild(el('h4', { text: 'Preview - nothing is removed yet' })); var pv = el('div', { class: 'wzpreview' }); sh.body.appendChild(pv);
+    if (W.preview) { pv.appendChild(el('p', { class: 'muted', text: 'This is what would be removed: ' + wzCounts(W.preview.map(function (x) { return { outcome: x.outcome }; })) + '.' })); pv.appendChild(wzResultTable(W.preview.map(function (x) { return { outcome: x.outcome, tenant: x.tenant, type: x.type, name: x.name, detail: x.detail }; })).el); }
+    else { pv.appendChild(el('p', { class: 'muted', text: 'Press "Preview" to check what would be removed (read-only), or go straight to Undo.' })); }
+    var nb = sh.nav(function () { go('choose'); }, function () { typedConfirm('UNDO', 'Remove ' + W.sel.length + ' Purview object(s)?', 'A JSON copy of each object is saved before it is removed, but Undo cannot recreate Purview objects - deploy the ALSO Purview baseline again to bring them back.').then(function (v) { if (v) { go('undo'); } }); }, 'Undo now');
+    sh.foot.insertBefore(btn('Preview (no changes)', '', function () { runIt(true, function (rows) { W.preview = rows; go('preview'); sh.setStatus('Preview finished - nothing was changed.', 'ok'); }); }), nb);
+  }
+  function dUndo() {
+    sh.body.appendChild(el('h4', { text: 'Removing' })); sh.body.appendChild(el('p', { class: 'muted', text: 'Please keep this window open. If Microsoft asks for a sign-in, approve it in the browser window that opens.' })); sh.body.appendChild(el('div', { class: 'wzbar' }, [el('div', { class: 'wzfill', style: 'width:12%' })])); sh.nav(null, null);
+    runIt(false, function (rows) { W.result = rows; go('result'); });
+  }
+  function dResult() {
+    var rows = (W.result || []).map(function (x) { return { outcome: x.outcome, tenant: x.tenant, type: x.type, name: x.name, detail: x.detail }; }), failed = rows.filter(function (x) { return x.outcome === 'Failed'; }).length;
+    sh.body.appendChild(el('h4', { text: 'Done' })); sh.body.appendChild(note((failed ? failed + ' item(s) could not be removed.  ' : 'Removed.  ') + '(' + wzCounts(rows) + ')', failed ? 'warn' : 'ok'));
+    sh.body.appendChild(wzResultTable(rows).el); sh.body.appendChild(el('p', { class: 'muted', text: 'Undo of a Purview removal: deploy the ALSO Purview baseline again (Remediation / Deployment > Guided deployment > Choose solutions > Purview).' }));
+    sh.nav(null, function () { sh.close(); }, 'Close', false, 'Close'); sh.foot.firstChild.style.display = 'none'; sh.setStatus('');
+  }
+  draw();
+}
 
 })();

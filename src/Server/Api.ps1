@@ -1068,7 +1068,8 @@ function Api-PurviewRows($Query) {
 function Api-PurviewRemove($Body) {
     $sel = @($Body.rowIds | ForEach-Object { $script:PurviewIndex[[string]$_] } | Where-Object { $_ }); if (-not $sel.Count) { return New-AsoErr 'Select Purview items first.' }
     $what = [bool]$Body.whatIf
-    if (-not $what -and -not (Test-AsoConfirmed $Body 'DELETE')) { return New-AsoNeedConfirm -Typed 'DELETE' "Remove $($sel.Count) Purview object(s) (DLP policies, label policies, labels, retention policies) from the customer tenant? A JSON copy is saved, but Undo cannot recreate Purview objects. Labels that are still in use cannot be removed." }
+    $word = if ($Body.undo) { 'UNDO' } else { 'DELETE' }
+    if (-not $what -and -not (Test-AsoConfirmed $Body $word)) { return New-AsoNeedConfirm -Typed $word "Remove $($sel.Count) Purview object(s) (DLP policies, label policies, labels, retention policies) from the customer tenant? A JSON copy is saved, but Undo cannot recreate Purview objects. Labels that are still in use cannot be removed." }
     $queued = 0; $names = @()
     foreach ($g in @($sel | Group-Object { $_.tenantId })) {
         $c = Get-AsoCustomer $g.Name; $script:PurviewStart[$c.TenantId + '|res'] = Get-Date
@@ -1088,7 +1089,7 @@ function Api-PurviewResult($Query) {
         $c = Get-AsoCustomer $id; if (-not $c) { continue }; $k = $id + '|res'; if (-not $script:PurviewStart.ContainsKey($k)) { continue }
         if ($c.Source -eq 'Demo') { foreach ($x in @($script:PurviewIndex.Values | Where-Object { $_.tenantId -eq $id })) { $rows.Add([pscustomobject]@{ tenant = $c.DisplayName; type = 'Purview'; name = $x.name; outcome = 'Deleted'; detail = 'Demo' }) }; continue }
         $r = Read-AsoPurviewJson (Join-Path (Get-AsoPurviewDir) "result-$id.json") $script:PurviewStart[$k]
-        if ($null -eq $r) { $pending += $c.DisplayName; continue }
+        if ($null -eq $r) { $li = Get-AsoPurviewLogInfo 'remove' $id; if ($li.done) { $rows.Add([pscustomobject]@{ tenant = $c.DisplayName; type = 'Purview'; name = 'Purview removal'; outcome = 'Failed'; detail = $(if ($li.text) { $li.text.Substring([math]::Max(0, $li.text.Length - 1500)) } else { 'The run ended without a result.' }) }) } else { $pending += $c.DisplayName }; continue }
         foreach ($x in @($r | Where-Object { $_ })) { $rows.Add([pscustomobject]@{ tenant = $c.DisplayName; type = [string]$x.Type; name = [string]$x.Name; outcome = [string]$x.Outcome; detail = [string]$x.Detail }) }
     }
     @{ ok = $true; rows = $rows.ToArray(); pending = $pending }
