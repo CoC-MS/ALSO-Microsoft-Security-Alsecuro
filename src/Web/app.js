@@ -968,7 +968,7 @@ function purviewLogBox(kind, tids, onFinish) {
     if (stopped || !document.body.contains(box)) { return; }
     api('GET', 'purview/log?kind=' + kind + '&tenants=' + encodeURIComponent(tids.join(','))).then(function (r) {
       var logs = (r && r.logs) || []; var txt = logs.map(function (l) { return (logs.length > 1 ? '== ' + l.name + ' ==\n' : '') + (l.text || '(waiting for output...)'); }).join('\n\n');
-      pre.textContent = txt; pre.scrollTop = pre.scrollHeight;
+      var has = logs.some(function (l) { return (l.text || '').trim(); }); pre.style.display = has ? '' : 'none'; pre.textContent = has ? txt : ''; pre.scrollTop = pre.scrollHeight;
       var allDone = logs.length && logs.every(function (l) { return l.done; }), anyFail = logs.some(function (l) { return l.failed; });
       if (allDone) {
         status.textContent = ''; status.appendChild(note(anyFail ? 'Finished with a problem - read the output below. The text can be copied to the Message center or sent to support.' : 'Finished.', anyFail ? 'warn' : 'ok'));
