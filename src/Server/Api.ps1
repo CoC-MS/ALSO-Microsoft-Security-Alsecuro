@@ -509,6 +509,19 @@ function Api-Assess($Body) {
 function Get-AsoKpiMap($Result) { $m = @{}; if ($Result) { foreach ($k in @($Result.Kpis)) { $m[[string]$k.Key] = $k.Value } }; $m }
 function Get-AsoSevRank([string]$s) { switch ($s) { 'Critical' { 0 } 'High' { 1 } 'Medium' { 2 } 'Low' { 3 } default { 4 } } }
 
+function Get-AsoDashboardTiles {
+    # every box gets the report it stands for: the result + table of its drill definition, else the first result of its category / sub-category (so future boxes work without extra setup)
+    $cfg = Get-AsoCategoryConfig; $defs = Get-AsoDrillDefs
+    foreach ($t in @($cfg.tiles)) {
+        $o = $t.PSObject.Copy(); $rep = $null; $dd = if ($t.drill) { $defs[[string]$t.drill] } else { $null }
+        if ($dd) { $rep = [pscustomobject]@{ result = [string]$dd.R; table = [string]$dd.T } }
+        else {
+            foreach ($p in $cfg.resultDefaults.PSObject.Properties) { if ([string]$p.Value.cat -eq [string]$t.cat -and ([string]$p.Value.sub -eq [string]$t.sub -or [string]$t.sub -in '*', 'Pinned')) { $rep = [pscustomobject]@{ result = [string]$p.Name; table = '' }; break } }
+        }
+        $o | Add-Member -NotePropertyName report -NotePropertyValue $rep -Force; $o
+    }
+}
+
 function Api-Dashboard {
     $cfg = Get-AsoConfig; $ah = if ($cfg.refresh.assessmentHours) { [double]$cfg.refresh.assessmentHours } else { 6 }
     $rows = @(Get-AsoCustomerRows); $matrix = New-Object System.Collections.Generic.List[object]
@@ -541,12 +554,12 @@ function Api-Dashboard {
     @{ ok = $true; generated = (Get-Date).ToString('HH:mm:ss'); generatedUtc = (Get-Date).ToUniversalTime().ToString('o'); refreshHours = $ah
         totals = @{ avgSecureScore = $(if (@($matrix | Where-Object { $null -ne $_.secureScore }).Count) { [math]::Round((@($matrix | Where-Object { $null -ne $_.secureScore }) | Measure-Object secureScore -Average).Average, 1) } else { $null }); customers = $rows.Count; assessed = $assessed.Count; avgScore = $(if ($assessed.Count) { [int][math]::Round(($assessed | Measure-Object score -Average).Average) } else { $null }); critical = [int](($rows | Measure-Object critical -Sum).Sum); high = [int](($rows | Measure-Object high -Sum).Sum)
             alertsHigh = $alerts.Count; keyRisks = @{ vulnCritical = [int](($matrix | Measure-Object vulnCritical -Sum).Sum); vulnHigh = [int](($matrix | Measure-Object vulnHigh -Sum).Sum); vulnExploit = [int](($matrix | Measure-Object vulnExploit -Sum).Sum); gaEligible = [int](($matrix | Measure-Object gaEligible -Sum).Sum); globalAdmins = [int](($matrix | Measure-Object globalAdmins -Sum).Sum); permPriv = [int](($matrix | Measure-Object permPriv -Sum).Sum); adminNoPhish = [int](($matrix | Measure-Object adminNoPhish -Sum).Sum); adminNoMfa = [int](($matrix | Measure-Object adminNoMfa -Sum).Sum); criticalApps = [int](($matrix | Measure-Object criticalApps -Sum).Sum); dangerousApps = [int](($matrix | Measure-Object dangerousApps -Sum).Sum); expiredCreds = [int](($matrix | Measure-Object expiredCreds -Sum).Sum); caGaps = [int](($matrix | Measure-Object caGaps -Sum).Sum); tsDrift = [int](($matrix | Measure-Object drift -Sum).Sum); tsHigh = [int](($matrix | Measure-Object tsHigh -Sum).Sum); azureFindings = [int](($matrix | Measure-Object azureNc -Sum).Sum); azureHigh = [int](($matrix | Measure-Object azureHigh -Sum).Sum) }; reauth = @($rows | Where-Object { $_.action }).Count; stale = @($matrix | Where-Object stale).Count }
-        customers = @($matrix | Sort-Object @{e = { if ($null -eq $_.score) { -1 } else { $_.score } } }); attention = $attSorted; alerts = $alertSorted; categories = @((Get-AsoCategoryConfig).categories); tiles = @((Get-AsoCategoryConfig).tiles); columns = @((Get-AsoCategoryConfig).columns) }
+        customers = @($matrix | Sort-Object @{e = { if ($null -eq $_.score) { -1 } else { $_.score } } }); attention = $attSorted; alerts = $alertSorted; categories = @((Get-AsoCategoryConfig).categories); tiles = @(Get-AsoDashboardTiles); columns = @((Get-AsoCategoryConfig).columns) }
 }
 
 
-function Api-Drill($Query) {
-    $defs = @{
+function Get-AsoDrillDefs {
+    @{
         globalAdmins  = @{ Title = 'Global administrators (active and eligible via PIM, direct and via groups)'; R = 'Roles'; T = 'globaladmins'; F = { $true }; C = 'Principal', 'Upn', 'Type', 'Access', 'Via', 'Duration' }
         gaEligible    = @{ Title = 'Global administrators that are eligible via PIM (direct and via PIM groups)'; R = 'Roles'; T = 'globaladmins'; F = { $_.Access -like 'Eligible*' }; C = 'Principal', 'Upn', 'Type', 'Access', 'Via', 'Duration' }
         permPriv      = @{ Title = 'Permanent privileged roles (no PIM)'; R = 'Roles'; T = 'entra'; F = { $_.Privileged -and $_.State -in 'Active (permanent)', 'Active' -and $_.Via -eq 'Direct' -and $_.Type -in 'User', 'Guest' }; C = 'Role', 'Principal', 'Upn', 'State' }
@@ -578,6 +591,9 @@ function Api-Drill($Query) {
         tsDriftData   = @{ Title = 'SharePoint / email settings that differ from the baseline'; R = 'TenantSettings'; T = 'settings'; F = { $_.Status -eq 'Drift' -and (Get-AsoCategory 'TenantSettings' ([string]$_.Area)).Sub -eq 'Data' }; C = 'Area', 'Setting', 'Severity', 'Current', 'Expected' }
         caGaps        = @{ Title = 'Conditional Access gaps'; R = 'ConditionalAccess'; T = 'gaps'; F = { $_.Status -notin 'Covered', 'OK', 'Pass' }; C = 'Check', 'Severity', 'Status', 'Detail' }
     }
+}
+function Api-Drill($Query) {
+    $defs = Get-AsoDrillDefs
     $d = $defs[[string]$Query['metric']]; if (-not $d) { return New-AsoErr 'Unknown metric.' }
     $rows = New-Object System.Collections.Generic.List[object]; $cols = $null
     foreach ($c in Get-AsoCustomers) {

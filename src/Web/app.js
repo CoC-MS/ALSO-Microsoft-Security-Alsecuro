@@ -448,7 +448,7 @@ function showConsentLinks(ids) {
     document.body.appendChild(ov);
   });
 }
-function openReport(id, page) { var w = window.open('about:blank', '_blank'); api('POST', 'report', { tenantId: id, page: page || '' }).then(function (r) { if (r && r.ok !== false && r.url) { w.location = r.url + '#theme=' + document.documentElement.getAttribute('data-theme') + (page ? '' : repHashParams()); } else { if (w) { w.close(); } toast((r && r.error) || 'No report yet.', true); } }); }
+function openReport(id, page, table) { var w = window.open('about:blank', '_blank'); api('POST', 'report', { tenantId: id, page: page || '' }).then(function (r) { if (r && r.ok !== false && r.url) { w.location = r.url + '#theme=' + document.documentElement.getAttribute('data-theme') + (page ? (table ? '&table=' + encodeURIComponent(table) : '') : repHashParams()); } else { if (w) { w.close(); } toast((r && r.error) || 'No report yet.', true); } }); }
 function reportCell(td, r) { td.appendChild(btn('Read full report', 'sm', function (e) { e.stopPropagation(); openReport(r.tenantId); })); }
 function showReport(id) {
   api('POST', 'report', { tenantId: id }).then(function (r) {
@@ -457,9 +457,9 @@ function showReport(id) {
     else { view.repbox.style.display = 'none'; toast((r && r.error) || 'No report yet.', true); }
   });
 }
-function clickTile(label, value, cls, action, small) {
+function clickTile(label, value, cls, action, small, tile) {
   var t = el('div', { class: 'tile click ' + (small ? 'small ' : '') + (cls || ''), tabindex: '0', role: 'button', title: 'Click for details' }, [el('div', { class: 'v', text: String(value) }), el('div', { class: 'l', text: label }), el('div', { class: 'hint', text: 'Click for details' })]);
-  var go = function () { dashDetail(label, action); }; t.onclick = go; t.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } };
+  var go = function () { dashOpen(label, tile, null, action, action); }; t.onclick = go; t.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } };
   return t;
 }
 function dashDetail(label, action, tid, fb) {
@@ -581,9 +581,25 @@ function exportAlertsCsv() {
 
 /* ---------- Dashboard: Microsoft 365 / Azure sections with category, sub-category and customer filters ---------- */
 function dashState() { var s = S.ui.dashFilter; if (!s || typeof s !== 'object') { s = { cat: '', sub: '', customers: [] }; } s.customers = s.customers || []; return s; }
-function clickTileMulti(label, value, cls, drill, tids, fb) {
+function dashOpen(label, tile, tids, action, fb) {
+  // a box opens the detailed report it stands for in a NEW WINDOW: directly for one customer, otherwise a per-customer list (worst first) with an Open report button each
+  var rep = tile && tile.report && tile.report.result ? tile.report : null; var d = view.dlast || {};
+  if (!rep) { dashDetail(label, action, tids, fb); return; }
+  var scope = (d.customers || []).filter(function (c) { return !tids || tids.indexOf(c.tenantId) >= 0; });
+  if (scope.length === 1) { openReport(scope[0].tenantId, rep.result, rep.table); return; }
+  var field = tile.field && tile.field.charAt(0) !== '@' ? tile.field : '';
+  var rows = scope.map(function (c, i) { var v = field ? Number(c[field]) : NaN; return { k: i, tenantId: c.tenantId, name: c.name, value: isNaN(v) ? '' : v }; }).sort(function (a, b) { return (b.value === '' ? -1 : b.value) - (a.value === '' ? -1 : a.value); });
+  var box = view.ddetail; if (!box) { return; }
+  box.textContent = ''; box.appendChild(el('div', { class: 'detailhead' }, [el('h2', { text: label + ' - open the detailed report' }), btn('Close', 'sm', function () { box.textContent = ''; })]));
+  box.appendChild(el('p', { class: 'muted', text: 'Choose a customer: the report opens in a new window at the table behind this box.' }));
+  var tb = makeTable({ key: 'k', search: false, max: 360, columns: [{ k: 'name', l: 'Customer' }, { k: 'value', l: 'This box', num: true }, { k: 'tenantId', l: 'Report', render: function (td, r) { td.appendChild(btn('Open report', 'sm primary', function (e) { e.stopPropagation(); openReport(r.tenantId, rep.result, rep.table); })); } }], rows: rows, empty: 'No customers.' });
+  box.appendChild(tb.el);
+  box.appendChild(el('div', { class: 'toolbar' }, [btn('Show the combined list instead', '', function () { dashDetail(label, action, tids, fb); })]));
+  box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+function clickTileMulti(label, value, cls, drill, tids, fb, tile) {
   var t = el('div', { class: 'tile click small ' + (cls || ''), tabindex: '0', role: 'button', title: 'Click for details' }, [el('div', { class: 'v', text: String(value) }), el('div', { class: 'l', text: label }), el('div', { class: 'hint', text: 'Click for details' })]);
-  var go = function () { dashDetail(label, 'drill:' + drill, tids && tids.length ? tids : null, fb); }; t.onclick = go; t.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } };
+  var go = function () { dashOpen(label, tile, tids && tids.length ? tids : null, drill && drill.indexOf('cat:') === 0 ? drill : 'drill:' + drill, fb); }; t.onclick = go; t.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } };
   return t;
 }
 function singlePicker(label, options, current, onPick) {
@@ -657,7 +673,7 @@ function drawDashboard() {
   function tsev(t, v) { if (t.sev === 'first') { return 'first'; } if (t.sev === 'auto') { return avg === null ? '' : (avg >= 70 ? 'ok' : avg >= 50 ? 'warn' : 'bad'); } return v ? t.sev : 'ok'; }
   function newBadge(node, t) { if (t.isNew) { node.appendChild(el('span', { class: 'badge newb', text: 'New' })); } return node; }
   view.dtiles.textContent = '';
-  dashOrdered(TL.filter(function (t) { return t.pinned && !t.hidden; }), 'pinned', L).forEach(function (t) { var v = tval(t); view.dtiles.appendChild(newBadge(clickTile(t.label, v, tsev(t, v), t.drill || ('cat:' + t.cat + '|' + (t.sub || ''))), t)); });
+  dashOrdered(TL.filter(function (t) { return t.pinned && !t.hidden; }), 'pinned', L).forEach(function (t) { var v = tval(t); view.dtiles.appendChild(newBadge(clickTile(t.label, v, tsev(t, v), t.drill || ('cat:' + t.cat + '|' + (t.sub || '')), false, t), t)); });
   // sections
   var box = view.dsections; box.textContent = '';
   (r.categories || []).forEach(function (cat) {
@@ -667,11 +683,11 @@ function drawDashboard() {
     (cat.subs || []).forEach(function (sub) {
       if (D.sub && D.sub !== sub.id) { return; }
       var blk = el('div', { class: 'catblk' }); blk.appendChild(el('h3', { text: sub.title })); var grid = el('div', { class: 'tiles wide' });
-      dashOrdered(tiles.filter(function (t) { return !t.pinned && !t.hidden && t.cat === cat.id && t.sub === sub.id; }), cat.id + '|' + sub.id, L).forEach(function (t) { var n = sum(t.field); grid.appendChild(newBadge(clickTileMulti(t.label, n, n ? t.sev : 'ok', t.drill || ('cat:' + t.cat + '|' + (t.sub || '')), tids, 'cat:' + t.cat + '|' + (t.sub || '')), t)); });
+      dashOrdered(tiles.filter(function (t) { return !t.pinned && !t.hidden && t.cat === cat.id && t.sub === sub.id; }), cat.id + '|' + sub.id, L).forEach(function (t) { var n = sum(t.field); grid.appendChild(newBadge(clickTileMulti(t.label, n, n ? t.sev : 'ok', t.drill || ('cat:' + t.cat + '|' + (t.sub || '')), tids, 'cat:' + t.cat + '|' + (t.sub || ''), t), t)); });
       if (cat.id === 'Azure') { var az = 0; rows.forEach(function (c) { if (c.azSubs && c.azSubs[sub.id]) { az += Number(c.azSubs[sub.id]); } }); if (az || !grid.childNodes.length) { grid.appendChild(clickTileMulti(sub.title + ' - baseline findings', az, az ? 'warn' : 'ok', 'azureFindings', tids)); } }
       if (grid.childNodes.length) { blk.appendChild(grid); sec.appendChild(blk); shownAny = true; }
     });
-    if (cat.id === 'Azure' && !D.sub) { var all = dashOrdered(tiles.filter(function (t) { return !t.pinned && !t.hidden && t.cat === cat.id && t.sub === '*'; }), cat.id + '|*', L); if (all.length) { var g2 = el('div', { class: 'tiles wide' }); all.forEach(function (t) { var n = sum(t.field); g2.appendChild(newBadge(clickTileMulti(t.label, n, n ? t.sev : 'ok', t.drill || ('cat:' + t.cat + '|' + (t.sub || '')), tids, 'cat:' + t.cat + '|' + (t.sub || '')), t)); }); var b2 = el('div', { class: 'catblk' }, [el('h3', { text: 'Azure - all sub-categories' }), g2]); sec.insertBefore(b2, sec.childNodes[1] || null); shownAny = true; } }
+    if (cat.id === 'Azure' && !D.sub) { var all = dashOrdered(tiles.filter(function (t) { return !t.pinned && !t.hidden && t.cat === cat.id && t.sub === '*'; }), cat.id + '|*', L); if (all.length) { var g2 = el('div', { class: 'tiles wide' }); all.forEach(function (t) { var n = sum(t.field); g2.appendChild(newBadge(clickTileMulti(t.label, n, n ? t.sev : 'ok', t.drill || ('cat:' + t.cat + '|' + (t.sub || '')), tids, 'cat:' + t.cat + '|' + (t.sub || ''), t), t)); }); var b2 = el('div', { class: 'catblk' }, [el('h3', { text: 'Azure - all sub-categories' }), g2]); sec.insertBefore(b2, sec.childNodes[1] || null); shownAny = true; } }
     if (shownAny) { box.appendChild(sec); }
   });
   if (!box.childNodes.length) { box.appendChild(note('Nothing to show for this filter.')); }
@@ -758,7 +774,7 @@ var pageBuilders = {
     m.appendChild(heading('POLICIES', 'Remediation / Deployment', 'Deploy the ALSO baseline to your customers safely: Conditional Access policies are created OFF and Intune policies unassigned, so nothing is switched on or assigned until you do it. Every deployment can be undone.'));
     function big(title, text, fn) { return el('button', { class: 'bigbtn', type: 'button', onclick: fn }, [el('b', { text: title }), el('span', { text: text })]); }
     m.appendChild(el('div', { class: 'bigbtns' }, [
-      big('Guided deployment', 'Step by step: choose customers, choose what to deploy (by licence, by solution, tenant-wide settings or fixes from findings), review, preview, deploy.', function () { openDeployWizard(); }),
+      big('Guided deployment/remediation', 'Step by step: choose customers, choose what to deploy (by licence, by solution, tenant-wide settings or fixes from findings), review, preview, deploy.', function () { openDeployWizard(); }),
       big('Manual deployment (JSON files)', 'Choose a folder of policy JSON files, compare it with the customers and deploy what is missing.', function () { openDeployWizard({ mode: 'import' }); }),
       big('Undo / Delete', 'Undo the last deployment, or delete selected policies in a customer tenant - everything that is there, whether it came from the ALSO templates or not.', function () { openUndoDeleteChooser(); })]));
     m.appendChild(el('p', { class: 'muted', text: 'Policies come from the ALSO GitHub repositories (see the status line at the bottom for the last sync).' }));
@@ -1016,7 +1032,7 @@ function openDeployWizard(opts) {
   opts = opts || {};
   var W = { cust: {}, mode: opts.mode || 'auto', rows: [], plan: null, caState: 'off', bg: '', sel: [], setIds: [], preview: null, result: null, importInfo: S.importId ? 'A folder is already imported - compare it, or choose another.' : 'No folder chosen yet.' };
   selIds().forEach(function (i) { W.cust[i] = true; });
-  var sh = wzShell(opts.title || (opts.mode === 'import' ? 'Manual deployment (JSON files)' : 'Guided deployment'));
+  var sh = wzShell(opts.title || (opts.mode === 'import' ? 'Manual deployment (JSON files)' : 'Guided deployment/remediation'));
   var LABEL = { customers: 'Customers', what: opts.mode === 'import' ? 'JSON folder' : 'What to deploy', check: 'Check tenants', review: 'Review', options: 'Preview', deploy: 'Deploy', result: 'Result' };
   function flow() { if (W.mode === 'purview' || W.mode === 'azure') { return ['customers', 'what', 'options', 'result']; } return (W.mode === 'settings' || W.mode === 'breakglass') ? ['customers', 'what', 'options', 'deploy', 'result'] : ['customers', 'what', 'check', 'review', 'options', 'deploy', 'result']; }
   var cur = 'customers';
@@ -1145,16 +1161,23 @@ function openDeployWizard(opts) {
       sh.body.appendChild(note('The ALSO Purview toolkit (repository CoC-MS/ALSO-Microsoft-Security-Purview) runs in the background (no console window); Microsoft sign-in windows open for Exchange Online, Security & Compliance and SharePoint. Always start with the preview (-WhatIf). The toolkit needs Purview licences - Business Premium customers get the BP subset.'));
       [['Tenant settings (audit, label co-authoring ...)', 'tenantSettings'], ['Sensitivity labels and label policies', 'labels'], ['Data loss prevention (DLP) policies', 'dlp'], ['Retention (optional, off by default)', 'retention'], ['AI governance controls (Copilot)', 'ai'], ['Adopt existing objects with the same names', 'adopt'], ['Only the Business Premium subset (BP)', 'bp']].forEach(function (x) { sh.body.appendChild(mkc(x[0], x[1])); });
     }
+    if (W.mode === 'auto') {
+      var pc = check('Deploy the ALSO policies for each customer\'s licence (Intune, Conditional Access, ...)', W.policies !== false); pc.input.onchange = function () { W.policies = pc.input.checked; draw(); };
+      sh.body.insertBefore(pc.el, sh.body.children[2] || null);
+      sh.body.appendChild(note('Untick the box above to run only the platform items below (for example Azure remediation) - no policy scan is made.', 'ok'));
+    }
+    if (W.mode === 'manual') { sh.body.appendChild(note('Only the ticked solutions are scanned. With no solution ticked, the platform items below start on their own.', 'ok')); var clr = el('a', { href: '#', text: 'Clear all ticked solutions', onclick: function (e) { e.preventDefault(); view.solSel = {}; S.ui.sol = {}; saveUi({ sol: {} }); draw(); } }); sh.body.appendChild(el('p', {}, [clr])); }
     if (W.mode === 'auto' || W.mode === 'manual') { sh.body.appendChild(platformBoxes()); }
     if (needContent) { sh.body.appendChild(cc.el); }
     sh.nav(prev('what'), function () {
       var pend = (W.mode === 'auto' || W.mode === 'manual') ? addonList() : null;
+      if (W.mode === 'auto' && W.policies === false) { if (pend && pend.length) { startAddons(pend); return; } toast('Tick at least one item under "Tenant and platform", or tick the policies box.', true); return; }
       if (W.mode === 'manual' && !manualFams().length) { if (pend && pend.length) { startAddons(pend); return; } toast('Tick at least one solution or an item under "Also include".', true); return; }
       if (pend) { W.pending = pend; }
       if (W.mode === 'import' && !S.importId) { toast('Choose a folder first.', true); return; }
       if (W.mode === 'settings') { W.setIds = W.tset.selected(); if (!W.setIds.length) { toast('Tick at least one setting.', true); return; } }
       go(nextOf('what'));
-    }, (W.mode === 'settings' || W.mode === 'breakglass' || W.mode === 'purview' || W.mode === 'azure') ? 'Next: preview' : 'Next: check the customers');
+    }, (W.mode === 'settings' || W.mode === 'breakglass' || W.mode === 'purview' || W.mode === 'azure') ? 'Next: preview' : ((W.mode === 'auto' && W.policies === false) || (W.mode === 'manual' && !manualFams().length)) && addonList().length ? 'Next: start ' + ADDON_LABEL[addonList()[0]] : 'Next: check the customers');
   }
   function dCheck() {
     var fixes = W.mode === 'fixes';
