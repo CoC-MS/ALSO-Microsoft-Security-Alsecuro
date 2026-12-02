@@ -12,10 +12,17 @@ function Get-AsoCloneTypes {
     @(
         @{ Id = 'NamedLocation'; Title = 'Named locations'; Kind = 'collection'; List = '/identity/conditionalAccess/namedLocations'; Key = 'displayName'; Create = '/identity/conditionalAccess/namedLocations'; Update = 'PATCH'; Order = 1; Risk = 'Low' }
         @{ Id = 'AuthorizationPolicy'; Title = 'Tenant user & guest settings'; Kind = 'singleton'; List = '/policies/authorizationPolicy'; Update = 'PATCH'; Order = 2; Risk = 'Medium'
-            Keep = 'allowInvitesFrom', 'allowedToSignUpEmailBasedSubscriptions', 'allowedToUseSSPR', 'allowEmailVerifiedUsersToJoinOrganization', 'blockMsolPowerShell', 'guestUserRoleId', 'defaultUserRolePermissions' }
+            Keep = 'allowInvitesFrom', 'allowedToSignUpEmailBasedSubscriptions', 'allowedToUseSSPR', 'allowEmailVerifiedUsersToJoinOrganization', 'blockMsolPowerShell', 'guestUserRoleId', 'defaultUserRolePermissions', 'allowExternalIdentitiesToLeave' }
         @{ Id = 'AuthMethodConfig'; Title = 'Authentication methods policy'; Kind = 'collection'; List = '/policies/authenticationMethodsPolicy'; ListProp = 'authenticationMethodConfigurations'; Key = 'id'; Update = 'PATCH'; UpdatePath = '/policies/authenticationMethodsPolicy/authenticationMethodConfigurations'; NoCreate = $true; Order = 3; Risk = 'Medium'
             Drop = 'includeTargets', 'excludeTargets' }
         @{ Id = 'AdminConsentRequestPolicy'; Title = 'Admin consent workflow'; Kind = 'singleton'; List = '/policies/adminConsentRequestPolicy'; Update = 'PUT'; Order = 4; Risk = 'Low'; Keep = 'isEnabled', 'notifyReviewers', 'remindersEnabled', 'requestDurationInDays' }
+        @{ Id = 'AuthFlowsPolicy'; Title = 'Guest self-service sign-up (user flows)'; Kind = 'singleton'; List = '/policies/authenticationFlowsPolicy'; Update = 'PATCH'; Order = 4; Risk = 'Low'; Keep = 'selfServiceSignUp' }
+        @{ Id = 'SecurityDefaults'; Title = 'Security defaults'; Kind = 'singleton'; List = '/policies/identitySecurityDefaultsEnforcementPolicy'; Update = 'PATCH'; Order = 4; Risk = 'High'; Keep = 'isEnabled' }
+        @{ Id = 'DeviceRegistration'; Title = 'Device settings (MFA to join, Windows LAPS)'; Kind = 'singleton'; List = '/policies/deviceRegistrationPolicy'; Update = 'PATCH'; Order = 4; Risk = 'Medium'; Keep = 'multiFactorAuthConfiguration', 'localAdminPassword' }
+        @{ Id = 'SharePointSettings'; Title = 'SharePoint and OneDrive sharing settings'; Kind = 'singleton'; List = '/admin/sharepoint/settings'; Update = 'PATCH'; Order = 4; Risk = 'Medium'; Keep = 'sharingCapability', 'isResharingByExternalUsersEnabled', 'isLegacyAuthProtocolsEnabled', 'isRequireAcceptingUserToMatchInvitedUserEnabled' }
+        @{ Id = 'AppManagementPolicy'; Title = 'Application policies (Enterprise applications)'; Kind = 'singleton'; List = '/policies/defaultAppManagementPolicy'; Update = 'PATCH'; Order = 4; Risk = 'Medium'; Keep = 'isEnabled', 'applicationRestrictions', 'servicePrincipalRestrictions' }
+        @{ Id = 'EnrollmentRestrictions'; Title = 'Intune enrollment restrictions (default, personally owned devices)'; Kind = 'singleton'; List = '/deviceManagement/deviceEnrollmentConfigurations/{tenantId}_DefaultPlatformRestrictions'; Update = 'PATCH'; Order = 4; Risk = 'Medium'; Keep = '@odata.type', 'iosRestriction', 'androidRestriction', 'androidForWorkRestriction', 'macOSRestriction', 'windowsRestriction' }
+        @{ Id = 'PimRoleSettings'; Title = 'PIM: authentication context on role activation'; Kind = 'singleton'; List = 'pim'; Update = 'PATCH'; Order = 11; Risk = 'High'; Keep = 'roles' }
         @{ Id = 'IntuneCompliancePolicy'; Title = 'Intune compliance policies'; Kind = 'collection'; List = '/deviceManagement/deviceCompliancePolicies'; Key = 'displayName'; Create = '/deviceManagement/deviceCompliancePolicies'; Update = 'PATCH'; Order = 5; Risk = 'Medium' }
         @{ Id = 'IntuneSettingsCatalog'; Title = 'Intune settings catalog policies'; Kind = 'collection'; List = '/deviceManagement/configurationPolicies'; Key = 'name'; Create = '/deviceManagement/configurationPolicies'; Update = 'PUT'; Settings = $true; Beta = $true; Order = 6; Risk = 'Medium' }
         @{ Id = 'IntuneDeviceConfiguration'; Title = 'Intune device configuration profiles'; Kind = 'collection'; List = '/deviceManagement/deviceConfigurations'; Key = 'displayName'; Create = '/deviceManagement/deviceConfigurations'; Update = 'PATCH'; Beta = $true; Order = 7; Risk = 'Medium' }
@@ -146,7 +153,17 @@ function Get-AsoCloneResources {
     <# Reads one type from a tenant. Returns raw objects (id included). #>
     param($Tenant, $Type, [switch]$NoSettings)
     $beta = [bool]$Type.Beta
-    if ($Type.Kind -eq 'singleton') { $r = Invoke-AsoGraph -Tenant $Tenant -Uri $Type.List -Beta:$beta; return @($r) }
+    if ($Type.Id -eq 'PimRoleSettings') {
+        # per privileged role: which authentication context (if any) is required on activation
+        $roles = [ordered]@{}
+        foreach ($role in Get-AsoPimRoles) {
+            $pid1 = Get-AsoPimPolicyId $Tenant $role.id; if (-not $pid1) { continue }
+            $rc = Invoke-AsoGraph -Tenant $Tenant -Uri "/policies/roleManagementPolicies/$pid1/rules/AuthenticationContext_EndUser_Assignment"
+            $roles[$role.name] = [pscustomobject]@{ authContext = $(if ($rc.isEnabled -and $rc.claimValue) { [string]$rc.claimValue } else { '' }) }
+        }
+        return @(([pscustomobject]@{ id = 'pim'; roles = [pscustomobject]$roles }) | ConvertTo-Json -Depth 6 | ConvertFrom-Json)
+    }
+    if ($Type.Kind -eq 'singleton') { $r = Invoke-AsoGraph -Tenant $Tenant -Uri ([string]$Type.List).Replace('{tenantId}', [string]$Tenant.TenantId) -Beta:$beta; return @($r) }
     $uri = $Type.List
     if ($Type.ListProp) { $r = Invoke-AsoGraph -Tenant $Tenant -Uri $uri -Beta:$beta; return @($r.$($Type.ListProp)) }
     $items = @(Invoke-AsoGraph -Tenant $Tenant -Uri $uri -Beta:$beta)
@@ -422,6 +439,24 @@ function Invoke-AsoCloneApply {
                     }
                     $body['grantControls']['authenticationStrength'] = @{ id = $asId }
                 }
+                if ($d.Id -eq 'PimRoleSettings') {
+                    # only SETS a required authentication context where the source has one; the target needs Entra ID P2, the same context id and an enabled CA policy with a grant control that requires it
+                    $r.Action = 'PIM role settings'; $msgs = New-Object System.Collections.Generic.List[string]; $okN = 0; $badN = 0
+                    $info = Get-AsoPimAuthContextInfo -Tenant $Tenant; $want = $body['roles']
+                    foreach ($rn in @($want.Keys)) {
+                        $cid = [string]$want[$rn]['authContext']; if (-not $cid) { continue }
+                        $role = @(Get-AsoPimRoles | Where-Object { $_.name -eq $rn })[0]; if (-not $role) { continue }
+                        $cx = @($info.contexts | Where-Object { [string]$_.id -eq $cid })[0]
+                        if (-not $info.p2) { $msgs.Add("$($rn): no Entra ID P2"); $badN++; continue }
+                        if (-not $cx) { $msgs.Add("$($rn): authentication context $cid does not exist in this tenant"); $badN++; continue }
+                        if (-not $cx.ready) { $msgs.Add("$($rn): no enabled Conditional Access policy with a grant control requires $cid - $($cx.name)"); $badN++; continue }
+                        $x = Set-AsoPimAuthContext -Tenant $Tenant -RoleName $rn -RoleId $role.id -ContextId $cid -ContextName ([string]$cx.name) -Dry:([bool]$WhatIf) -Rp $rp
+                        $msgs.Add("$($rn): $($x.Outcome)$(if ($x.Detail -and $x.Outcome -eq 'Failed') { ' - ' + $x.Detail })"); if ($x.Outcome -in 'Updated', 'WhatIf') { $okN++ } else { $badN++ }
+                    }
+                    $r.Outcome = if ($WhatIf) { 'WhatIf' } elseif ($okN -and -not $badN) { 'Updated' } elseif ($okN) { 'Partial' } elseif ($badN) { 'Skipped' } else { 'AlreadyPresent' }
+                    $r.Detail = $(if ($msgs.Count) { $msgs -join '; ' } else { 'Nothing to set (the source requires no authentication context)' })
+                    $results.Add([pscustomobject]$r); continue
+                }
                 if ($body.ContainsKey('omaSettings')) { foreach ($oma in @($body['omaSettings'])) { if ($oma -is [System.Collections.IDictionary]) { foreach ($rk in 'isEncrypted', 'secretReferenceValueId', 'isReadOnly') { if ($oma.Contains($rk)) { $oma.Remove($rk) } } } } }
                 $locMsgs = @(); if ($d.Id -eq 'NotificationTemplate' -and $body.ContainsKey('localizedNotificationMessages')) { $locMsgs = @($body['localizedNotificationMessages']); [void]$body.Remove('localizedNotificationMessages') }   # created one by one after the template
                 if ($d.Id -eq 'EnrollmentConfiguration' -and (Test-AsoDefaultEnrollmentPage -Name $row.Name -Body $body)) {
@@ -474,9 +509,9 @@ function Invoke-AsoCloneApply {
                         $r.Id = [string]$new.id; $r.Outcome = 'Created'; $r.Detail = $(if ($d.Id -eq 'ConditionalAccessPolicy' -and $isPackage) { "Created, state: $PackageCaState (review, pilot, then enable)" } elseif ($d.Id -eq 'ConditionalAccessPolicy' -and -not $RestoreOriginalState) { 'Created in REPORT-ONLY mode' } elseif ($d.Id -like 'Intune*' -or $d.Id -like 'AppProtection*') { 'Created without assignments' } else { 'Created' })
                     }
                 } else {
-                    $cur = if ($d.Kind -eq 'singleton') { Invoke-AsoGraph -Tenant $Tenant -Uri $d.List -Beta:([bool]$d.Beta) } elseif ($d.UpdatePath) { Invoke-AsoGraph -Tenant $Tenant -Uri "$($d.UpdatePath)/$($row.CurrentId)" -Beta:([bool]$d.Beta) } else { Invoke-AsoGraph -Tenant $Tenant -Uri "$($d.List)/$($row.CurrentId)" -Beta:([bool]$d.Beta) }
+                    $cur = if ($d.Id -eq 'PimRoleSettings') { $null } elseif ($d.Kind -eq 'singleton') { Invoke-AsoGraph -Tenant $Tenant -Uri ([string]$d.List).Replace('{tenantId}', [string]$Tenant.TenantId) -Beta:([bool]$d.Beta) } elseif ($d.UpdatePath) { Invoke-AsoGraph -Tenant $Tenant -Uri "$($d.UpdatePath)/$($row.CurrentId)" -Beta:([bool]$d.Beta) } else { Invoke-AsoGraph -Tenant $Tenant -Uri "$($d.List)/$($row.CurrentId)" -Beta:([bool]$d.Beta) }
                     if ($d.Id -eq 'ConditionalAccessPolicy') { $body.Remove('state'); if ($Snapshot.mode -eq 'Portable') { Merge-AsoCaTenantRefs -Body $body -Current $cur } }
-                    $path = if ($d.UpdatePath) { "$($d.UpdatePath)/$($row.CurrentId)" } elseif ($d.Kind -eq 'singleton') { $d.List } else { "$($d.List)/$($row.CurrentId)" }
+                    $path = if ($d.UpdatePath) { "$($d.UpdatePath)/$($row.CurrentId)" } elseif ($d.Kind -eq 'singleton') { ([string]$d.List).Replace('{tenantId}', [string]$Tenant.TenantId) } else { "$($d.List)/$($row.CurrentId)" }
                     if ($d.Id -eq 'AuthMethodConfig' -and -not $body.Contains('@odata.type') -and $cur.'@odata.type') { $body['@odata.type'] = $cur.'@odata.type' }
                     $r.Action = "$($d.Update) $path"
                     if ($WhatIf) { $r.Outcome = 'WhatIf'; $r.Detail = "Would update $($row.Diff.Count) propert$(if ($row.Diff.Count -eq 1) { 'y' } else { 'ies' })" }
