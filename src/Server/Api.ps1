@@ -35,6 +35,18 @@ function Add-AsoWebJob {
     $info.id
 }
 
+function Get-AsoJobHistoryFile { Join-Path (Get-AsoDataDir) 'job-history.json' }
+function Get-AsoJobHistoryPersisted { $o = Read-AsoJson (Get-AsoJobHistoryFile); if ($o) { @($o) } else { @() } }
+function Add-AsoJobHistoryPersisted($Info) {
+    # Message center history that survives restarts: job name, outcome, summary and error text only (no tokens), newest first, last 200.
+    try {
+        $scrub = { param($t) $x = [string]$t; $x = [regex]::Replace($x, 'eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{5,}', '[token removed]'); $x = [regex]::Replace($x, '(?i)(refresh_token|access_token|password|secret)["''\s:=]+[^\s",;]{6,}', '$1=[removed]'); if ($x.Length -gt 4000) { $x.Substring(0, 4000) + '...' } else { $x } }
+        $e = [pscustomobject]@{ id = [int]$Info.id; name = [string]$Info.name; state = [string]$Info.state; summary = (& $scrub $Info.summary); error = (& $scrub $Info.error); started = [string]$Info.started; finished = [string]$Info.finished }
+        $all = @(@($e) + @(Get-AsoJobHistoryPersisted | Where-Object { -not ([string]$_.started -eq $e.started -and [string]$_.name -eq $e.name) }) | Select-Object -First 200)
+        Save-AsoJson -Object $all -Path (Get-AsoJobHistoryFile) -Depth 4
+    } catch { }
+}
+
 function Format-AsoOutcomeSummary($Rows, [string]$Prefix) {
     $o = @($Rows | Where-Object { $_.PSObject.Properties['Outcome'] -and $_.Outcome }); $f = @($o | Where-Object Outcome -eq 'Failed')
     "$Prefix " + ((($o | Group-Object Outcome | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', ')) + $(if ($f.Count) { ' | Failures: ' + (($f | Select-Object -First 4 | ForEach-Object { "$($_.Name): $($_.Detail)" }) -join ' || ') } else { '' })
@@ -51,7 +63,7 @@ function Invoke-AsoTick {
         $st = Get-AsoJobState $j; $j.Info.finished = (Get-Date).ToUniversalTime().ToString('o')
         if ($st.Failed) { $j.Info.state = 'failed'; $j.Info.error = [string]$st.Error; Write-AsoLog "$($j.Name) failed: $($st.Error)" 'ERROR' } else { $j.Info.state = 'done' }
         if ($j.OnDone) { try { $sum = & $j.OnDone $st; if ($sum) { $j.Info.summary = [string]($sum | Select-Object -Last 1) } } catch { Write-AsoLog "OnDone error ($($j.Name)): $($_.Exception.Message)" 'ERROR' } }
-        if (-not $j.Info.quiet -or $st.Failed) { $script:JobHistory.Insert(0, $j.Info); if ($script:JobHistory.Count -gt 25) { $script:JobHistory.RemoveAt(25) } }
+        if (-not $j.Info.quiet -or $st.Failed) { Add-AsoJobHistoryPersisted $j.Info; $script:JobHistory.Insert(0, $j.Info); if ($script:JobHistory.Count -gt 25) { $script:JobHistory.RemoveAt(25) } }
         if (@($script:ActiveJobs | Where-Object { -not $_.Info.quiet }).Count -eq 0) { $script:Progress.value = 0 }
     }
     if ($script:ConsoleProc -and $script:ConsoleProc.HasExited) { $script:ConsoleProc = $null; if ($script:ConsoleOnExit) { $cb = $script:ConsoleOnExit; $script:ConsoleOnExit = $null; try { & $cb } catch { Write-AsoLog "Console exit hook: $($_.Exception.Message)" 'WARN' } } }
@@ -201,6 +213,7 @@ function Invoke-AsoApi {
         'GET state' { return Get-AsoApiState }
         'GET ping' { return @{ ok = $true } }
         'POST quit' { $script:Web.Running = $false; return @{ ok = $true } }
+        'GET messages' { return @{ ok = $true; jobs = @(Get-AsoJobHistoryPersisted) } }
         'GET log' {
             $f = Join-Path (Get-AsoSubDir 'logs') ('aso-{0}.log' -f (Get-Date).ToString('yyyyMMdd')); $pos = [long]($Query['pos']); if (-not $pos) { $pos = 0 }
             if (-not (Test-Path $f)) { return @{ ok = $true; pos = 0; text = '' } }

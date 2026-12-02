@@ -23,7 +23,7 @@ function badgeClass(v) {
   if (/^(low|ok|covered|on|compliant|full|indesiredstate|signed in|yes|done|resolved)/.test(v)) { return 'badge b-ok'; }
   return 'badge';
 }
-function toast(msg, err) { var t = el('div', { class: 'toast' + (err ? ' err' : ''), text: msg }); $('#toasts').appendChild(t); setTimeout(function () { t.remove(); }, err ? 9000 : 5500); }
+function toast(msg, err) { try { logMessage(err ? 'error' : 'ok', 'message', '', msg); } catch (e) { } var t = el('div', { class: 'toast' + (err ? ' err' : ''), text: msg }); $('#toasts').appendChild(t); setTimeout(function () { t.remove(); }, err ? 9000 : 5500); }
 function api(method, path, body) {
   var o = { method: method, credentials: 'same-origin', headers: { 'X-ALSecuro': '1', 'Content-Type': 'application/json' } };
   if (method !== 'GET') { o.body = JSON.stringify(body || {}); }
@@ -241,6 +241,7 @@ function updateChrome() {
   var tray = $('#jobtray'); tray.textContent = '';
   running.forEach(function (j) { var kids = [el('b', {}, [el('span', { class: 'spin' }), document.createTextNode(j.name)]), el('span', { class: 'muted', text: pr.text || 'working...' })]; if (/sign-in|Enable changes|More permissions|Re-authenticate|Grant access/i.test(j.name)) { kids.push(btn('Cancel sign-in', 'sm', function () { api('POST', 'signin/cancel', {}); toast('Sign-in cancelled.'); })); } tray.appendChild(el('div', { class: 'job' }, kids)); });
   if (s.queue && /^(Running|Queued)/.test(s.queue)) { tray.appendChild(el('div', { class: 'job' }, [el('b', { text: 'Console queue' }), el('span', { class: 'muted', text: s.queue })])); }
+  try { msgFromJobs(s.jobs); msgBadge(); } catch (e) { }
   var al = S.cache.alertsHigh; $$nav('alerts', al ? 'Alerts (' + al + ')' : 'Alerts');
 }
 function $$nav(p, label) { var a = $('#nav a[data-p="' + p + '"]'); if (a) { a.textContent = label; } }
@@ -1625,5 +1626,62 @@ function openGoldenManager() {
   box.appendChild(el('div', { class: 'mactions' }, [btn('Close', 'ghost', function () { ov.remove(); refreshPage(); }), btn('Import file', '', function () { file.click(); }), btn('Export file', '', function () { var g = tb.selected()[0]; if (!g) { toast('Select a golden configuration.', true); return; } window.location = '/api/golden/export?id=' + encodeURIComponent(g); }), btn('Delete', 'danger', function () { var g = tb.selected()[0]; if (g) { act('golden/delete', { id: g }).then(load); } }), file]));
   document.body.appendChild(ov); load();
 }
+
+
+/* ---------- Message center: history of messages, errors and job results ---------- */
+var MSG = { items: [], seen: {}, readAt: 0, loaded: false };
+function msgLoad() { MSG.readAt = Date.now(); try { var o = JSON.parse(localStorage.getItem('aso-msgs') || 'null'); if (o && o.items) { MSG.items = o.items; MSG.readAt = o.readAt || 0; MSG.seen = o.seen || {}; } } catch (e) { } MSG.loaded = true; }
+function msgSave() { try { if (MSG.items.length > 300) { MSG.items.length = 300; } localStorage.setItem('aso-msgs', JSON.stringify({ items: MSG.items, readAt: MSG.readAt, seen: MSG.seen })); } catch (e) { } }
+function logMessage(level, src, title, text, when, key) {
+  if (!MSG.loaded) { msgLoad(); }
+  var k = key || (src + '-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6));
+  if (key) { if (MSG.seen[key]) { return; } MSG.seen[key] = 1; }
+  MSG.items.unshift({ k: k, t: when || new Date().toISOString(), lvl: level, src: src, title: title || '', text: String(text || '') });
+  MSG.items.sort(function (a, b) { return a.t < b.t ? 1 : -1; }); msgSave(); msgBadge();
+}
+function msgUnread() { return MSG.items.filter(function (m) { return Date.parse(m.t) > MSG.readAt; }); }
+function msgBadge() {
+  if (!MSG.loaded) { msgLoad(); } var b = $('#msgbadge'); if (!b) { return; } var u = msgUnread(), er = u.filter(function (m) { return m.lvl === 'error'; }).length;
+  b.textContent = u.length > 99 ? '99+' : String(u.length); b.classList.toggle('hidden', !u.length); b.classList.toggle('err', er > 0);
+  if (!$('#msgpanel').classList.contains('hidden')) { msgDraw(); }
+}
+function msgFromJobs(jobs) {
+  (jobs || []).forEach(function (j) {
+    if (j.state === 'running' || !j.finished) { return; }
+    var key = 'job-' + j.name + '-' + j.started; var bad = j.state === 'failed';
+    logMessage(bad ? 'error' : 'ok', 'job', j.name, bad ? (j.error || 'Failed') : (j.summary || 'Finished'), j.finished, key);
+  });
+}
+var msgFilter = 'all', msgQuery = '';
+function msgDraw() {
+  var p = $('#msgpanel'); p.textContent = '';
+  p.appendChild(el('header', {}, [el('h3', { text: 'Message center' }), btn('Close', 'sm', function () { msgToggle(false); })]));
+  var q = el('input', { type: 'text', placeholder: 'Search...', value: msgQuery }); q.oninput = function () { msgQuery = q.value; drawList(); };
+  var tools = el('div', { class: 'msgtools' }, [['all', 'All'], ['error', 'Errors'], ['job', 'Jobs'], ['message', 'Messages']].map(function (f) { var b = btn(f[1], 'sm' + (msgFilter === f[0] ? ' primary' : ''), function () { msgFilter = f[0]; msgDraw(); }); return b; }).concat([q]));
+  p.appendChild(tools);
+  var list = el('div', { class: 'msglist' }); p.appendChild(list);
+  var foot = el('div', { class: 'msgtools' }, [btn('Mark all as read', 'sm', function () { MSG.readAt = Date.now(); msgSave(); msgBadge(); }), btn('Clear history', 'sm', function () { if (confirm('Clear the message history on this PC?')) { MSG.items = []; MSG.seen = {}; msgSave(); msgBadge(); } }), btn('Open full activity log', 'sm', function () { msgToggle(false); location.hash = '#settings'; })]);
+  p.appendChild(foot);
+  function drawList() {
+    list.textContent = ''; var t = msgQuery.toLowerCase(), shown = MSG.items.filter(function (m) { if (msgFilter === 'error' && m.lvl !== 'error') { return false; } if ((msgFilter === 'job' || msgFilter === 'message') && m.src !== msgFilter) { return false; } return !t || (m.title + ' ' + m.text).toLowerCase().indexOf(t) >= 0; });
+    if (!shown.length) { list.appendChild(el('p', { class: 'muted', text: MSG.items.length ? 'No messages match.' : 'No messages yet. Actions, errors and job results will appear here.' })); return; }
+    shown.slice(0, 200).forEach(function (m) {
+      var it = el('div', { class: 'msgitem' + (m.lvl === 'error' ? ' err' : '') + (Date.parse(m.t) > (MSG.shownReadAt || 0) ? ' unread' : '') });
+      var tx = el('div', { class: 'msgtext', text: m.text });
+      it.appendChild(el('div', { class: 'msgmeta' }, [el('b', { text: m.title || (m.lvl === 'error' ? 'Error' : 'Message') }), el('span', { text: new Date(m.t).toLocaleString() }), el('span', { class: 'sp' }), btn('Copy', 'sm', function () { try { navigator.clipboard.writeText((m.title ? m.title + ': ' : '') + m.text); toast('Copied.'); } catch (e) { } })]));
+      it.appendChild(tx);
+      if (m.text.length > 160 || m.text.indexOf('\n') >= 0) { var mb = btn('Show more', 'sm', function () { it.classList.toggle('open'); mb.textContent = it.classList.contains('open') ? 'Show less' : 'Show more'; }); it.appendChild(mb); }
+      list.appendChild(it);
+    });
+  }
+  drawList();
+}
+function msgToggle(open) {
+  var p = $('#msgpanel'); var want = open === undefined ? p.classList.contains('hidden') : open;
+  if (want) { MSG.shownReadAt = MSG.readAt; api('GET', 'messages').then(function (r) { msgFromJobs((r && r.jobs) || []); msgDraw(); }); p.classList.remove('hidden'); msgDraw(); MSG.readAt = Date.now(); msgSave(); var b = $('#msgbadge'); if (b) { b.classList.add('hidden'); } }
+  else { p.classList.add('hidden'); }
+}
+msgLoad();
+$('#msgbtn').onclick = function () { msgToggle(); };
 
 })();

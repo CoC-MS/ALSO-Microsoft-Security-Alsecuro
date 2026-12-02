@@ -16,12 +16,14 @@
   <nav id="nav"></nav>
   <div class="spacer"></div>
   <button class="chip" id="selchip" title="Selected customers (click to change)">0 customers selected</button>
+  <button class="iconbtn" id="msgbtn" type="button" title="Message center" aria-label="Message center"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg><span id="msgbadge" class="msgbadge hidden">0</span></button>
   <button class="iconbtn" id="themebtn" type="button" title="Switch to dark mode" aria-label="Switch to dark mode"></button>
 </header>
 <div id="banner" class="banner hidden"></div>
 <main id="main"></main>
 <div id="jobtray"></div>
 <div id="toasts"></div>
+<aside id="msgpanel" class="msgpanel hidden" aria-label="Message center"></aside>
 <div id="modal" class="modal hidden"><div class="modalbox"><h3 id="mtitle"></h3><p id="mtext"></p><div class="mactions"><button class="btn ghost" id="mcancel">Cancel</button><button class="btn primary" id="mok">Continue</button></div></div></div>
 <footer class="foot"><span id="syncstatus">Policies: checking...</span><span>ALSecuro by ALSO Group - runs only on this computer <a href="#security">Security and data locations</a></span></footer>
 <script src="/app.js"></script>
