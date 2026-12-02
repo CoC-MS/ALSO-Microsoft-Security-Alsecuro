@@ -216,7 +216,7 @@ function Get-AsoPimAuthContextInfo {
                 $cid = [string]$_.id
                 $pols = @($ca | Where-Object { @($_.conditions.applications.includeAuthenticationContextClassReferences) -contains $cid } | ForEach-Object {
                         $g = $_.grantControls; $hasGrant = [bool]($g -and (@($g.builtInControls).Count -or $g.authenticationStrength -or @($g.customAuthenticationFactors).Count))
-                        [pscustomobject]@{ name = [string]$_.displayName; state = [string]$_.state; hasGrant = $hasGrant; ok = ($hasGrant -and [string]$_.state -ne 'disabled') } })
+                        [pscustomobject]@{ name = [string]$_.displayName; state = [string]$_.state; hasGrant = $hasGrant; ok = $hasGrant; enforced = ($hasGrant -and [string]$_.state -eq 'enabled') } })
                 [pscustomobject]@{ id = $cid; name = [string]$_.displayName; policies = @($pols); ready = [bool](@($pols | Where-Object ok).Count) } })
         $pid0 = Get-AsoPimPolicyId $Tenant '62e90394-69f5-4237-9190-012177145e10'
         if ($pid0) { $r = Invoke-AsoGraph -Tenant $Tenant -Uri "/policies/roleManagementPolicies/$pid0/rules/AuthenticationContext_EndUser_Assignment"; if ($r.isEnabled -and $r.claimValue) { $nm = @($ctx | Where-Object { [string]$_.id -eq [string]$r.claimValue })[0].displayName; $o.current = $(if ($nm) { "$($r.claimValue) - $nm" } else { [string]$r.claimValue }) } }

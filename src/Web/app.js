@@ -1068,13 +1068,13 @@ function openDeployWizard(opts) {
   function pimCard() {
     // PIM: require a Conditional Access authentication context when privileged roles are activated (per customer: Entra ID P2 + a context that a CA policy with a grant control requires)
     W.pim = W.pim || { on: false, roles: ['Global Administrator'], choice: {} };
-    var card = el('div', { class: 'card', style: 'margin-top:12px' }); var inner = el('div');
+    var card = el('div', { class: 'pimgroup' }); card.appendChild(el('div', { class: 'pimhead' }, [osIcon('shield'), el('b', { text: 'Privileged Identity Management (PIM)' }), el('span', { class: 'muted', text: ' 1 setting' })])); var inner = el('div');
     var cb = check('PIM: require a Microsoft Entra Conditional Access authentication context when privileged roles are activated (Entra ID P2)', W.pim.on);
     cb.input.onchange = function () { W.pim.on = cb.input.checked; draw2(); };
     card.appendChild(cb.el); card.appendChild(inner);
     function draw2() {
       inner.textContent = ''; if (!W.pim.on) { return; }
-      inner.appendChild(el('p', { class: 'muted', text: 'Privileged Identity Management > Microsoft Entra roles > Role settings > Activation > On activation, require: Microsoft Entra Conditional Access authentication context. Choose the context per customer. A context only protects activations when an enabled Conditional Access policy that targets it has a grant control (for example "CAxxx AuthContext ..." requiring phishing-resistant MFA). Customers without Entra ID P2 or without such a policy are skipped.' }));
+      inner.appendChild(el('p', { class: 'muted', text: 'Privileged Identity Management > Microsoft Entra roles > Role settings > Activation > On activation, require: Microsoft Entra Conditional Access authentication context. The ALSO baseline uses the authentication context "Tier 0 Admins", required by the Conditional Access policy E5-ALSO-CA106-Tier0Admins-AllApps-AnyPlatform-Grant-RequirePhishingResistantMFAOnRoleActivation (phishing-resistant MFA) - both come with the ALSO Conditional Access package (E5 tier). Choose the context per customer; customers without Entra ID P2, without the context or without a policy that requires it are skipped.' }));
       inner.appendChild(el('p', { class: 'muted' }, [el('span', { class: 'spin' }), document.createTextNode(' Checking licences, authentication contexts and Conditional Access policies...')]));
       act('pim/authcontext', { tenantIds: chosen() }).then(function (r) {
         if (!sh.alive()) { return; } inner.removeChild(inner.lastChild);
@@ -1089,8 +1089,9 @@ function openDeployWizard(opts) {
           else if (!(x.contexts || []).length) { td.appendChild(el('span', { class: 'muted', text: 'No authentication context exists yet - create one in Conditional Access > Authentication contexts first.' })); delete W.pim.choice[x.tenantId]; }
           else {
             var selEl = el('select', {}); selEl.appendChild(el('option', { value: '', text: 'Do not change' }));
-            x.contexts.forEach(function (c) { var pol = (c.policies || []).filter(function (p) { return p.ok; }).map(function (p) { return p.name; }); selEl.appendChild(el('option', { value: c.ready ? c.id : '', text: c.id + ' - ' + c.name + (c.ready ? ' (required by: ' + pol.join(', ') + ')' : ' - no Conditional Access policy with a grant control requires it yet'), disabled: !c.ready })); });
-            if (W.pim.choice[x.tenantId] === undefined) { var first = x.contexts.filter(function (c) { return c.ready; })[0]; W.pim.choice[x.tenantId] = first ? first.id : ''; }
+            x.contexts.forEach(function (c) { var pol = (c.policies || []).filter(function (p) { return p.hasGrant; }).map(function (p) { return p.name + (p.state === 'enabled' ? '' : p.state === 'disabled' ? ' - OFF' : ' - report-only'); }); selEl.appendChild(el('option', { value: c.ready ? c.id : '', text: c.id + ' - ' + c.name + (c.ready ? ' (required by: ' + pol.join(', ') + ')' : ' - no Conditional Access policy requires it yet (deploy ALSO Conditional Access E5: CA106)'), disabled: !c.ready })); });
+            if (W.pim.choice[x.tenantId] === undefined) { var rd = x.contexts.filter(function (c) { return c.ready; }); var best = rd.filter(function (c) { return /tier\s*0/i.test(c.name) || (c.policies || []).some(function (p) { return /CA106/i.test(p.name); }); })[0] || rd[0]; W.pim.choice[x.tenantId] = best ? best.id : ''; }
+            var cx0 = x.contexts.filter(function (c) { return c.id === W.pim.choice[x.tenantId]; })[0]; if (cx0 && !(cx0.policies || []).some(function (p) { return p.hasGrant && p.state === 'enabled'; })) { td.appendChild(el('div', { class: 'muted', text: 'The policy that requires this context is not switched on yet - activations are only protected once it is On.' })); }
             selEl.value = W.pim.choice[x.tenantId] || ''; selEl.onchange = function () { W.pim.choice[x.tenantId] = selEl.value; }; td.appendChild(selEl);
             if (x.current) { td.appendChild(el('div', { class: 'muted', text: 'Now: ' + x.current })); }
           }
@@ -1277,9 +1278,8 @@ function openDeployWizard(opts) {
     }
     if (W.mode === 'settings') {
       W.tset = W.tset || makeTSView(); sh.body.appendChild(el('p', { class: 'muted', text: 'Tick the settings you want to change and choose the value. The previous values are saved so the change can be undone.' }));
-      sh.body.appendChild(el('div', { class: 'wzscroll' }, [W.tset.el])); sh.body.appendChild(el('div', { class: 'toolbar' }, [btn('Select all', 'sm', function () { W.tset.selectAll(); })]));
+      sh.body.appendChild(el('div', { class: 'wzscroll' }, [W.tset.el, pimCard()])); sh.body.appendChild(el('div', { class: 'toolbar' }, [btn('Select all', 'sm', function () { W.tset.selectAll(); })]));
       api('GET', 'tsettings?tenants=' + encodeURIComponent(chosen().join(','))).then(function (r) { if (sh.alive() && W.tset) { W.tset.set(r.rows || [], r.manual || []); } });
-      sh.body.appendChild(pimCard());
     }
     if (W.mode === 'breakglass') {
       var nAcc = el('select', {}, [el('option', { value: '2', text: '2 emergency accounts (recommended)' }), el('option', { value: '1', text: '1 emergency account' }), el('option', { value: '3', text: '3 emergency accounts' })]); nAcc.value = String(W.bgN || 2); nAcc.onchange = function () { W.bgN = parseInt(nAcc.value, 10); };

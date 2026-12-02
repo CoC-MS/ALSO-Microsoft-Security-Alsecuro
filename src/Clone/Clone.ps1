@@ -449,7 +449,7 @@ function Invoke-AsoCloneApply {
                         $cx = @($info.contexts | Where-Object { [string]$_.id -eq $cid })[0]
                         if (-not $info.p2) { $msgs.Add("$($rn): no Entra ID P2"); $badN++; continue }
                         if (-not $cx) { $msgs.Add("$($rn): authentication context $cid does not exist in this tenant"); $badN++; continue }
-                        if (-not $cx.ready) { $msgs.Add("$($rn): no enabled Conditional Access policy with a grant control requires $cid - $($cx.name)"); $badN++; continue }
+                        if (-not $cx.ready) { $msgs.Add("$($rn): no Conditional Access policy requires $cid - $($cx.name) (ALSO policy E5-ALSO-CA106-Tier0Admins-AllApps-AnyPlatform-Grant-RequirePhishingResistantMFAOnRoleActivation)"); $badN++; continue }
                         $x = Set-AsoPimAuthContext -Tenant $Tenant -RoleName $rn -RoleId $role.id -ContextId $cid -ContextName ([string]$cx.name) -Dry:([bool]$WhatIf) -Rp $rp
                         $msgs.Add("$($rn): $($x.Outcome)$(if ($x.Detail -and $x.Outcome -eq 'Failed') { ' - ' + $x.Detail })"); if ($x.Outcome -in 'Updated', 'WhatIf') { $okN++ } else { $badN++ }
                     }
