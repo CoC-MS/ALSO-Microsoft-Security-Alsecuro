@@ -499,6 +499,7 @@ var AZ_LABEL = { Connected: 'Connected', NoSubscriptions: 'No subscriptions', No
 function azureCell(td, r) {
   var st = r.azureStatus || '';
   if (!st) { td.appendChild(el('span', { class: 'muted', text: r.source === 'GDAP' ? 'not checked' : 'not checked yet' })); return; }
+  if (st === 'Connected' || st === 'NoSubscriptions') { td.appendChild(el('span', { class: st === 'Connected' ? '' : 'muted', text: AZ_LABEL[st], title: r.azureMessage || '' })); return; }   // plain status text - nothing to click
   var b = el('button', { class: 'btn sm', type: 'button', text: AZ_LABEL[st] || st, title: r.azureMessage || '' });
   b.onclick = function (e) { e.stopPropagation(); azureInfo(r); }; td.appendChild(b);
 }

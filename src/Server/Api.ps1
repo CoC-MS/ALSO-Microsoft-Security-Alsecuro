@@ -1070,6 +1070,7 @@ function Test-AsoPurviewWorkerAlive([string]$TenantId) {
 function Start-AsoPurviewWorker($Tenant) {
     $tid = [string]$Tenant.TenantId; $dir = Get-AsoPurviewJobDir $tid
     if (-not (Test-AsoPurviewWorkerAlive $tid)) {
+        $wlog = Get-AsoPurviewLogFile 'worker' $tid; if (Test-Path -LiteralPath $wlog) { Remove-Item -LiteralPath $wlog -Force -ErrorAction SilentlyContinue }
         foreach ($old in @(Get-ChildItem -LiteralPath $dir -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $old.FullName -Force -ErrorAction SilentlyContinue }
         $w = New-AsoPurviewWorkerCommand -Tenant $Tenant
         $script:PurviewWorkers[$tid] = Start-AsoHiddenRun -Title $w.Title -Command $w.Command -WorkingDirectory $w.WorkingDirectory -LogFile $w.Log
@@ -1096,6 +1097,11 @@ function Get-AsoPurviewLogInfo([string]$Kind, [string]$TenantId) {
     $f = Get-AsoPurviewLogFile $Kind $TenantId; if (-not (Test-Path -LiteralPath $f)) { return [pscustomobject]@{ exists = $false; done = $false; failed = $false; text = '' } }
     $raw = ''; try { $raw = [IO.File]::ReadAllText($f) } catch { }
     $done = $raw -match '##DONE##'; $txt = ($raw -replace '##DONE##', '').Trim(); if ($txt.Length -gt 12000) { $txt = '...' + $txt.Substring($txt.Length - 12000) }
+    if (-not $done -and $Kind -in 'list', 'remove', 'run') {
+        # the hidden Purview session ended (sign-in failed / cancelled) before it picked the job up: show why instead of waiting forever
+        $wf = Get-AsoPurviewLogFile 'worker' $TenantId
+        if (Test-Path -LiteralPath $wf) { $wr = ''; try { $wr = [IO.File]::ReadAllText($wf) } catch { }; if ($wr -match '##DONE##') { $wt = ($wr -replace '##DONE##', '').Trim(); return [pscustomobject]@{ exists = $true; done = $true; failed = $true; text = ("ERROR: The Purview sign-in did not complete.`n" + $(if ($wt) { $wt } else { 'Press Try again and finish the Microsoft sign-in in the browser window.' })) } } }
+    }
     $failed = $done -and ($txt -match '(?im)^ERROR:|auto-install failed|mismatch and auto-install|is required to continue|could not be loaded|not recognized as')
     [pscustomobject]@{ exists = $true; done = $done; failed = $failed; text = $txt }
 }
