@@ -179,7 +179,7 @@ Write-Host ("Documentation names: resolved={0}" -f $gOk)
 if (-not $gOk) { Write-Host '  documentation name resolution FAILED' -ForegroundColor Red; $fail++ }
 # ---- every dashboard box is clickable: a tile without its own detail list falls back to the findings of its category (report: generic tile click) ----
 $apiTxt = Get-Content (Join-Path $root 'src/Server/Api.ps1') -Raw; $drillIds = @([regex]::Matches($apiTxt, '(?m)^\s+(\w+)\s+= @\{ Title = ') | ForEach-Object { $_.Groups[1].Value })
-$noDrill = @((Get-AsoCategoryConfig).tiles | Where-Object { $_.drill -and $_.drill -notin $drillIds -and $_.drill -notin 'customers', 'alerts', 'reauth' -and $_.drill -notlike 'f:*' })
+$noDrill = @((Get-AsoCategoryConfig).tiles | Where-Object { $_.drill -and $_.drill -notin $drillIds -and $_.drill -notin 'customers', 'alerts', 'reauth' -and $_.drill -notlike 'f:*' -and $_.drill -notlike 'cat:*' })
 $htmlTxt = Get-AsoHtmlThemeJs; $appJs = Get-Content (Join-Path $root 'src/Web/app.js') -Raw
 Write-Host ("Clickable boxes: tiles with an unknown detail id (use the category fallback)={0}; report click handler={1}; app fallback={2}" -f $noDrill.Count, ($htmlTxt -match 'asoDrill'), ($appJs -match "action.indexOf\('cat:'\)"))
 if ($htmlTxt -notmatch 'asoDrill' -or $appJs -notmatch "action.indexOf\('cat:'\)") { Write-Host '  clickable boxes check FAILED' -ForegroundColor Red; $fail++ }
@@ -195,4 +195,10 @@ $devR = Get-AsoResult (Get-AsoCustomers)[0].TenantId 'Devices'; $devTables = @($
 $azSub = (Get-AsoCategory 'AzureBaseline' 'Key Vault').Sub; $rolesAz = (Get-AsoCategory 'Roles' -Table 'azure').Cat
 Write-Host ("Categories: {0} tiles, bad rules={1}, bad tiles={2}, results without category={3}; Devices tables: {4}; Key Vault -> {5}; Roles azure table -> {6}" -f @($catCfg.tiles).Count, $badRules, $badTiles, $noCat, ($devTables -join ','), $azSub, $rolesAz)
 if ($badRules -or $badTiles -or $noCat -or ($devTables -notcontains 'intune') -or ($devTables -contains 'encbyos') -or ($devTables -contains 'notupdated') -or $azSub -ne 'Key Vault' -or $rolesAz -ne 'Azure') { Write-Host '  category map check failed' -ForegroundColor Red; $fail++ }
+# ---- custom Azure script findings must land in their sub-categories (areas/controls of the script, not the native check) ----
+$azCount = @{}; foreach ($dc in (Get-AsoCustomers)) { $azr = Get-AsoResult $dc.TenantId 'AzureBaseline'; if (-not $azr) { continue }; $azf = @($azr.Tables | Where-Object { $_.Id -eq 'findings' })[0]; foreach ($ar in @($azf.Rows | Where-Object { $_.Status -eq 'NonCompliant' })) { $k = (Get-AsoCategory 'AzureBaseline' -Area ([string]$ar.Area) -Control ([string]$ar.ControlId)).Sub; $azCount[$k] = 1 + [int]$azCount[$k] } }
+$azMapped = @('Compute', 'Networking', 'Storage', 'Key Vault', 'Databases' | Where-Object { $azCount[$_] }).Count
+$azCtl = (Get-AsoCategory 'AzureBaseline' -Area 'Resilience & Recovery' -Control 'RES-04').Sub; $azArea = (Get-AsoCategory 'AzureBaseline' -Area 'Infrastructure & Networking' -Control 'NET-01').Sub
+Write-Host ("Azure sub-categories (demo): {0}; RES-04 -> {1}; NET-01 -> {2}" -f (($azCount.Keys | Sort-Object | ForEach-Object { "$_=$($azCount[$_])" }) -join ', '), $azCtl, $azArea)
+if ($azMapped -lt 2 -or $azCtl -ne 'Compute' -or $azArea -ne 'Networking') { Write-Host '  Azure sub-category mapping FAILED' -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

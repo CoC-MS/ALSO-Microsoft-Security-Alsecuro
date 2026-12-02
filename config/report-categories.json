@@ -190,7 +190,58 @@
       "area": "Defender for Cloud",
       "cat": "Azure",
       "sub": "Defender for Cloud"
+    },
+    {
+      "result": "AzureBaseline",
+      "area": "Access & Identity",
+      "cat": "Azure",
+      "sub": "Access"
+    },
+    {
+      "result": "AzureBaseline",
+      "area": "Compute",
+      "cat": "Azure",
+      "sub": "Compute"
+    },
+    {
+      "result": "AzureBaseline",
+      "area": "Clusters (AKS)",
+      "cat": "Azure",
+      "sub": "Compute"
+    },
+    {
+      "result": "AzureBaseline",
+      "area": "Infrastructure & Networking",
+      "cat": "Azure",
+      "sub": "Networking"
+    },
+    {
+      "result": "AzureBaseline",
+      "area": "Databases",
+      "cat": "Azure",
+      "sub": "Databases"
     }
+  ],
+  "_controlRulesComment": "The custom Azure script reports coarse areas (e.g. 'Infrastructure & Networking' also holds the storage and SQL network checks), so the control id decides first, then the area rules above.",
+  "controlRules": [
+    { "result": "AzureBaseline", "control": "IAM-04", "cat": "Azure", "sub": "Key Vault" },
+    { "result": "AzureBaseline", "control": "NET-03", "cat": "Azure", "sub": "Storage" },
+    { "result": "AzureBaseline", "control": "NET-04", "cat": "Azure", "sub": "Storage" },
+    { "result": "AzureBaseline", "control": "NET-05", "cat": "Azure", "sub": "Storage" },
+    { "result": "AzureBaseline", "control": "NET-06", "cat": "Azure", "sub": "Databases" },
+    { "result": "AzureBaseline", "control": "NET-07", "cat": "Azure", "sub": "Storage" },
+    { "result": "AzureBaseline", "control": "LOG-01", "cat": "Azure", "sub": "Other" },
+    { "result": "AzureBaseline", "control": "LOG-02", "cat": "Azure", "sub": "Key Vault" },
+    { "result": "AzureBaseline", "control": "LOG-03", "cat": "Azure", "sub": "Networking" },
+    { "result": "AzureBaseline", "control": "LOG-04", "cat": "Azure", "sub": "Other" },
+    { "result": "AzureBaseline", "control": "LOG-05", "cat": "Azure", "sub": "Other" },
+    { "result": "AzureBaseline", "control": "RES-01", "cat": "Azure", "sub": "Key Vault" },
+    { "result": "AzureBaseline", "control": "RES-02", "cat": "Azure", "sub": "Storage" },
+    { "result": "AzureBaseline", "control": "RES-03", "cat": "Azure", "sub": "Storage" },
+    { "result": "AzureBaseline", "control": "RES-04", "cat": "Azure", "sub": "Compute" },
+    { "result": "AzureBaseline", "control": "RES-05", "cat": "Azure", "sub": "Other" },
+    { "result": "AzureBaseline", "control": "RES-06", "cat": "Azure", "sub": "Key Vault" },
+    { "result": "AzureBaseline", "control": "RES-07", "cat": "Azure", "sub": "Other" }
   ],
   "tableRules": [
     {
@@ -202,49 +253,77 @@
   ],
   "tiles": [
     {
-      "key": "customers",
-      "label": "Customers",
-      "field": "@customers",
-      "sev": "first",
-      "cat": "Overview",
-      "sub": "Pinned",
-      "drill": "customers"
-    },
-    {
       "key": "secureScoreAvg",
-      "label": "Microsoft Secure Score (avg)",
-      "field": "@secureScoreAvg",
+      "label": "Microsoft Secure Score",
+      "field": "secureScore",
+      "agg": "avg",
       "sev": "auto",
       "cat": "Overview",
       "sub": "Pinned",
       "drill": "customers"
     },
     {
-      "key": "critical",
-      "label": "Critical findings",
-      "field": "critical",
-      "sev": "bad",
+      "key": "mdcSecureScoreAvg",
+      "label": "Cloud Secure Score",
+      "field": "mdcSecureScore",
+      "agg": "avg",
+      "sev": "auto",
       "cat": "Overview",
       "sub": "Pinned",
-      "drill": "f:Critical"
+      "drill": "mdcRecs",
+      "noReport": true
     },
     {
-      "key": "high",
-      "label": "High findings",
-      "field": "high",
-      "sev": "warn",
+      "key": "m365ScoreAvg",
+      "label": "ALSecuro Score M365",
+      "field": "m365Score",
+      "agg": "avg",
+      "sev": "auto",
       "cat": "Overview",
       "sub": "Pinned",
-      "drill": "f:High"
+      "drill": "cat:M365|",
+      "noReport": true
+    },
+    {
+      "key": "cloudScoreAvg",
+      "label": "ALSecuro Score Cloud",
+      "field": "azureScore",
+      "agg": "avg",
+      "sev": "auto",
+      "cat": "Overview",
+      "sub": "Pinned",
+      "drill": "azureFindings",
+      "noReport": true
+    },
+    {
+      "key": "m365Critical",
+      "label": "Critical findings (Microsoft 365)",
+      "field": "m365Critical",
+      "sev": "bad",
+      "cat": "M365",
+      "sub": "*",
+      "drill": "f:Critical|M365",
+      "noReport": true
+    },
+    {
+      "key": "m365High",
+      "label": "High findings (Microsoft 365)",
+      "field": "m365High",
+      "sev": "warn",
+      "cat": "M365",
+      "sub": "*",
+      "drill": "f:High|M365",
+      "noReport": true
     },
     {
       "key": "alertsHigh",
-      "label": "High alerts open",
+      "label": "High alerts open (Microsoft Defender XDR)",
       "field": "alertsHigh",
       "sev": "bad",
-      "cat": "Overview",
-      "sub": "Pinned",
-      "drill": "alerts"
+      "cat": "M365",
+      "sub": "*",
+      "drill": "alerts",
+      "noReport": true
     },
     {
       "key": "globalAdmins",
@@ -446,48 +525,55 @@
     },
     {
       "key": "azureFindings",
-      "label": "Azure baseline findings",
+      "label": "Azure custom baseline findings",
       "field": "azureNc",
       "sev": "warn",
       "cat": "Azure",
       "sub": "*",
-      "drill": "azureFindings"
+      "drill": "azureFindings",
+      "noReport": true
+    },
+    {
+      "key": "mdcRecs",
+      "label": "Microsoft Defender for Cloud recommendations",
+      "field": "mdcRecs",
+      "sev": "warn",
+      "cat": "Azure",
+      "sub": "*",
+      "drill": "mdcRecs",
+      "noReport": true
+    },
+    {
+      "key": "mdcAlerts",
+      "label": "Microsoft Defender for Cloud Alerts",
+      "field": "mdcAlerts",
+      "sev": "bad",
+      "cat": "Azure",
+      "sub": "*",
+      "drill": "mdcAlerts",
+      "noReport": true
     },
     {
       "key": "azureHigh",
-      "label": "High-severity Azure findings",
+      "label": "High-severity Azure custom baseline findings",
       "field": "azureHigh",
       "sev": "bad",
       "cat": "Azure",
       "sub": "*",
-      "drill": "azureHigh"
-    },
-    {
-      "key": "mdcRecs",
-      "label": "Open Defender for Cloud recommendations",
-      "field": "mdcRecs",
-      "sev": "warn",
-      "cat": "Azure",
-      "sub": "Defender for Cloud",
-      "drill": "mdcRecs"
+      "drill": "azureHigh",
+      "defaultHidden": true,
+      "noReport": true
     },
     {
       "key": "mdcHighRecs",
-      "label": "High-severity Defender recommendations",
+      "label": "High-severity Defender for Cloud recommendations",
       "field": "mdcHighRecs",
       "sev": "bad",
       "cat": "Azure",
-      "sub": "Defender for Cloud",
-      "drill": "mdcHighRecs"
-    },
-    {
-      "key": "mdcAlerts",
-      "label": "Active Defender for Cloud alerts",
-      "field": "mdcAlerts",
-      "sev": "bad",
-      "cat": "Azure",
-      "sub": "Defender for Cloud",
-      "drill": "mdcAlerts"
+      "sub": "*",
+      "drill": "mdcHighRecs",
+      "defaultHidden": true,
+      "noReport": true
     },
     {
       "key": "azureDriftNew",
@@ -496,7 +582,9 @@
       "sev": "warn",
       "cat": "Azure",
       "sub": "*",
-      "drill": "azureDriftNew"
+      "drill": "azureDriftNew",
+      "defaultHidden": true,
+      "noReport": true
     }
   ],
   "columns": [
