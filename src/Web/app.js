@@ -462,7 +462,7 @@ function clickTile(label, value, cls, action, small) {
   var go = function () { dashDetail(label, action); }; t.onclick = go; t.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } };
   return t;
 }
-function dashDetail(label, action, tid) {
+function dashDetail(label, action, tid, fb) {
   var inT = function (x) { return !tid || (Array.isArray(tid) ? tid.indexOf(x) >= 0 : x === tid); };
   var box = view.ddetail; if (!box) { return; } var d = view.dlast || {};
   function show(title, tbl, extra) { box.textContent = ''; box.appendChild(el('div', { class: 'detailhead' }, [el('h2', { text: title }), btn('Close', 'sm', function () { box.textContent = ''; })])); if (extra) { box.appendChild(extra); } box.appendChild(tbl.el); box.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }
@@ -470,9 +470,15 @@ function dashDetail(label, action, tid) {
   if (action === 'alerts') { view.dalertsBox.scrollIntoView({ behavior: 'smooth' }); return; }
   if (action === 'reauth') { var rr = (d.customers || []).filter(function (c) { return c.action; }); show(label, makeTable({ key: 'tenantId', search: false, columns: [{ k: 'name', l: 'Customer' }, { k: 'session', l: 'Sign-in', render: sessionCell }, { k: 'ageMinutes', l: 'Last data', f: function (v) { return ageText(v); } }], rows: rr, empty: 'Every customer is signed in.' })); return; }
   if (action.indexOf('f:') === 0) { var sev = action.slice(2); var fr = (d.attention || []).filter(function (x) { return x.severity === sev && inT(x.tenantId); }).map(function (x, i) { x.k = i; return x; }); show(sev + ' findings' + (tid && label && !Array.isArray(tid) ? ' - ' + label : ' by customer'), makeTable({ key: 'k', max: 420, columns: [{ k: 'tenant', l: 'Customer' }, { k: 'area', l: 'Area' }, { k: 'title', l: 'Finding' }, { k: 'count', l: 'Items', num: true }, { k: 'detail', l: 'Detail' }, { k: 'rec', l: 'What to do' }, { k: 'tenantId', l: 'Report', render: reportCell }], rows: fr, empty: 'None.' })); return; }
+  if (action.indexOf('cat:') === 0) {
+    // default for every box (also future ones): the findings of its category / sub-category, per customer, with a link to the report
+    var cs = action.slice(4).split('|'), cc = cs[0], sb = cs[1] || '';
+    var cf = (d.attention || []).filter(function (x) { return inT(x.tenantId) && (cc === 'Overview' || x.cat === cc || x.cat === 'Overview') && (!sb || sb === '*' || sb === 'Pinned' || x.sub === sb || x.cat === 'Overview'); }).map(function (x, i) { x.k = i; return x; });
+    show(label + ' - findings in this area (' + cf.length + ')', makeTable({ key: 'k', max: 420, columns: [{ k: 'tenant', l: 'Customer' }, { k: 'area', l: 'Area' }, { k: 'title', l: 'Finding' }, { k: 'severity', l: 'Severity', t: 'badge' }, { k: 'count', l: 'Items', num: true }, { k: 'detail', l: 'Detail' }, { k: 'rec', l: 'What to do' }, { k: 'tenantId', l: 'Report', render: reportCell }], rows: cf, empty: 'No findings in this area - open the customer report for the full data.' })); return;
+  }
   if (action.indexOf('drill:') === 0) {
     api('GET', 'drill?metric=' + encodeURIComponent(action.slice(6))).then(function (r) {
-      if (!r || r.ok === false) { toast((r && r.error) || 'No details.', true); return; }
+      if (!r || r.ok === false) { if (fb) { dashDetail(label, fb, tid); return; } toast((r && r.error) || 'No details.', true); return; }
       var cols = [{ k: 'tenant', l: 'Customer' }].concat(r.columns || []).concat([{ k: 'tenantId', l: 'Report', render: reportCell }]);
       var rows = (r.rows || []).filter(function (x) { return inT(x.tenantId); }).map(function (x, i) { x.k = i; return x; });
       show(r.title + (tid && label && !Array.isArray(tid) ? ' - ' + label : '') + ' - ' + rows.length + ' item(s)', makeTable({ key: 'k', max: 420, columns: cols, rows: rows, empty: 'Nothing found - or no assessment data yet. Run an assessment.' }));
@@ -575,9 +581,9 @@ function exportAlertsCsv() {
 
 /* ---------- Dashboard: Microsoft 365 / Azure sections with category, sub-category and customer filters ---------- */
 function dashState() { var s = S.ui.dashFilter; if (!s || typeof s !== 'object') { s = { cat: '', sub: '', customers: [] }; } s.customers = s.customers || []; return s; }
-function clickTileMulti(label, value, cls, drill, tids) {
+function clickTileMulti(label, value, cls, drill, tids, fb) {
   var t = el('div', { class: 'tile click small ' + (cls || ''), tabindex: '0', role: 'button', title: 'Click for details' }, [el('div', { class: 'v', text: String(value) }), el('div', { class: 'l', text: label }), el('div', { class: 'hint', text: 'Click for details' })]);
-  var go = function () { dashDetail(label, 'drill:' + drill, tids && tids.length ? tids : null); }; t.onclick = go; t.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } };
+  var go = function () { dashDetail(label, 'drill:' + drill, tids && tids.length ? tids : null, fb); }; t.onclick = go; t.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } };
   return t;
 }
 function singlePicker(label, options, current, onPick) {
@@ -651,7 +657,7 @@ function drawDashboard() {
   function tsev(t, v) { if (t.sev === 'first') { return 'first'; } if (t.sev === 'auto') { return avg === null ? '' : (avg >= 70 ? 'ok' : avg >= 50 ? 'warn' : 'bad'); } return v ? t.sev : 'ok'; }
   function newBadge(node, t) { if (t.isNew) { node.appendChild(el('span', { class: 'badge newb', text: 'New' })); } return node; }
   view.dtiles.textContent = '';
-  dashOrdered(TL.filter(function (t) { return t.pinned && !t.hidden; }), 'pinned', L).forEach(function (t) { var v = tval(t); view.dtiles.appendChild(newBadge(clickTile(t.label, v, tsev(t, v), t.drill), t)); });
+  dashOrdered(TL.filter(function (t) { return t.pinned && !t.hidden; }), 'pinned', L).forEach(function (t) { var v = tval(t); view.dtiles.appendChild(newBadge(clickTile(t.label, v, tsev(t, v), t.drill || ('cat:' + t.cat + '|' + (t.sub || ''))), t)); });
   // sections
   var box = view.dsections; box.textContent = '';
   (r.categories || []).forEach(function (cat) {
@@ -661,11 +667,11 @@ function drawDashboard() {
     (cat.subs || []).forEach(function (sub) {
       if (D.sub && D.sub !== sub.id) { return; }
       var blk = el('div', { class: 'catblk' }); blk.appendChild(el('h3', { text: sub.title })); var grid = el('div', { class: 'tiles wide' });
-      dashOrdered(tiles.filter(function (t) { return !t.pinned && !t.hidden && t.cat === cat.id && t.sub === sub.id; }), cat.id + '|' + sub.id, L).forEach(function (t) { var n = sum(t.field); grid.appendChild(newBadge(clickTileMulti(t.label, n, n ? t.sev : 'ok', t.drill, tids), t)); });
+      dashOrdered(tiles.filter(function (t) { return !t.pinned && !t.hidden && t.cat === cat.id && t.sub === sub.id; }), cat.id + '|' + sub.id, L).forEach(function (t) { var n = sum(t.field); grid.appendChild(newBadge(clickTileMulti(t.label, n, n ? t.sev : 'ok', t.drill || ('cat:' + t.cat + '|' + (t.sub || '')), tids, 'cat:' + t.cat + '|' + (t.sub || '')), t)); });
       if (cat.id === 'Azure') { var az = 0; rows.forEach(function (c) { if (c.azSubs && c.azSubs[sub.id]) { az += Number(c.azSubs[sub.id]); } }); if (az || !grid.childNodes.length) { grid.appendChild(clickTileMulti(sub.title + ' - baseline findings', az, az ? 'warn' : 'ok', 'azureFindings', tids)); } }
       if (grid.childNodes.length) { blk.appendChild(grid); sec.appendChild(blk); shownAny = true; }
     });
-    if (cat.id === 'Azure' && !D.sub) { var all = dashOrdered(tiles.filter(function (t) { return !t.pinned && !t.hidden && t.cat === cat.id && t.sub === '*'; }), cat.id + '|*', L); if (all.length) { var g2 = el('div', { class: 'tiles wide' }); all.forEach(function (t) { var n = sum(t.field); g2.appendChild(newBadge(clickTileMulti(t.label, n, n ? t.sev : 'ok', t.drill, tids), t)); }); var b2 = el('div', { class: 'catblk' }, [el('h3', { text: 'Azure - all sub-categories' }), g2]); sec.insertBefore(b2, sec.childNodes[1] || null); shownAny = true; } }
+    if (cat.id === 'Azure' && !D.sub) { var all = dashOrdered(tiles.filter(function (t) { return !t.pinned && !t.hidden && t.cat === cat.id && t.sub === '*'; }), cat.id + '|*', L); if (all.length) { var g2 = el('div', { class: 'tiles wide' }); all.forEach(function (t) { var n = sum(t.field); g2.appendChild(newBadge(clickTileMulti(t.label, n, n ? t.sev : 'ok', t.drill || ('cat:' + t.cat + '|' + (t.sub || '')), tids, 'cat:' + t.cat + '|' + (t.sub || '')), t)); }); var b2 = el('div', { class: 'catblk' }, [el('h3', { text: 'Azure - all sub-categories' }), g2]); sec.insertBefore(b2, sec.childNodes[1] || null); shownAny = true; } }
     if (shownAny) { box.appendChild(sec); }
   });
   if (!box.childNodes.length) { box.appendChild(note('Nothing to show for this filter.')); }

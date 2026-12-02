@@ -177,6 +177,12 @@ Resolve-AsoDocBlocks $azDemo $gL $gB
 $gOk = ($gB[0].rows[0][1] -like '*Finance group*') -and ($gB[0].rows[0][1] -like '*Win11 filter*') -and ($gB[1].rows[0][1] -eq 'Contoso App') -and ($gB[2].rows[0][1] -like '1111*')
 Write-Host ("Documentation names: resolved={0}" -f $gOk)
 if (-not $gOk) { Write-Host '  documentation name resolution FAILED' -ForegroundColor Red; $fail++ }
+# ---- every dashboard box is clickable: a tile without its own detail list falls back to the findings of its category (report: generic tile click) ----
+$apiTxt = Get-Content (Join-Path $root 'src/Server/Api.ps1') -Raw; $drillIds = @([regex]::Matches($apiTxt, '(?m)^\s+(\w+)\s+= @\{ Title = ') | ForEach-Object { $_.Groups[1].Value })
+$noDrill = @((Get-AsoCategoryConfig).tiles | Where-Object { $_.drill -and $_.drill -notin $drillIds -and $_.drill -notin 'customers', 'alerts', 'reauth' -and $_.drill -notlike 'f:*' })
+$htmlTxt = Get-AsoHtmlThemeJs; $appJs = Get-Content (Join-Path $root 'src/Web/app.js') -Raw
+Write-Host ("Clickable boxes: tiles with an unknown detail id (use the category fallback)={0}; report click handler={1}; app fallback={2}" -f $noDrill.Count, ($htmlTxt -match 'asoDrill'), ($appJs -match "action.indexOf\('cat:'\)"))
+if ($htmlTxt -notmatch 'asoDrill' -or $appJs -notmatch "action.indexOf\('cat:'\)") { Write-Host '  clickable boxes check FAILED' -ForegroundColor Red; $fail++ }
 # ---- every PowerShell file must parse (the server files are not dot-sourced by these tests) ----
 $parseBad = 0; foreach ($pf in (Get-ChildItem (Join-Path $root 'src') -Recurse -Filter *.ps1) + (Get-Item (Join-Path $root 'Start-ALSecuro.ps1'))) { $pe = $null; [void][Management.Automation.Language.Parser]::ParseFile($pf.FullName, [ref]$null, [ref]$pe); if ($pe -and $pe.Count) { $parseBad++; Write-Host ("  PARSE ERROR {0}:{1} {2}" -f $pf.Name, $pe[0].Extent.StartLineNumber, $pe[0].Message) -ForegroundColor Red; $fail++ } }
 Write-Host "Parse check: $parseBad file(s) with errors"
