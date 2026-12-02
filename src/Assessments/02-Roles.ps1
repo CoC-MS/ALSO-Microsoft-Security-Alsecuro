@@ -107,7 +107,7 @@ function Invoke-AsoRolesAssessment {
     if (-not (Test-AsoSignedIn -Tenant $Tenant -Client Arm)) {
         $cz = Get-AsoCustomer $Tenant.TenantId
         if (-not ($cz.AzureCheckedUtc -and [int]$cz.AzureSubCount -eq 0)) {
-            $res.Notes.Add('Azure roles were not collected: Azure is not connected for this customer yet. Sign in to the customer again (Customers page > Re-authenticate) or run the assessment again and approve the Azure sign-in.')
+            $res.Notes.Add($(if ([string]$cz.AzureMessage) { 'Azure roles were not collected. ' + [string]$cz.AzureMessage } else { 'Azure roles were not collected: Azure is not connected for this customer yet. Press Connect Azure on the Customers page (one extra Microsoft sign-in) or run the assessment again.' }))
             if ($res.Status -eq 'Completed') { $res.Status = 'Partial' }
         }
     } else {

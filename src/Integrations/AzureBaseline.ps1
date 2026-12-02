@@ -10,20 +10,37 @@ function Get-AsoAzureRemediationReadiness {
     [pscustomobject]@{ Ready = ($missing.Count -eq 0); Missing = $missing }
 }
 
+function Get-AsoAzureOutcome {
+    <# Turns an Azure sign-in / subscription-listing problem into a status and a plain-language message (never a raw error). #>
+    param([string]$Text, [int]$Count = -1)
+    $t = [string]$Text
+    if ($Count -eq 0) { return @{ Status = 'NoSubscriptions'; Message = 'No Azure subscriptions were found for this customer, so the Azure checks are skipped. This is normal for customers that only use Microsoft 365. It is checked again automatically after 7 days, or press Re-check Azure.' } }
+    if ($Count -gt 0) { return @{ Status = 'Connected'; Message = "$Count Azure subscription(s) found and checked." } }
+    if ($t -match 'AuthorizationFailed|\b403\b|Forbidden|does not have authorization|not authorized|AADSTS(65001|90094|50105|53003)|InvalidAuthenticationToken|no access') { return @{ Status = 'NoAccess'; Message = 'The account you signed in with has no access to this customer''s Azure subscriptions (it needs at least Reader on the subscription, or the customer has not approved Azure access). Microsoft 365 / Entra checks are not affected. Sign in with an account that has Azure access and press Re-check Azure.' } }
+    if ($t -match 'InteractionRequired|NotSignedIn|NeedsReauth|Timed out|cancel') { return @{ Status = 'NotConnected'; Message = 'Azure is not connected for this customer yet (it needs one extra Microsoft sign-in). Press Connect Azure when you want the Azure checks. Microsoft 365 / Entra checks are not affected.' } }
+    $help = Get-AsoAuthErrorHelp $t
+    @{ Status = 'Error'; Message = $(if ($help) { $help } else { 'Azure could not be checked right now: ' + (($t -replace '\s+', ' ').Substring(0, [math]::Min(200, ($t -replace '\s+', ' ').Length))) + ' Microsoft 365 / Entra checks are not affected.' }) }
+}
+
 function Invoke-AsoAzurePrecheck {
     <#
-      Does this customer have Azure subscriptions? Signs in to Azure Resource Manager (silent when a Microsoft session exists), lists subscriptions and remembers the answer:
-      none -> the Azure baseline is skipped (re-checked after 7 days); some -> the baseline audit is queued.
+      Does this customer have Azure subscriptions? Signs in to Azure Resource Manager (silent when a Microsoft session exists), lists subscriptions and remembers the answer AND a plain-language status:
+      NoSubscriptions -> baseline skipped (re-checked after 7 days); Connected -> baseline queued; NoAccess / NotConnected / Error -> message shown to the operator, never a failure of the sign-in.
     #>
     param([Parameter(Mandatory)]$Tenant, [switch]$Force, [switch]$NoPrompt)
     $c = Get-AsoCustomer $Tenant.TenantId
-    if (-not $Force -and $c.AzureCheckedUtc -and [int]$c.AzureSubCount -eq 0 -and ((Get-Date).ToUniversalTime() - ([datetime]$c.AzureCheckedUtc).ToUniversalTime()).TotalDays -lt 7) { return [pscustomobject]@{ Count = 0; Skipped = $true; Error = ''; Ids = @() } }
+    if (-not $Force -and $c.AzureCheckedUtc -and [int]$c.AzureSubCount -eq 0 -and ((Get-Date).ToUniversalTime() - ([datetime]$c.AzureCheckedUtc).ToUniversalTime()).TotalDays -lt 7) { $o = Get-AsoAzureOutcome -Count 0; return [pscustomobject]@{ Count = 0; Skipped = $true; Error = ''; Status = $o.Status; Message = $o.Message; Ids = @() } }
+    $save = { param($o) [void](Set-AsoCustomer -TenantId $Tenant.TenantId -AzureStatus $o.Status -AzureMessage $o.Message) }
     try {
-        if (-not (Test-AsoSignedIn -Tenant $Tenant -Client Arm)) { if ($NoPrompt) { return [pscustomobject]@{ Count = -2; Skipped = $true; Error = ''; Ids = @() } }; [void](Connect-AsoAzure -TenantId $Tenant.TenantId -LoginHint ([string]$c.SignedInAs)) }
+        if (-not (Test-AsoSignedIn -Tenant $Tenant -Client Arm)) {
+            if ($NoPrompt) { $o = Get-AsoAzureOutcome -Text 'InteractionRequired'; if (-not $c.AzureStatus) { & $save $o }; return [pscustomobject]@{ Count = -2; Skipped = $true; Error = ''; Status = $o.Status; Message = $o.Message; Ids = @() } }
+            [void](Connect-AsoAzure -TenantId $Tenant.TenantId -LoginHint ([string]$c.SignedInAs))
+        }
         $subs = @(Invoke-AsoArm -Tenant $Tenant -Path '/subscriptions' -ApiVersion '2022-12-01' | Where-Object { $_.state -eq 'Enabled' })
-        [void](Set-AsoCustomer -TenantId $Tenant.TenantId -AzureCheckedUtc (Get-Date).ToUniversalTime().ToString('o') -AzureSubCount $subs.Count -AzureSubscriptionIds @($subs | ForEach-Object { [string]$_.subscriptionId }))
-        [pscustomobject]@{ Count = $subs.Count; Skipped = $false; Error = ''; Ids = @($subs | ForEach-Object { [string]$_.subscriptionId }) }
-    } catch { [pscustomobject]@{ Count = -1; Skipped = $false; Error = $_.Exception.Message; Ids = @() } }
+        $o = Get-AsoAzureOutcome -Count $subs.Count
+        [void](Set-AsoCustomer -TenantId $Tenant.TenantId -AzureCheckedUtc (Get-Date).ToUniversalTime().ToString('o') -AzureSubCount $subs.Count -AzureSubscriptionIds @($subs | ForEach-Object { [string]$_.subscriptionId }) -AzureStatus $o.Status -AzureMessage $o.Message)
+        [pscustomobject]@{ Count = $subs.Count; Skipped = $false; Error = ''; Status = $o.Status; Message = $o.Message; Ids = @($subs | ForEach-Object { [string]$_.subscriptionId }) }
+    } catch { $o = Get-AsoAzureOutcome -Text $_.Exception.Message; & $save $o; Write-AsoLog "Azure check for $($Tenant.DisplayName): $($o.Status) - $($_.Exception.Message)" 'INFO'; [pscustomobject]@{ Count = -1; Skipped = $false; Error = ''; Status = $o.Status; Message = $o.Message; Ids = @() } }
 }
 
 function Get-AsoAzureTokens {

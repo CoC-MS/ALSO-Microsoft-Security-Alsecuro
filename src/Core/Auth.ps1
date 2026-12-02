@@ -69,6 +69,25 @@ $script:AsoSectionScopes = @{
     # policy compare / deploy preview (reads what is deployed)
     PolicyRead        = @('Policy.Read.All', 'Application.Read.All', 'Group.Read.All', 'DeviceManagementConfiguration.Read.All', 'DeviceManagementApps.Read.All', 'DeviceManagementServiceConfig.Read.All')
 }
+function Get-AsoAllReadScopes {
+    <# Every READ-ONLY scope ALSecuro uses (all assessments, inventory, compare / preview). Asked ONCE at onboarding so no section interrupts the operator later. Never contains a write scope. #>
+    @($script:AsoBaseScopes + @($script:AsoSectionScopes.Values | ForEach-Object { $_ }) | Where-Object { $_ -and $_ -notlike '*ReadWrite*' } | Select-Object -Unique)
+}
+function Get-AsoAuthErrorHelp {
+    <# Plain-language explanation of a Microsoft sign-in / consent error, with what to do about it. Returns '' when the error is not recognised. #>
+    param([string]$Text)
+    $t = [string]$Text
+    if ($t -match 'cancelled|canceled|access_denied.*(declined|denied)|AADSTS65004') { return 'The permission request was cancelled or declined, so nothing was granted. Press Try again and choose Accept on the Microsoft screen.' }
+    if ($t -match 'Timed out') { return 'No sign-in was completed in the browser window in time. Press Try again and finish the Microsoft sign-in.' }
+    if ($t -match 'AADSTS90094|AADSTS65001.*admin|admin(istrator)? (has to|must|needs to) (grant|approve|consent)|need admin approval') { return 'Microsoft needs an ADMINISTRATOR of this customer to approve these permissions (the customer does not allow users to consent). Sign in with a Global Administrator (or Privileged Role / Cloud Application Administrator) of the customer and accept.' }
+    if ($t -match 'AADSTS65001|consent_required') { return 'The permissions have not been approved for this customer yet. Sign in again and accept the Microsoft permission screen (an admin of the customer may be needed).' }
+    if ($t -match 'AADSTS700016|AADSTS650052|AADSTS50020|application .* not found|service principal') { return 'The Microsoft Graph Command Line Tools enterprise app is missing in this customer tenant (for example it was deleted). Sign in again with an admin account and accept the permission screen - Microsoft re-creates it.' }
+    if ($t -match 'AADSTS50105|AADSTS53003|AADSTS530003|blocked by (a )?Conditional Access|AADSTS50158|AADSTS50097') { return 'A Conditional Access policy of the customer blocked this sign-in (for example it needs a compliant device or a trusted location). Sign in from a device / location the policy allows, or ask the customer admin.' }
+    if ($t -match 'AADSTS50076|AADSTS50079|AADSTS50072') { return 'The customer requires multi-factor authentication for this account. Complete the MFA prompt in the browser window and try again.' }
+    if ($t -match 'AADSTS50126|AADSTS50034|AADSTS90072|AADSTS50020') { return 'This account is not allowed in the customer tenant. Sign in with an administrator account of that tenant (or a GDAP partner account).' }
+    if ($t -match 'AADSTS7000218|AADSTS50194|AADSTS700025') { return 'The sign-in client is not accepted by this tenant. Use the standard sign-in (Microsoft Graph Command Line Tools) or register the ALSecuro apps in Settings.' }
+    ''
+}
 # Write permissions per kind of policy: asked only when that kind is actually deployed, changed or undone.
 $script:AsoWriteScopeByType = @{
     ConditionalAccessPolicy   = @('Policy.Read.All', 'Policy.ReadWrite.ConditionalAccess', 'Application.Read.All', 'Group.ReadWrite.All')
@@ -242,15 +261,22 @@ function Invoke-AsoBrowserSignIn {
         if (-not $resp) { throw "Timed out waiting for browser sign-in ($TimeoutSeconds s)." }
         if ($resp['error']) {
             if ($Prompt -in 'none', '' -and ($resp['error'] -in 'login_required', 'interaction_required', 'consent_required', 'account_selection_required' -or [string]$resp['error_description'] -match 'AADSTS(65001|90094|50058|50076|50079)')) { throw "InteractionRequired: $($resp['error'])" }
-            throw "$($resp['error']): $($resp['error_description'])"
+            $raw = "$($resp['error']): $($resp['error_description'])"; $help = Get-AsoAuthErrorHelp $raw
+            if ($help) { throw "$help (Microsoft said: $(([string]$resp['error_description'] -split "`n")[0]))" }
+            throw $raw
         }
         if ($resp['state'] -ne $state) { throw 'Sign-in response state mismatch (possible tampering).' }
     }
     finally { try { $listener.Stop(); $listener.Close() } catch { } }
 
     $ProgressPreference = 'SilentlyContinue'
-    Invoke-RestMethod -Method Post -Uri "https://login.microsoftonline.com/$Authority/oauth2/v2.0/token" -Body @{
-        client_id = $ClientId; grant_type = 'authorization_code'; code = $resp['code']; redirect_uri = $redirect; code_verifier = $verifier; scope = $scope }
+    try {
+        Invoke-RestMethod -Method Post -Uri "https://login.microsoftonline.com/$Authority/oauth2/v2.0/token" -Body @{
+            client_id = $ClientId; grant_type = 'authorization_code'; code = $resp['code']; redirect_uri = $redirect; code_verifier = $verifier; scope = $scope }
+    } catch {
+        $d = ''; try { $d = [string]$_.ErrorDetails.Message } catch { }; if (-not $d) { $d = [string]$_.Exception.Message }
+        $help = Get-AsoAuthErrorHelp $d; if ($help) { throw "$help (Microsoft said: $(($d -replace '\s+', ' ').Substring(0, [math]::Min(220, ($d -replace '\s+', ' ').Length))))" }; throw
+    }
 }
 
 function Connect-AsoTenant {
@@ -260,7 +286,7 @@ function Connect-AsoTenant {
     #>
     param([string]$TenantHint = 'organizations', [string]$LoginHint = '', [string[]]$Scopes = @(), [switch]$AzureFollows)
     $state = Get-AsoAuthState
-    $scopes = Get-AsoGraphScopeList 'Graph'; if (-not $scopes) { $scopes = @($script:AsoBaseScopes + $Scopes | Select-Object -Unique) | ForEach-Object { "https://graph.microsoft.com/$_" } }
+    $scopes = Get-AsoGraphScopeList 'Graph'; if (-not $scopes) { $scopes = @(Get-AsoAllReadScopes) + @($Scopes | Where-Object { $_ }) | Select-Object -Unique | ForEach-Object { "https://graph.microsoft.com/$_" } }   # the full READ-ONLY set, once (no write scope)
     $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Graph') -Scopes $scopes -Authority $TenantHint -LoginHint $LoginHint -StepTitle $(if ($AzureFollows) { 'Step 1 of 2 complete' } else { 'Sign-in complete' }) -StepText $(if ($AzureFollows) { 'Microsoft 365 / Entra is connected. A second tab for Azure opens in a moment and closes by itself - please keep ALSecuro open. After it, everything is done: go back to ALSecuro, where your customers and their status are on the Customers page.' } else { 'You are signed in. Go back to ALSecuro.' })
     $id = ConvertFrom-AsoJwt $tok.id_token
     if (-not $id.tid) { throw 'Sign-in did not return a tenant id.' }
@@ -460,7 +486,7 @@ function Grant-AsoConsent {
     <# Interactive sign-in INTO one customer tenant with the ALSecuro app and the consent prompt forced - for GDAP customers (the partner admin approves the app for the customer) and for customers whose admin has not approved yet. #>
     param([Parameter(Mandatory)]$Tenant, [ValidateSet('Graph', 'GraphWrite')][string]$Kind = 'Graph', [string[]]$Scopes = @())
     $state = Get-AsoAuthState; $tid = ([string]$Tenant.TenantId).ToLowerInvariant()
-    $scopes = Get-AsoGraphScopeList $Kind; if (-not $scopes) { $list = if ($Scopes.Count) { @($script:AsoBaseScopes + $Scopes | Select-Object -Unique) } elseif ($Kind -eq 'Graph') { $script:AsoBaseScopes } else { $script:AsoWriteScopes }; $scopes = $list | ForEach-Object { "https://graph.microsoft.com/$_" } }
+    $scopes = Get-AsoGraphScopeList $Kind; if (-not $scopes) { $list = if ($Scopes.Count) { @($script:AsoBaseScopes + $Scopes | Select-Object -Unique) } elseif ($Kind -eq 'Graph') { Get-AsoAllReadScopes } else { $script:AsoWriteScopes }; $scopes = $list | ForEach-Object { "https://graph.microsoft.com/$_" } }
     $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId $Kind) -Scopes $scopes -Authority $tid -LoginHint ([string]$Tenant.SignedInAs) -Prompt 'consent'
     $id = ConvertFrom-AsoJwt $tok.id_token
     $res = if ($Kind -eq 'Graph') { 'graph' } else { 'graphwrite' }

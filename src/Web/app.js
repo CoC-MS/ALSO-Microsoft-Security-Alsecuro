@@ -74,11 +74,40 @@ function ensureWrite(ids, scopes) {
   });
 }
 function writeFailText() { return S.lastWriteError ? 'The sign-in failed: ' + S.lastWriteError.replace(/\s+/g, ' ').slice(0, 300) + ' - nothing was changed. (Settings > Activity log shows which permissions were asked for and granted.)' : 'The sign-in was cancelled or not completed - nothing was changed.'; }
+function consentNotice(text, bad) {
+  S.lastConsentMsg = bad ? text : ''; toast(text, !!bad);
+  if (S.activeWz && S.activeWz.alive && S.activeWz.alive()) { S.activeWz.setStatus(text, bad ? 'warn' : ''); }
+}
+function waitConsentJobs(prefix, t0) {
+  // waits for the browser sign-in job(s) and returns what really happened: { errors: [...] }
+  return new Promise(function (resolve) {
+    var seen = false, start = Date.now();
+    (function wait() {
+      api('GET', 'state').then(function (st) {
+        S.state = st; var js = (st.jobs || []).filter(function (j) { return j.name.indexOf(prefix) === 0 && Date.parse(j.started) >= t0 - 3000; });
+        var run = js.filter(function (j) { return j.state === 'running'; }).length; if (run) { seen = true; }
+        if (S.activeWz && S.activeWz.alive && S.activeWz.alive() && run) { S.activeWz.setStatus('Waiting for you in the browser window: sign in and accept the permissions there. (Cancel stops waiting.)  ' + Math.round((Date.now() - start) / 1000) + ' s', 'busy'); }
+        if ((!run && (seen || Date.now() - start > 8000)) || Date.now() - start > 600000) { resolve({ errors: js.filter(function (j) { return j.state === 'failed' && j.error; }).map(function (j) { return j.error; }), timedOut: !!run }); }
+        else { setTimeout(wait, 1500); }
+      });
+    })();
+  });
+}
 function ensureScopes(r) {
-  var msg = 'To read ' + (r.sections || []).join(', ') + ' for ' + (r.names || []).join(', ') + ', ALSecuro needs these additional read-only permissions. They are requested only now, because this section needs them:\n\n' + (r.scopes || []).join('\n') + '\n\nA Microsoft sign-in window opens - an admin of the customer approves them once.';
-  return modal('More permissions needed', msg, { ok: 'Approve permissions', cancel: 'Not now' }).then(function (ok) {
+  var msg = 'To read ' + (r.sections || []).join(', ') + ' for ' + (r.names || []).join(', ') + ', ALSecuro needs these read-only permissions. They are asked once for all sections together and never change anything:\n\n' + (r.scopes || []).join('\n') + '\n\nA Microsoft sign-in window opens - an admin of the customer approves them once.';
+  return modal('Read permissions needed', msg, { ok: 'Approve permissions', cancel: 'Not now' }).then(function (ok) {
     if (!ok) { return false; }
-    return api('POST', 'extend', { tenantIds: r.tenantIds, scopes: r.scopes }).then(function () { return waitJobs('More permissions'); }).then(function () { return true; });
+    var t0 = Date.now(); if (S.activeWz && S.activeWz.alive && S.activeWz.alive()) { S.activeWz.signingIn = true; S.activeWz.setStatus('Opening the Microsoft sign-in window...', 'busy'); }
+    return api('POST', 'extend', { tenantIds: r.tenantIds, scopes: r.scopes }).then(function () { return waitConsentJobs('More permissions', t0); }).then(function (res) {
+      if (S.activeWz) { S.activeWz.signingIn = false; }
+      if (res.errors.length) { consentNotice('The permission request did not complete: ' + res.errors[0].replace(/\s+/g, ' ').slice(0, 420), true); return false; }
+      if (res.timedOut) { consentNotice('No answer from the Microsoft window yet - press Try again when you have signed in.', true); return false; }
+      return api('GET', 'consent/check?tenants=' + encodeURIComponent(r.tenantIds.join(',')) + '&scopes=' + encodeURIComponent((r.scopes || []).join(','))).then(function (c) {
+        var still = (c.tenants || []).filter(function (x) { return (x.missing || []).length; });
+        if (still.length) { consentNotice('Microsoft did not grant: ' + still.map(function (x) { return x.name + ' - ' + x.missing.join(', '); }).join('; ') + '. An administrator of the customer has to approve them (Global Administrator, or Privileged Role / Cloud Application Administrator). Nothing was changed.', true); return false; }
+        return true;
+      });
+    });
   });
 }
 function act(path, body) {
@@ -121,6 +150,8 @@ function act(path, body) {
       });
     }
     if (r && r.needsScopes) {
+      body._sc = (body._sc || 0) + 1;
+      if (body._sc > 2) { delete body._sc; consentNotice('Microsoft still reports missing permissions (' + (r.scopes || []).join(', ') + '). Nothing was changed. Check the sign-in account is an administrator of the customer, then try again.', true); return null; }
       return ensureScopes(r).then(function (ok) {
         if (ok) { return act(path, body); }
         if (path === 'assess' && !body.limitToGranted) { body.limitToGranted = true; toast('Sections that need more permissions are skipped.'); return act(path, body); }
@@ -451,6 +482,22 @@ function dashDetail(label, action, tid) {
     });
   }
 }
+var AZ_LABEL = { Connected: 'Connected', NoSubscriptions: 'No subscriptions', NoAccess: 'No access', NotConnected: 'Not connected', Error: 'Could not check' };
+function azureCell(td, r) {
+  var st = r.azureStatus || '';
+  if (!st) { td.appendChild(el('span', { class: 'muted', text: r.source === 'GDAP' ? 'not checked' : 'not checked yet' })); return; }
+  var b = el('button', { class: 'btn sm', type: 'button', text: AZ_LABEL[st] || st, title: r.azureMessage || '' });
+  b.onclick = function (e) { e.stopPropagation(); azureInfo(r); }; td.appendChild(b);
+}
+function azureInfo(r) {
+  var st = r.azureStatus || '', msg = r.azureMessage || 'Azure has not been checked for this customer yet.';
+  var connect = st === 'NotConnected' || st === 'NoAccess' || st === 'Error' || !st;
+  modal('Azure - ' + r.name, msg, { ok: connect ? 'Connect / re-check Azure' : 'Re-check Azure', cancel: 'Close' }).then(function (ok) {
+    if (!ok) { return; }
+    toast('Checking Azure - if Microsoft asks, sign in in the browser window.');
+    api('POST', connect ? 'azuresignin' : 'azure/check', { tenantIds: [r.tenantId] }).then(function () { return waitJobs(connect ? 'Azure sign-in' : 'Azure subscriptions check'); }).then(function () { return api('GET', 'state'); }).then(function (s) { S.state = s; refreshPage(); var c = (customerRows().filter(function (x) { return x.tenantId === r.tenantId; })[0]) || {}; azureInfo(c); });
+  });
+}
 function sessionCell(td, r) {
   td.appendChild(el('span', { class: badgeClass(r.session), text: r.session }));
   if (r.action === 'reauth') { td.appendChild(btn('Re-authenticate', 'sm', function (e) { e.stopPropagation(); act('reauth', { tenantId: r.tenantId }); })); }
@@ -459,7 +506,7 @@ function sessionCell(td, r) {
 }
 function ageText(v) { if (v === null || v === undefined || v === '') { return 'never'; } if (v < 2) { return 'just now'; } if (v < 60) { return v + ' min ago'; } if (v < 1440) { return Math.round(v / 60) + ' h ago'; } return Math.round(v / 1440) + ' d ago'; }
 function hot(n, cls) { return function (td, r) { var v = r[n]; if (v === null || v === undefined || v === '') { td.textContent = '-'; return; } td.appendChild(el('span', { class: (v > 0 ? cls : 'zero'), text: String(v) })); }; }
-var CUSTCOLS = [{ k: 'name', l: 'Customer' }, { k: 'domain', l: 'Domain' }, { k: 'source', l: 'Source' }, { k: 'session', l: 'Sign-in', render: sessionCell }, { k: 'plan', l: 'Licence plan' }, { k: 'lastAssessed', l: 'Last assessed' }, { k: 'score', l: 'Health score', t: 'score' }, { k: 'critical', l: 'Critical', num: true }, { k: 'high', l: 'High', num: true }, { k: 'tenantId', l: 'Report', render: reportCell }];
+var CUSTCOLS = [{ k: 'name', l: 'Customer' }, { k: 'domain', l: 'Domain' }, { k: 'source', l: 'Source' }, { k: 'session', l: 'Sign-in', render: sessionCell }, { k: 'plan', l: 'Licence plan' }, { k: 'azureStatus', l: 'Azure', render: azureCell }, { k: 'lastAssessed', l: 'Last assessed' }, { k: 'score', l: 'Health score', t: 'score' }, { k: 'critical', l: 'Critical', num: true }, { k: 'high', l: 'High', num: true }, { k: 'tenantId', l: 'Report', render: reportCell }];
 var DASHCOLS = [{ k: 'name', l: 'Customer' }, { k: 'secureScore', go: function (r) { openReport(r.tenantId, 'SecureScore'); }, l: 'Secure Score %', num: true, render: function (td, r) { var v = r.secureScore; if (v === null || v === undefined) { td.textContent = '-'; return; } td.appendChild(el('span', { class: 'score ' + (v >= 70 ? 'ok' : v >= 50 ? 'warn' : 'bad'), text: String(Math.round(v)) })); } }, { k: 'score', go: function (r) { openReport(r.tenantId); }, l: 'Health score', t: 'score' }, { k: 'critical', go: function (r) { dashDetail(r.name, 'f:Critical', r.tenantId); }, l: 'Critical', num: true, render: hot('critical', 'hotc') }, { k: 'high', go: function (r) { dashDetail(r.name, 'f:High', r.tenantId); }, l: 'High', num: true, render: hot('high', 'hoth') }, { k: 'alertsHigh', go: function (r) { location.hash = '#alerts'; }, l: 'High alerts', num: true, render: hot('alertsHigh', 'hotc') }, { k: 'vulnCritical', go: function (r) { dashDetail(r.name, 'drill:vulnCritical', r.tenantId); }, l: 'Critical CVEs', num: true, render: hot('vulnCritical', 'hotc') }, { k: 'vulnHigh', go: function (r) { dashDetail(r.name, 'drill:vulnHigh', r.tenantId); }, l: 'High CVEs', num: true, render: hot('vulnHigh', 'hoth') }, { k: 'globalAdmins', go: function (r) { dashDetail(r.name, 'drill:globalAdmins', r.tenantId); }, l: 'Global admins (active)', num: true, render: hot('globalAdmins', 'hoth') }, { k: 'gaEligible', go: function (r) { dashDetail(r.name, 'drill:gaEligible', r.tenantId); }, l: 'Global admins (eligible, PIM)', num: true }, { k: 'adminNoPhish', go: function (r) { dashDetail(r.name, 'drill:adminNoPhish', r.tenantId); }, l: 'Admins w/o phishing-resistant MFA', num: true, render: hot('adminNoPhish', 'hotc') }, { k: 'permPriv', go: function (r) { dashDetail(r.name, 'drill:permPriv', r.tenantId); }, l: 'Permanent privileged roles', num: true, render: hot('permPriv', 'hoth') }, { k: 'criticalApps', go: function (r) { dashDetail(r.name, 'drill:criticalApps', r.tenantId); }, l: 'Apps with critical permissions', num: true, render: hot('criticalApps', 'hotc') }, { k: 'appsOwners', go: function (r) { openReport(r.tenantId, 'EnterpriseApps'); }, l: 'Apps with owners', num: true }, { k: 'drift', go: function (r) { dashDetail(r.name, 'drill:tsDrift', r.tenantId); }, l: 'Tenant settings off baseline', num: true }, { k: 'tsHigh', go: function (r) { dashDetail(r.name, 'drill:tsHigh', r.tenantId); }, l: 'High-risk settings', num: true, render: hot('tsHigh', 'hotc') }, { k: 'mfaPct', go: function (r) { openReport(r.tenantId, 'AuthMethods'); }, l: 'MFA %', num: true }, { k: 'azure', go: function (r) { dashDetail(r.name, 'drill:azureFindings', r.tenantId); }, l: 'Azure' }, { k: 'ageMinutes', l: 'Updated', f: function (v) { return ageText(v); } }, { k: 'plan', l: 'Licence plan' }, { k: 'tenantId', l: 'Report', render: reportCell }];
 
 /* ---------- Alerts: Defender-style filters ---------- */
@@ -913,8 +960,8 @@ function wzShell(title) {
   sh.head = el('div', { class: 'wzsteps' }); sh.body = el('div', { class: 'wzbody' }); sh.foot = el('div', { class: 'mactions' }); sh.statusEl = el('div', { class: 'wzstatus' });
   box.appendChild(el('h3', { text: title })); box.appendChild(sh.head); box.appendChild(sh.body); box.appendChild(sh.statusEl); box.appendChild(sh.foot); document.body.appendChild(ov);
   sh.alive = function () { return document.body.contains(ov); };
-  sh.closed = false;
-  sh.close = function () { sh.closed = true; if (sh.busy || sh.signingIn) { api('POST', 'signin/cancel', {}); } ov.remove(); persistSelected(); refreshPage(); };
+  sh.closed = false; S.activeWz = sh;
+  sh.close = function () { sh.closed = true; if (S.activeWz === sh) { S.activeWz = null; } if (sh.busy || sh.signingIn) { api('POST', 'signin/cancel', {}); } ov.remove(); persistSelected(); refreshPage(); };
   sh.setStatus = function (t, cls) { sh.statusEl.textContent = ''; if (t) { sh.statusEl.appendChild(el('div', { class: 'note ' + (cls || '') }, [cls === 'busy' ? el('span', { class: 'spin' }) : null, document.createTextNode(t)])); } };
   sh.drawHead = function () { sh.head.textContent = ''; sh.steps.forEach(function (n, i) { sh.head.appendChild(el('div', { class: 'wzstep' + (i === sh.idx ? ' on' : '') + (i < sh.idx ? ' done' : '') }, [el('span', { class: 'wzn', text: i < sh.idx ? '✓' : String(i + 1) }), el('span', { text: n[1] })])); }); };
   sh.nav = function (back, next, nextLabel, nextDisabled, cancelLabel) {
@@ -1070,7 +1117,8 @@ function openDeployWizard(opts) {
     sh.body.appendChild(el('p', { class: 'muted', text: fixes ? 'ALSecuro turns the assessment findings of ' + chosen().length + ' customer(s) into a list of fixes. Nothing is changed.' : 'ALSecuro compares ' + chosen().length + ' customer(s) with the ALSO templates. This only reads - nothing is changed.' }));
     var bar = el('div', { class: 'wzbar' }, [el('div', { class: 'wzfill' })]); sh.body.appendChild(bar); var fillEl = bar.firstChild; fillEl.style.width = '8%';
     sh.busy = true; sh.nav(prev('check'), null); var t0 = Date.now(); sh.setStatus('Starting...', 'busy');
-    function fail(msg) { sh.busy = false; sh.setStatus(msg, 'warn'); sh.nav(prev('check'), function () { go('check'); }, 'Try again'); }
+    S.lastConsentMsg = '';
+    function fail(msg) { sh.busy = false; if (S.lastConsentMsg) { msg = S.lastConsentMsg; S.lastConsentMsg = ''; } sh.setStatus(msg, 'warn'); sh.nav(prev('check'), function () { go('check'); }, 'Try again'); }
     if (fixes) {
       api('POST', 'fix/build', { tenantIds: chosen() }).then(function (r) { sh.busy = false; if (!r || r.ok === false) { fail((r && r.error) || 'The fix plan could not be built.'); return; } W.rows = r.rows || []; sh.setStatus(''); go('review'); });
       return;
@@ -1079,11 +1127,12 @@ function openDeployWizard(opts) {
     if (W.mode === 'import') { req.importId = S.importId; req.contentCompare = W.content === undefined ? true : W.content; }
     else { req.all = true; req.contentCompare = !!W.content; if (W.mode === 'manual') { var fam = [], ov2 = []; Object.keys(view.solSel).forEach(function (f) { var x = view.solSel[f]; if (x && x.on) { fam.push(f); if (x.tier && x.tier !== 'auto') { ov2.push(f + ':' + x.tier); } } }); req.families = fam; req.tierOverride = ov2.join(','); } else { req.tierOverride = ''; } }
     act('pkg/compare', req).then(function (r) {
+      if (cur !== 'check' || !sh.alive()) { return; }
       if (!r || r.ok === false) { fail((r && r.error) || 'The comparison did not start. Go back and try again.'); return; }
       return wzWaitJob('Compare', t0, function (run, pr, ms) { fillEl.style.width = Math.max(8, pr.value > 0 ? pr.value : 30) + '%'; sh.setStatus((pr.text || 'Reading the tenants...') + '  (' + Math.round(ms / 1000) + ' s)', 'busy'); }).then(function (job) {
         fillEl.style.width = '100%';
         if (job && job.state === 'failed') { fail('The comparison failed: ' + (job.error || 'unknown error')); return; }
-        api('GET', 'pkg').then(function (p) { sh.busy = false; W.rows = p.rows || []; sh.setStatus(''); go('review'); });
+        api('GET', 'pkg').then(function (p) { if (cur !== 'check' || !sh.alive()) { return; } sh.busy = false; W.rows = p.rows || []; sh.setStatus(''); go('review'); });
       });
     });
   }

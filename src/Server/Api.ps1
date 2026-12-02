@@ -151,6 +151,7 @@ function Get-AsoCustomerRows {
             session = $label; action = $action; write = ($demo -or (Test-AsoSignedIn -Tenant $c -Client GraphWrite)); azureWrite = ($demo -or (Test-AsoSignedIn -Tenant $c -Client ArmWrite))
             lastAssessed = $(if ($last) { $last.ToUniversalTime().ToString('o') } else { '' }); ageMinutes = $(if ($last) { [int]((Get-Date) - $last.ToLocalTime()).TotalMinutes } else { $null }); score = $(if ($results.Count) { Get-AsoHealthScore $f } else { $null })
             critical = @($f | Where-Object Severity -eq 'Critical').Count; high = @($f | Where-Object Severity -eq 'High').Count
+            azureStatus = $(if ($demo) { $(if ($null -eq $c.AzureSubCount) { '' } elseif ([int]$c.AzureSubCount -gt 0) { 'Connected' } else { 'NoSubscriptions' }) } else { [string]$c.AzureStatus }); azureMessage = $(if ($demo) { $(if ($null -eq $c.AzureSubCount) { '' } else { (Get-AsoAzureOutcome -Count ([int]$c.AzureSubCount)).Message }) } else { [string]$c.AzureMessage }); readScopes = $(if ($demo) { 0 } else { @((Get-AsoAuthState).Sessions["Graph|$(([string]$c.TenantId).ToLowerInvariant())"].Scopes).Count })
             plan = $(if ($lic -and $lic.Profile) { [string]$lic.Profile.BaseLabel + $(if (@($lic.Profile.Addons).Count) { ' + ' + (@($lic.Profile.Addons) -join ' + ') } else { '' }) } else { '' })
         }
     }
@@ -174,7 +175,7 @@ function New-AsoNeedScopes($Tenants, [string[]]$Sections) {
     $need = @(); $scopes = @{}; $secs = @{}
     foreach ($t in @($Tenants | Where-Object { $_.Source -ne 'Demo' })) {
         $m = @(); foreach ($sid in $Sections) { $x = @(Get-AsoMissingScopes -Tenant $t -Needed (Get-AsoReadScopesFor @($sid))); if ($x.Count) { $m += $x; $secs[$sid] = $true } }
-        if ($m.Count) { $need += $t; foreach ($x in $m) { $scopes[$x] = $true } }
+        if ($m.Count) { $need += $t; foreach ($x in @(Get-AsoMissingScopes -Tenant $t -Needed (Get-AsoAllReadScopes))) { $scopes[$x] = $true }; foreach ($x in $m) { $scopes[$x] = $true } }   # one prompt for ALL missing read scopes, not one per section
     }
     if (-not $need.Count) { return $null }
     @{ ok = $false; needsScopes = $true; tenantIds = @($need | ForEach-Object { $_.TenantId }); names = @($need | ForEach-Object { $_.DisplayName }); scopes = @($scopes.Keys | Sort-Object); sections = @($secs.Keys | ForEach-Object { Get-AsoSectionTitle $_ }); error = "More permissions are needed for: $(($secs.Keys | ForEach-Object { Get-AsoSectionTitle $_ }) -join ', ')" }
@@ -227,6 +228,12 @@ function Invoke-AsoApi {
             }
             return @{ ok = $true; message = 'A browser window opens: approve the additional permissions.' }
         }
+        'GET consent/check' {
+            # After a consent window closed: what is still missing? (read = 'graph' session, write = 'graphwrite' session)
+            $kind = if ([string]$Query['kind'] -eq 'write') { 'graphwrite' } else { 'graph' }; $out = @()
+            $need = @(([string]$Query['scopes']) -split ',' | Where-Object { $_ -match '^[A-Za-z0-9\.]+$' })
+            foreach ($id in @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' })) { $c = Get-AsoCustomer $id; if (-not $c -or $c.Source -eq 'Demo') { continue }; $m = @(Get-AsoMissingScopes -Tenant $c -Needed $need -Resource $kind); $out += [pscustomobject]@{ tenantId = $id; name = $c.DisplayName; missing = $m } }
+            return @{ ok = $true; tenants = $out } }
         'POST reauth' { $na = New-AsoNeedApps; if ($na) { return $na };
             $c = Get-AsoCustomer ([string]$Body.tenantId); if (-not $c) { return New-AsoErr 'Unknown customer.' }
             if ($c.Source -eq 'GDAP') { return New-AsoErr 'GDAP customers use the partner sign-in - use Partner sign-in.' }
@@ -241,7 +248,7 @@ function Invoke-AsoApi {
         }
         'POST openconfig' { Start-Process (Join-Path (Get-AsoRoot) 'config/app.json'); return @{ ok = $true } }
         # --- customers & sign-in ---
-        'POST signin' { $na = New-AsoNeedApps; if ($na) { return $na }; [void](Add-AsoWebJob -Name 'Customer sign-in (browser)' -Script { $c = Connect-AsoTenant -AzureFollows; try { if ($c -and $c.Source -ne 'GDAP') { [void](Connect-AsoAzure -TenantId $c.TenantId -LoginHint ([string]$c.SignedInAs) -Silent) } } catch { } } -OnDone { param($s) 'Signed in.' }); return @{ ok = $true } }
+        'POST signin' { $na = New-AsoNeedApps; if ($na) { return $na }; [void](Add-AsoWebJob -Name 'Customer sign-in (browser)' -Script { $c = Connect-AsoTenant -AzureFollows; try { if ($c -and $c.Source -ne 'GDAP') { [void](Connect-AsoAzure -TenantId $c.TenantId -LoginHint ([string]$c.SignedInAs) -Silent); [void](Invoke-AsoAzurePrecheck -Tenant $c -Force -NoPrompt) } } catch { Write-AsoLog "Azure step after sign-in: $($_.Exception.Message)" 'INFO' } } -OnDone { param($s) 'Signed in.' }); return @{ ok = $true } }
         'POST partner' { $na = New-AsoNeedApps; if ($na) { return $na }; [void](Add-AsoWebJob -Name 'Partner sign-in (GDAP import)' -Script { $c = Connect-AsoPartner; Send-AsoMessage "Imported $(@($c).Count) GDAP customer(s)" } -OnDone { param($s) 'GDAP customers imported.' }); return @{ ok = $true } }
         'POST demo' { Initialize-AsoDemo -RegisterCustomers; Stop-AsoDemo; return @{ ok = $true; message = 'Demo customers loaded (fake data).' } }
         'POST remove' {
@@ -250,7 +257,7 @@ function Invoke-AsoApi {
             foreach ($c in $t) { Remove-AsoCustomer -TenantId $c.TenantId -DeleteData }; return @{ ok = $true }
         }
         'POST signout' { Disconnect-AsoAll; return @{ ok = $true } }
-        'POST azuresignin' { $na = New-AsoNeedApps; if ($na) { return $na }; foreach ($c in (Get-AsoTenantsFromBody $Body)) { [void](Add-AsoWebJob -Name "Azure sign-in $($c.DisplayName)" -Arguments @{ T = $c.TenantId } -Script { Connect-AsoAzure -TenantId $AsoArgs.T | Out-Null } -OnDone { param($s) 'Azure sign-in complete.' }) }; return @{ ok = $true } }
+        'POST azuresignin' { $na = New-AsoNeedApps; if ($na) { return $na }; foreach ($c in (Get-AsoTenantsFromBody $Body)) { [void](Add-AsoWebJob -Name "Azure sign-in $($c.DisplayName)" -Arguments @{ T = $c.TenantId } -Script { $tt = Get-AsoCustomer $AsoArgs.T; try { Connect-AsoAzure -TenantId $AsoArgs.T -LoginHint ([string]$tt.SignedInAs) | Out-Null } catch { $o = Get-AsoAzureOutcome -Text $_.Exception.Message; [void](Set-AsoCustomer -TenantId $AsoArgs.T -AzureStatus $o.Status -AzureMessage $o.Message); Send-AsoMessage $o.Message; return }; $r = Invoke-AsoAzurePrecheck -Tenant $tt -Force; Send-AsoMessage $r.Message } -OnDone { param($s) 'Azure sign-in finished - see the Azure status of the customer.' }) }; return @{ ok = $true } }
         'POST writesignin' { $na = New-AsoNeedApps; if ($na) { return $na };
             $t = @(Get-AsoTenantsFromBody $Body | Where-Object { $_.Source -ne 'Demo' }); if (-not $t.Count) { return @{ ok = $true; message = 'Demo customers need no write sign-in.' } }
             if (-not $Body.confirmed) { return New-AsoNeedConfirm 'This asks for the WRITE permission needed for this change only, for the selected customers. Sign in with an admin of each customer. Continue?' }
