@@ -1,7 +1,7 @@
 (function () {
 'use strict';
 var S = { state: null, selected: {}, page: 'home', seen: {}, first: true, cache: {}, timer: null, autoAlerts: null, logPos: 0, ui: {}, uiPatch: {}, uiTimer: null, alertSeq: null };
-var PAGES = [['home', 'Home'], ['dashboard', 'Dashboard'], ['customers', 'Customers'], ['assessment', 'Assessment'], ['reports', 'Reports'], ['docs', 'Documentation'], ['alerts', 'Alerts'], ['vulns', 'Vulnerabilities'], ['packages', 'ALSO policy templates'], ['clone', 'Clone & Backup'], ['deepscan', 'Deep scan'], ['security', 'Security'], ['settings', 'Settings']];
+var PAGES = [['home', 'Home'], ['dashboard', 'Dashboard'], ['customers', 'Customers'], ['assessment', 'Assessment'], ['reports', 'Reports'], ['docs', 'Documentation'], ['alerts', 'Alerts'], ['vulns', 'Vulnerabilities'], ['packages', 'Remediation / Deployment'], ['clone', 'Clone & Backup'], ['deepscan', 'Deep scan'], ['security', 'Security'], ['settings', 'Settings']];
 
 /* ---------- helpers ---------- */
 function $(s, r) { return (r || document).querySelector(s); }
@@ -485,10 +485,11 @@ function alertMatches(r, A, skipKey) {
   if (A.incident && String(r.incidentId || '') !== A.incident) { return false; }
   return true;
 }
-function facetPicker(label, values, selected, onChange) {
+function facetPicker(label, values, selected, onChange, allLabel) {
   var d = el('details', { class: 'facet' + (selected.length ? ' active' : '') }); var tot = Object.keys(values).length;
-  d.appendChild(el('summary', { text: label + (selected.length ? ' (' + selected.length + ')' : '') }));
-  var list = el('div', { class: 'facetlist' }); var names = Object.keys(values).sort(function (a, b) { return values[b] - values[a] || (a < b ? -1 : 1); });
+  d.appendChild(el('summary', { text: allLabel ? label + ': ' + (selected.length ? selected.length + ' selected' : 'All') : label + (selected.length ? ' (' + selected.length + ')' : '') }));
+  var list = el('div', { class: 'facetlist' });
+  if (allLabel) { var ab = el('input', { type: 'checkbox' }); ab.checked = !selected.length; ab.onchange = function () { onChange([]); }; list.appendChild(el('label', { class: 'facetopt' }, [ab, el('span', { text: allLabel }), el('span', { class: 'muted', text: String(tot) })])); list.appendChild(el('div', { class: 'facetsel' }, [btn('Select all', 'sm', function () { onChange(Object.keys(values)); })])); } var names = Object.keys(values).sort(function (a, b) { return values[b] - values[a] || (a < b ? -1 : 1); });
   selected.forEach(function (x) { if (names.indexOf(x) < 0) { names.push(x); values[x] = 0; } });
   if (tot > 8) { var q = el('input', { type: 'text', placeholder: 'Search...', style: 'width:100%;margin-bottom:6px' }); q.oninput = function () { var t = q.value.toLowerCase(); Array.prototype.forEach.call(list.querySelectorAll('label'), function (l) { l.style.display = l.textContent.toLowerCase().indexOf(t) >= 0 ? '' : 'none'; }); }; list.appendChild(q); }
   names.forEach(function (n) { var cb = el('input', { type: 'checkbox' }); cb.checked = selected.indexOf(n) >= 0; cb.onchange = function () { var s = selected.slice(); var i = s.indexOf(n); if (cb.checked && i < 0) { s.push(n); } if (!cb.checked && i >= 0) { s.splice(i, 1); } onChange(s); }; list.appendChild(el('label', { class: 'facetopt' }, [cb, el('span', { text: n }), el('span', { class: 'muted', text: String(values[n]) })])); });
@@ -535,20 +536,28 @@ function clickTileMulti(label, value, cls, drill, tids) {
   var go = function () { dashDetail(label, 'drill:' + drill, tids && tids.length ? tids : null); }; t.onclick = go; t.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } };
   return t;
 }
+function singlePicker(label, options, current, onPick) {
+  var cur = options.filter(function (o) { return o[0] === current; })[0] || options[0];
+  var d = el('details', { class: 'facet' + (current ? ' active' : '') }); d.appendChild(el('summary', { text: label + ': ' + cur[1] }));
+  var list = el('div', { class: 'facetlist' });
+  options.forEach(function (o) { var rb = el('input', { type: 'radio' }); rb.checked = o[0] === cur[0]; rb.onchange = function () { d.removeAttribute('open'); onPick(o[0]); }; list.appendChild(el('label', { class: 'facetopt' }, [rb, el('span', { text: o[1] })])); });
+  d.appendChild(list); return d;
+}
+function catSubPickers(cats, F, onChange) {
+  var catOpts = [['', 'All categories']].concat(cats.map(function (c) { return [c.id, c.title]; }));
+  var subOpts = [['', 'All sub-categories']]; cats.forEach(function (c) { if (!F.cat || F.cat === c.id) { (c.subs || []).forEach(function (x) { subOpts.push([x.id, (F.cat ? '' : c.title + ' - ') + x.title]); }); } });
+  return [singlePicker('Category', catOpts, F.cat || '', function (v) { F.cat = v; F.sub = ''; onChange(); }), singlePicker('Sub-category', subOpts, F.sub || '', function (v) { F.sub = v; onChange(); })];
+}
 function dashFilterBar(r, D, rerender) {
   var bar = view.dfilter; bar.textContent = '';
   var cats = r.categories || [];
-  var catSel = el('select', {}, [el('option', { value: '', text: 'All categories' })].concat(cats.map(function (c) { return el('option', { value: c.id, text: c.title }); }))); catSel.value = D.cat || '';
-  var subs = []; cats.forEach(function (c) { if (!D.cat || D.cat === c.id) { (c.subs || []).forEach(function (x) { subs.push([x.id, x.title, c.title]); }); } });
-  var subSel = el('select', {}, [el('option', { value: '', text: 'All sub-categories' })].concat(subs.map(function (x) { return el('option', { value: x[0], text: (D.cat ? '' : x[2] + ' - ') + x[1] }); }))); subSel.value = D.sub || '';
-  catSel.onchange = function () { D.cat = catSel.value; D.sub = ''; saveUi({ dashFilter: D }); rerender(); };
-  subSel.onchange = function () { D.sub = subSel.value; saveUi({ dashFilter: D }); rerender(); };
+  var pickers = catSubPickers(cats, D, function () { saveUi({ dashFilter: D }); rerender(); });
   var counts = {}; (r.customers || []).forEach(function (c) { counts[c.name] = 1; });
   var idByName = {}; (r.customers || []).forEach(function (c) { idByName[c.name] = c.tenantId; }); var nameById = {}; (r.customers || []).forEach(function (c) { nameById[c.tenantId] = c.name; });
-  var cust = facetPicker('Customer', counts, D.customers.map(function (i) { return nameById[i]; }).filter(Boolean), function (names) { D.customers = names.map(function (n) { return idByName[n]; }).filter(Boolean); saveUi({ dashFilter: D }); rerender(); });
-  var custBtn = btn('Customize boxes', 'sm', function () { if (view.dcustom.classList.contains('hidden')) { dashCustomize(r, rerender); } else { view.dcustom.classList.add('hidden'); } });
+  var cust = facetPicker('Customers', counts, D.customers.map(function (i) { return nameById[i]; }).filter(Boolean), function (names) { D.customers = names.map(function (n) { return idByName[n]; }).filter(Boolean); saveUi({ dashFilter: D }); rerender(); }, 'All customers');
+  var custBtn = btn('Customize dashboard boxes', 'sm', function () { if (view.dcustom.style.display === 'none') { dashCustomize(r, rerender); } else { view.dcustom.style.display = 'none'; } });
   var reset = btn('Reset filters', 'sm', function () { D.cat = ''; D.sub = ''; D.customers = []; saveUi({ dashFilter: D }); rerender(); });
-  bar.appendChild(el('div', { class: 'facets' }, [el('b', { text: 'Show: ' }), catSel, subSel, cust, reset, custBtn]));
+  bar.appendChild(el('div', { class: 'facets' }, [el('b', { text: 'Show: ' }), pickers[0], pickers[1], cust, reset, custBtn]));
 }
 function dashLayout() { var L = S.ui.dashLayout; if (!L || typeof L !== 'object') { L = {}; } L.hidden = L.hidden || []; L.pin = L.pin || []; L.order = L.order || {}; L.seen = L.seen || null; return L; }
 function dashTiles(r, L) {
@@ -565,7 +574,7 @@ function dashTiles(r, L) {
 function dashOrdered(list, blockId, L) { var ord = L.order[blockId] || []; return list.map(function (t, i) { return { t: t, i: i, o: ord.indexOf(t.key) }; }).sort(function (a, b) { var ao = a.o < 0 ? 1e6 + a.i : a.o, bo = b.o < 0 ? 1e6 + b.i : b.o; return ao - bo; }).map(function (x) { return x.t; }); }
 function dashBlockId(t) { return t.pinned ? 'pinned' : t.cat + '|' + t.sub; }
 function dashCustomize(r, rerender) {
-  var L = dashLayout(), panel = view.dcustom; panel.textContent = ''; panel.classList.remove('hidden');
+  var L = dashLayout(), panel = view.dcustom; panel.textContent = ''; panel.style.display = '';
   var all = dashTiles(r, L); var keys = all.map(function (t) { return t.key; });
   function save() { saveUi({ dashLayout: L }); rerender(); dashCustomize(r, rerender); }
   panel.appendChild(el('h3', { text: 'Customize dashboard boxes' }));
@@ -583,7 +592,7 @@ function dashCustomize(r, rerender) {
       panel.appendChild(el('div', { class: 'dcrow' }, [el('label', {}, [cb, document.createTextNode(' ' + t.label)]), t.isNew ? el('span', { class: 'badge', text: 'New' }) : null, el('span', { class: 'sp' }), pin, btn('▲', 'sm', function () { move(-1); }), btn('▼', 'sm', function () { move(1); })]));
     });
   });
-  panel.appendChild(el('div', { class: 'toolbar' }, [btn('Reset to default', '', function () { L.hidden = []; L.pin = []; L.order = {}; save(); }), btn('Done', 'primary', function () { L.seen = keys; saveUi({ dashLayout: L }); panel.classList.add('hidden'); rerender(); })]));
+  panel.appendChild(el('div', { class: 'toolbar' }, [btn('Reset to default', '', function () { L.hidden = []; L.pin = []; L.order = {}; save(); }), btn('Save', 'primary', function () { L.seen = keys; saveUi({ dashLayout: L }); panel.style.display = 'none'; rerender(); toast('Dashboard layout saved.'); })]));
 }
 function drawDashboard() {
   var r = view.dlast; if (!r || !view.dtiles) { return; } var D = view.DF = view.DF || dashState();
@@ -646,14 +655,10 @@ function applyRepFilter() {
 }
 function drawRepFilter() {
   var RF = view.RF; var cats = view.repCats || []; var bar = view.rfBar; bar.textContent = '';
-  var catSel = el('select', {}, [el('option', { value: '', text: 'All categories' })].concat(cats.map(function (c) { return el('option', { value: c.id, text: c.title }); }))); catSel.value = RF.cat || '';
-  var subs = []; cats.forEach(function (c) { if (!RF.cat || RF.cat === c.id) { (c.subs || []).forEach(function (x) { subs.push([x.id, x.title, c.title]); }); } });
-  var subSel = el('select', {}, [el('option', { value: '', text: 'All sub-categories' })].concat(subs.map(function (x) { return el('option', { value: x[0], text: (RF.cat ? '' : x[2] + ' - ') + x[1] }); }))); subSel.value = RF.sub || '';
+  var pickers = catSubPickers(cats, RF, function () { saveUi({ repFilter: RF }); drawRepFilter(); applyRepFilter(); });
   var rows = customerRows(); var counts = {}, idByName = {}, nameById = {}; rows.forEach(function (c) { counts[c.name] = 1; idByName[c.name] = c.tenantId; nameById[c.tenantId] = c.name; });
-  var cust = facetPicker('Customer', counts, RF.customers.map(function (i) { return nameById[i]; }).filter(Boolean), function (names) { RF.customers = names.map(function (n) { return idByName[n]; }).filter(Boolean); saveUi({ repFilter: RF }); drawRepFilter(); applyRepFilter(); });
-  catSel.onchange = function () { RF.cat = catSel.value; RF.sub = ''; saveUi({ repFilter: RF }); drawRepFilter(); applyRepFilter(); };
-  subSel.onchange = function () { RF.sub = subSel.value; saveUi({ repFilter: RF }); applyRepFilter(); };
-  bar.appendChild(el('div', { class: 'facets' }, [el('b', { text: 'Show: ' }), catSel, subSel, cust, btn('Reset filters', 'sm', function () { RF.cat = ''; RF.sub = ''; RF.customers = []; saveUi({ repFilter: RF }); drawRepFilter(); applyRepFilter(); })]));
+  var cust = facetPicker('Customers', counts, RF.customers.map(function (i) { return nameById[i]; }).filter(Boolean), function (names) { RF.customers = names.map(function (n) { return idByName[n]; }).filter(Boolean); saveUi({ repFilter: RF }); drawRepFilter(); applyRepFilter(); }, 'All customers');
+  bar.appendChild(el('div', { class: 'facets' }, [el('b', { text: 'Show: ' }), pickers[0], pickers[1], cust, btn('Reset filters', 'sm', function () { RF.cat = ''; RF.sub = ''; RF.customers = []; saveUi({ repFilter: RF }); drawRepFilter(); applyRepFilter(); })]));
 }
 var pageBuilders = {
   home: function (m) {
@@ -687,7 +692,7 @@ var pageBuilders = {
     m.appendChild(head);
     view.dstamp = el('p', { class: 'muted', text: 'Loading...' }); m.appendChild(view.dstamp);
     view.dtiles = el('div', { class: 'tiles wide' }); m.appendChild(view.dtiles);
-    view.DF = dashState(); view.dfilter = el('div', { class: 'afbar card' }); m.appendChild(view.dfilter); view.dcustom = el('div', { class: 'card hidden dcpanel' }); m.appendChild(view.dcustom);
+    view.DF = dashState(); view.dfilter = el('div', { class: 'afbar card' }); m.appendChild(view.dfilter); view.dcustom = el('div', { class: 'card dcpanel', style: 'display:none' }); m.appendChild(view.dcustom);
     view.dsections = el('div'); m.appendChild(view.dsections);
     view.ddetail = el('div', { class: 'card detail' }); m.appendChild(view.ddetail);
     view.dalertsBox = el('div'); m.appendChild(view.dalertsBox);
@@ -700,7 +705,7 @@ var pageBuilders = {
     view.dcustBox = el('div'); m.appendChild(view.dcustBox);
   },
   packages: function (m) {
-    m.appendChild(heading('POLICIES', 'ALSO policy templates', 'Deploy the ALSO baseline to your customers safely: Conditional Access policies are created OFF and Intune policies unassigned, so nothing is switched on or assigned until you do it. Every deployment can be undone.'));
+    m.appendChild(heading('POLICIES', 'Remediation / Deployment', 'Deploy the ALSO baseline to your customers safely: Conditional Access policies are created OFF and Intune policies unassigned, so nothing is switched on or assigned until you do it. Every deployment can be undone.'));
     function big(title, text, fn) { return el('button', { class: 'bigbtn', type: 'button', onclick: fn }, [el('b', { text: title }), el('span', { text: text })]); }
     m.appendChild(el('div', { class: 'bigbtns' }, [
       big('Guided deployment', 'Step by step: choose customers, choose what to deploy (by licence, by solution, tenant-wide settings or fixes from findings), review, preview, deploy.', function () { openDeployWizard(); }),
@@ -964,7 +969,7 @@ function openDeployWizard(opts) {
   opts = opts || {};
   var W = { cust: {}, mode: opts.mode || 'auto', rows: [], plan: null, caState: 'off', bg: '', sel: [], setIds: [], preview: null, result: null, importInfo: S.importId ? 'A folder is already imported - compare it, or choose another.' : 'No folder chosen yet.' };
   selIds().forEach(function (i) { W.cust[i] = true; });
-  var sh = wzShell(opts.title || (opts.mode === 'import' ? 'Manual deployment (JSON files)' : 'Guided deployment - ALSO policy templates'));
+  var sh = wzShell(opts.title || (opts.mode === 'import' ? 'Manual deployment (JSON files)' : 'Guided deployment'));
   var LABEL = { customers: 'Customers', what: opts.mode === 'import' ? 'JSON folder' : 'What to deploy', check: 'Check tenants', review: 'Review', options: 'Preview', deploy: 'Deploy', result: 'Result' };
   function flow() { if (W.mode === 'purview') { return ['customers', 'what', 'options', 'result']; } return (W.mode === 'settings' || W.mode === 'breakglass') ? ['customers', 'what', 'options', 'deploy', 'result'] : ['customers', 'what', 'check', 'review', 'options', 'deploy', 'result']; }
   var cur = 'customers';
