@@ -506,6 +506,42 @@
       "drill": "tsDriftData"
     },
     {
+      "key": "entraActivePriv",
+      "label": "Entra active privileged roles (people)",
+      "field": "entraActivePriv",
+      "sev": "warn",
+      "cat": "M365",
+      "sub": "Identity",
+      "drill": "entraActivePriv"
+    },
+    {
+      "key": "entraEligiblePriv",
+      "label": "Entra eligible privileged roles - PIM (people)",
+      "field": "entraEligiblePriv",
+      "sev": "info",
+      "cat": "M365",
+      "sub": "Identity",
+      "drill": "entraEligiblePriv"
+    },
+    {
+      "key": "azureActivePriv",
+      "label": "Azure active privileged roles (people)",
+      "field": "azureActivePriv",
+      "sev": "warn",
+      "cat": "Azure",
+      "sub": "Access",
+      "drill": "azureActivePriv"
+    },
+    {
+      "key": "azureEligiblePriv",
+      "label": "Azure eligible privileged roles - PIM (people)",
+      "field": "azureEligiblePriv",
+      "sev": "info",
+      "cat": "Azure",
+      "sub": "Access",
+      "drill": "azureEligiblePriv"
+    },
+    {
       "key": "azureStandingOwner",
       "label": "Azure standing Owner / User Access Administrator",
       "field": "azureStandingOwner",

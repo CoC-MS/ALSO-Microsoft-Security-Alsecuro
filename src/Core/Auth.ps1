@@ -388,13 +388,23 @@ function Connect-AsoAzure {
     $id.preferred_username
 }
 
+function Get-AsoArmFallbackSession($Tenant) {
+    # Azure READ access without a second sign-in: when Azure and Graph use the same (ALSecuro Assessment) app, the remembered read-only customer sign-in can be redeemed for Azure Resource Manager too.
+    # Azure sessions themselves are never written to disk; this only works when the app was approved for the Azure management API (Connect Azure did that once).
+    if ((Get-AsoClientId 'Arm') -ne (Get-AsoClientId 'Graph')) { return $null }
+    $s = Get-AsoAuthState; $tid = ([string]$Tenant.TenantId).ToLowerInvariant()
+    $g = $s.Sessions["Graph|$tid"]; if (-not $g -and $Tenant.Via) { $g = $s.Sessions["Graph|$(([string]$Tenant.Via).ToLowerInvariant())"] }
+    $g
+}
 function Test-AsoSignedIn {
     param($Tenant, [ValidateSet('Graph', 'Arm', 'GraphWrite', 'ArmWrite')][string]$Client = 'Graph')
     if ($script:AsoHttpHandler) { return $true }
     if ($Client -eq 'Graph') { return ((Get-AsoSessionState $Tenant) -eq 'signed-in') }
     $s = Get-AsoAuthState
     $tid = ([string]$Tenant.TenantId).ToLowerInvariant()
-    $s.Sessions.ContainsKey("$Client|$tid")
+    if ($s.Sessions.ContainsKey("$Client|$tid")) { return $true }
+    if ($Client -eq 'Arm' -and (Get-AsoArmFallbackSession $Tenant)) { return $true }
+    $false
 }
 
 function Get-AsoToken {
@@ -410,6 +420,8 @@ function Get-AsoToken {
     $sess = $state.Sessions["$client|$tid"]
     $sessKey = "$client|$tid"
     if (-not $sess -and $Tenant.Via -and $client -eq 'Graph') { $sessKey = "Graph|$(([string]$Tenant.Via).ToLowerInvariant())"; $sess = $state.Sessions[$sessKey] }
+    $fromGraph = $false
+    if (-not $sess -and $client -eq 'Arm') { $gs = Get-AsoArmFallbackSession $Tenant; if ($gs) { $sess = @{ RefreshToken = $gs.RefreshToken; Account = $gs.Account; HomeTenantId = $gs.HomeTenantId }; $fromGraph = $true } }
     if (-not $sess) { throw $(if ($client -eq 'GraphWrite') { "NotSignedIn: changes are not enabled for '$($Tenant.DisplayName)'. Use 'Enable changes' first." } else { "NotSignedIn: no active $client sign-in for '$($Tenant.DisplayName)'. Use Sign in." }) }
 
     $scope = if ($Resource -in 'arm', 'armwrite') { 'https://management.azure.com/.default' } else { 'https://graph.microsoft.com/.default' }
@@ -419,6 +431,7 @@ function Get-AsoToken {
             client_id = (Get-AsoClientId $client); grant_type = 'refresh_token'; refresh_token = $sess.RefreshToken; scope = "$scope offline_access" }
     } catch {
         $detail = ''; try { $detail = [string]$_.ErrorDetails.Message } catch { }
+        if ($fromGraph) { throw "NotSignedIn: Azure is not connected for '$($Tenant.DisplayName)' (the Azure management permission was not approved with the customer sign-in). Press Connect Azure on the Customers page. $(if ($detail.Length -gt 160) { $detail.Substring(0, 160) } else { $detail })" }
         $viaPartner = ($sessKey -ne "$client|$tid")
         if ($viaPartner -and $detail -match 'consent_required|AADSTS(65001|650052|90094|500011|70011)') {
             $state.NeedsConsent[$tid] = $(if ($detail.Length -gt 200) { $detail.Substring(0, 200) } else { $detail })
@@ -433,6 +446,7 @@ function Get-AsoToken {
         throw
     }
     if ($r.refresh_token -and $r.refresh_token -ne $sess.RefreshToken) { $sess.RefreshToken = $r.refresh_token; if ($client -eq 'Graph') { Save-AsoTokenCache } }
+    if ($fromGraph) { $state.Sessions["Arm|$tid"] = @{ RefreshToken = $(if ($r.refresh_token) { $r.refresh_token } else { $sess.RefreshToken }); Account = $sess.Account; HomeTenantId = $sess.HomeTenantId }; Write-AsoLog "Azure read access for '$($Tenant.DisplayName)' taken from the customer sign-in (no extra Azure sign-in)" }
     $state.NeedsReauth.Remove($sessKey); $state.NeedsConsent.Remove($tid)
     $state.Tokens[$cacheKey] = @{ AccessToken = $r.access_token; Expires = (Get-Date).AddSeconds([int]$r.expires_in - 120) }
     $r.access_token

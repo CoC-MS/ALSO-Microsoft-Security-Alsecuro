@@ -104,7 +104,9 @@ function Invoke-AsoRolesAssessment {
 
     # --- Azure RBAC ---
     $azRows = New-Object System.Collections.Generic.List[object]
-    if (-not (Test-AsoSignedIn -Tenant $Tenant -Client Arm)) {
+    $czA = Get-AsoCustomer $Tenant.TenantId
+    if ($czA -and $czA.AzureCheckedUtc -and [int]$czA.AzureSubCount -eq 0 -and $Tenant.Source -ne 'Demo') { }   # no Azure subscriptions: nothing to read, no note
+    elseif (-not (Test-AsoSignedIn -Tenant $Tenant -Client Arm)) {
         $cz = Get-AsoCustomer $Tenant.TenantId
         if (-not ($cz.AzureCheckedUtc -and [int]$cz.AzureSubCount -eq 0)) {
             $res.Notes.Add($(if ([string]$cz.AzureMessage) { 'Azure roles were not collected. ' + [string]$cz.AzureMessage } else { 'Azure roles were not collected: Azure is not connected for this customer yet. Press Connect Azure on the Customers page (one extra Microsoft sign-in) or run the assessment again.' }))
@@ -131,6 +133,7 @@ function Invoke-AsoRolesAssessment {
                     }
                 }
             }
+            $res.Notes.Add("Azure roles: read from $($subs.Count) subscription(s) - $(@($raw | Where-Object { $_.S -eq 'Active' }).Count) active and $(@($raw | Where-Object { $_.S -eq 'Eligible' }).Count) eligible (PIM) assignment(s) at subscription level and below.")
             $ids = @($raw | ForEach-Object { [string]$_.A.properties.principalId })
             $names = Get-AsoDirectoryObjectNames -Tenant $Tenant -Ids $ids
             $pimActivated = @{}
@@ -214,6 +217,15 @@ function Invoke-AsoRolesAssessment {
     $res.Kpis.Add((New-AsoKpi 'azureActive' 'Azure active role assignments' @($azRows | Where-Object { $_.State -like 'Active*' }).Count 'info'))
     $res.Kpis.Add((New-AsoKpi 'azureEligible' 'Azure eligible role assignments' @($azRows | Where-Object { $_.State -like 'Eligible*' }).Count 'info'))
     $res.Kpis.Add((New-AsoKpi 'azureViaGroup' 'Azure roles held via groups / PIM groups' @($azRows | Where-Object { $_.Via -ne 'Direct' }).Count 'info'))
+    # people (unique users / guests, directly or through a group / PIM group) in PRIVILEGED roles - the four dashboard boxes
+    $pkey = { param($x) if ($x.PrincipalId) { [string]$x.PrincipalId } elseif ($x.Upn) { [string]$x.Upn } else { [string]$x.Principal } }
+    $azPrivRoles = 'Owner', 'Contributor', 'User Access Administrator', 'Role Based Access Control Administrator'
+    $ppl = { param($set, $st) @($set | Where-Object { $_.Type -in 'User', 'Guest' -and $_.State -like "$st*" } | ForEach-Object { & $pkey $_ } | Where-Object { $_ } | Select-Object -Unique).Count }
+    $entraPriv = @($rows | Where-Object { $_.Privileged }); $azPriv = @($azRows | Where-Object { $_.Privileged -or $_.Role -in $azPrivRoles })
+    $res.Kpis.Add((New-AsoKpi 'entraActivePrivPeople' 'People with active privileged Entra roles' (& $ppl $entraPriv 'Active') 'info'))
+    $res.Kpis.Add((New-AsoKpi 'entraEligiblePrivPeople' 'People with eligible privileged Entra roles (PIM)' (& $ppl $entraPriv 'Eligible') 'info'))
+    $res.Kpis.Add((New-AsoKpi 'azureActivePrivPeople' 'People with active privileged Azure roles' (& $ppl $azPriv 'Active') 'info'))
+    $res.Kpis.Add((New-AsoKpi 'azureEligiblePrivPeople' 'People with eligible privileged Azure roles (PIM)' (& $ppl $azPriv 'Eligible') 'info'))
     $res.Kpis.Add((New-AsoKpi 'azureStandingOwner' 'Azure standing Owner / UAA (users)' $azOwnerPerm.Count $(if ($azOwnerPerm.Count -gt 2) { 'bad' } elseif ($azOwnerPerm.Count) { 'warn' } else { 'ok' })))
 
     if ($gaActive.Count -gt [int]$t.maxGlobalAdmins) { $res.Findings.Add((New-AsoFinding -Severity High -Title "Too many Global Administrators ($($gaActive.Count))" -Count $gaActive.Count -Recommendation "Reduce to at most $($t.maxGlobalAdmins); use least-privileged roles and PIM.")) }
