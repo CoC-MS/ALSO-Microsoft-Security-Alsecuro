@@ -124,6 +124,14 @@ $ntApply = @(Invoke-AsoCloneApply -Tenant $tenants[0] -Rows @($ntRows | Where-Ob
 $ntPosts = @($script:AsoDemoWrites | Where-Object { $_ -like 'POST *localizedNotificationMessages' }).Count
 Write-Host ("Notification template: created={0}, language POSTs={1}, default ESP state={2}" -f @($ntApply | Where-Object Outcome -eq 'Created').Count, $ntPosts, (@($ntRows | Where-Object Type -eq 'EnrollmentConfiguration')[0].State))
 if ($ntPosts -ne 2 -or @($ntRows | Where-Object Type -eq 'EnrollmentConfiguration')[0].State -ne 'Unsupported') { Write-Host '  notification/ESP check FAILED' -ForegroundColor Red; $fail++ }
+# ---- Purview runs hidden: log file, done marker, bundled Graph modules not exposed ----
+$hLog = Join-Path ([IO.Path]::GetTempPath()) ('aso-hid-' + [guid]::NewGuid().ToString('N') + '.log')
+$hp = Start-AsoHiddenRun -Title 'test' -Command "Write-Host 'hello'; throw 'boom'" -LogFile $hLog; [void]$hp.WaitForExit(30000)
+$hTxt = if (Test-Path $hLog) { Get-Content $hLog -Raw } else { '' }; Remove-Item $hLog -Force -ErrorAction SilentlyContinue
+$prel = Get-AsoPurviewPrelude; $modLine = @($prel.Lines | Where-Object { $_ -like '*PSModulePath*' })[0]
+$graphLinked = (Test-Path (Join-Path (Get-AsoPurviewDir) 'modules/Microsoft.Graph.Authentication'))
+Write-Host ("Hidden run: output captured={0}, done marker={1}, error captured={2}; Purview module folder excludes Microsoft.Graph={3}" -f ($hTxt -match 'hello'), ($hTxt -match '##DONE##'), ($hTxt -match 'ERROR: boom'), (-not $graphLinked))
+if ($hTxt -notmatch 'hello' -or $hTxt -notmatch '##DONE##' -or $hTxt -notmatch 'ERROR: boom' -or $graphLinked) { Write-Host '  hidden run check FAILED' -ForegroundColor Red; $fail++ }
 # ---- every PowerShell file must parse (the server files are not dot-sourced by these tests) ----
 $parseBad = 0; foreach ($pf in (Get-ChildItem (Join-Path $root 'src') -Recurse -Filter *.ps1) + (Get-Item (Join-Path $root 'Start-ALSecuro.ps1'))) { $pe = $null; [void][Management.Automation.Language.Parser]::ParseFile($pf.FullName, [ref]$null, [ref]$pe); if ($pe -and $pe.Count) { $parseBad++; Write-Host ("  PARSE ERROR {0}:{1} {2}" -f $pf.Name, $pe[0].Extent.StartLineNumber, $pe[0].Message) -ForegroundColor Red; $fail++ } }
 Write-Host "Parse check: $parseBad file(s) with errors"

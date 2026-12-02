@@ -213,6 +213,7 @@ function Invoke-AsoApi {
         'GET state' { return Get-AsoApiState }
         'GET ping' { return @{ ok = $true } }
         'POST quit' { $script:Web.Running = $false; return @{ ok = $true } }
+        'GET purview/log' { return Api-PurviewLog $Query }
         'GET messages' { return @{ ok = $true; jobs = @(Get-AsoJobHistoryPersisted) } }
         'GET log' {
             $f = Join-Path (Get-AsoSubDir 'logs') ('aso-{0}.log' -f (Get-Date).ToString('yyyyMMdd')); $pos = [long]($Query['pos']); if (-not $pos) { $pos = 0 }
@@ -1008,7 +1009,18 @@ function Api-TenantDelete($Body) {
 
 $script:PurviewIndex = @{}; $script:PurviewStart = @{}; $script:PurviewDemoDone = @{}
 function Get-AsoPurviewTenants($Body) { @(Get-AsoTenantsFromBody $Body) }
-function Add-AsoPurviewConsole($Cmd) { $c = $Cmd; $sb = { Start-AsoConsole -Title $c.Title -Command $c.Command -WorkingDirectory $c.WorkingDirectory }.GetNewClosure(); Add-AsoConsoleTask $c.Title $sb }
+function Add-AsoPurviewConsole($Cmd) {
+    # Runs hidden (no console window): the output goes to a log file the app shows; Microsoft sign-in windows still open where a service needs them.
+    $c = $Cmd; if ($c.Log -and (Test-Path -LiteralPath $c.Log)) { Remove-Item -LiteralPath $c.Log -Force -ErrorAction SilentlyContinue }
+    $sb = { Start-AsoHiddenRun -Title $c.Title -Command $c.Command -WorkingDirectory $c.WorkingDirectory -LogFile $c.Log }.GetNewClosure(); Add-AsoConsoleTask $c.Title $sb
+}
+function Get-AsoPurviewLogInfo([string]$Kind, [string]$TenantId) {
+    $f = Get-AsoPurviewLogFile $Kind $TenantId; if (-not (Test-Path -LiteralPath $f)) { return [pscustomobject]@{ exists = $false; done = $false; failed = $false; text = '' } }
+    $raw = ''; try { $raw = [IO.File]::ReadAllText($f) } catch { }
+    $done = $raw -match '##DONE##'; $txt = ($raw -replace '##DONE##', '').Trim(); if ($txt.Length -gt 12000) { $txt = '...' + $txt.Substring($txt.Length - 12000) }
+    $failed = $done -and ($txt -match '(?im)^ERROR:|auto-install failed|mismatch and auto-install|is required to continue|could not be loaded|not recognized as')
+    [pscustomobject]@{ exists = $true; done = $done; failed = $failed; text = $txt }
+}
 function Api-PurviewRun($Body) {
     $t = @(Get-AsoPurviewTenants $Body); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
     $opt = @{}; foreach ($p in $Body.options.PSObject.Properties) { if ($p.Value -eq $true) { $opt[$p.Name] = $true } }
@@ -1018,7 +1030,12 @@ function Api-PurviewRun($Body) {
         try { $cmd = New-AsoPurviewDeployCommand -Tenant $c -Options $opt -WhatIf $what; Add-AsoPurviewConsole $cmd; $queued++; $reports += [pscustomobject]@{ tenant = $c.DisplayName; url = ('/reports/tenants/' + $c.TenantId + '/' + (Split-Path $cmd.Report -Leaf)) } }
         catch { return New-AsoErr $_.Exception.Message }
     }
-    @{ ok = $true; queued = $queued; reports = $reports; message = (@("$queued Purview $(if ($what) { 'preview' } else { 'deployment' }) console(s) queued. Follow them in the console window; sign in there when asked.") + $notes) -join ' ' }
+    @{ ok = $true; queued = $queued; reports = $reports; message = (@("$queued Purview $(if ($what) { 'preview' } else { 'deployment' }) run(s) started in the background. The progress is shown here; a Microsoft sign-in window may open - sign in there when asked.") + $notes) -join ' ' }
+}
+function Api-PurviewLog($Query) {
+    $kind = [string]$Query['kind']; if ($kind -notin 'run', 'list', 'remove') { return New-AsoErr 'Unknown log.' }
+    $out = @(); foreach ($id in @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' })) { $c = Get-AsoCustomer $id; if (-not $c) { continue }; $i = Get-AsoPurviewLogInfo $kind $id; $out += [pscustomobject]@{ tenantId = $id; name = $c.DisplayName; exists = $i.exists; done = $i.done; failed = $i.failed; text = $i.text } }
+    @{ ok = $true; logs = $out }
 }
 function Api-PurviewList($Body) {
     $t = @(Get-AsoPurviewTenants $Body); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
@@ -1028,7 +1045,7 @@ function Api-PurviewList($Body) {
         try { $f = Join-Path (Get-AsoPurviewDir) "inventory-$($c.TenantId).json"; if (Test-Path $f) { Remove-Item $f -Force }; $script:PurviewStart[$c.TenantId] = Get-Date; Add-AsoPurviewConsole (New-AsoPurviewListCommand -Tenant $c -OutFile $f); $queued++ }
         catch { return New-AsoErr $_.Exception.Message }
     }
-    @{ ok = $true; queued = $queued; message = $(if ($queued) { "A console window opens to list what ALSO deployed in Purview: sign in there. This list fills in by itself." } else { '' }) }
+    @{ ok = $true; queued = $queued; message = $(if ($queued) { "ALSecuro reads what ALSO deployed in Purview in the background. A Microsoft sign-in window may open - sign in there. This list fills in by itself." } else { '' }) }
 }
 function Api-PurviewRows($Query) {
     $ids = @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' }); $rows = New-Object System.Collections.Generic.List[object]; $pending = @()
@@ -1063,7 +1080,7 @@ function Api-PurviewRemove($Body) {
             Add-AsoPurviewConsole (New-AsoPurviewRemoveCommand -Tenant $c -InFile $in -ResultFile $res -BackupFile $bk -WhatIf $what); $queued++; $names += $c.DisplayName
         } catch { return New-AsoErr $_.Exception.Message }
     }
-    @{ ok = $true; queued = $queued; message = $(if ($queued) { "A console window opens for the Purview removal$(if ($what) { ' preview' }): sign in there. The result appears here by itself." } else { '' }) }
+    @{ ok = $true; queued = $queued; message = $(if ($queued) { "The Purview removal$(if ($what) { ' preview' }) runs in the background. A Microsoft sign-in window may open - sign in there. The result appears here by itself." } else { '' }) }
 }
 function Api-PurviewResult($Query) {
     $ids = @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' }); $rows = New-Object System.Collections.Generic.List[object]; $pending = @()

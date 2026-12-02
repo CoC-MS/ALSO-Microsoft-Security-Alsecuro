@@ -12,11 +12,31 @@ function Get-AsoPurviewRoot {
 }
 function Get-AsoPurviewDir { $d = Join-Path (Get-AsoDataDir) 'purview'; if (-not (Test-Path $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }; $d }
 
+function Get-AsoPurviewLogFile([string]$Kind, [string]$TenantId) { Join-Path (Get-AsoPurviewDir) ("log-$Kind-$TenantId.txt") }
+
 function Get-AsoPurviewPrelude {
-    # Reuse the modules that ship with the deep-scan bundle (Exchange Online, SharePoint Online ...) so nothing has to be downloaded.
+    # The bundled Exchange Online / SharePoint modules are reused so nothing has to be downloaded. The bundled Microsoft.Graph.* modules are NOT exposed: the toolkit needs a matching SET of Graph modules
+    # (Authentication + Beta sub-modules with the same version), so it uses the customer-PC's own consistent installation or installs it for the current user.
     $app = Join-Path (Get-AsoZtRoot) 'appdata'; $mods = Join-Path $app 'ZeroTrustAssessment/Modules'
-    if (Test-Path $mods) { return @{ Bundled = $true; Lines = @("`$env:APPDATA = $(ConvertTo-AsoPsLiteral $app)", "`$env:PSModulePath = (Join-Path `$env:APPDATA 'ZeroTrustAssessment\Modules') + [IO.Path]::PathSeparator + `$env:PSModulePath") } }
-    @{ Bundled = $false; Lines = @() }
+    $lines = @(
+        "`$ProgressPreference = 'SilentlyContinue'",
+        "if (-not (Get-Module -ListAvailable -Name Microsoft.Graph.Authentication)) { try { Write-Host 'Preparing the PowerShell Gallery for the Microsoft Graph modules (one time, current user)...'; if (-not (Get-PackageProvider -Name NuGet -ListAvailable -ErrorAction SilentlyContinue)) { [void](Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force -Scope CurrentUser) }; if (-not (Get-PSRepository -Name PSGallery -ErrorAction SilentlyContinue)) { Register-PSRepository -Default }; Set-PSRepository -Name PSGallery -InstallationPolicy Trusted } catch { Write-Host ('Note: ' + `$_.Exception.Message) } }")
+    if (Test-Path $mods) {
+        $use = $mods
+        try {
+            $mine = Join-Path (Get-AsoPurviewDir) 'modules'; if (-not (Test-Path $mine)) { New-Item -ItemType Directory -Path $mine -Force | Out-Null }
+            foreach ($m in @(Get-ChildItem $mods -Directory | Where-Object { $_.Name -notlike 'Microsoft.Graph*' -and $_.Name -notin 'PowerShellGet', 'PackageManagement' })) {
+                $l = Join-Path $mine $m.Name; if (Test-Path $l) { continue }
+                try { New-Item -ItemType Junction -Path $l -Target $m.FullName -ErrorAction Stop | Out-Null } catch { }
+                if (-not (Test-Path $l)) { New-Item -ItemType SymbolicLink -Path $l -Target $m.FullName -ErrorAction Stop | Out-Null }
+            }
+            if (-not @(Get-ChildItem $mine -ErrorAction SilentlyContinue).Count) { throw 'the module links could not be created' }
+            $use = $mine
+        } catch { Write-AsoLog "Purview module folder: $($_.Exception.Message)" 'WARN' }
+        $lines += "`$env:PSModulePath = $(ConvertTo-AsoPsLiteral $use) + [IO.Path]::PathSeparator + `$env:PSModulePath"
+        return @{ Bundled = $true; Lines = $lines }
+    }
+    @{ Bundled = $false; Lines = $lines }
 }
 
 function Get-AsoPurviewAdmin($Tenant) {
@@ -38,10 +58,10 @@ function New-AsoPurviewDeployCommand {
     $null = New-Item -ItemType Directory -Path (Split-Path $report) -Force
     $args = @((Get-AsoPurviewConnectArgs $Tenant $upn), "-ReportPath $(ConvertTo-AsoPsLiteral $report)")
     foreach ($pair in @(@('skipTenantSettings', 'SkipTenantSettings'), @('skipLabels', 'SkipLabels'), @('skipDlp', 'SkipDLP'), @('applyRetention', 'ApplyRetention'), @('skipAi', 'SkipAIControls'), @('adoptExisting', 'AdoptExisting'), @('bpOnly', 'BPOnly'))) { if ($Options[$pair[0]]) { $args += "-$($pair[1])" } }
-    if (-not $pre.Bundled) { $args += '-AutoInstallModules' }
+    $args += '-AutoInstallModules'   # installs missing Microsoft Graph modules for the current user (never prompts)
     if ($WhatIf) { $args += '-WhatIf' }
     $line = "& $(ConvertTo-AsoPsLiteral (Join-Path $root 'Deploy-PurviewBestPractice.ps1')) $($args -join ' ')"
-    [pscustomobject]@{ Title = "ALSecuro - Purview $(if ($WhatIf) { 'preview (-WhatIf)' } else { 'deployment' }) - $($Tenant.DisplayName)"; Command = (@($pre.Lines) + "Set-Location $(ConvertTo-AsoPsLiteral $root)" + $line) -join '; '; Report = $report; WorkingDirectory = $root }
+    [pscustomobject]@{ Title = "ALSecuro - Purview $(if ($WhatIf) { 'preview (-WhatIf)' } else { 'deployment' }) - $($Tenant.DisplayName)"; Command = (@($pre.Lines) + "Set-Location $(ConvertTo-AsoPsLiteral $root)" + $line) -join '; '; Report = $report; WorkingDirectory = $root; Log = (Get-AsoPurviewLogFile 'run' $Tenant.TenantId) }
 }
 
 function New-AsoPurviewListCommand {
@@ -63,7 +83,7 @@ ConvertTo-Json -InputObject @($items) -Depth 4 | Set-Content -LiteralPath '__OUT
 Write-Host ("Found {0} object(s). ALSecuro reads this list now - you can close this window." -f $items.Count) -ForegroundColor Green
 '@
     $body = $body.Replace('__CONNECT__', (ConvertTo-AsoPsLiteral (Join-Path $root 'Modules/Connect-PurviewServices.ps1'))).Replace('__CONNARGS__', (Get-AsoPurviewConnectArgs $Tenant $upn)).Replace('__TAG__', $script:AsoPurviewTag).Replace('__OUT__', ($OutFile -replace "'", "''"))
-    [pscustomobject]@{ Title = "ALSecuro - Purview: list what ALSO deployed - $($Tenant.DisplayName)"; Command = (@($pre.Lines) + (($body -split "`r?`n") -join "`n")) -join "`n"; WorkingDirectory = $root }
+    [pscustomobject]@{ Title = "ALSecuro - Purview: list what ALSO deployed - $($Tenant.DisplayName)"; Command = (@($pre.Lines) + (($body -split "`r?`n") -join "`n")) -join "`n"; WorkingDirectory = $root; Log = (Get-AsoPurviewLogFile 'list' $Tenant.TenantId) }
 }
 
 function New-AsoPurviewRemoveCommand {
@@ -99,7 +119,7 @@ ConvertTo-Json -InputObject @($results) -Depth 4 | Set-Content -LiteralPath '__R
 Write-Host 'Done - ALSecuro reads the result now. Note: labels that are still published or in use cannot be removed until their policy is gone.' -ForegroundColor Green
 '@
     $body = $body.Replace('__WHATIF__', $(if ($WhatIf) { '$true' } else { '$false' })).Replace('__CONNECT__', (ConvertTo-AsoPsLiteral (Join-Path $root 'Modules/Connect-PurviewServices.ps1'))).Replace('__CONNARGS__', (Get-AsoPurviewConnectArgs $Tenant $upn)).Replace('__IN__', ($InFile -replace "'", "''")).Replace('__RES__', ($ResultFile -replace "'", "''")).Replace('__BACKUP__', ($BackupFile -replace "'", "''"))
-    [pscustomobject]@{ Title = "ALSecuro - Purview $(if ($WhatIf) { 'removal preview' } else { 'removal' }) - $($Tenant.DisplayName)"; Command = (@($pre.Lines) + $body) -join "`n"; WorkingDirectory = $root }
+    [pscustomobject]@{ Title = "ALSecuro - Purview $(if ($WhatIf) { 'removal preview' } else { 'removal' }) - $($Tenant.DisplayName)"; Command = (@($pre.Lines) + $body) -join "`n"; WorkingDirectory = $root; Log = (Get-AsoPurviewLogFile 'remove' $Tenant.TenantId) }
 }
 
 function Read-AsoPurviewJson([string]$Path, [datetime]$NotBefore) {

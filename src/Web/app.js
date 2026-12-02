@@ -929,6 +929,24 @@ function wzWaitJob(namePrefix, t0, onTick) {
     })();
   });
 }
+function purviewLogBox(kind, tids, onFinish) {
+  // Live output of the hidden Purview run (no console window): polls the log until it is finished.
+  var box = el('div', { class: 'card' }), status = el('div', { class: 'muted', text: 'Starting in the background...' }), pre = el('pre', { class: 'log', style: 'max-height:260px;overflow:auto' }); box.appendChild(status); box.appendChild(pre);
+  var t0 = Date.now(), stopped = false, fin = false;
+  (function poll() {
+    if (stopped || !document.body.contains(box)) { return; }
+    api('GET', 'purview/log?kind=' + kind + '&tenants=' + encodeURIComponent(tids.join(','))).then(function (r) {
+      var logs = (r && r.logs) || []; var txt = logs.map(function (l) { return (logs.length > 1 ? '== ' + l.name + ' ==\n' : '') + (l.text || '(waiting for output...)'); }).join('\n\n');
+      pre.textContent = txt; pre.scrollTop = pre.scrollHeight;
+      var allDone = logs.length && logs.every(function (l) { return l.done; }), anyFail = logs.some(function (l) { return l.failed; });
+      if (allDone) {
+        status.textContent = ''; status.appendChild(note(anyFail ? 'Finished with a problem - read the output below. The text can be copied to the Message center or sent to support.' : 'Finished.', anyFail ? 'warn' : 'ok'));
+        if (!fin) { fin = true; if (onFinish) { onFinish(anyFail, logs); } }
+      } else { status.textContent = 'Running in the background (' + Math.round((Date.now() - t0) / 1000) + ' s). A Microsoft sign-in window may open - sign in there with the customer admin.'; if (Date.now() - t0 < 3600000) { setTimeout(poll, 2500); } }
+    });
+  })();
+  box.stop = function () { stopped = true; }; return box;
+}
 function wzShell(title) {
   var sh = { busy: false, steps: [], idx: 0 };
   var ov = el('div', { class: 'modal' }), box = el('div', { class: 'modalbox wizard' }); ov.appendChild(box);
@@ -1006,26 +1024,27 @@ function openDeployWizard(opts) {
   function pvOptions() { var p = W.pv || {}; return { skipTenantSettings: !p.tenantSettings, skipLabels: !p.labels, skipDlp: !p.dlp, applyRetention: !!p.retention, skipAi: !p.ai, adoptExisting: !!p.adopt, bpOnly: !!p.bp }; }
   function dPurviewOptions() {
     sh.body.appendChild(el('h4', { text: 'Preview and deploy Purview' }));
-    sh.body.appendChild(note('Each customer gets its own console window. Sign in there as a Purview / Compliance administrator of that customer. The preview (-WhatIf) changes nothing and writes an HTML report.'));
+    sh.body.appendChild(note('Purview runs in the background - no console window. A Microsoft sign-in window may open for each service: sign in as a Purview / Compliance administrator of that customer. The preview (-WhatIf) changes nothing and writes an HTML report.'));
     var t = el('table', { class: 'kvt' }); var cust = {}; customerRows().forEach(function (c) { cust[c.tenantId] = c; });
-    chosen().forEach(function (id) { var c = cust[id] || {}; t.appendChild(el('tr', {}, [el('th', { text: c.name || id }), el('td', { text: 'Console window: Exchange Online, Security & Compliance, SharePoint' })])); }); sh.body.appendChild(t);
+    chosen().forEach(function (id) { var c = cust[id] || {}; t.appendChild(el('tr', {}, [el('th', { text: c.name || id }), el('td', { text: 'Background run: Exchange Online, Security & Compliance, SharePoint' })])); }); sh.body.appendChild(t);
     var pv = el('div', { class: 'wzpreview' }); sh.body.appendChild(pv);
     function start(what) {
-      sh.setStatus(what ? 'Starting the preview console...' : 'Starting the deployment console...', 'busy');
+      sh.setStatus(what ? 'Starting the preview in the background...' : 'Starting the deployment in the background...', 'busy');
       act('purview/run', { tenantIds: chosen(), options: pvOptions(), whatIf: what }).then(function (r) {
         sh.setStatus('');
         if (!r || r.ok === false) { sh.setStatus((r && r.error) || 'Cancelled.', r && r.error ? 'warn' : ''); return; }
         W.pvMsg = r.message; W.pvReports = r.reports || []; W.pvWhat = what;
-        if (what) { pv.textContent = ''; pv.appendChild(note(r.message, 'ok')); (r.reports || []).forEach(function (x) { pv.appendChild(el('p', {}, [el('span', { text: x.tenant + ': when the preview has finished the report is here: ' }), el('a', { href: x.url, target: '_blank', rel: 'noopener noreferrer', text: 'Open report' })])); }); }
+        if (what) { pv.textContent = ''; pv.appendChild(note(r.message, 'ok')); pv.appendChild(purviewLogBox('run', chosen())); (r.reports || []).forEach(function (x) { pv.appendChild(el('p', {}, [el('span', { text: x.tenant + ': when the preview has finished the report is here: ' }), el('a', { href: x.url, target: '_blank', rel: 'noopener noreferrer', text: 'Open report' })])); }); }
         else { go('result'); }
       });
     }
     var nb = sh.nav(function () { go('what'); }, function () { if (confirm('Deploy the Purview baseline to ' + chosen().length + ' customer(s)? Start with the preview if you have not run it yet.')) { start(false); } }, 'Deploy now');
-    sh.foot.insertBefore(btn('Preview in console (-WhatIf)', '', function () { start(true); }), nb);
+    sh.foot.insertBefore(btn('Preview (-WhatIf)', '', function () { start(true); }), nb);
   }
   function dPurviewResult() {
     sh.body.appendChild(el('h4', { text: 'Purview deployment started' })); sh.body.appendChild(note(W.pvMsg || 'Started.', 'ok'));
-    sh.body.appendChild(el('p', { class: 'muted', text: 'Follow the progress in the console window. When it has finished, the HTML report listed below shows everything that was created.' }));
+    sh.body.appendChild(purviewLogBox('run', chosen()));
+    sh.body.appendChild(el('p', { class: 'muted', text: 'When it has finished, the HTML report listed below shows everything that was created.' }));
     (W.pvReports || []).forEach(function (x) { sh.body.appendChild(el('p', {}, [el('b', { text: x.tenant + ': ' }), el('a', { href: x.url, target: '_blank', rel: 'noopener noreferrer', text: 'Open the deployment report' })])); });
     sh.body.appendChild(el('p', { class: 'muted', text: 'To remove what was deployed: Undo / Delete > Delete > Purview.' }));
     var pvClose = sh.nav(null, function () { sh.close(); }, 'Close', false, 'Close'); sh.foot.firstChild.style.display = 'none'; sh.setStatus(''); addContinue(pvClose);
@@ -1106,7 +1125,7 @@ function openDeployWizard(opts) {
     if (W.mode === 'purview') {
       W.pv = W.pv || { tenantSettings: true, labels: true, dlp: true, retention: false, ai: true, adopt: false, bp: false };
       var mkc = function (label, key) { var c = check(label, W.pv[key]); c.input.onchange = function () { W.pv[key] = c.input.checked; }; return c.el; };
-      sh.body.appendChild(note('The ALSO Purview toolkit (repository CoC-MS/ALSO-Microsoft-Security-Purview) runs in a console window and asks you to sign in there to Exchange Online, Security & Compliance and SharePoint. Always start with the preview (-WhatIf). The toolkit needs Purview licences - Business Premium customers get the BP subset.'));
+      sh.body.appendChild(note('The ALSO Purview toolkit (repository CoC-MS/ALSO-Microsoft-Security-Purview) runs in the background (no console window); Microsoft sign-in windows open for Exchange Online, Security & Compliance and SharePoint. Always start with the preview (-WhatIf). The toolkit needs Purview licences - Business Premium customers get the BP subset.'));
       [['Tenant settings (audit, label co-authoring ...)', 'tenantSettings'], ['Sensitivity labels and label policies', 'labels'], ['Data loss prevention (DLP) policies', 'dlp'], ['Retention (optional, off by default)', 'retention'], ['AI governance controls (Copilot)', 'ai'], ['Adopt existing objects with the same names', 'adopt'], ['Only the Business Premium subset (BP)', 'bp']].forEach(function (x) { sh.body.appendChild(mkc(x[0], x[1])); });
     }
     if (W.mode === 'auto' || W.mode === 'manual') { sh.body.appendChild(platformBoxes()); }
@@ -1374,7 +1393,7 @@ function openDeleteWizard() {
         act('purview/list', { tenantIds: chosen() }).then(function (r) {
           if (!r || r.ok === false) { failSec(sec, (r && r.error) || 'Could not start.'); return; }
           if (r.message) { sh.setStatus(r.message, 'busy'); }
-          (function poll() { if (!sh.alive() || W.cur !== sec && false) { return; } api('GET', 'purview/rows?tenants=' + encodeURIComponent(chosen().join(','))).then(function (p) { if (!sh.alive()) { return; } if ((p.pending || []).length && Date.now() - t0 < 900000) { sh.setStatus('Waiting for the console window (' + p.pending.join(', ') + ') - sign in there. This list fills in by itself.', 'busy'); setTimeout(poll, 4000); } else { sh.setStatus(''); W.rows[sec] = p.rows || []; W.loaded[sec] = 'done'; drawTabs(); if (W.cur === sec) { drawArea(); } } }); })();
+          (function poll() { if (!sh.alive() || W.cur !== sec && false) { return; } Promise.all([api('GET', 'purview/rows?tenants=' + encodeURIComponent(chosen().join(','))), api('GET', 'purview/log?kind=list&tenants=' + encodeURIComponent(chosen().join(',')))]).then(function (x) { var p = x[0], lg = ((x[1] && x[1].logs) || []); if (!sh.alive()) { return; } var failedLog = lg.filter(function (l) { return l.done && l.failed; })[0]; if ((p.pending || []).length && failedLog) { failSec(sec, 'Purview could not be read for ' + failedLog.name + ':\n' + failedLog.text.slice(-1200)); sh.setStatus(''); return; } if ((p.pending || []).length && Date.now() - t0 < 900000) { sh.setStatus('Reading Purview in the background (' + p.pending.join(', ') + ') - if a Microsoft sign-in window opens, sign in there. This list fills in by itself.', 'busy'); setTimeout(poll, 3000); } else { sh.setStatus(''); W.rows[sec] = p.rows || []; W.loaded[sec] = 'done'; drawTabs(); if (W.cur === sec) { drawArea(); } } }); })();
         });
         return;
       }
@@ -1435,7 +1454,7 @@ function openDeleteWizard() {
         if (!r || r.ok === false) { throw new Error((r && r.error) || 'Cancelled before anything was changed.'); }
         if (r.message) { sh.setStatus(r.message, 'busy'); }
         var tids = Object.keys(sp.purview.reduce(function (m, x) { m[x.tenantId] = 1; return m; }, {}));
-        return pollPurview(tids, t1, function (pend) { sh.setStatus('Purview: waiting for the console window (' + pend.join(', ') + ') - sign in there and let it finish...', 'busy'); }).then(function (rs) { rows = rows.concat(rs); });
+        return pollPurview(tids, t1, function (pend) { sh.setStatus('Purview: running in the background (' + pend.join(', ') + ') - if a Microsoft sign-in window opens, sign in there. The result appears here by itself.', 'busy'); }).then(function (rs) { rows = rows.concat(rs); });
       });
     }
     return stepTenant().then(stepPurview).then(function () { sh.busy = false; done(rows); }).catch(function (e) { sh.busy = false; sh.setStatus(e.message || 'Stopped.', 'warn'); go(dry ? 'choose' : 'preview'); });

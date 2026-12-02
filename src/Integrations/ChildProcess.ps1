@@ -43,4 +43,19 @@ function Start-AsoConsole {
     try { Start-Process @p } finally { foreach ($k in $set) { [Environment]::SetEnvironmentVariable($k, $null, 'Process') } }
 }
 
+function Start-AsoHiddenRun {
+    <# Runs a command in a HIDDEN PowerShell process (no console window). Everything it prints goes to -LogFile (so the app can show it), and the line ##DONE## is added at the end.
+       Interactive Microsoft sign-in windows still open by themselves where a service needs them. Never prompts (-NonInteractive). #>
+    param([Parameter(Mandatory)][string]$Title, [Parameter(Mandatory)][string]$Command, [Parameter(Mandatory)][string]$LogFile, [string]$WorkingDirectory, [version]$MinPwsh = [version]'7.0')
+    $pwsh = Get-AsoPwsh -MinVersion $MinPwsh
+    $lf = ConvertTo-AsoPsLiteral $LogFile
+    $wrapped = "`$ErrorActionPreference = 'Continue'; `$ProgressPreference = 'SilentlyContinue'; `$ConfirmPreference = 'None'; [void](New-Item -ItemType Directory -Path (Split-Path $lf) -Force -ErrorAction SilentlyContinue); Set-Content -LiteralPath $lf -Value '' -Encoding UTF8; & { try { $Command } catch { Write-Host ('ERROR: ' + `$_.Exception.Message) } } *>&1 | ForEach-Object { (`$_ | Out-String).TrimEnd() } | Add-Content -LiteralPath $lf -Encoding UTF8; Add-Content -LiteralPath $lf -Value '##DONE##' -Encoding UTF8"
+    $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($wrapped))
+    $p = @{ FilePath = $pwsh; ArgumentList = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $enc); PassThru = $true }
+    if ($IsWindows -or $env:OS -eq 'Windows_NT') { $p.WindowStyle = 'Hidden' }   # no console window
+    if ($WorkingDirectory) { $p.WorkingDirectory = $WorkingDirectory }
+    Write-AsoLog "Background run started: $Title"
+    Start-Process @p
+}
+
 function ConvertTo-AsoPsLiteral([string]$s) { "'" + ($s -replace "'", "''") + "'" }
