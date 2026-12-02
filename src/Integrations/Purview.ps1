@@ -54,21 +54,24 @@ function Get-AsoPurviewConnectArgs($Tenant, [string]$Upn) {
     $a
 }
 
-function Get-AsoPurviewSessionConnect($Tenant, [string]$Upn) {
+function Get-AsoPurviewSessionConnect($Tenant, [string]$Upn, [string]$TokenFile = '') {
     # Security & Compliance (IPPS) only: that is all the list / remove jobs need, one sign-in instead of three.
     # -CommandName loads only the cmdlets the jobs use (the full Security & Compliance proxy has ~1000 and takes much longer); format data is skipped when this module version can
     $cmds = 'Set-AdminAuditLogConfig,New-Label,New-LabelPolicy,New-DlpCompliancePolicy,New-DlpComplianceRule,Get-DlpSensitiveInformationType,New-RetentionCompliancePolicy,New-RetentionComplianceRule,Get-RetentionComplianceRule,Get-AdminAuditLogConfig,Get-AutoSensitivityLabelPolicy,Get-AutoSensitivityLabelRule,Get-ComplianceTag,Get-DlpCompliancePolicy,Get-DlpComplianceRule,Get-InsiderRiskPolicy,Get-Label,Get-LabelPolicy,Get-RetentionCompliancePolicy,Get-SupervisoryReviewPolicyV2,Get-SupervisoryReviewRule,Remove-AutoSensitivityLabelPolicy,Remove-AutoSensitivityLabelRule,Remove-ComplianceTag,Remove-DlpCompliancePolicy,Remove-InsiderRiskPolicy,Remove-Label,Remove-LabelPolicy,Remove-RetentionCompliancePolicy,Remove-SupervisoryReviewPolicyV2,Remove-SupervisoryReviewRule'
     $c = "Import-Module ExchangeOnlineManagement -ErrorAction Stop`
 `$ippsOpt = @{ CommandName = '$cmds' -split ','; ShowBanner = `$false }; `$pp = (Get-Command Connect-IPPSSession).Parameters; if (`$pp.ContainsKey('SkipLoadingFormatData')) { `$ippsOpt['SkipLoadingFormatData'] = `$true }; if (`$pp.ContainsKey('DisableWAM')) { `$ippsOpt['DisableWAM'] = `$true }`
-Connect-IPPSSession @ippsOpt -UserPrincipalName $(ConvertTo-AsoPsLiteral $Upn)"
+`$asoConnected = `$false; `$asoExp = `$null
+$(if ($TokenFile) { "try { `$asoTok = Get-Content -Raw -LiteralPath $(ConvertTo-AsoPsLiteral $TokenFile) | ConvertFrom-Json; Remove-Item -LiteralPath $(ConvertTo-AsoPsLiteral $TokenFile) -Force -ErrorAction SilentlyContinue
+if (`$pp.ContainsKey('AccessToken')) { Connect-IPPSSession @ippsOpt -AccessToken `$asoTok.t -Organization `$asoTok.org -ErrorAction Stop | Out-Null; `$asoConnected = `$true; `$asoExp = [datetime]`$asoTok.exp; Write-Host 'Connected to Security & Compliance (ALSecuro sign-in).' } else { Write-Host 'This ExchangeOnlineManagement version cannot use the ALSecuro sign-in - the Microsoft sign-in opens instead.' } }
+catch { Write-Host ('The ALSecuro sign-in was not accepted by Security & Compliance - the Microsoft sign-in opens instead: ' + `$_.Exception.Message) }" })
+if (-not `$asoConnected) { Connect-IPPSSession @ippsOpt -UserPrincipalName $(ConvertTo-AsoPsLiteral $Upn)"
     if ([string]$Tenant.Source -eq 'GDAP' -and $Tenant.DefaultDomain) { $c += " -DelegatedOrganization $(ConvertTo-AsoPsLiteral ([string]$Tenant.DefaultDomain))" }
-    $c + " -ErrorAction Stop | Out-Null`
-Write-Host 'Connected to Security & Compliance.'"
+    $c + " -ErrorAction Stop | Out-Null; Write-Host 'Connected to Security & Compliance.' }"
 }
 function Get-AsoPurviewJobDir($TenantId) { $d = Join-Path (Get-AsoPurviewDir) "jobs-$TenantId"; if (-not (Test-Path $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }; $d }
 function New-AsoPurviewWorkerCommand {
     # A hidden worker keeps ONE Security & Compliance session open for a customer and runs the list / remove jobs dropped into its job folder (no new sign-in per step). Ends after 4 idle hours (the module renews its own token while connected).
-    param([Parameter(Mandatory)]$Tenant)
+    param([Parameter(Mandatory)]$Tenant, [string]$TokenFile = '')
     $root = Get-AsoPurviewRoot; if (-not $root) { throw 'The Purview templates have not been downloaded yet.' }
     $upn = Get-AsoPurviewAdmin $Tenant; $pre = Get-AsoPurviewPrelude; $dir = Get-AsoPurviewJobDir $Tenant.TenantId
     $loop = @'
@@ -78,7 +81,7 @@ Set-Content -LiteralPath (Join-Path $jobDir 'worker.alive') -Value (Get-Date).To
 while (((Get-Date) - $idle).TotalMinutes -lt 240) {
     Set-Content -LiteralPath (Join-Path $jobDir 'worker.alive') -Value (Get-Date).ToString('o')
     $job = Get-ChildItem -LiteralPath $jobDir -Filter 'job-*.ps1' -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -First 1
-    if (-not $job) { Start-Sleep -Milliseconds 700; continue }
+    if (-not $job) { if ($asoExp -and (Get-Date) -gt $asoExp.AddMinutes(-5)) { break }; Start-Sleep -Milliseconds 700; continue }   # token about to expire and nothing to do: end - the next job starts a new session silently
     $idle = Get-Date
     $first = (Get-Content -LiteralPath $job.FullName -TotalCount 1); $logFile = ($first -replace '^#LOG=', '')
     $run = Join-Path $jobDir ('run-' + $job.Name); Move-Item -LiteralPath $job.FullName -Destination $run -Force
@@ -90,7 +93,7 @@ while (((Get-Date) - $idle).TotalMinutes -lt 240) {
 Remove-Item -LiteralPath (Join-Path $jobDir 'worker.alive') -Force -ErrorAction SilentlyContinue
 '@
     $loop = $loop.Replace('__DIR__', (ConvertTo-AsoPsLiteral $dir))
-    [pscustomobject]@{ Title = "ALSecuro - Purview session - $($Tenant.DisplayName)"; Command = (@($pre.Lines) + (Get-AsoPurviewSessionConnect $Tenant $upn) + $loop) -join "`
+    [pscustomobject]@{ Title = "ALSecuro - Purview session - $($Tenant.DisplayName)"; Command = (@($pre.Lines) + (Get-AsoPurviewSessionConnect $Tenant $upn $TokenFile) + $loop) -join "`
 "; WorkingDirectory = $root; JobDir = $dir; Log = (Get-AsoPurviewLogFile 'worker' $Tenant.TenantId) }
 }
 function New-AsoPurviewNativeDeployCommand {

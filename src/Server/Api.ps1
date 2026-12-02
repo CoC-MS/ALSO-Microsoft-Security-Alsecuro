@@ -122,13 +122,16 @@ function Invoke-AsoScheduler {
     }
     # 3) Assessments: refresh tenants whose last assessment is older than N hours (default 6), one tenant batch at a time, never while you are working.
     $ah = if ($r.assessmentHours) { [double]$r.assessmentHours } else { 6 }
-    if ($ah -gt 0 -and ($now - $script:AssessTick).TotalMinutes -ge 15 -and @($script:ActiveJobs).Count -eq 0 -and -not $script:ConsoleProc -and $script:ConsoleQueue.Count -eq 0) {
+    # Scales to hundreds of customers: background (quiet) jobs such as the alert poll do not block it, the oldest customers go first, at most 30 per round in 3 parallel batches of 10.
+    $busy = @($script:ActiveJobs | Where-Object { $_.Name -like 'Assessment*' -or -not ($_.Info -and $_.Info.quiet) }).Count
+    if ($ah -gt 0 -and ($now - $script:AssessTick).TotalMinutes -ge 15 -and $busy -eq 0 -and -not $script:ConsoleProc -and $script:ConsoleQueue.Count -eq 0) {
         $script:AssessTick = $now
-        $due = @(Get-AsoLiveTenants | Where-Object { $res = Get-AsoResult $_.TenantId 'TenantSettings'; -not $res -or ($now.ToUniversalTime() - ([datetime]$res.GeneratedUtc).ToUniversalTime()).TotalHours -ge $ah })
+        $age = @{}
+        $due = @(Get-AsoLiveTenants | ForEach-Object { $res = Get-AsoResult $_.TenantId 'TenantSettings'; $h = if ($res) { ($now.ToUniversalTime() - ([datetime]$res.GeneratedUtc).ToUniversalTime()).TotalHours } else { 1e6 }; $age[$_.TenantId] = $h; $_ } | Where-Object { $age[$_.TenantId] -ge $ah } | Sort-Object { - $age[$_.TenantId] } | Select-Object -First 30)
         if ($due.Count) {
             $ids = @(Get-AsoAssessmentCatalog | Where-Object { $_.Id -ne 'SecurityAlerts' } | ForEach-Object { $_.Id }) + 'SecurityAlerts'
-            Write-AsoLog "Auto-refresh: assessing $($due.Count) customer(s) older than $ah h"
-            [void](Api-Assess @{ tenantIds = @($due | ForEach-Object { $_.TenantId }); ids = $ids; auto = $true })
+            Write-AsoLog "Auto-refresh: assessing $($due.Count) customer(s) older than $ah h (oldest first)"
+            for ($i = 0; $i -lt $due.Count; $i += 10) { $chunk = @($due[$i..([math]::Min($i + 9, $due.Count - 1))]); [void](Api-Assess @{ tenantIds = @($chunk | ForEach-Object { $_.TenantId }); ids = $ids; auto = $true }) }
         }
     }
 }
@@ -149,24 +152,41 @@ function Start-AsoSyncJob([bool]$Force) {
 }
 
 # ---------- helpers ----------
+$script:AsoRowCache = @{}
+function Get-AsoTenantSig([string]$TenantId) {
+    # cheap change marker of a customer's saved results (file count + newest write time): heavy per-customer numbers are only recomputed when a result really changed
+    $d = Join-Path (Get-AsoSubDir 'tenants') $TenantId.ToLowerInvariant(); if (-not (Test-Path -LiteralPath $d)) { return '0' }
+    $f = @(Get-ChildItem -LiteralPath $d -Filter '*.json' -File -ErrorAction SilentlyContinue); if (-not $f.Count) { return '0' }
+    $mx = 0L; $len = 0L; foreach ($x in $f) { if ($x.LastWriteTimeUtc.Ticks -gt $mx) { $mx = $x.LastWriteTimeUtc.Ticks }; $len += $x.Length }
+    "$($f.Count)|$mx|$len"
+}
 function Get-AsoCustomerRows {
+    # Polled every few seconds by the app: the expensive part (reading every result file) is cached per customer and only rebuilt when that customer's results changed.
     foreach ($c in Get-AsoCustomers) {
-        $results = @(Get-AsoAllResultIds | ForEach-Object { Get-AsoResult $c.TenantId $_ } | Where-Object { $_ })
-        $f = @($results | ForEach-Object { $_.Findings } | Where-Object { $_ })
-        $r365 = @($results | Where-Object { $_.Id -notin 'AzureBaseline', 'SecurityAssessment' }); $f365 = @($r365 | ForEach-Object { $_.Findings } | Where-Object { $_ })
-        $last = ($results | ForEach-Object { [datetime]$_.GeneratedUtc } | Sort-Object -Descending | Select-Object -First 1)
+        $sig = Get-AsoTenantSig $c.TenantId; $h = $script:AsoRowCache[$c.TenantId]
+        if (-not $h -or $h.sig -ne $sig) {
+            $results = @(Get-AsoAllResultIds | ForEach-Object { Get-AsoResult $c.TenantId $_ } | Where-Object { $_ })
+            $f = @($results | ForEach-Object { $_.Findings } | Where-Object { $_ })
+            $r365 = @($results | Where-Object { $_.Id -notin 'AzureBaseline', 'SecurityAssessment' }); $f365 = @($r365 | ForEach-Object { $_.Findings } | Where-Object { $_ })
+            $last = ($results | ForEach-Object { [datetime]$_.GeneratedUtc } | Sort-Object -Descending | Select-Object -First 1)
+            $lic = $results | Where-Object { $_.Id -eq 'Licensing' } | Select-Object -First 1
+            $h = @{ sig = $sig; last = $last; score = $(if ($results.Count) { Get-AsoHealthScore $f } else { $null }); critical = @($f | Where-Object Severity -eq 'Critical').Count; high = @($f | Where-Object Severity -eq 'High').Count
+                m365Score = $(if ($r365.Count) { Get-AsoHealthScore $f365 } else { $null }); m365Critical = @($f365 | Where-Object Severity -eq 'Critical').Count; m365High = @($f365 | Where-Object Severity -eq 'High').Count
+                plan = $(if ($lic -and $lic.Profile) { [string]$lic.Profile.BaseLabel + $(if (@($lic.Profile.Addons).Count) { ' + ' + (@($lic.Profile.Addons) -join ' + ') } else { '' }) } else { '' }) }
+            $script:AsoRowCache[$c.TenantId] = $h
+        }
+        $last = $h.last
         $demo = ($c.Source -eq 'Demo'); $ss = if ($demo) { 'demo' } else { Get-AsoSessionState $c }
         $label = switch ($ss) { 'demo' { 'Demo' } 'signed-in' { 'Signed in' } 'reauth' { 'Re-auth needed' } 'none' { 'Sign-in needed' } 'partner-reauth' { 'Partner re-auth needed' } 'consent' { 'Needs approval' } default { 'Partner sign-in needed' } }
         $action = if ($ss -in 'reauth', 'none' -and $c.Source -eq 'Direct') { 'reauth' } elseif ($ss -eq 'consent') { 'consent' } elseif ($ss -like 'partner-*') { 'partner' } else { '' }
-        $lic = $results | Where-Object { $_.Id -eq 'Licensing' } | Select-Object -First 1
         [pscustomobject]@{
             tenantId = $c.TenantId; name = $c.DisplayName; domain = $c.DefaultDomain; source = $c.Source
             session = $label; action = $action; write = ($demo -or (Test-AsoSignedIn -Tenant $c -Client GraphWrite)); azureWrite = ($demo -or (Test-AsoSignedIn -Tenant $c -Client ArmWrite))
-            lastAssessed = $(if ($last) { $last.ToUniversalTime().ToString('o') } else { '' }); ageMinutes = $(if ($last) { [int]((Get-Date) - $last.ToLocalTime()).TotalMinutes } else { $null }); score = $(if ($results.Count) { Get-AsoHealthScore $f } else { $null })
-            critical = @($f | Where-Object Severity -eq 'Critical').Count; high = @($f | Where-Object Severity -eq 'High').Count
-            m365Score = $(if ($r365.Count) { Get-AsoHealthScore $f365 } else { $null }); m365Critical = @($f365 | Where-Object Severity -eq 'Critical').Count; m365High = @($f365 | Where-Object Severity -eq 'High').Count
+            lastAssessed = $(if ($last) { $last.ToUniversalTime().ToString('o') } else { '' }); ageMinutes = $(if ($last) { [int]((Get-Date) - $last.ToLocalTime()).TotalMinutes } else { $null }); score = $h.score
+            critical = $h.critical; high = $h.high
+            m365Score = $h.m365Score; m365Critical = $h.m365Critical; m365High = $h.m365High
             azureStatus = $(if ($demo) { $(if ($null -eq $c.AzureSubCount) { '' } elseif ([int]$c.AzureSubCount -gt 0) { 'Connected' } else { 'NoSubscriptions' }) } else { [string]$c.AzureStatus }); azureMessage = $(if ($demo) { $(if ($null -eq $c.AzureSubCount) { '' } else { (Get-AsoAzureOutcome -Count ([int]$c.AzureSubCount)).Message }) } else { [string]$c.AzureMessage }); readScopes = $(if ($demo) { 0 } else { @((Get-AsoAuthState).Sessions["Graph|$(([string]$c.TenantId).ToLowerInvariant())"].Scopes).Count })
-            plan = $(if ($lic -and $lic.Profile) { [string]$lic.Profile.BaseLabel + $(if (@($lic.Profile.Addons).Count) { ' + ' + (@($lic.Profile.Addons) -join ' + ') } else { '' }) } else { '' })
+            plan = $h.plan
         }
     }
 }
@@ -237,6 +257,12 @@ function Invoke-AsoApi {
             Set-AsoUiState $patch; return @{ ok = $true }
         }
         'GET security' { return Api-Security }
+        'GET permissions' {
+            # everything ALSecuro may ask for: read permissions per section, write permissions per kind of change, and the GDAP roles a partner admin needs
+            $read = @($script:AsoSectionScopes.Keys | Sort-Object | ForEach-Object { [pscustomobject]@{ section = (Get-AsoSectionTitle $_); scopes = (@($script:AsoSectionScopes[$_]) -join ', ') } })
+            $write = @($script:AsoWriteScopeByType.Keys | Sort-Object | ForEach-Object { [pscustomobject]@{ type = $_; scopes = (@($script:AsoWriteScopeByType[$_]) -join ', ') } })
+            $g = Read-AsoJson (Join-Path (Get-AsoRoot) 'config/gdap-roles.json')
+            return @{ ok = $true; base = (@($script:AsoBaseScopes) -join ', '); onboarding = @(Get-AsoAllReadScopes).Count; read = $read; write = $write; gdap = @($g.rows); gdapNote = [string]$g._comment } }
         'POST security/remember' { Set-AsoLocalSetting 'rememberSignIns' ([bool]$Body.enabled); if ($Body.enabled) { Save-AsoTokenCache } else { Clear-AsoTokenCache }; return @{ ok = $true; message = $(if ($Body.enabled) { 'Sign-ins are remembered (encrypted for your Windows account).' } else { 'Sign-ins are no longer remembered; the stored file was deleted.' }) } }
         'POST security/forget' { if (-not (Test-AsoConfirmed $Body 'DELETE')) { return New-AsoNeedConfirm -Typed 'DELETE' 'Sign out of every customer and delete the remembered sign-ins? You will need to sign in again.' }; Disconnect-AsoAll; return @{ ok = $true; message = 'All sign-ins removed.' } }
         'POST extend' {
@@ -310,7 +336,11 @@ function Invoke-AsoApi {
         'POST consent' { $na = New-AsoNeedApps; if ($na) { return $na }; $t = @(Get-AsoTenantsFromBody $Body | Where-Object { $_.Source -ne 'Demo' }); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
             foreach ($c in $t) { [void](Add-AsoWebJob -Name "Grant access $($c.DisplayName)" -Arguments @{ T = $c } -Script { Grant-AsoConsent -Tenant $AsoArgs.T -Kind Graph } -OnDone { param($s) 'Access granted.' }) }; return @{ ok = $true; message = 'A browser window opens: sign in with your partner account and approve the app for the customer.' } }
         'GET vulns' { return Api-Vulns }
-        'GET dashboard' { return Api-Dashboard }
+        'GET dashboard' {
+            # the dashboard is polled every few seconds: rebuild it only when a customer's results (or the customer list) changed
+            $sig = (@(Get-AsoCustomers | ForEach-Object { "$($_.TenantId)=$(Get-AsoTenantSig $_.TenantId)=$($_.AzureStatus)" }) -join ';')
+            if ($script:AsoDashCache -and $script:AsoDashCache.sig -eq $sig -and ((Get-Date) - $script:AsoDashCache.at).TotalMinutes -lt 10) { return $script:AsoDashCache.data }
+            $d = Api-Dashboard; $script:AsoDashCache = @{ sig = $sig; at = Get-Date; data = $d }; return $d }
         'GET owners' { return Api-Owners }
         'GET drill' { return Api-Drill $Query }
         'GET library' { return Api-Library }
@@ -329,7 +359,10 @@ function Invoke-AsoApi {
             $ids = @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' }); $ty = @(([string]$Query['types']) -split ',' | Where-Object { $_ -match '^[A-Za-z0-9]+$' })
             $tn = @($ids | ForEach-Object { Get-AsoCustomer $_ } | Where-Object { $_ }); $nw = New-AsoNeedWrite $tn $ty; if ($nw) { return $nw }; return @{ ok = $true } }
         'POST purview/run' { return Api-PurviewRun $Body }
-        'POST purview/warm' { foreach ($c in @(Get-AsoPurviewTenants $Body | Where-Object { $_.Source -ne 'Demo' })) { try { Start-AsoPurviewWorker $c } catch { } }; return @{ ok = $true } }
+        'POST purview/signin' {
+            foreach ($c in @(Get-AsoPurviewTenants $Body | Where-Object { $_.Source -ne 'Demo' })) { $script:IppsTried[[string]$c.TenantId] = $true; [void](Add-AsoWebJob -Name "Purview sign-in $($c.DisplayName)" -Arguments @{ T = $c.TenantId; U = [string]$c.SignedInAs } -Script { [void](Connect-AsoIpps -TenantId $AsoArgs.T -LoginHint $AsoArgs.U) } -OnDone { param($s) if ($s.Failed) { 'The ALSecuro Purview sign-in did not work - the Microsoft sign-in is used instead.' } else { 'Signed in to Purview.' } }) }
+            return @{ ok = $true } }
+        'POST purview/warm' { foreach ($c in @(Get-AsoPurviewTenants $Body | Where-Object { $_.Source -ne 'Demo' -and ((Get-AsoAuthState).Sessions.ContainsKey("Ipps|$(([string]$_.TenantId).ToLowerInvariant())") -or $script:IppsTried[[string]$_.TenantId]) })) { try { Start-AsoPurviewWorker $c } catch { } }; return @{ ok = $true } }   # only pre-starts when no sign-in window would appear by surprise
         'POST purview/list' { return Api-PurviewList $Body }
         'GET purview/rows' { return Api-PurviewRows $Query }
         'POST purview/remove' { return Api-PurviewRemove $Body }
@@ -477,7 +510,8 @@ function Api-Assess($Body) {
                 if (-not $AsoArgs.Auto) { Send-AsoMessage ("PROGRESS|{0}|Assessing {1} ({2}/{3})" -f [int](100 * ($i - 1) / $n), $t.DisplayName, $i, $n) }
                 # Azure first: the sign-in / subscription check must exist BEFORE the roles assessment so Azure roles can be read in the same run.
                 $pre = $null
-                if ($t.Source -ne 'Demo' -and (-not $AsoArgs.Auto -or (Test-AsoSignedIn -Tenant $t -Client Arm))) { $pre = Invoke-AsoAzurePrecheck -Tenant $t -NoPrompt:([bool]$AsoArgs.Auto); $t = Get-AsoCustomer $t.TenantId }
+                if ($t.Source -ne 'Demo' -and (-not $AsoArgs.Auto -or (Test-AsoSignedIn -Tenant $t -Client Arm))) { $pre = Invoke-AsoAzurePrecheck -Tenant $t -NoPrompt;   # never opens a sign-in window during an assessment (Connect Azure on the Customers page does that)
+                    $t = Get-AsoCustomer $t.TenantId }
                 try { $tids = if ($AsoArgs.IdsBy -and $AsoArgs.IdsBy.ContainsKey($t.TenantId)) { @($AsoArgs.IdsBy[$t.TenantId]) } else { @($AsoArgs.Ids) }; [void](Invoke-AsoTenantAssessment -Tenant $t -Assessments $tids -Config $cfg) } catch { Write-AsoLog "Assessment failed for $($t.DisplayName): $($_.Exception.Message)" 'ERROR' }
                 # Azure: pre-check for subscriptions. None -> skipped silently (re-checked weekly). Some -> baseline queued.
                 if ($t.Source -eq 'Demo') {
@@ -510,6 +544,23 @@ function Api-Assess($Body) {
 function Get-AsoKpiMap($Result) { $m = @{}; if ($Result) { foreach ($k in @($Result.Kpis)) { $m[[string]$k.Key] = $k.Value } }; $m }
 function Get-AsoSevRank([string]$s) { switch ($s) { 'Critical' { 0 } 'High' { 1 } 'Medium' { 2 } 'Low' { 3 } default { 4 } } }
 
+function Get-AsoRolePeople($RolesResult) {
+    # People counts for the role boxes, computed from the SAME table rows the box opens (so a box never shows 0 while its report lists people; works for older results too)
+    $o = @{ entraActivePriv = $null; entraEligiblePriv = $null; azureActivePriv = $null; azureEligiblePriv = $null; gaAll = $null; azureOwnerUaa = $null }
+    if (-not $RolesResult) { return $o }
+    $tab = { param($id) @(@($RolesResult.Tables | Where-Object { $_.Id -eq $id })[0].Rows) }
+    $key = { param($x) if ($x.PrincipalId) { [string]$x.PrincipalId } elseif ($x.Upn) { [string]$x.Upn } else { [string]$x.Principal } }
+    $cnt = { param($rows) @($rows | Where-Object { $_ -and $_.Type -in 'User', 'Guest' } | ForEach-Object { & $key $_ } | Where-Object { $_ } | Select-Object -Unique).Count }
+    $azPriv = 'Owner', 'Contributor', 'User Access Administrator', 'Role Based Access Control Administrator'
+    $en = & $tab 'entra'; $az = & $tab 'azure'; $ga = & $tab 'globaladmins'
+    $o.entraActivePriv = & $cnt @($en | Where-Object { $_.Privileged -and [string]$_.State -like 'Active*' })
+    $o.entraEligiblePriv = & $cnt @($en | Where-Object { $_.Privileged -and [string]$_.State -like 'Eligible*' })
+    $o.azureActivePriv = & $cnt @($az | Where-Object { ($_.Privileged -or $_.Role -in $azPriv) -and [string]$_.State -like 'Active*' })
+    $o.azureEligiblePriv = & $cnt @($az | Where-Object { ($_.Privileged -or $_.Role -in $azPriv) -and [string]$_.State -like 'Eligible*' })
+    $o.gaAll = @($ga | Where-Object { $_.Type -in 'User', 'Guest' } | ForEach-Object { if ($_.Upn) { [string]$_.Upn } else { [string]$_.Principal } } | Select-Object -Unique).Count
+    $o.azureOwnerUaa = & $cnt @($az | Where-Object { $_.Role -in 'Owner', 'User Access Administrator' })
+    $o
+}
 function Get-AsoDashboardTiles {
     # every box gets the report it stands for: the result + table of its drill definition, else the first result of its category / sub-category (so future boxes work without extra setup)
     $cfg = Get-AsoCategoryConfig; $defs = Get-AsoDrillDefs
@@ -530,7 +581,7 @@ function Api-Dashboard {
     foreach ($r in $rows) {
         $res = @{}; foreach ($id in 'EnterpriseApps', 'SecurityAlerts', 'TenantSettings', 'AuthMethods', 'SecurityAssessment', 'Roles', 'ConditionalAccess', 'Devices', 'AzureBaseline', 'SecureScore', 'Vulnerabilities') { $res[$id] = Get-AsoResult $r.tenantId $id }
         $az = Get-AsoKpiMap $res.AzureBaseline; $azHigh = 0; if ($res.AzureBaseline) { $azt = @($res.AzureBaseline.Tables | Where-Object { $_.Id -eq 'findings' })[0]; $azHigh = @($azt.Rows | Where-Object { $_.Status -eq 'NonCompliant' -and $_.Severity -in 'High', 'Critical' }).Count }
-        $ssk = Get-AsoKpiMap $res.SecureScore; $vk = Get-AsoKpiMap $res.Vulnerabilities; $ro = Get-AsoKpiMap $res.Roles; $ca = Get-AsoKpiMap $res.ConditionalAccess; $dv = Get-AsoKpiMap $res.Devices
+        $ssk = Get-AsoKpiMap $res.SecureScore; $vk = Get-AsoKpiMap $res.Vulnerabilities; $ro = Get-AsoKpiMap $res.Roles; $rp = Get-AsoRolePeople $res.Roles; $ca = Get-AsoKpiMap $res.ConditionalAccess; $dv = Get-AsoKpiMap $res.Devices
         $ea = Get-AsoKpiMap $res.EnterpriseApps; $sa = Get-AsoKpiMap $res.SecurityAlerts; $ts = Get-AsoKpiMap $res.TenantSettings; $am = Get-AsoKpiMap $res.AuthMethods
         $total = $null; $with = $null; if ($null -ne $ea['appsWithOwner']) { $with = [int]$ea['appsWithOwner']; $total = $with + [int]$ea['noOwner'] }
         $c = Get-AsoCustomer $r.tenantId; $azure = if ($res.AzureBaseline) { "$([int]$az['nonCompliant']) finding(s)" } elseif ($null -eq $c.AzureSubCount -or $c.AzureCheckedUtc -eq $null) { 'not checked' } elseif ([int]$c.AzureSubCount -eq 0) { 'no subscriptions' } else { "$([int]$c.AzureSubCount) subscription(s)" }
@@ -541,7 +592,7 @@ function Api-Dashboard {
         $matrix.Add([pscustomobject]@{ tenantId = $r.tenantId; name = $r.name; domain = $r.domain; session = $r.session; action = $r.action; score = $r.score; critical = $r.critical; high = $r.high; m365Score = $r.m365Score; m365Critical = $r.m365Critical; m365High = $r.m365High; azureScore = $az['score']; mdcSecureScore = $az['mdcSecureScore']
                 alertsHigh = $(if ($null -ne $sa['openHighCritical']) { [int]$sa['openHighCritical'] } else { $null }); alertsOpen = $sa['open']; appsOwners = $(if ($null -ne $total) { "$with / $total" } else { '' }); appsNoOwner = $ea['noOwner']
                 secureScore = $ssk['percent']; vulnCritical = $vk['critical']; vulnHigh = $vk['high']; vulnExploit = $vk['exploitable']; drift = $ts['drift']; tsHigh = $ts['highDrift']; azureNc = $az['nonCompliant']; azureHigh = $azHigh; mdcRecs = $az['mdcRecommendations']; mdcHighRecs = $az['mdcHighRecs']; mdcAlerts = $az['mdcAlerts']; azureDriftNew = $az['driftNew']; mfaPct = $am['mfaPct']; globalAdmins = $ro['gaActive']; gaEligible = $ro['gaEligible']; permPriv = $ro['permanentPriv']; guestPriv = $ro['guestPriv']; adminNoMfa = $am['adminNoMfa']; adminNoPhish = $am['adminNoPhishRes']; criticalApps = $ea['riskCritical']; dangerousApps = $ea['dangerousAppPerms']; expiredCreds = $ea['expiredCreds']; caGaps = $ca['gaps']; nonCompliant = $dv['nonCompliant']; inactiveDevices = $dv['inactiveIntune']; unencWindows = $dv['unencryptedWindows']; unencMacOS = $dv['unencryptedmacOS']; unencAndroid = $dv['unencryptedAndroid']; unencIos = $dv['unencryptediOS']; unencTotal = $dv['unencryptedAll']; notUpdated = $dv['notUpdated']
-                inactiveSites = $sg['inactiveSites']; m365NoOwner = $sg['m365NoOwner']; azureStandingOwner = $ro['azureStandingOwner']; azureEligible = $ro['azureEligible']; entraActivePriv = $ro['entraActivePrivPeople']; entraEligiblePriv = $ro['entraEligiblePrivPeople']; azureActivePriv = $ro['azureActivePrivPeople']; azureEligiblePriv = $ro['azureEligiblePrivPeople']; driftIdentity = $dsub.Identity; driftDevices = $dsub.Devices; driftApps = $dsub.Apps; driftData = $dsub.Data; azSubs = $azsubs; azure = $azure; plan = $r.plan; lastAssessed = $r.lastAssessed; ageMinutes = $r.ageMinutes; stale = ($null -ne $r.ageMinutes -and $r.ageMinutes -gt ($ah * 90)) })
+                inactiveSites = $sg['inactiveSites']; m365NoOwner = $sg['m365NoOwner']; azureStandingOwner = $ro['azureStandingOwner']; azureEligible = $ro['azureEligible']; entraActivePriv = $rp['entraActivePriv']; entraEligiblePriv = $rp['entraEligiblePriv']; azureActivePriv = $rp['azureActivePriv']; azureEligiblePriv = $rp['azureEligiblePriv']; gaAll = $rp['gaAll']; azureOwnerUaa = $rp['azureOwnerUaa']; driftIdentity = $dsub.Identity; driftDevices = $dsub.Devices; driftApps = $dsub.Apps; driftData = $dsub.Data; azSubs = $azsubs; azure = $azure; plan = $r.plan; lastAssessed = $r.lastAssessed; ageMinutes = $r.ageMinutes; stale = ($null -ne $r.ageMinutes -and $r.ageMinutes -gt ($ah * 90)) })
         foreach ($id in (Get-AsoAllResultIds)) {
             $x = Get-AsoResult $r.tenantId $id; if (-not $x -or $id -eq 'SecurityAssessment') { continue }
             # custom Azure script: one entry per failing control so each lands in the right sub-category (the result's own findings are grouped per coarse area)
@@ -588,6 +639,7 @@ function Get-AsoDrillDefs {
         inactiveSites = @{ Title = 'Inactive SharePoint sites'; R = 'SitesGroups'; T = 'sites'; F = { $_.Status -like 'Inactive*' }; C = 'Site', 'Status', 'Owner', 'DaysInactive', 'StorageGB' }
         m365NoOwner   = @{ Title = 'Microsoft 365 groups / Teams without owner'; R = 'SitesGroups'; T = 'groups'; F = { [int]$_.OwnerCount -eq 0 }; C = 'Name', 'Type', 'Flags', 'Members' }
         azureOwners   = @{ Title = 'Azure standing Owner / User Access Administrator (users)'; R = 'Roles'; T = 'azure'; F = { $_.Role -in 'Owner', 'User Access Administrator' -and $_.State -like 'Active (permanent)*' -and $_.Type -in 'User', 'Guest' }; C = 'Subscription', 'Role', 'Principal', 'Upn', 'State', 'Via' }
+        azureOwnerUaa = @{ Title = 'Azure Owner and User Access Administrator (people, active and eligible, direct and via groups)'; R = 'Roles'; T = 'azure'; F = { $_.Role -in 'Owner', 'User Access Administrator' -and $_.Type -in 'User', 'Guest' }; C = 'Subscription', 'Role', 'Principal', 'Type', 'Upn', 'State', 'Via', 'ScopeLevel' }
         entraActivePriv = @{ Title = 'Active privileged Entra roles (people, direct and via groups)'; R = 'Roles'; T = 'entra'; F = { $_.Privileged -and $_.Type -in 'User', 'Guest' -and $_.State -like 'Active*' }; C = 'Role', 'Principal', 'Type', 'Upn', 'State', 'Via' }
         entraEligiblePriv = @{ Title = 'Eligible privileged Entra roles - PIM (people, direct and via groups)'; R = 'Roles'; T = 'entra'; F = { $_.Privileged -and $_.Type -in 'User', 'Guest' -and $_.State -like 'Eligible*' }; C = 'Role', 'Principal', 'Type', 'Upn', 'State', 'Via' }
         azureActivePriv = @{ Title = 'Active privileged Azure roles (people, direct and via groups)'; R = 'Roles'; T = 'azure'; F = { ($_.Privileged -or $_.Role -in 'Owner', 'Contributor', 'User Access Administrator', 'Role Based Access Control Administrator') -and $_.Type -in 'User', 'Guest' -and $_.State -like 'Active*' }; C = 'Subscription', 'Role', 'Principal', 'Type', 'Upn', 'State', 'Via', 'ScopeLevel' }
@@ -1204,9 +1256,18 @@ function Start-AsoPurviewWorker($Tenant) {
     if (-not (Test-AsoPurviewWorkerAlive $tid)) {
         $wlog = Get-AsoPurviewLogFile 'worker' $tid; if (Test-Path -LiteralPath $wlog) { Remove-Item -LiteralPath $wlog -Force -ErrorAction SilentlyContinue }
         foreach ($old in @(Get-ChildItem -LiteralPath $dir -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $old.FullName -Force -ErrorAction SilentlyContinue }
-        $w = New-AsoPurviewWorkerCommand -Tenant $Tenant
+        # ALSecuro's own sign-in token when there is one (silent renewal); otherwise the module's Microsoft sign-in
+        $tf = ''; try { $it = Get-AsoIppsToken $Tenant; if ($it) { $tf = Join-Path (Get-AsoSubDir 'tokens') ('ipps-' + [guid]::NewGuid().ToString('N') + '.json'); [IO.File]::WriteAllText($tf, (@{ t = $it.AccessToken; exp = $it.Expires.ToString('o'); org = $(if ($Tenant.DefaultDomain) { [string]$Tenant.DefaultDomain } else { [string]$Tenant.TenantId }) } | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding($false))) } } catch { $tf = '' }
+        $w = New-AsoPurviewWorkerCommand -Tenant $Tenant -TokenFile $tf
         $script:PurviewWorkers[$tid] = Start-AsoHiddenRun -Title $w.Title -Command $w.Command -WorkingDirectory $w.WorkingDirectory -LogFile $w.Log
     }
+}
+$script:IppsTried = @{}
+function New-AsoNeedPurviewSignIn($Tenants) {
+    # ALSecuro's own Purview sign-in first (once per customer per app run); when it was tried and did not work, the module's sign-in is used instead.
+    $n = @($Tenants | Where-Object { $_.Source -ne 'Demo' -and -not (Test-AsoPurviewWorkerAlive ([string]$_.TenantId)) -and -not (Get-AsoAuthState).Sessions.ContainsKey("Ipps|$(([string]$_.TenantId).ToLowerInvariant())") -and -not $script:IppsTried[[string]$_.TenantId] })
+    if (-not $n.Count) { return $null }
+    @{ ok = $false; needsPurviewSignIn = $true; tenantIds = @($n | ForEach-Object { $_.TenantId }); error = "Sign in to Purview for: $(($n | ForEach-Object { $_.DisplayName }) -join ', ')" }
 }
 function Send-AsoPurviewJob($Cmd) {
     # list / remove jobs go to ONE hidden worker per customer that stays signed in to Security & Compliance (no new sign-in per step)
@@ -1240,6 +1301,7 @@ function Get-AsoPurviewLogInfo([string]$Kind, [string]$TenantId) {
 }
 function Api-PurviewRun($Body) {
     $t = @(Get-AsoPurviewTenants $Body); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
+    $np = New-AsoNeedPurviewSignIn $t; if ($np) { return $np }
     $opt = @{}; foreach ($p in $Body.options.PSObject.Properties) { if ($p.Value -eq $true) { $opt[$p.Name] = $true } }
     $what = [bool]$Body.whatIf; $reports = @(); $queued = 0; $notes = @()
     foreach ($c in $t) {
@@ -1266,6 +1328,7 @@ function Get-AsoPurviewGraphItems($Tenant) {
 }
 function Api-PurviewList($Body) {
     $t = @(Get-AsoPurviewTenants $Body); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
+    $np = New-AsoNeedPurviewSignIn $t; if ($np) { return $np }
     $queued = 0
     foreach ($c in $t) {
         if ($c.Source -eq 'Demo') { $script:PurviewStart[$c.TenantId] = Get-Date; $script:PurviewAllMode[$c.TenantId] = [bool]$Body.all; continue }

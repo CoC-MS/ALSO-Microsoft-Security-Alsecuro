@@ -332,6 +332,16 @@
       "sev": "warn",
       "cat": "M365",
       "sub": "Identity",
+      "drill": "globalAdmins",
+      "defaultHidden": true
+    },
+    {
+      "key": "gaAll",
+      "label": "Global Administrators (active + eligible)",
+      "field": "gaAll",
+      "sev": "warn",
+      "cat": "M365",
+      "sub": "Identity",
       "drill": "globalAdmins"
     },
     {
@@ -341,7 +351,8 @@
       "sev": "warn",
       "cat": "M365",
       "sub": "Identity",
-      "drill": "gaEligible"
+      "drill": "gaEligible",
+      "defaultHidden": true
     },
     {
       "key": "permPriv",
@@ -540,6 +551,15 @@
       "cat": "Azure",
       "sub": "Access",
       "drill": "azureEligiblePriv"
+    },
+    {
+      "key": "azureOwnerUaa",
+      "label": "Azure Owner + User Access Administrator (people)",
+      "field": "azureOwnerUaa",
+      "sev": "warn",
+      "cat": "Azure",
+      "sub": "Access",
+      "drill": "azureOwnerUaa"
     },
     {
       "key": "azureStandingOwner",

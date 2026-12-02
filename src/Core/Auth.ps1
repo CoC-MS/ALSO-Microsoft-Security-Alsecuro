@@ -217,7 +217,8 @@ function Invoke-AsoBrowserSignIn {
         [string]$Prompt = 'select_account',
         [int]$TimeoutSeconds = 300,
         [string]$StepTitle = 'Sign-in complete',    # shown on the page the browser lands on after the sign-in
-        [string]$StepText = 'You can close this tab and go back to ALSecuro. Your customers and their status are on the Customers page.'
+        [string]$StepText = 'You can close this tab and go back to ALSecuro. Your customers and their status are on the Customers page.',
+        [switch]$RedirectNoSlash                     # clients registered with 'http://localhost' (no path), e.g. the Exchange / Security & Compliance PowerShell client
     )
     $b64 = { param([byte[]]$b) [Convert]::ToBase64String($b).TrimEnd('=').Replace('+', '-').Replace('/', '_') }
     $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
@@ -226,7 +227,7 @@ function Invoke-AsoBrowserSignIn {
     $challenge = & $b64 ([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::ASCII.GetBytes($verifier)))
     $state = & $rand 16
     $port = Get-Random -Minimum 49200 -Maximum 65000
-    $redirect = "http://localhost:$port/"
+    $listenPrefix = "http://localhost:$port/"; $redirect = if ($RedirectNoSlash) { "http://localhost:$port" } else { $listenPrefix }
     $scope = Get-AsoAuthorizeScopeString $Scopes
     $q = "client_id=$ClientId&response_type=code&response_mode=query&redirect_uri=$([uri]::EscapeDataString($redirect))" +
         "&scope=$([uri]::EscapeDataString($scope))&state=$state&code_challenge=$challenge&code_challenge_method=S256"
@@ -238,7 +239,7 @@ function Invoke-AsoBrowserSignIn {
     $AsoCancelState = Get-AsoAuthState; $AsoCancelState.CancelSignIn = $false
     if (Get-Command Send-AsoMessage -ErrorAction SilentlyContinue) { Send-AsoMessage 'Waiting for you to sign in in the browser window (press Cancel to stop)...' }
     $listener = New-Object Net.HttpListener
-    $listener.Prefixes.Add($redirect)
+    $listener.Prefixes.Add($listenPrefix)
     $listener.Start()
     try {
         if ($env:OS -like '*Windows*' -or $IsWindows) { Start-Process $authUrl } elseif ($IsMacOS) { & open $authUrl } else { & xdg-open $authUrl }
@@ -388,6 +389,31 @@ function Connect-AsoAzure {
     $id.preferred_username
 }
 
+# ---- Security & Compliance (Purview) sign-in through ALSecuro's own sign-in page ----
+# The token is requested for Microsoft's Exchange / Security & Compliance PowerShell client (the same client the ExchangeOnlineManagement module uses) and handed to Connect-IPPSSession -AccessToken,
+# so the operator sees ALSecuro's sign-in page instead of the module's. The refresh token stays in memory only (like the Azure sessions); a new token is fetched silently when the session is renewed.
+$script:AsoIppsClient = 'fb78d390-0c51-40cd-8e17-fdbfab77341b'
+$script:AsoIppsScope = 'https://ps.compliance.protection.outlook.com/.default'
+function Connect-AsoIpps {
+    param([Parameter(Mandatory)][string]$TenantId, [string]$LoginHint = '')
+    $tok = Invoke-AsoBrowserSignIn -ClientId $script:AsoIppsClient -Scopes @($script:AsoIppsScope) -Authority $TenantId -LoginHint $LoginHint -Prompt '' -RedirectNoSlash -StepTitle 'Purview connected' -StepText 'ALSecuro is now signed in to Security & Compliance for this customer. You can close this tab and go back to ALSecuro.'
+    $state = Get-AsoAuthState; $tid = $TenantId.ToLowerInvariant()
+    $state.Sessions["Ipps|$tid"] = @{ RefreshToken = $tok.refresh_token; Account = ''; HomeTenantId = $tid }
+    $state.Tokens["Ipps|$tid|ipps"] = @{ AccessToken = $tok.access_token; Expires = (Get-Date).AddSeconds([int]$tok.expires_in - 120) }
+    Write-AsoLog "Purview (Security & Compliance) sign-in for tenant $TenantId"
+    $true
+}
+function Get-AsoIppsToken($Tenant) {
+    $state = Get-AsoAuthState; $tid = ([string]$Tenant.TenantId).ToLowerInvariant()
+    $c = $state.Tokens["Ipps|$tid|ipps"]; if ($c -and $c.Expires -gt (Get-Date).AddMinutes(20)) { return @{ AccessToken = $c.AccessToken; Expires = $c.Expires } }
+    $sess = $state.Sessions["Ipps|$tid"]; if (-not $sess) { return $null }
+    $ProgressPreference = 'SilentlyContinue'
+    try { $r = Invoke-RestMethod -Method Post -Uri "https://login.microsoftonline.com/$tid/oauth2/v2.0/token" -Body @{ client_id = $script:AsoIppsClient; grant_type = 'refresh_token'; refresh_token = $sess.RefreshToken; scope = "$($script:AsoIppsScope) offline_access" } }
+    catch { $state.Sessions.Remove("Ipps|$tid"); return $null }
+    if ($r.refresh_token) { $sess.RefreshToken = $r.refresh_token }
+    $e = (Get-Date).AddSeconds([int]$r.expires_in - 120); $state.Tokens["Ipps|$tid|ipps"] = @{ AccessToken = $r.access_token; Expires = $e }
+    @{ AccessToken = $r.access_token; Expires = $e }
+}
 function Get-AsoArmFallbackSession($Tenant) {
     # Azure READ access without a second sign-in: when Azure and Graph use the same (ALSecuro Assessment) app, the remembered read-only customer sign-in can be redeemed for Azure Resource Manager too.
     # Azure sessions themselves are never written to disk; this only works when the app was approved for the Azure management API (Connect Azure did that once).

@@ -153,6 +153,10 @@ function act(path, body) {
         return null;
       });
     }
+    if (r && r.needsPurviewSignIn) {
+      toast('A Microsoft sign-in tab opens for Purview (Security & Compliance) - sign in there.');
+      return api('POST', 'purview/signin', { tenantIds: r.tenantIds }).then(function () { return waitJobs('Purview sign-in'); }).then(function () { return act(path, body); });
+    }
     if (r && r.needsWrite) {
       body._wr = (body._wr || 0) + 1;
       if (body._wr > 1) { delete body._wr; toast('Microsoft did not grant the permission' + (r.missing && r.missing.length ? 's ' + r.missing.join(', ') : '') + '. An admin of the customer has to approve it (Global Administrator or the matching admin role). Nothing was changed.', true); return null; }
@@ -777,7 +781,7 @@ var pageBuilders = {
     m.appendChild(note('Direct customers that need a new sign-in show a Re-authenticate button. GDAP customers never need one - they use your partner sign-in.'));
   },
   dashboard: function (m) {
-    var head = el('div', { class: 'dashhead' }, [heading('OVERVIEW', 'Security posture across your customers', null), el('div', { class: 'toolbar' }, [btn('Refresh now', 'primary', function () { act('assess', { all: true, skipSignedOut: true }); }), btn('Printable report', '', function () { api('POST', 'dashboard', {}).then(function (r) { if (r && r.url) { window.open(r.url, '_blank', 'noopener'); } }); }), btn('Reports folder', '', function () { api('POST', 'openfolder', { what: 'reports' }); })])]);
+    var head = el('div', { class: 'dashhead' }, [heading('OVERVIEW', 'Security posture across your customers', null), el('div', { class: 'toolbar' }, [btn('Refresh now', 'primary', function () { act('assess', { all: true, skipSignedOut: true, limitToGranted: true }).then(function (r) { if (r && r.ok !== false) { toast('Refreshing all signed-in customers in the background - nothing opens, the dashboard updates by itself.'); } }); }), btn('Printable report', '', function () { api('POST', 'dashboard', {}).then(function (r) { if (r && r.url) { window.open(r.url, '_blank', 'noopener'); } }); }), btn('Reports folder', '', function () { api('POST', 'openfolder', { what: 'reports' }); })])]);
     m.appendChild(head);
     view.dstamp = el('p', { class: 'muted', text: 'Loading...' }); m.appendChild(view.dstamp);
     view.dtiles = el('div', { class: 'tiles wide' }); m.appendChild(view.dtiles);
@@ -868,6 +872,19 @@ var pageBuilders = {
   security: function (m) {
     m.appendChild(heading('SECURITY', 'Security and data locations', 'ALSecuro runs only on this computer. This page shows exactly where data and sign-in tokens are stored, what is kept in memory only, and what ever leaves the PC.'));
     view.sec = card([el('p', { class: 'muted', text: 'Loading...' })]); m.appendChild(view.sec);
+    var perm = card([el('h2', { text: 'Permissions and GDAP roles' }), el('p', { class: 'muted', text: 'Loading...' })]); m.appendChild(perm);
+    api('GET', 'permissions').then(function (r) {
+      if (!r || r.ok === false) { return; } perm.textContent = '';
+      perm.appendChild(el('h2', { text: 'Permissions and GDAP roles' }));
+      perm.appendChild(el('p', { class: 'muted', text: 'Two things must allow every action: the Microsoft permissions of the ALSecuro app (approved once per customer - read permissions at onboarding, write permissions only when you change something), and the role of the admin who signs in. For GDAP customers that role comes from the GDAP relationship. ' + (r.gdapNote || '') }));
+      perm.appendChild(el('h3', { text: 'GDAP roles per feature (least privilege)' }));
+      var g = makeTable({ key: 'k', search: false, max: 600, columns: [{ k: 'feature', l: 'Feature' }, { k: 'roles', l: 'GDAP / Azure role' }, { k: 'note', l: 'Note' }] }); g.set((r.gdap || []).map(function (x, i) { x.k = i; return x; })); perm.appendChild(g.el);
+      perm.appendChild(el('h3', { text: 'Read permissions (Microsoft Graph, delegated) - ' + r.onboarding + ' asked once at onboarding' }));
+      perm.appendChild(el('p', { class: 'muted', text: 'Always: ' + r.base }));
+      var rt = makeTable({ key: 'section', search: false, max: 600, columns: [{ k: 'section', l: 'Section' }, { k: 'scopes', l: 'Permissions' }] }); rt.set(r.read || []); perm.appendChild(rt.el);
+      perm.appendChild(el('h3', { text: 'Write permissions - asked only when that kind of change is made' }));
+      var wt = makeTable({ key: 'type', search: true, max: 600, columns: [{ k: 'type', l: 'Kind of change' }, { k: 'scopes', l: 'Permissions' }] }); wt.set(r.write || []); perm.appendChild(wt.el);
+    });
   },
   settings: function (m) {
     m.appendChild(heading('SETTINGS', 'Settings and activity', 'Policy sync, thresholds and the activity log. Security and data locations have their own page.'));
@@ -891,6 +908,7 @@ var pageRefresh = {
   dashboard: function () {
     api('GET', 'dashboard').then(function (r) {
       if (!view.dtiles || !r || r.ok === false) { return; }
+      if (view.dlast && view.dlast.generatedUtc && view.dlast.generatedUtc === r.generatedUtc && view.dsections && view.dsections.childNodes.length) { return; }   // same data: no redraw (keeps the screen and filters stable)
       view.dlast = r; view.dstamp.textContent = 'Updated ' + (r.generatedUtc ? new Date(r.generatedUtc).toLocaleTimeString() : r.generated) + ' - data refreshes in the background every ' + r.refreshHours + ' h, Defender alerts every ~90 s.';
       drawDashboard();
     });
@@ -948,7 +966,7 @@ themeIcon(document.documentElement.getAttribute('data-theme'));
 $('#themebtn').onclick = function () { setTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'); };
 $('#selchip').onclick = openCustomerPicker;
 window.addEventListener('hashchange', function () { show(location.hash.replace('#', '')); });
-setInterval(function () { if (S.page === 'dashboard' || S.page === 'alerts') { refreshPage(); } }, 15000);
+setInterval(function () { if (S.page === 'dashboard' || S.page === 'alerts') { refreshPage(); } }, 30000);
 Promise.all([api('GET', 'state'), api('GET', 'uistate')]).then(function (rs) {
   var r = rs[0]; S.state = r; S.ui = (rs[1] && rs[1].state) || {};
   (r.jobs || []).forEach(function (j) { S.seen[j.id] = true; }); if (r.alertSeq !== undefined) { S.alertSeq = r.alertSeq; }

@@ -1,0 +1,85 @@
+{
+ "_comment": "Least-privilege GDAP (Granular Delegated Admin Privileges) roles per ALSecuro feature. Guidance - verify against Microsoft's role documentation for your scenario. The partner admin's GDAP roles AND the Microsoft Graph permissions of the ALSecuro app (approved once per customer) must both allow an action.",
+ "rows": [
+  {
+   "feature": "Assessment, dashboard, reports, documentation (read only)",
+   "roles": "Global Reader + Security Reader + Reports Reader",
+   "note": "Global Reader covers Entra, Intune and most settings. Security Reader adds Defender alerts, Secure Score and vulnerabilities (advanced hunting)."
+  },
+  {
+   "feature": "Approve the ALSecuro app in the customer (one time)",
+   "roles": "Cloud Application Administrator (or Application Administrator)",
+   "note": "Needed to grant admin consent to the app's read permissions through GDAP. Privileged permissions (RoleManagement, Policy.ReadWrite.*) may need Privileged Role Administrator / Global Administrator to consent."
+  },
+  {
+   "feature": "Conditional Access policies, named locations, authentication contexts and strengths",
+   "roles": "Conditional Access Administrator (+ Security Administrator for authentication strengths)",
+   "note": "Policies are created OFF / report-only."
+  },
+  {
+   "feature": "Intune policies, app protection, enrollment, scripts",
+   "roles": "Intune Administrator",
+   "note": "Policies are created unassigned."
+  },
+  {
+   "feature": "Groups used by policies",
+   "roles": "Groups Administrator",
+   "note": ""
+  },
+  {
+   "feature": "Break-glass accounts (Global Administrator assignment, restricted admin unit)",
+   "roles": "Privileged Role Administrator + User Administrator",
+   "note": "Assigning Global Administrator always needs Privileged Role Administrator."
+  },
+  {
+   "feature": "Tenant-wide settings: users / guests / consent (authorization policy)",
+   "roles": "Privileged Role Administrator",
+   "note": "Microsoft requires it for the authorization policy."
+  },
+  {
+   "feature": "Tenant-wide settings: sign-in methods, guest self-service sign-up",
+   "roles": "Authentication Policy Administrator (sign-up user flows: External ID User Flow Administrator)",
+   "note": ""
+  },
+  {
+   "feature": "Tenant-wide settings: device settings (MFA to join, LAPS)",
+   "roles": "Cloud Device Administrator",
+   "note": ""
+  },
+  {
+   "feature": "Tenant-wide settings: SharePoint and OneDrive sharing",
+   "roles": "SharePoint Administrator",
+   "note": ""
+  },
+  {
+   "feature": "Tenant-wide settings: Application policies, admin consent workflow",
+   "roles": "Cloud Application Administrator (application policies may need Global Administrator)",
+   "note": ""
+  },
+  {
+   "feature": "PIM: authentication context on role activation",
+   "roles": "Privileged Role Administrator",
+   "note": "Needs Entra ID P2 in the customer."
+  },
+  {
+   "feature": "Purview: read, deploy and delete (labels, label policies, DLP, retention, audit log)",
+   "roles": "Compliance Administrator (+ Exchange Administrator to turn on the audit log)",
+   "note": "Security & Compliance PowerShell session; one sign-in per customer."
+  },
+  {
+   "feature": "Delete / Undo of policies",
+   "roles": "Same role as the type being deleted (see the rows above)",
+   "note": ""
+  },
+  {
+   "feature": "Azure assessment (roles, baseline, Defender for Cloud)",
+   "roles": "No GDAP role: Azure RBAC Reader on the subscriptions",
+   "note": "GDAP does not give Azure access. Use Azure Lighthouse, or assign Reader to the partner's admin group / users on each subscription (management group)."
+  },
+  {
+   "feature": "Azure remediation and rollback",
+   "roles": "No GDAP role: Azure RBAC Contributor (or Owner / User Access Administrator for role and lock changes)",
+   "note": "Same as above - through Azure Lighthouse or a role assignment on the subscription."
+  }
+ ]
+}
