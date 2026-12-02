@@ -102,7 +102,7 @@ if (-not $guard) { Write-Host '  oversize guard did not trigger' -ForegroundColo
 # ---- categories (Microsoft 365 / Azure) and the new Devices content ----
 $catCfg = Get-AsoCategoryConfig; $subIds = @{}; foreach ($c in $catCfg.categories) { foreach ($sb in $c.subs) { $subIds["$($c.id)|$($sb.id)"] = $true } }
 $badRules = @(@($catCfg.areaRules) + @($catCfg.tableRules) | Where-Object { -not $subIds["$($_.cat)|$($_.sub)"] }).Count
-$badTiles = @($catCfg.tiles | Where-Object { $_.sub -ne '*' -and -not $subIds["$($_.cat)|$($_.sub)"] }).Count
+$badTiles = @($catCfg.tiles | Where-Object { $_.sub -ne '*' -and $_.cat -ne 'Overview' -and -not $subIds["$($_.cat)|$($_.sub)"] }).Count
 $ids = @(Get-AsoAssessmentCatalog | ForEach-Object { $_.Id }); $noCat = @($ids | Where-Object { -not $catCfg.resultDefaults.$_ }).Count
 $devR = Get-AsoResult (Get-AsoCustomers)[0].TenantId 'Devices'; $devTables = @($devR.Tables | ForEach-Object { $_.Id })
 $azSub = (Get-AsoCategory 'AzureBaseline' 'Key Vault').Sub; $rolesAz = (Get-AsoCategory 'Roles' -Table 'azure').Cat

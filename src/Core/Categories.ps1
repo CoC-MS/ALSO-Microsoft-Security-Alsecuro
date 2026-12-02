@@ -11,6 +11,6 @@ function Get-AsoCategory {
     if ($Area) { $r = @($cfg.areaRules | Where-Object { $_.result -eq $ResultId -and $_.area -eq $Area })[0]; if ($r) { return @{ Cat = [string]$r.cat; Sub = [string]$r.sub } } }
     $d = $cfg.resultDefaults.$ResultId
     if ($d) { return @{ Cat = [string]$d.cat; Sub = [string]$d.sub } }
-    @{ Cat = 'M365'; Sub = 'Identity' }
+    @{ Cat = 'M365'; Sub = 'Other' }   # unmapped result: never dropped
 }
 function Get-AsoCategoryId([string]$Cat) { $c = @((Get-AsoCategoryConfig).categories | Where-Object { $_.id -eq $Cat -or $_.title -eq $Cat })[0]; if ($c) { [string]$c.id } else { $Cat } }

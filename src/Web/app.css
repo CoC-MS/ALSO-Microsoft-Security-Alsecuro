@@ -83,3 +83,5 @@ details.facet{position:relative}details.facet>summary{list-style:none;cursor:poi
 
 .catsec{margin:18px 0}.cath{font-size:22px;border-bottom:3px solid var(--accent);padding-bottom:4px}.catblk{margin:10px 0 14px}.catblk h3{margin:6px 0;color:var(--accent)}.thgrp{font-size:10px;font-weight:700;color:var(--accent);text-transform:uppercase;letter-spacing:.5px}
 #modal.modal{z-index:200}
+
+.dcpanel h4{margin:12px 0 4px;color:var(--accent)}.dcrow{display:flex;align-items:center;gap:8px;padding:3px 0;border-bottom:1px solid var(--line)}.dcrow .sp{flex:1}.tile{position:relative}.badge.newb{position:absolute;top:6px;right:6px;background:var(--accent);color:#fff}

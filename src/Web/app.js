@@ -546,8 +546,44 @@ function dashFilterBar(r, D, rerender) {
   var counts = {}; (r.customers || []).forEach(function (c) { counts[c.name] = 1; });
   var idByName = {}; (r.customers || []).forEach(function (c) { idByName[c.name] = c.tenantId; }); var nameById = {}; (r.customers || []).forEach(function (c) { nameById[c.tenantId] = c.name; });
   var cust = facetPicker('Customer', counts, D.customers.map(function (i) { return nameById[i]; }).filter(Boolean), function (names) { D.customers = names.map(function (n) { return idByName[n]; }).filter(Boolean); saveUi({ dashFilter: D }); rerender(); });
+  var custBtn = btn('Customize boxes', 'sm', function () { if (view.dcustom.classList.contains('hidden')) { dashCustomize(r, rerender); } else { view.dcustom.classList.add('hidden'); } });
   var reset = btn('Reset filters', 'sm', function () { D.cat = ''; D.sub = ''; D.customers = []; saveUi({ dashFilter: D }); rerender(); });
-  bar.appendChild(el('div', { class: 'facets' }, [el('b', { text: 'Show: ' }), catSel, subSel, cust, reset]));
+  bar.appendChild(el('div', { class: 'facets' }, [el('b', { text: 'Show: ' }), catSel, subSel, cust, reset, custBtn]));
+}
+function dashLayout() { var L = S.ui.dashLayout; if (!L || typeof L !== 'object') { L = {}; } L.hidden = L.hidden || []; L.pin = L.pin || []; L.order = L.order || {}; L.seen = L.seen || null; return L; }
+function dashTiles(r, L) {
+  // every box comes from the API list (config/report-categories.json): placement = category map, then the user's exceptions (hidden / pin toggled / order)
+  var subKnown = {}; (r.categories || []).forEach(function (c) { (c.subs || []).forEach(function (x) { subKnown[c.id + '|' + x.id] = 1; }); });
+  var out = (r.tiles || []).map(function (t) {
+    var o = {}; Object.keys(t).forEach(function (k) { o[k] = t[k]; });
+    var pinnedDefault = o.cat === 'Overview'; o.pinned = pinnedDefault !== (L.pin.indexOf(o.key) >= 0);
+    if (!o.pinned && o.sub !== '*' && !subKnown[o.cat + '|' + o.sub]) { o.cat = 'M365'; o.sub = 'Other'; }
+    o.hidden = L.hidden.indexOf(o.key) >= 0; o.isNew = !!(L.seen && L.seen.indexOf(o.key) < 0); return o;
+  });
+  return out;
+}
+function dashOrdered(list, blockId, L) { var ord = L.order[blockId] || []; return list.map(function (t, i) { return { t: t, i: i, o: ord.indexOf(t.key) }; }).sort(function (a, b) { var ao = a.o < 0 ? 1e6 + a.i : a.o, bo = b.o < 0 ? 1e6 + b.i : b.o; return ao - bo; }).map(function (x) { return x.t; }); }
+function dashBlockId(t) { return t.pinned ? 'pinned' : t.cat + '|' + t.sub; }
+function dashCustomize(r, rerender) {
+  var L = dashLayout(), panel = view.dcustom; panel.textContent = ''; panel.classList.remove('hidden');
+  var all = dashTiles(r, L); var keys = all.map(function (t) { return t.key; });
+  function save() { saveUi({ dashLayout: L }); rerender(); dashCustomize(r, rerender); }
+  panel.appendChild(el('h3', { text: 'Customize dashboard boxes' }));
+  panel.appendChild(el('p', { class: 'muted', text: 'Tick the boxes you want to see, pin the important ones to the top row, and move them up or down. New boxes that come with future reports appear automatically (marked New). Your choices are saved on this PC.' }));
+  var blocks = {}, order = [];
+  all.forEach(function (t) { var id = dashBlockId(t); if (!blocks[id]) { blocks[id] = []; order.push(id); } blocks[id].push(t); });
+  order.sort(function (a, b) { return a === 'pinned' ? -1 : b === 'pinned' ? 1 : 0; });
+  order.forEach(function (id) {
+    var list = dashOrdered(blocks[id], id, L), title = id === 'pinned' ? 'Pinned (top row)' : id.split('|').map(function (x) { return x === 'M365' ? 'Microsoft 365' : x === '*' ? 'all sub-categories' : x; }).join(' / ');
+    panel.appendChild(el('h4', { text: title }));
+    list.forEach(function (t, i) {
+      var cb = el('input', { type: 'checkbox' }); cb.checked = !t.hidden; cb.onchange = function () { var ix = L.hidden.indexOf(t.key); if (cb.checked && ix >= 0) { L.hidden.splice(ix, 1); } else if (!cb.checked && ix < 0) { L.hidden.push(t.key); } save(); };
+      function move(d) { var ids = list.map(function (x) { return x.key; }); var j = i + d; if (j < 0 || j >= ids.length) { return; } var tmp = ids[i]; ids[i] = ids[j]; ids[j] = tmp; L.order[id] = ids; save(); }
+      var pin = btn(t.pinned ? '★ Pinned' : '☆ Pin', 'sm', function () { var ix = L.pin.indexOf(t.key); if (ix >= 0) { L.pin.splice(ix, 1); } else { L.pin.push(t.key); } save(); });
+      panel.appendChild(el('div', { class: 'dcrow' }, [el('label', {}, [cb, document.createTextNode(' ' + t.label)]), t.isNew ? el('span', { class: 'badge', text: 'New' }) : null, el('span', { class: 'sp' }), pin, btn('▲', 'sm', function () { move(-1); }), btn('▼', 'sm', function () { move(1); })]));
+    });
+  });
+  panel.appendChild(el('div', { class: 'toolbar' }, [btn('Reset to default', '', function () { L.hidden = []; L.pin = []; L.order = {}; save(); }), btn('Done', 'primary', function () { L.seen = keys; saveUi({ dashLayout: L }); panel.classList.add('hidden'); rerender(); })]));
 }
 function drawDashboard() {
   var r = view.dlast; if (!r || !view.dtiles) { return; } var D = view.DF = view.DF || dashState();
@@ -557,22 +593,26 @@ function drawDashboard() {
   var tids = D.customers.length ? D.customers : null;
   function sum(f) { var n = 0, any = false; rows.forEach(function (c) { var v = Number(c[f]); if (!isNaN(v) && c[f] !== null && c[f] !== undefined && c[f] !== '') { n += v; any = true; } }); return any ? n : 0; }
   var avgs = rows.filter(function (c) { return c.secureScore !== null && c.secureScore !== undefined; }); var avg = avgs.length ? Math.round(10 * avgs.reduce(function (a, c) { return a + Number(c.secureScore); }, 0) / avgs.length) / 10 : null;
+  var L = dashLayout(), TL = dashTiles(r, L); if (!L.seen) { L.seen = TL.map(function (t) { return t.key; }); saveUi({ dashLayout: L }); TL.forEach(function (t) { t.isNew = false; }); }
+  function tval(t) { if (t.field === '@customers') { return rows.length; } if (t.field === '@secureScoreAvg') { return avg === null ? 'n/a' : avg + '%'; } return sum(t.field); }
+  function tsev(t, v) { if (t.sev === 'first') { return 'first'; } if (t.sev === 'auto') { return avg === null ? '' : (avg >= 70 ? 'ok' : avg >= 50 ? 'warn' : 'bad'); } return v ? t.sev : 'ok'; }
+  function newBadge(node, t) { if (t.isNew) { node.appendChild(el('span', { class: 'badge newb', text: 'New' })); } return node; }
   view.dtiles.textContent = '';
-  [['Customers', rows.length, 'first', 'customers'], ['Microsoft Secure Score (avg)', avg === null ? 'n/a' : avg + '%', avg === null ? '' : (avg >= 70 ? 'ok' : avg >= 50 ? 'warn' : 'bad'), 'customers'], ['Critical findings', sum('critical'), sum('critical') ? 'bad' : 'ok', 'f:Critical'], ['High findings', sum('high'), sum('high') ? 'warn' : 'ok', 'f:High'], ['High alerts open', sum('alertsHigh'), sum('alertsHigh') ? 'bad' : 'ok', 'alerts']].forEach(function (x) { view.dtiles.appendChild(clickTile(x[0], x[1], x[2], x[3])); });
+  dashOrdered(TL.filter(function (t) { return t.pinned && !t.hidden; }), 'pinned', L).forEach(function (t) { var v = tval(t); view.dtiles.appendChild(newBadge(clickTile(t.label, v, tsev(t, v), t.drill), t)); });
   // sections
   var box = view.dsections; box.textContent = '';
   (r.categories || []).forEach(function (cat) {
     if (D.cat && D.cat !== cat.id) { return; }
     var sec = el('div', { class: 'catsec' }); sec.appendChild(el('h2', { class: 'cath', text: cat.title })); var shownAny = false;
-    var tiles = r.tiles || [];
+    var tiles = TL;
     (cat.subs || []).forEach(function (sub) {
       if (D.sub && D.sub !== sub.id) { return; }
       var blk = el('div', { class: 'catblk' }); blk.appendChild(el('h3', { text: sub.title })); var grid = el('div', { class: 'tiles wide' });
-      tiles.filter(function (t) { return t.cat === cat.id && t.sub === sub.id; }).forEach(function (t) { var n = sum(t.field); grid.appendChild(clickTileMulti(t.label, n, n ? t.sev : 'ok', t.drill, tids)); });
+      dashOrdered(tiles.filter(function (t) { return !t.pinned && !t.hidden && t.cat === cat.id && t.sub === sub.id; }), cat.id + '|' + sub.id, L).forEach(function (t) { var n = sum(t.field); grid.appendChild(newBadge(clickTileMulti(t.label, n, n ? t.sev : 'ok', t.drill, tids), t)); });
       if (cat.id === 'Azure') { var az = 0; rows.forEach(function (c) { if (c.azSubs && c.azSubs[sub.id]) { az += Number(c.azSubs[sub.id]); } }); if (az || !grid.childNodes.length) { grid.appendChild(clickTileMulti(sub.title + ' - baseline findings', az, az ? 'warn' : 'ok', 'azureFindings', tids)); } }
       if (grid.childNodes.length) { blk.appendChild(grid); sec.appendChild(blk); shownAny = true; }
     });
-    if (cat.id === 'Azure' && !D.sub) { var all = tiles.filter(function (t) { return t.cat === cat.id && t.sub === '*'; }); if (all.length) { var g2 = el('div', { class: 'tiles wide' }); all.forEach(function (t) { var n = sum(t.field); g2.appendChild(clickTileMulti(t.label, n, n ? t.sev : 'ok', t.drill, tids)); }); var b2 = el('div', { class: 'catblk' }, [el('h3', { text: 'Azure - all sub-categories' }), g2]); sec.insertBefore(b2, sec.childNodes[1] || null); shownAny = true; } }
+    if (cat.id === 'Azure' && !D.sub) { var all = dashOrdered(tiles.filter(function (t) { return !t.pinned && !t.hidden && t.cat === cat.id && t.sub === '*'; }), cat.id + '|*', L); if (all.length) { var g2 = el('div', { class: 'tiles wide' }); all.forEach(function (t) { var n = sum(t.field); g2.appendChild(newBadge(clickTileMulti(t.label, n, n ? t.sev : 'ok', t.drill, tids), t)); }); var b2 = el('div', { class: 'catblk' }, [el('h3', { text: 'Azure - all sub-categories' }), g2]); sec.insertBefore(b2, sec.childNodes[1] || null); shownAny = true; } }
     if (shownAny) { box.appendChild(sec); }
   });
   if (!box.childNodes.length) { box.appendChild(note('Nothing to show for this filter.')); }
@@ -647,7 +687,7 @@ var pageBuilders = {
     m.appendChild(head);
     view.dstamp = el('p', { class: 'muted', text: 'Loading...' }); m.appendChild(view.dstamp);
     view.dtiles = el('div', { class: 'tiles wide' }); m.appendChild(view.dtiles);
-    view.DF = dashState(); view.dfilter = el('div', { class: 'afbar card' }); m.appendChild(view.dfilter);
+    view.DF = dashState(); view.dfilter = el('div', { class: 'afbar card' }); m.appendChild(view.dfilter); view.dcustom = el('div', { class: 'card hidden dcpanel' }); m.appendChild(view.dcustom);
     view.dsections = el('div'); m.appendChild(view.dsections);
     view.ddetail = el('div', { class: 'card detail' }); m.appendChild(view.ddetail);
     view.dalertsBox = el('div'); m.appendChild(view.dalertsBox);
