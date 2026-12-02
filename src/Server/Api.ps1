@@ -966,7 +966,7 @@ function Api-TenantDelete($Body) {
                         $o = [ordered]@{ Type = $r.Type; Name = $r.Name; Action = "DELETE $base/$($r.CurrentId)"; Outcome = ''; Detail = ''; Tenant = $t.DisplayName; TenantId = $t.TenantId; Id = $r.CurrentId }
                         Send-AsoMessage ("PROGRESS|{0}|{1} {2}/{3}: {4}" -f [int](100 * ($i - 1) / [math]::Max(1, @($g.Rows).Count)), $(if ($AsoArgs.Dry) { 'Checking' } else { 'Deleting' }), $i, @($g.Rows).Count, $r.Name)
                         try {
-                            if ($AsoArgs.Dry) { $o.Outcome = 'WhatIf'; $o.Detail = 'Would delete' }
+                            if ($AsoArgs.Dry) { $o.Outcome = 'WhatIf'; $o.Detail = 'Would delete'; if ($base -eq '/users') { $rm = Remove-AsoUserFromRestrictedUnits -Tenant $t -UserId ([string]$r.CurrentId) -WhatIf; if ($rm) { $o.Detail = "Would delete. $rm" } } }
                             else {
                                 $rest = [string]$r.Restore; if (-not $rest) { $rest = [string]$d.restore }; $body = $null
                                 if ($rest -in 'recreate', 'group') {

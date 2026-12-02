@@ -17,8 +17,8 @@ function Get-AsoCloneTypes {
             Drop = 'includeTargets', 'excludeTargets' }
         @{ Id = 'AdminConsentRequestPolicy'; Title = 'Admin consent workflow'; Kind = 'singleton'; List = '/policies/adminConsentRequestPolicy'; Update = 'PUT'; Order = 4; Risk = 'Low'; Keep = 'isEnabled', 'notifyReviewers', 'remindersEnabled', 'requestDurationInDays' }
         @{ Id = 'IntuneCompliancePolicy'; Title = 'Intune compliance policies'; Kind = 'collection'; List = '/deviceManagement/deviceCompliancePolicies'; Key = 'displayName'; Create = '/deviceManagement/deviceCompliancePolicies'; Update = 'PATCH'; Order = 5; Risk = 'Medium' }
-        @{ Id = 'IntuneSettingsCatalog'; Title = 'Intune settings catalog policies'; Kind = 'collection'; List = '/deviceManagement/configurationPolicies'; Key = 'name'; Create = '/deviceManagement/configurationPolicies'; Update = 'PUT'; Settings = $true; Order = 6; Risk = 'Medium' }
-        @{ Id = 'IntuneDeviceConfiguration'; Title = 'Intune device configuration profiles'; Kind = 'collection'; List = '/deviceManagement/deviceConfigurations'; Key = 'displayName'; Create = '/deviceManagement/deviceConfigurations'; Update = 'PATCH'; Order = 7; Risk = 'Medium' }
+        @{ Id = 'IntuneSettingsCatalog'; Title = 'Intune settings catalog policies'; Kind = 'collection'; List = '/deviceManagement/configurationPolicies'; Key = 'name'; Create = '/deviceManagement/configurationPolicies'; Update = 'PUT'; Settings = $true; Beta = $true; Order = 6; Risk = 'Medium' }
+        @{ Id = 'IntuneDeviceConfiguration'; Title = 'Intune device configuration profiles'; Kind = 'collection'; List = '/deviceManagement/deviceConfigurations'; Key = 'displayName'; Create = '/deviceManagement/deviceConfigurations'; Update = 'PATCH'; Beta = $true; Order = 7; Risk = 'Medium' }
         @{ Id = 'AppProtectionIos'; Title = 'Intune app protection (iOS)'; Kind = 'collection'; List = '/deviceAppManagement/iosManagedAppProtections'; Key = 'displayName'; Create = '/deviceAppManagement/iosManagedAppProtections'; Update = 'PATCH'; Order = 8; Risk = 'Medium' }
         @{ Id = 'AppProtectionAndroid'; Title = 'Intune app protection (Android)'; Kind = 'collection'; List = '/deviceAppManagement/androidManagedAppProtections'; Key = 'displayName'; Create = '/deviceAppManagement/androidManagedAppProtections'; Update = 'PATCH'; Order = 9; Risk = 'Medium' }
         @{ Id = 'ConditionalAccessPolicy'; Title = 'Conditional Access policies'; Kind = 'collection'; List = '/identity/conditionalAccess/policies'; Key = 'displayName'; Create = '/identity/conditionalAccess/policies'; Update = 'PATCH'; Order = 10; Risk = 'High' }
@@ -92,6 +92,7 @@ function ConvertTo-AsoCleanBody {
         if ($Top -and $k -in $dropTop) { continue }
         if (-not $Top -and $k -eq 'id' -and $ParentKey -notin 'authenticationStrength' -and "$v" -match '^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$') { continue }
         if ($null -eq $v) { continue }
+        if ($ParentKey -eq 'omaSettings' -and $k -in 'isEncrypted', 'secretReferenceValueId', 'isReadOnly') { continue }   # read-only properties Intune refuses on create
         $h[$k] = ConvertTo-AsoCleanBody $v $false $k
     }
     $h
@@ -233,6 +234,17 @@ function Import-AsoSnapshotFile([string]$Path) {
 }
 
 # ---------- test (compare) ----------
+function Get-AsoReadableReadError($Err) {
+    $full = Get-AsoErrText $Err; Write-AsoLog "Could not read: $full" 'WARN'
+    if ($full -match 'Resource not found for the segment') { return 'This Intune area could not be read from the tenant (the Microsoft API did not recognise it). Nothing was changed - try again; the activity log has the full response.' }
+    if ($full -match 'HTTP 403|Forbidden|Authorization_RequestDenied') { return 'Not allowed to read this area: the signed-in account or its approved permissions are not enough. The activity log has the full response.' }
+    $short = ($full -replace '\s+', ' '); if ($short.Length -gt 220) { $short = $short.Substring(0, 220) + '...' }; $short
+}
+function Test-AsoDefaultEnrollmentPage($Name, $Body) {
+    # The tenant's built-in default Enrollment Status Page (priority 0) always exists: it can be edited but never created.
+    $isEsp = ([string]$Body['@odata.type'] -match 'windows10EnrollmentCompletionPageConfiguration') -or ([string]$Name -match 'EnrollmentCompletionPageConfiguration')
+    $isEsp -and (([string]$Name -match 'DefaultWindows10EnrollmentCompletionPageConfiguration') -or ($Body.ContainsKey('priority') -and [int]$Body['priority'] -eq 0))
+}
 function Test-AsoTenantAgainstSnapshot {
     <# DSC "Test": desired = snapshot document. Returns one row per resource: InDesiredState | Missing | Drifted | NeedsMapping | Unreadable #>
     param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)]$Snapshot, [scriptblock]$OnProgress)
@@ -242,7 +254,7 @@ function Test-AsoTenantAgainstSnapshot {
     foreach ($d in (Get-AsoAllCloneTypes | Where-Object { $typeIds -contains $_.Id -and -not $_.Unsupported } | Sort-Object Order)) {
         if ($OnProgress) { & $OnProgress "Comparing $($d.Title) in $($Tenant.DisplayName)..." }
         try { $cache[$d.Id] = @(Get-AsoCloneResources -Tenant $Tenant -Type $d -NoSettings:($Snapshot.mode -eq 'Package' -and -not $Snapshot.compareContent)) }
-        catch { foreach ($r in @($Snapshot.resources | Where-Object { $_.type -eq "ALSO.Tenant/$($d.Id)" })) { $out.Add([pscustomobject]@{ Tenant = $Tenant.DisplayName; TenantId = $Tenant.TenantId; Type = $d.Id; Name = $r.key; State = 'Unreadable'; Detail = (Get-AsoErrText $_); Diff = @(); Risk = $d.Risk; Resource = $r; CurrentId = '' }) }; continue }
+        catch { foreach ($r in @($Snapshot.resources | Where-Object { $_.type -eq "ALSO.Tenant/$($d.Id)" })) { $out.Add([pscustomobject]@{ Tenant = $Tenant.DisplayName; TenantId = $Tenant.TenantId; Type = $d.Id; Name = $r.key; State = 'Unreadable'; Detail = (Get-AsoReadableReadError $_); Diff = @(); Risk = $d.Risk; Resource = $r; CurrentId = '' }) }; continue }
         if ($d.Id -eq 'NamedLocation') { foreach ($l in $cache[$d.Id]) { $locNames[[string]$l.id] = [string]$l.displayName } }
     }
     foreach ($r in @($Snapshot.resources)) {
@@ -250,6 +262,7 @@ function Test-AsoTenantAgainstSnapshot {
         if ($d.Unsupported) { $out.Add([pscustomobject]@{ Tenant = $Tenant.DisplayName; TenantId = $Tenant.TenantId; Type = $d.Id; Name = [string]$r.key; State = 'Unsupported'; Detail = [string]$d.Note; Diff = @(); Risk = 'Info'; Resource = $r; CurrentId = '' }); continue }
         if (-not $cache.ContainsKey($d.Id)) { continue }
         $row = [ordered]@{ Tenant = $Tenant.DisplayName; TenantId = $Tenant.TenantId; Type = $d.Id; Name = [string]$r.key; State = ''; Detail = ''; Diff = @(); Risk = $d.Risk; Resource = $r; CurrentId = '' }
+        if ($d.Id -eq 'EnrollmentConfiguration') { $pb = @{}; foreach ($pp in $r.properties.PSObject.Properties) { $pb[$pp.Name] = $pp.Value }; if (Test-AsoDefaultEnrollmentPage -Name ([string]$r.key) -Body $pb) { $row.State = 'Unsupported'; $row.Detail = 'The tenant''s built-in default Enrollment Status Page always exists and cannot be created. Change it in Intune > Devices > Enrollment > Windows > Enrollment Status Page > Default.'; $out.Add([pscustomobject]$row); continue } }
         if ($r.needsMapping -and $Snapshot.mode -eq 'Portable') { $row.State = 'NeedsMapping'; $row.Detail = (@($r.notes) -join ' '); $out.Add([pscustomobject]$row); continue }
         $current = if ($d.Kind -eq 'singleton') { @($cache[$d.Id])[0] } else { @($cache[$d.Id] | Where-Object { [string]$_.$($d.Key) -eq [string]$r.key }) | Select-Object -First 1 }
         if (-not $current) { $row.State = 'Missing'; $row.Detail = $(if ($d.NoCreate) { 'Not present and cannot be created' } else { 'Will be created' }); $out.Add([pscustomobject]$row); continue }
@@ -409,6 +422,12 @@ function Invoke-AsoCloneApply {
                     }
                     $body['grantControls']['authenticationStrength'] = @{ id = $asId }
                 }
+                if ($body.ContainsKey('omaSettings')) { foreach ($oma in @($body['omaSettings'])) { if ($oma -is [System.Collections.IDictionary]) { foreach ($rk in 'isEncrypted', 'secretReferenceValueId', 'isReadOnly') { if ($oma.Contains($rk)) { $oma.Remove($rk) } } } } }
+                $locMsgs = @(); if ($d.Id -eq 'NotificationTemplate' -and $body.ContainsKey('localizedNotificationMessages')) { $locMsgs = @($body['localizedNotificationMessages']); [void]$body.Remove('localizedNotificationMessages') }   # created one by one after the template
+                if ($d.Id -eq 'EnrollmentConfiguration' -and (Test-AsoDefaultEnrollmentPage -Name $row.Name -Body $body)) {
+                    $r.Outcome = 'Skipped'; $r.Detail = 'This is the tenant''s built-in default Enrollment Status Page. It always exists and cannot be created. Change it in Intune > Devices > Enrollment > Windows > Enrollment Status Page > Default if you want these settings.'
+                    $results.Add([pscustomobject]$r); continue
+                }
                 if ($isPackage -and $d.Id -eq 'Group' -and -not $body.ContainsKey('mailNickname')) { $body['mailNickname'] = 'also-' + [guid]::NewGuid().ToString('N').Substring(0, 12) }
                 if ($d.Id -eq 'ConditionalAccessPolicy') {
                     if ($Snapshot.mode -eq 'Portable') { $miss = Resolve-AsoCaLocationTokens -Body $body -TargetLocIds $targetLoc; if ($miss) { throw "Named location(s) not found in target: $($miss -join ', ')" } }
@@ -442,6 +461,14 @@ function Invoke-AsoCloneApply {
                             }
                         }
                         $rp.created += [ordered]@{ type = $d.Id; name = $row.Name; id = [string]$new.id; uri = $d.Create; beta = $useBeta }; if ($d.Id -in 'Group', 'NamedLocation', 'AuthenticationContext') { $createdIds.Add([string]$new.id) }
+                        if ($d.Id -eq 'NotificationTemplate' -and $locMsgs.Count) {
+                            $locFail = @()
+                            foreach ($lm in $locMsgs) {
+                                $lb = [ordered]@{}; foreach ($k in 'locale', 'subject', 'messageTemplate', 'isDefault') { if ($lm -is [System.Collections.IDictionary]) { if ($lm.Contains($k)) { $lb[$k] = $lm[$k] } } elseif ($null -ne $lm.$k) { $lb[$k] = $lm.$k } }
+                                try { [void](Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri "$($d.Create)/$($new.id)/localizedNotificationMessages" -Body $lb -Write -Beta:$useBeta) } catch { $locFail += "$($lb['locale']): $(Get-AsoErrText $_)" }
+                            }
+                            if ($locFail.Count) { $r.Detail = "Template created, but $($locFail.Count) language text(s) failed: $($locFail -join ' | ')" }
+                        }
                         if ($d.Id -eq 'NamedLocation') { $targetLoc[[string]$row.Name] = [string]$new.id }
                         if ($targetMap.ContainsKey($d.Id)) { $targetMap[$d.Id][[string]$row.Name] = [string]$new.id }
                         $r.Id = [string]$new.id; $r.Outcome = 'Created'; $r.Detail = $(if ($d.Id -eq 'ConditionalAccessPolicy' -and $isPackage) { "Created, state: $PackageCaState (review, pilot, then enable)" } elseif ($d.Id -eq 'ConditionalAccessPolicy' -and -not $RestoreOriginalState) { 'Created in REPORT-ONLY mode' } elseif ($d.Id -like 'Intune*' -or $d.Id -like 'AppProtection*') { 'Created without assignments' } else { 'Created' })
@@ -479,16 +506,18 @@ function Invoke-AsoCloneApply {
 
 function Remove-AsoUserFromRestrictedUnits {
     <# A user that is a member of a RESTRICTED MANAGEMENT administrative unit (RMAU) cannot be deleted until it is taken out of that unit (Entra blocks it).
-       This removes the membership first and returns a message for the result row. Throws a clear error when that is not possible. #>
-    param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)][string]$UserId)
+       Removes the membership first and returns a message for the result row ('' when no restricted unit is involved). With -WhatIf only reports what would happen. #>
+    param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)][string]$UserId, [switch]$WhatIf)
     $units = @()
     try { $units = @(Invoke-AsoGraph -Tenant $Tenant -Uri "/users/$UserId/memberOf/microsoft.graph.administrativeUnit?`$select=id,displayName,isMemberManagementRestricted" -Beta) } catch { return '' }
     $names = @()
     foreach ($au in @($units | Where-Object { $_ -and $_.isMemberManagementRestricted })) {
+        if ($WhatIf) { $names += [string]$au.displayName; continue }
         try { [void](Invoke-AsoGraph -Tenant $Tenant -Method DELETE -Uri "/directory/administrativeUnits/$($au.id)/members/$UserId/`$ref" -Write -Beta); $names += [string]$au.displayName }
         catch { throw "The account is a member of the restricted management administrative unit '$($au.displayName)' and could not be removed from it first: $(Get-AsoErrText $_). Remove it from that unit in Entra (needs Privileged Role Administrator or an administrator scoped to the unit), then run this again." }
     }
-    if ($names.Count) { "Removed from restricted management administrative unit(s) first: $($names -join ', ')." } else { '' }
+    if (-not $names.Count) { return '' }
+    if ($WhatIf) { "Would be removed from restricted management administrative unit(s) first: $($names -join ', ')." } else { "Removed from restricted management administrative unit(s) first: $($names -join ', ')." }
 }
 
 function Get-AsoRestorePoints($Tenant) {
@@ -521,7 +550,7 @@ function Undo-AsoCloneApply {
     foreach ($c in $createdRev) {
         $o = [ordered]@{ Action = 'Delete created'; Type = $c.type; Name = $c.name; Outcome = ''; Detail = '' }
         try {
-            if ($WhatIf) { $o.Outcome = 'WhatIf' } else {
+            if ($WhatIf) { $o.Outcome = 'WhatIf'; if ([string]$c.uri -eq '/users') { $o.Detail = Remove-AsoUserFromRestrictedUnits -Tenant $Tenant -UserId ([string]$c.id) -WhatIf } } else {
                 $pre = ''; if ([string]$c.uri -eq '/users') { $pre = Remove-AsoUserFromRestrictedUnits -Tenant $Tenant -UserId ([string]$c.id) }
                 try { [void](Invoke-AsoGraph -Tenant $Tenant -Method DELETE -Uri "$($c.uri)/$($c.id)" -Write -Beta:([bool]$c.beta)); $o.Outcome = 'Deleted'; if ($pre) { $o.Detail = $pre } }
                 catch {

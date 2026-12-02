@@ -1,301 +1,301 @@
 {
- "_comment": "What the Delete window can list and delete in a customer tenant (Microsoft Graph). section = tab in the window; restore: recreate (copy saved, recreate on Undo), bin (restore from the Entra recycle bin), group (Microsoft 365 groups from the bin, security groups recreated empty), none (cannot be restored).",
- "types": [
-  {
-   "section": "Intune",
-   "id": "IntuneCompliancePolicy",
-   "title": "Compliance policies",
-   "list": "/deviceManagement/deviceCompliancePolicies",
-   "key": "displayName",
-   "beta": false,
-   "restore": "recreate",
-   "create": "/deviceManagement/deviceCompliancePolicies"
-  },
-  {
-   "section": "Intune",
-   "id": "IntuneComplianceV2",
-   "title": "Compliance policies (new engine)",
-   "list": "/deviceManagement/compliancePolicies",
-   "key": "name",
-   "beta": true,
-   "restore": "recreate",
-   "create": "/deviceManagement/compliancePolicies"
-  },
-  {
-   "section": "Intune",
-   "id": "IntuneSettingsCatalog",
-   "title": "Settings catalog and endpoint security policies",
-   "list": "/deviceManagement/configurationPolicies",
-   "key": "name",
-   "beta": false,
-   "restore": "recreate",
-   "create": "/deviceManagement/configurationPolicies",
-   "settings": true
-  },
-  {
-   "section": "Intune",
-   "id": "IntuneDeviceConfiguration",
-   "title": "Device configuration profiles and update rings",
-   "list": "/deviceManagement/deviceConfigurations",
-   "key": "displayName",
-   "beta": false,
-   "restore": "recreate",
-   "create": "/deviceManagement/deviceConfigurations"
-  },
-  {
-   "section": "Intune",
-   "id": "IntuneGroupPolicy",
-   "title": "Administrative templates (group policy)",
-   "list": "/deviceManagement/groupPolicyConfigurations",
-   "key": "displayName",
-   "beta": true,
-   "restore": "none",
-   "create": "/deviceManagement/groupPolicyConfigurations"
-  },
-  {
-   "section": "Intune",
-   "id": "IntuneIntent",
-   "title": "Security baselines (legacy intents)",
-   "list": "/deviceManagement/intents",
-   "key": "displayName",
-   "beta": true,
-   "restore": "none"
-  },
-  {
-   "section": "Intune",
-   "id": "AppProtectionIos",
-   "title": "App protection - iOS",
-   "list": "/deviceAppManagement/iosManagedAppProtections",
-   "key": "displayName",
-   "beta": false,
-   "restore": "recreate",
-   "create": "/deviceAppManagement/iosManagedAppProtections"
-  },
-  {
-   "section": "Intune",
-   "id": "AppProtectionAndroid",
-   "title": "App protection - Android",
-   "list": "/deviceAppManagement/androidManagedAppProtections",
-   "key": "displayName",
-   "beta": false,
-   "restore": "recreate",
-   "create": "/deviceAppManagement/androidManagedAppProtections"
-  },
-  {
-   "section": "Intune",
-   "id": "AppProtectionWindows",
-   "title": "App protection - Windows",
-   "list": "/deviceAppManagement/windowsManagedAppProtections",
-   "key": "displayName",
-   "beta": false,
-   "restore": "recreate",
-   "create": "/deviceAppManagement/windowsManagedAppProtections"
-  },
-  {
-   "section": "Intune",
-   "id": "AppConfigManaged",
-   "title": "App configuration policies",
-   "list": "/deviceAppManagement/mobileAppConfigurations",
-   "key": "displayName",
-   "beta": false,
-   "restore": "none"
-  },
-  {
-   "section": "Intune",
-   "id": "AutopilotProfile",
-   "title": "Autopilot deployment profiles",
-   "list": "/deviceManagement/windowsAutopilotDeploymentProfiles",
-   "key": "displayName",
-   "beta": true,
-   "restore": "recreate",
-   "create": "/deviceManagement/windowsAutopilotDeploymentProfiles"
-  },
-  {
-   "section": "Intune",
-   "id": "EnrollmentConfiguration",
-   "title": "Enrollment configurations (ESP, restrictions)",
-   "list": "/deviceManagement/deviceEnrollmentConfigurations",
-   "key": "displayName",
-   "beta": true,
-   "restore": "none",
-   "create": "/deviceManagement/deviceEnrollmentConfigurations"
-  },
-  {
-   "section": "Intune",
-   "id": "PlatformScript",
-   "title": "Scripts - Windows PowerShell",
-   "list": "/deviceManagement/deviceManagementScripts",
-   "key": "displayName",
-   "beta": true,
-   "restore": "recreate",
-   "create": "/deviceManagement/deviceManagementScripts"
-  },
-  {
-   "section": "Intune",
-   "id": "MacScript",
-   "title": "Scripts - macOS shell",
-   "list": "/deviceManagement/deviceShellScripts",
-   "key": "displayName",
-   "beta": true,
-   "restore": "recreate",
-   "create": "/deviceManagement/deviceShellScripts"
-  },
-  {
-   "section": "Intune",
-   "id": "HealthScript",
-   "title": "Remediations (proactive scripts)",
-   "list": "/deviceManagement/deviceHealthScripts",
-   "key": "displayName",
-   "beta": true,
-   "restore": "recreate",
-   "create": "/deviceManagement/deviceHealthScripts"
-  },
-  {
-   "section": "Intune",
-   "id": "DriverUpdateProfile",
-   "title": "Driver update profiles",
-   "list": "/deviceManagement/windowsDriverUpdateProfiles",
-   "key": "displayName",
-   "beta": true,
-   "restore": "recreate",
-   "create": "/deviceManagement/windowsDriverUpdateProfiles"
-  },
-  {
-   "section": "Intune",
-   "id": "FeatureUpdateProfile",
-   "title": "Feature update profiles",
-   "list": "/deviceManagement/windowsFeatureUpdateProfiles",
-   "key": "displayName",
-   "beta": true,
-   "restore": "recreate",
-   "create": "/deviceManagement/windowsFeatureUpdateProfiles"
-  },
-  {
-   "section": "Intune",
-   "id": "QualityUpdateProfile",
-   "title": "Quality update profiles",
-   "list": "/deviceManagement/windowsQualityUpdateProfiles",
-   "key": "displayName",
-   "beta": true,
-   "restore": "recreate",
-   "create": "/deviceManagement/windowsQualityUpdateProfiles"
-  },
-  {
-   "section": "Intune",
-   "id": "AssignmentFilter",
-   "title": "Assignment filters",
-   "list": "/deviceManagement/assignmentFilters",
-   "key": "displayName",
-   "beta": true,
-   "restore": "recreate",
-   "create": "/deviceManagement/assignmentFilters"
-  },
-  {
-   "section": "Intune",
-   "id": "NotificationTemplate",
-   "title": "Notification message templates",
-   "list": "/deviceManagement/notificationMessageTemplates",
-   "key": "displayName",
-   "beta": true,
-   "restore": "recreate",
-   "create": "/deviceManagement/notificationMessageTemplates"
-  },
-  {
-   "section": "Conditional Access",
-   "id": "ConditionalAccessPolicy",
-   "title": "Conditional Access policies",
-   "list": "/identity/conditionalAccess/policies",
-   "key": "displayName",
-   "beta": false,
-   "restore": "recreate",
-   "create": "/identity/conditionalAccess/policies"
-  },
-  {
-   "section": "Conditional Access",
-   "id": "NamedLocation",
-   "title": "Named locations",
-   "list": "/identity/conditionalAccess/namedLocations",
-   "key": "displayName",
-   "beta": false,
-   "restore": "recreate",
-   "create": "/identity/conditionalAccess/namedLocations"
-  },
-  {
-   "section": "Conditional Access",
-   "id": "AuthStrength",
-   "title": "Authentication strengths (custom)",
-   "list": "/identity/conditionalAccess/authenticationStrength/policies",
-   "key": "displayName",
-   "beta": false,
-   "restore": "recreate",
-   "create": "/identity/conditionalAccess/authenticationStrength/policies",
-   "filter": "[string]$_.policyType -eq 'custom'"
-  },
-  {
-   "section": "Conditional Access",
-   "id": "AuthenticationContext",
-   "title": "Authentication contexts",
-   "list": "/identity/conditionalAccess/authenticationContextClassReferences",
-   "key": "displayName",
-   "beta": false,
-   "restore": "recreate",
-   "create": "/identity/conditionalAccess/authenticationContextClassReferences"
-  },
-  {
-   "section": "Groups",
-   "id": "Group",
-   "title": "Entra groups",
-   "list": "/groups?$select=id,displayName,groupTypes,securityEnabled,mailEnabled,membershipRule,createdDateTime&$top=999",
-   "key": "displayName",
-   "beta": false,
-   "restore": "group",
-   "create": "/groups"
-  },
-  {
-   "section": "Users",
-   "id": "User",
-   "title": "Users",
-   "list": "/users?$select=id,displayName,userPrincipalName,accountEnabled,userType,createdDateTime&$top=999",
-   "key": "userPrincipalName",
-   "beta": false,
-   "restore": "bin"
-  },
-  {
-   "section": "Applications",
-   "id": "Application",
-   "title": "App registrations",
-   "list": "/applications?$select=id,displayName,createdDateTime&$top=999",
-   "key": "displayName",
-   "beta": false,
-   "restore": "bin"
-  },
-  {
-   "section": "Applications",
-   "id": "ServicePrincipal",
-   "title": "Enterprise applications (not Microsoft)",
-   "list": "/servicePrincipals?$select=id,displayName,appOwnerOrganizationId,servicePrincipalType,createdDateTime&$top=999",
-   "key": "displayName",
-   "beta": false,
-   "restore": "none",
-   "filter": "[string]$_.servicePrincipalType -eq 'Application' -and [string]$_.appOwnerOrganizationId -notin 'f8cdef31-a31e-4b4a-93e4-5f571e91255a','72f988bf-86f1-41af-91ab-2d7cd011db47'"
-  },
-  {
-   "section": "Devices",
-   "id": "Device",
-   "title": "Entra devices",
-   "list": "/devices?$select=id,displayName,operatingSystem,approximateLastSignInDateTime&$top=999",
-   "key": "displayName",
-   "beta": false,
-   "restore": "none"
-  },
-  {
-   "section": "Devices",
-   "id": "ManagedDevice",
-   "title": "Intune managed devices",
-   "list": "/deviceManagement/managedDevices?$select=id,deviceName,operatingSystem,lastSyncDateTime,userPrincipalName&$top=999",
-   "key": "deviceName",
-   "beta": false,
-   "restore": "none"
-  }
- ]
+  "_comment": "What the Delete window can list and delete in a customer tenant (Microsoft Graph). section = tab in the window; restore: recreate (copy saved, recreate on Undo), bin (restore from the Entra recycle bin), group (Microsoft 365 groups from the bin, security groups recreated empty), none (cannot be restored).",
+  "types": [
+    {
+      "section": "Intune",
+      "id": "IntuneCompliancePolicy",
+      "title": "Compliance policies",
+      "list": "/deviceManagement/deviceCompliancePolicies",
+      "key": "displayName",
+      "beta": false,
+      "restore": "recreate",
+      "create": "/deviceManagement/deviceCompliancePolicies"
+    },
+    {
+      "section": "Intune",
+      "id": "IntuneComplianceV2",
+      "title": "Compliance policies (new engine)",
+      "list": "/deviceManagement/compliancePolicies",
+      "key": "name",
+      "beta": true,
+      "restore": "recreate",
+      "create": "/deviceManagement/compliancePolicies"
+    },
+    {
+      "section": "Intune",
+      "id": "IntuneSettingsCatalog",
+      "title": "Settings catalog and endpoint security policies",
+      "list": "/deviceManagement/configurationPolicies",
+      "key": "name",
+      "beta": true,
+      "restore": "recreate",
+      "create": "/deviceManagement/configurationPolicies",
+      "settings": true
+    },
+    {
+      "section": "Intune",
+      "id": "IntuneDeviceConfiguration",
+      "title": "Device configuration profiles and update rings",
+      "list": "/deviceManagement/deviceConfigurations",
+      "key": "displayName",
+      "beta": true,
+      "restore": "recreate",
+      "create": "/deviceManagement/deviceConfigurations"
+    },
+    {
+      "section": "Intune",
+      "id": "IntuneGroupPolicy",
+      "title": "Administrative templates (group policy)",
+      "list": "/deviceManagement/groupPolicyConfigurations",
+      "key": "displayName",
+      "beta": true,
+      "restore": "none",
+      "create": "/deviceManagement/groupPolicyConfigurations"
+    },
+    {
+      "section": "Intune",
+      "id": "IntuneIntent",
+      "title": "Security baselines (legacy intents)",
+      "list": "/deviceManagement/intents",
+      "key": "displayName",
+      "beta": true,
+      "restore": "none"
+    },
+    {
+      "section": "Intune",
+      "id": "AppProtectionIos",
+      "title": "App protection - iOS",
+      "list": "/deviceAppManagement/iosManagedAppProtections",
+      "key": "displayName",
+      "beta": false,
+      "restore": "recreate",
+      "create": "/deviceAppManagement/iosManagedAppProtections"
+    },
+    {
+      "section": "Intune",
+      "id": "AppProtectionAndroid",
+      "title": "App protection - Android",
+      "list": "/deviceAppManagement/androidManagedAppProtections",
+      "key": "displayName",
+      "beta": false,
+      "restore": "recreate",
+      "create": "/deviceAppManagement/androidManagedAppProtections"
+    },
+    {
+      "section": "Intune",
+      "id": "AppProtectionWindows",
+      "title": "App protection - Windows",
+      "list": "/deviceAppManagement/windowsManagedAppProtections",
+      "key": "displayName",
+      "beta": false,
+      "restore": "recreate",
+      "create": "/deviceAppManagement/windowsManagedAppProtections"
+    },
+    {
+      "section": "Intune",
+      "id": "AppConfigManaged",
+      "title": "App configuration policies",
+      "list": "/deviceAppManagement/mobileAppConfigurations",
+      "key": "displayName",
+      "beta": false,
+      "restore": "none"
+    },
+    {
+      "section": "Intune",
+      "id": "AutopilotProfile",
+      "title": "Autopilot deployment profiles",
+      "list": "/deviceManagement/windowsAutopilotDeploymentProfiles",
+      "key": "displayName",
+      "beta": true,
+      "restore": "recreate",
+      "create": "/deviceManagement/windowsAutopilotDeploymentProfiles"
+    },
+    {
+      "section": "Intune",
+      "id": "EnrollmentConfiguration",
+      "title": "Enrollment configurations (ESP, restrictions)",
+      "list": "/deviceManagement/deviceEnrollmentConfigurations",
+      "key": "displayName",
+      "beta": true,
+      "restore": "none",
+      "create": "/deviceManagement/deviceEnrollmentConfigurations"
+    },
+    {
+      "section": "Intune",
+      "id": "PlatformScript",
+      "title": "Scripts - Windows PowerShell",
+      "list": "/deviceManagement/deviceManagementScripts",
+      "key": "displayName",
+      "beta": true,
+      "restore": "recreate",
+      "create": "/deviceManagement/deviceManagementScripts"
+    },
+    {
+      "section": "Intune",
+      "id": "MacScript",
+      "title": "Scripts - macOS shell",
+      "list": "/deviceManagement/deviceShellScripts",
+      "key": "displayName",
+      "beta": true,
+      "restore": "recreate",
+      "create": "/deviceManagement/deviceShellScripts"
+    },
+    {
+      "section": "Intune",
+      "id": "HealthScript",
+      "title": "Remediations (proactive scripts)",
+      "list": "/deviceManagement/deviceHealthScripts",
+      "key": "displayName",
+      "beta": true,
+      "restore": "recreate",
+      "create": "/deviceManagement/deviceHealthScripts"
+    },
+    {
+      "section": "Intune",
+      "id": "DriverUpdateProfile",
+      "title": "Driver update profiles",
+      "list": "/deviceManagement/windowsDriverUpdateProfiles",
+      "key": "displayName",
+      "beta": true,
+      "restore": "recreate",
+      "create": "/deviceManagement/windowsDriverUpdateProfiles"
+    },
+    {
+      "section": "Intune",
+      "id": "FeatureUpdateProfile",
+      "title": "Feature update profiles",
+      "list": "/deviceManagement/windowsFeatureUpdateProfiles",
+      "key": "displayName",
+      "beta": true,
+      "restore": "recreate",
+      "create": "/deviceManagement/windowsFeatureUpdateProfiles"
+    },
+    {
+      "section": "Intune",
+      "id": "QualityUpdateProfile",
+      "title": "Quality update profiles",
+      "list": "/deviceManagement/windowsQualityUpdateProfiles",
+      "key": "displayName",
+      "beta": true,
+      "restore": "recreate",
+      "create": "/deviceManagement/windowsQualityUpdateProfiles"
+    },
+    {
+      "section": "Intune",
+      "id": "AssignmentFilter",
+      "title": "Assignment filters",
+      "list": "/deviceManagement/assignmentFilters",
+      "key": "displayName",
+      "beta": true,
+      "restore": "recreate",
+      "create": "/deviceManagement/assignmentFilters"
+    },
+    {
+      "section": "Intune",
+      "id": "NotificationTemplate",
+      "title": "Notification message templates",
+      "list": "/deviceManagement/notificationMessageTemplates",
+      "key": "displayName",
+      "beta": true,
+      "restore": "recreate",
+      "create": "/deviceManagement/notificationMessageTemplates"
+    },
+    {
+      "section": "Conditional Access",
+      "id": "ConditionalAccessPolicy",
+      "title": "Conditional Access policies",
+      "list": "/identity/conditionalAccess/policies",
+      "key": "displayName",
+      "beta": false,
+      "restore": "recreate",
+      "create": "/identity/conditionalAccess/policies"
+    },
+    {
+      "section": "Conditional Access",
+      "id": "NamedLocation",
+      "title": "Named locations",
+      "list": "/identity/conditionalAccess/namedLocations",
+      "key": "displayName",
+      "beta": false,
+      "restore": "recreate",
+      "create": "/identity/conditionalAccess/namedLocations"
+    },
+    {
+      "section": "Conditional Access",
+      "id": "AuthStrength",
+      "title": "Authentication strengths (custom)",
+      "list": "/identity/conditionalAccess/authenticationStrength/policies",
+      "key": "displayName",
+      "beta": false,
+      "restore": "recreate",
+      "create": "/identity/conditionalAccess/authenticationStrength/policies",
+      "filter": "[string]$_.policyType -eq 'custom'"
+    },
+    {
+      "section": "Conditional Access",
+      "id": "AuthenticationContext",
+      "title": "Authentication contexts",
+      "list": "/identity/conditionalAccess/authenticationContextClassReferences",
+      "key": "displayName",
+      "beta": false,
+      "restore": "recreate",
+      "create": "/identity/conditionalAccess/authenticationContextClassReferences"
+    },
+    {
+      "section": "Groups",
+      "id": "Group",
+      "title": "Entra groups",
+      "list": "/groups?$select=id,displayName,groupTypes,securityEnabled,mailEnabled,membershipRule,createdDateTime&$top=999",
+      "key": "displayName",
+      "beta": false,
+      "restore": "group",
+      "create": "/groups"
+    },
+    {
+      "section": "Users",
+      "id": "User",
+      "title": "Users",
+      "list": "/users?$select=id,displayName,userPrincipalName,accountEnabled,userType,createdDateTime&$top=999",
+      "key": "userPrincipalName",
+      "beta": false,
+      "restore": "bin"
+    },
+    {
+      "section": "Applications",
+      "id": "Application",
+      "title": "App registrations",
+      "list": "/applications?$select=id,displayName,createdDateTime&$top=999",
+      "key": "displayName",
+      "beta": false,
+      "restore": "bin"
+    },
+    {
+      "section": "Applications",
+      "id": "ServicePrincipal",
+      "title": "Enterprise applications (not Microsoft)",
+      "list": "/servicePrincipals?$select=id,displayName,appOwnerOrganizationId,servicePrincipalType,createdDateTime&$top=999",
+      "key": "displayName",
+      "beta": false,
+      "restore": "none",
+      "filter": "[string]$_.servicePrincipalType -eq 'Application' -and [string]$_.appOwnerOrganizationId -notin 'f8cdef31-a31e-4b4a-93e4-5f571e91255a','72f988bf-86f1-41af-91ab-2d7cd011db47'"
+    },
+    {
+      "section": "Devices",
+      "id": "Device",
+      "title": "Entra devices",
+      "list": "/devices?$select=id,displayName,operatingSystem,approximateLastSignInDateTime&$top=999",
+      "key": "displayName",
+      "beta": false,
+      "restore": "none"
+    },
+    {
+      "section": "Devices",
+      "id": "ManagedDevice",
+      "title": "Intune managed devices",
+      "list": "/deviceManagement/managedDevices?$select=id,deviceName,operatingSystem,lastSyncDateTime,userPrincipalName&$top=999",
+      "key": "deviceName",
+      "beta": false,
+      "restore": "none"
+    }
+  ]
 }
