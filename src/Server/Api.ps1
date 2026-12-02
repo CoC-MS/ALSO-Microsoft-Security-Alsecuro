@@ -181,7 +181,8 @@ function New-AsoNeedScopes($Tenants, [string[]]$Sections) {
 }
 function New-AsoNeedApps { if (-not (Test-AsoOwnAppsEnabled)) { return $null }; if ((Get-AsoConfig).auth.allowGenericSignIn -eq $true) { return $null }; $st0 = Get-AsoAppStatus; if ($st0.Registered -and -not $st0.NeedsUpdate) { return $null }; @{ ok = $false; needsApps = $true; error = 'ALSecuro has to register its own Microsoft Entra apps first (one time).' } }
 function New-AsoErr([string]$Msg) { @{ ok = $false; error = $Msg } }
-function New-AsoNeedConfirm([string]$Msg) { @{ ok = $false; needsConfirm = $true; message = $Msg } }
+function New-AsoNeedConfirm([string]$Msg, [string]$Typed = '') { @{ ok = $false; needsConfirm = $true; message = $Msg; typed = $Typed } }
+function Test-AsoConfirmed($Body, [string]$Word = '') { [bool]$Body.confirmed -and (-not $Word -or [string]$Body.typed -ceq $Word) }   # delete / undo operations also need the word typed ('DELETE' / 'UNDO')
 
 function Register-AsoRow($Row, [string]$Kind) {
     $sha = [Security.Cryptography.SHA1]::Create(); $id = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("$($Row.TenantId)|$($Row.Family)|$($Row.Type)|$($Row.Name)|$Kind")) | ForEach-Object { $_.ToString('x2') }); $script:RowIndex[$id] = $Row
@@ -216,7 +217,7 @@ function Invoke-AsoApi {
         }
         'GET security' { return Api-Security }
         'POST security/remember' { Set-AsoLocalSetting 'rememberSignIns' ([bool]$Body.enabled); if ($Body.enabled) { Save-AsoTokenCache } else { Clear-AsoTokenCache }; return @{ ok = $true; message = $(if ($Body.enabled) { 'Sign-ins are remembered (encrypted for your Windows account).' } else { 'Sign-ins are no longer remembered; the stored file was deleted.' }) } }
-        'POST security/forget' { if (-not $Body.confirmed) { return New-AsoNeedConfirm 'Sign out of every customer and delete the remembered sign-ins? You will need to sign in again.' }; Disconnect-AsoAll; return @{ ok = $true; message = 'All sign-ins removed.' } }
+        'POST security/forget' { if (-not (Test-AsoConfirmed $Body 'DELETE')) { return New-AsoNeedConfirm -Typed 'DELETE' 'Sign out of every customer and delete the remembered sign-ins? You will need to sign in again.' }; Disconnect-AsoAll; return @{ ok = $true; message = 'All sign-ins removed.' } }
         'POST extend' {
             $t = @(Get-AsoTenantsFromBody $Body | Where-Object { $_.Source -ne 'Demo' }); if (-not $t.Count) { return @{ ok = $true } }
             $sc = @($Body.scopes | Where-Object { $_ -match '^[A-Za-z0-9\.]+$' }); if (-not $sc.Count) { return New-AsoErr 'No permissions given.' }
@@ -245,7 +246,7 @@ function Invoke-AsoApi {
         'POST demo' { Initialize-AsoDemo -RegisterCustomers; Stop-AsoDemo; return @{ ok = $true; message = 'Demo customers loaded (fake data).' } }
         'POST remove' {
             $t = Get-AsoTenantsFromBody $Body; if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
-            if (-not $Body.confirmed) { return New-AsoNeedConfirm "Remove $($t.Count) customer(s) from ALSecuro and delete their stored data on this computer? Nothing changes in the tenants." }
+            if (-not (Test-AsoConfirmed $Body 'DELETE')) { return New-AsoNeedConfirm -Typed 'DELETE' "Remove $($t.Count) customer(s) from ALSecuro and delete their stored data on this computer? Nothing changes in the tenants." }
             foreach ($c in $t) { Remove-AsoCustomer -TenantId $c.TenantId -DeleteData }; return @{ ok = $true }
         }
         'POST signout' { Disconnect-AsoAll; return @{ ok = $true } }
@@ -331,7 +332,7 @@ function Invoke-AsoApi {
             $n = [string]$Query['id']; $f = Resolve-AsoSafePath (Get-AsoGoldenDir) $n; if (-not $f) { return New-AsoErr 'Not found.' }
             Send-AsoFile $Ctx $f $script:CspApp $n; return [pscustomobject]@{ __sent = $true }
         }
-        'POST golden/delete' { $f = Resolve-AsoSafePath (Get-AsoGoldenDir) ([string]$Body.id); if ($f) { if (-not $Body.confirmed) { return New-AsoNeedConfirm 'Delete this golden configuration file?' }; Remove-Item $f -Force }; return @{ ok = $true } }
+        'POST golden/delete' { $f = Resolve-AsoSafePath (Get-AsoGoldenDir) ([string]$Body.id); if ($f) { if (-not (Test-AsoConfirmed $Body 'DELETE')) { return New-AsoNeedConfirm -Typed 'DELETE' 'Delete this golden configuration file?' }; Remove-Item $f -Force }; return @{ ok = $true } }
         'POST clone/compare' { return Api-CloneCompare $Body }
         'GET clone' { return Api-ResultSet 'clone' }
         'POST clone/apply' { return Api-ApplyRows $Body 'clone' }
@@ -643,7 +644,7 @@ function Api-HistoryUndo($Body) {
     if (-not $dry) {
         $nw = New-AsoNeedWrite $tenants @($sel | ForEach-Object { $_.Rp.Types } | Select-Object -Unique); if ($nw) { return $nw }
         $cr = ($sel | ForEach-Object { $_.Rp.Created_n } | Measure-Object -Sum).Sum; $up = ($sel | ForEach-Object { $_.Rp.Updated_n } | Measure-Object -Sum).Sum
-        if (-not $Body.confirmed) { return New-AsoNeedConfirm "Undo $($sel.Count) deployment(s) for $($tenants.Count) customer(s)? $cr created policy / object(s) will be DELETED from the customer tenant and $up changed one(s) reverted to their previous values. Anything changed or assigned in the meantime on those objects is lost." }
+        if (-not (Test-AsoConfirmed $Body 'UNDO')) { return New-AsoNeedConfirm -Typed 'UNDO' "Undo $($sel.Count) deployment(s) for $($tenants.Count) customer(s)? $cr created policy / object(s) will be DELETED from the customer tenant and $up changed one(s) reverted to their previous values. Anything changed or assigned in the meantime on those objects is lost." }
     }
     [void](Add-AsoWebJob -Name $(if ($dry) { 'Undo preview' } else { 'Undo deployments' }) -Arguments @{ Sel = @($sel | ForEach-Object { @{ T = $_.Tenant; F = $_.File } }); Dry = $dry } -Script {
             foreach ($x in @($AsoArgs.Sel)) {
@@ -942,7 +943,7 @@ function Api-TenantDelete($Body) {
     $nUsers = @($rows | Where-Object { $_.Type -in 'User', 'Group' }).Count; $nBg = @($rows | Where-Object { [string]$_.Name -match '^(ALSO-CA-BreakGlass|svr_ea_)' }).Count
     if (-not $dry) {
         $nw = New-AsoNeedWrite $tenants @($rows | ForEach-Object { [string]$_.Type } | Select-Object -Unique) -SessionOnly:([bool]$Body.writeChecked); if ($nw) { return $nw }
-        if (-not $Body.confirmed) { return New-AsoNeedConfirm ("DELETE $($rows.Count) item(s) from $($tenants.Count) customer tenant(s)? A copy is saved so Undo can restore them where Microsoft allows it (users and Microsoft 365 groups come back from the recycle bin; policies are recreated without assignments; devices and apps cannot be restored)." + $(if ($nUsers) { " This includes users / groups: members and access are lost for security groups." }) + $(if ($nBg) { " WARNING: this includes break-glass (emergency access) accounts or their group." })) }
+        if (-not (Test-AsoConfirmed $Body 'DELETE')) { return New-AsoNeedConfirm -Typed 'DELETE' ("DELETE $($rows.Count) item(s) from $($tenants.Count) customer tenant(s)? A copy is saved so Undo can restore them where Microsoft allows it (users and Microsoft 365 groups come back from the recycle bin; policies are recreated without assignments; devices and apps cannot be restored)." + $(if ($nUsers) { " This includes users / groups: members and access are lost for security groups." }) + $(if ($nBg) { " WARNING: this includes break-glass (emergency access) accounts or their group." })) }
     }
     $payload = @($rows | Group-Object TenantId | ForEach-Object { @{ Tenant = (Get-AsoCustomer $_.Name); Rows = @($_.Group) } })
     [void](Add-AsoWebJob -Name $(if ($dry) { 'Delete preview' } else { 'Delete policies' }) -Arguments @{ Groups = $payload; Dry = $dry } -Script {
@@ -1027,7 +1028,7 @@ function Api-PurviewRows($Query) {
 function Api-PurviewRemove($Body) {
     $sel = @($Body.rowIds | ForEach-Object { $script:PurviewIndex[[string]$_] } | Where-Object { $_ }); if (-not $sel.Count) { return New-AsoErr 'Select Purview items first.' }
     $what = [bool]$Body.whatIf
-    if (-not $what -and -not $Body.confirmed) { return New-AsoNeedConfirm "Remove $($sel.Count) Purview object(s) (DLP policies, label policies, labels, retention policies) from the customer tenant? A JSON copy is saved, but Undo cannot recreate Purview objects. Labels that are still in use cannot be removed." }
+    if (-not $what -and -not (Test-AsoConfirmed $Body 'DELETE')) { return New-AsoNeedConfirm -Typed 'DELETE' "Remove $($sel.Count) Purview object(s) (DLP policies, label policies, labels, retention policies) from the customer tenant? A JSON copy is saved, but Undo cannot recreate Purview objects. Labels that are still in use cannot be removed." }
     $queued = 0; $names = @()
     foreach ($g in @($sel | Group-Object { $_.tenantId })) {
         $c = Get-AsoCustomer $g.Name; $script:PurviewStart[$c.TenantId + '|res'] = Get-Date
@@ -1088,7 +1089,7 @@ function Api-Undo($Body) {
     $dry = [bool]$Body.dry
     if (-not $dry) {
         $nw = New-AsoNeedWrite $t @($rp.Types); if ($nw) { return $nw }
-        if (-not $Body.confirmed) { return New-AsoNeedConfirm "Undo the apply from $($rp.Created)? $($rp.Created_n) created object(s) are DELETED, $($rp.Updated_n) updated one(s) are reverted." }
+        if (-not (Test-AsoConfirmed $Body 'UNDO')) { return New-AsoNeedConfirm -Typed 'UNDO' "Undo the apply from $($rp.Created)? $($rp.Created_n) created object(s) are DELETED, $($rp.Updated_n) updated one(s) are reverted." }
     }
     [void](Add-AsoWebJob -Name 'Undo apply' -Arguments @{ T = $t[0]; F = $rp.File; Dry = $dry } -Script {
             $t = $AsoArgs.T; if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId }

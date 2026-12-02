@@ -41,6 +41,13 @@ function modal(title, text, opts) {
     $('#mok').onclick = function () { done(inp ? inp.value : true); }; $('#mcancel').onclick = function () { done(inp ? null : false); };
   });
 }
+function typedConfirm(word, title, text) {
+  return modal(title, text + '\n\nType ' + word + ' (capital letters) to confirm.', { input: true, ok: 'Confirm ' + word.toLowerCase() }).then(function (v) {
+    if (v === null || v === undefined || v === false) { return null; }
+    if (String(v).trim() !== word) { toast('Not confirmed: you have to type ' + word + ' exactly. Nothing was changed.', true); return null; }
+    return word;
+  });
+}
 function waitJobs(prefix, minMs) {
   return new Promise(function (resolve) {
     var t0 = Date.now(), seen = false;
@@ -125,7 +132,7 @@ function act(path, body) {
       if (body._wr > 1) { delete body._wr; toast('Microsoft did not grant the permission' + (r.missing && r.missing.length ? 's ' + r.missing.join(', ') : '') + '. An admin of the customer has to approve it (Global Administrator or the matching admin role). Nothing was changed.', true); return null; }
       return ensureWrite(r.tenantIds, r.scopes).then(function (ok) { if (!ok) { delete body._wr; toast(writeFailText(), true); return null; } return act(path, body); });
     }
-    if (r && r.needsConfirm) { return modal('Please confirm', r.message).then(function (ok) { if (!ok) { return null; } body.confirmed = true; return api('POST', path, body).then(function (r2) { if (r2 && r2.needsWrite) { return ensureWrite(r2.tenantIds, r2.scopes).then(function (ok) { return ok ? act(path, body) : null; }); } return handle(r2); }); }); }
+    if (r && r.needsConfirm) { var ask = r.typed ? typedConfirm(r.typed, 'Please confirm', r.message).then(function (v) { if (v) { body.typed = v; } return !!v; }) : modal('Please confirm', r.message); return ask.then(function (ok) { if (!ok) { return null; } body.confirmed = true; return api('POST', path, body).then(function (r2) { if (r2 && r2.needsWrite) { return ensureWrite(r2.tenantIds, r2.scopes).then(function (ok) { return ok ? act(path, body) : null; }); } return handle(r2); }); }); }
     return handle(r);
   });
 }
@@ -1196,7 +1203,7 @@ function openUndoWizard(opts) {
   }
   function run(dry, done) {
     sh.busy = true; var t0 = Date.now(); sh.setStatus(dry ? 'Preparing the preview...' : 'Undoing...', 'busy'); sh.foot.querySelectorAll('button').forEach(function (b) { if (b.textContent !== 'Cancel') { b.disabled = true; } });
-    var body = { ids: W.sel, dry: dry }; if (!dry) { body.confirmed = true; }
+    var body = { ids: W.sel, dry: dry }; if (!dry) { body.confirmed = true; body.typed = 'UNDO'; }
     return act('history/undo', body).then(function (r) {
       if (!r || r.ok === false) { sh.busy = false; sh.setStatus((r && r.error) || 'Cancelled before anything was changed.', r && r.error ? 'warn' : ''); go(dry ? 'pick' : 'preview'); return; }
       return wzWaitJob(dry ? 'Undo preview' : 'Undo deployments', t0, function (run2, pr, ms) { sh.setStatus((dry ? 'Preview: ' : 'Undoing: ') + (pr.text || 'working...') + '  (' + Math.round(ms / 1000) + ' s)', 'busy'); }).then(function (job) { sh.busy = false; return api('GET', 'applylog').then(function (a) { done(job, a.rows || []); }); });
@@ -1206,7 +1213,7 @@ function openUndoWizard(opts) {
     sh.body.appendChild(el('h4', { text: 'Preview - nothing is changed yet' })); var pv = el('div', { class: 'wzpreview' }); sh.body.appendChild(pv);
     if (W.preview) { pv.appendChild(el('p', { class: 'muted', text: 'This is what would happen: ' + wzCounts(W.preview) + '.' })); pv.appendChild(wzResultTable(W.preview).el); }
     else { pv.appendChild(el('p', { class: 'muted', text: 'Press "Preview" to see exactly what would be deleted or reverted, or go straight to Undo.' })); }
-    var nb = sh.nav(function () { go('pick'); }, function () { if (confirm('Undo ' + W.sel.length + ' deployment(s) now? Created policies are deleted and changed settings go back.')) { go('undo'); } }, 'Undo now');
+    var nb = sh.nav(function () { go('pick'); }, function () { typedConfirm('UNDO', 'Undo ' + W.sel.length + ' deployment(s)?', 'Created policies are deleted and changed settings go back to their previous values.').then(function (v) { if (v) { go('undo'); } }); }, 'Undo now');
     sh.foot.insertBefore(btn('Preview (no changes)', '', function () { run(true, function (job, rows) { W.preview = rows; draw(); sh.setStatus(job && job.state === 'failed' ? 'The preview failed: ' + job.error : 'Preview finished - nothing was changed.', job && job.state === 'failed' ? 'warn' : 'ok'); }); }), nb);
   }
   function dUndo() {
@@ -1319,7 +1326,7 @@ function openDeleteWizard() {
     var sp = splitSel(); var rows = []; sh.busy = true; var t0 = Date.now();
     function stepTenant() {
       if (!sp.tenant.length) { return Promise.resolve(); }
-      sh.setStatus(dry ? 'Preparing the preview...' : 'Deleting...', 'busy'); var body = { rowIds: sp.tenant.map(function (r) { return r.id; }), dry: dry, writeChecked: !!W.writeChecked }; if (!dry) { body.confirmed = true; }
+      sh.setStatus(dry ? 'Preparing the preview...' : 'Deleting...', 'busy'); var body = { rowIds: sp.tenant.map(function (r) { return r.id; }), dry: dry, writeChecked: !!W.writeChecked }; if (!dry) { body.confirmed = true; body.typed = 'DELETE'; }
       return act('tenant/delete', body).then(function (r) {
         if (!r || r.ok === false) { throw new Error((r && r.error) || 'Cancelled before anything was changed.'); }
         return wzWaitJob(dry ? 'Delete preview' : 'Delete policies', t0, function (run2, pr, ms) { sh.setStatus((dry ? 'Preview: ' : 'Deleting: ') + (pr.text || 'working...') + '  (' + Math.round(ms / 1000) + ' s)', 'busy'); }).then(function () { return api('GET', 'applylog').then(function (a) { rows = rows.concat(a.rows || []); }); });
@@ -1327,7 +1334,7 @@ function openDeleteWizard() {
     }
     function stepPurview() {
       if (!sp.purview.length) { return Promise.resolve(); } var t1 = Date.now();
-      var body = { rowIds: sp.purview.map(function (r) { return r.id; }), whatIf: dry }; if (!dry) { body.confirmed = true; }
+      var body = { rowIds: sp.purview.map(function (r) { return r.id; }), whatIf: dry }; if (!dry) { body.confirmed = true; body.typed = 'DELETE'; }
       return act('purview/remove', body).then(function (r) {
         if (!r || r.ok === false) { throw new Error((r && r.error) || 'Cancelled before anything was changed.'); }
         if (r.message) { sh.setStatus(r.message, 'busy'); }
@@ -1342,7 +1349,7 @@ function openDeleteWizard() {
     sh.body.appendChild(el('h4', { text: 'Preview - nothing is deleted yet' })); sh.body.appendChild(note(n + ' item(s) selected (' + sp.tenant.length + ' through Microsoft Graph' + (sp.purview.length ? ', ' + sp.purview.length + ' in Purview via a console window' : '') + '). A copy is saved before each deletion so Undo can restore it where Microsoft allows it.'));
     var pv = el('div', { class: 'wzpreview' }); sh.body.appendChild(pv);
     if (W.preview) { pv.appendChild(el('p', { class: 'muted', text: 'This would happen: ' + wzCounts(W.preview) + '.' })); pv.appendChild(wzResultTable(W.preview).el); }
-    var nb = sh.nav(function () { go('choose'); }, function () { var typed = (sp.tenant.some(function (r) { return r.type === 'User' || r.type === 'Group'; })) ? prompt('You are deleting users and/or groups. Type DELETE to confirm.') : 'DELETE'; if (typed !== 'DELETE') { toast('Not confirmed - nothing was deleted.', true); return; } if (confirm('DELETE ' + n + ' item(s) now?')) { go('delete'); } }, 'Delete now');
+    var nb = sh.nav(function () { go('choose'); }, function () { typedConfirm('DELETE', 'Delete ' + n + ' item(s)?', 'This deletes ' + n + ' item(s) from the customer tenant(s). A copy is saved so Undo can restore them where Microsoft allows it.' + (sp.tenant.some(function (r) { return r.type === 'User' || r.type === 'Group'; }) ? ' This includes users and/or groups.' : '')).then(function (v) { if (v) { go('delete'); } }); }, 'Delete now');
     nb.className = 'btn danger'; sh.foot.insertBefore(btn('Preview (no changes)', '', function () { sh.foot.querySelectorAll('button').forEach(function (b) { if (b.textContent !== 'Cancel') { b.disabled = true; } }); run(true, function (rows) { W.preview = rows; draw(); sh.setStatus('Preview finished - nothing was deleted.', 'ok'); }); }), nb);
   }
   function dDelete() {
