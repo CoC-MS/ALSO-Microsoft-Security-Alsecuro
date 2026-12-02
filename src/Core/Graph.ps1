@@ -78,7 +78,20 @@ function Invoke-AsoGraphBatch {
         $h = @{ Authorization = "Bearer $(Get-AsoToken -Tenant $Tenant -Resource graph)" }
         $resp = Invoke-AsoHttp -Method POST -Uri "$base/`$batch" -Headers $h -Body $payload
         foreach ($rr in @($resp.responses)) {
-            $out[[string]$rr.id] = if ([int]$rr.status -ge 200 -and [int]$rr.status -lt 300) { $rr.body } else { $null }
+            $id = [string]$rr.id; $req = @($chunk | Where-Object { [string]$_.id -eq $id })[0]
+            if ([int]$rr.status -in 429, 503, 504 -and $req) {
+                # throttled inside the batch: wait as Microsoft asks and fetch that one again (no silent gaps in admin / member counts)
+                $wait = 3; try { if ($rr.headers.'Retry-After') { $wait = [math]::Min(30, [int]$rr.headers.'Retry-After') } } catch { }
+                Start-Sleep -Seconds $wait
+                try { $one = Invoke-AsoGraph -Tenant $Tenant -Uri ($base + [string]$req.url) -Eventual:$Eventual; $out[$id] = $(if ($one -is [array]) { [pscustomobject]@{ value = @($one) } } else { $one }) } catch { $out[$id] = $null }
+                continue
+            }
+            $b = if ([int]$rr.status -ge 200 -and [int]$rr.status -lt 300) { $rr.body } else { $null }
+            if ($b -and $b.PSObject.Properties['@odata.nextLink'] -and $b.'@odata.nextLink' -and $b.PSObject.Properties['value']) {
+                # more than one page (e.g. a group with more than 100 members): follow the remaining pages
+                try { $more = @(Invoke-AsoGraph -Tenant $Tenant -Uri ([string]$b.'@odata.nextLink')); $b = [pscustomobject]@{ value = @(@($b.value) + $more) } } catch { }
+            }
+            $out[$id] = $b
         }
     }
     $out

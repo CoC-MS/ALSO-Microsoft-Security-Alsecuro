@@ -334,9 +334,18 @@ window.addEventListener('hashchange',function(){readHash();fillCat();fillSub();d
     Export-Utf8NoBomFile -Path $Path -Content $html
 }
 
+function Export-AsoTenantReports {
+    # ONE customer's report pages (detail pages + overview) - fast; used when a report is opened and after that customer's assessment
+    param([Parameter(Mandatory)]$Customer, [string]$OutDir = (Get-AsoSubDir 'reports'))
+    $tdir = Join-Path (Join-Path $OutDir 'tenants') $Customer.TenantId
+    $results = @(Get-AsoAllResultIds | ForEach-Object { Get-AsoResult $Customer.TenantId $_ } | Where-Object { $_ })
+    foreach ($r in $results) { try { Export-AsoDetailReport -Result $r -Path (Join-Path $tdir "$(ConvertTo-AsoSlug $r.Id).html") -BackHref 'index.html' } catch { Write-AsoLog "Report page $($r.Id) for $($Customer.DisplayName): $($_.Exception.Message)" 'WARN' } }
+    if ($results.Count) { Export-AsoCustomerOverview -Customer $Customer -Results $results -Path (Join-Path $tdir 'index.html') }
+    $results.Count
+}
 function Export-AsoDashboard {
-    <# Writes reports/dashboard.html + reports/tenants/<id>/*.html from stored results. Returns the dashboard path. #>
-    param([string]$OutDir = (Get-AsoSubDir 'reports'))
+    <# Writes reports/dashboard.html (+ every customer's pages unless -SkipTenantPages) from stored results. Returns the dashboard path. #>
+    param([string]$OutDir = (Get-AsoSubDir 'reports'), [switch]$SkipTenantPages)
     $customers = @(Get-AsoCustomers)
     $catalog = Get-AsoAssessmentCatalog
     $rows = New-Object System.Collections.Generic.List[object]
@@ -349,9 +358,9 @@ function Export-AsoDashboard {
             foreach ($k in @($r.Kpis)) { $cells["$($r.Id)|$($k.Key)"] = @{ v = $k.Value; s = $k.Severity; u = $k.Unit } }
             foreach ($f in @($r.Findings)) { $allF.Add($f); $fcx = Get-AsoCategory $r.Id $(if ($r.Id -eq 'AzureBaseline') { ([string]$f.Title) -replace '^Azure: ', '' } else { '' }); $findAll.Add([pscustomobject]@{ Customer = $c.DisplayName; CustomerId = $c.TenantId; Cat = $fcx.Cat; Sub = $fcx.Sub; Area = $r.Title; Severity = $f.Severity; Title = $f.Title; Count = $f.Count; Href = "tenants/$($c.TenantId)/$(ConvertTo-AsoSlug $r.Id).html" }) }
             $gen = ([datetime]$r.GeneratedUtc).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); if ($gen -gt $latest) { $latest = $gen }
-            Export-AsoDetailReport -Result $r -Path (Join-Path $tdir "$(ConvertTo-AsoSlug $r.Id).html") -BackHref 'index.html'
+            if (-not $SkipTenantPages) { Export-AsoDetailReport -Result $r -Path (Join-Path $tdir "$(ConvertTo-AsoSlug $r.Id).html") -BackHref 'index.html' }
         }
-        if ($results.Count) { Export-AsoCustomerOverview -Customer $c -Results $results -Path (Join-Path $tdir 'index.html') }
+        if ($results.Count -and -not $SkipTenantPages) { Export-AsoCustomerOverview -Customer $c -Results $results -Path (Join-Path $tdir 'index.html') }
         $sev = @{ Critical = 0; High = 0; Medium = 0; Low = 0 }; foreach ($f in $allF) { if ($sev.ContainsKey([string]$f.Severity)) { $sev[[string]$f.Severity]++ } }
         $rows.Add([pscustomobject]@{
                 Id = $c.TenantId; Name = $c.DisplayName; Domain = $c.DefaultDomain; Source = $c.Source; Tags = @($c.Tags); Assessed = [bool]$results.Count; Latest = $latest

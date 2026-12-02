@@ -37,7 +37,7 @@ function New-AsoAlertsResult {
             [pscustomobject]@{
                 Id = [string]$_.id; Severity = [string]$_.severity; Status = [string]$_.status; Title = [string]$_.title; Source = [string]$_.serviceSource; Category = [string]$_.category
                 Created = $created.ToLocalTime().ToString('yyyy-MM-dd HH:mm'); AgeHours = [math]::Max(0, [int][math]::Floor(($now - $created).TotalHours))
-                Updated = if ($_.lastUpdateDateTime) { ([datetime]$_.lastUpdateDateTime).ToString('yyyy-MM-dd HH:mm') } else { '' }
+                Updated = if ($_.lastUpdateDateTime) { ([datetime]$_.lastUpdateDateTime).ToUniversalTime().ToLocalTime().ToString('yyyy-MM-dd HH:mm') } else { '' }
                 AssignedTo = [string]$_.assignedTo; Classification = [string]$_.classification; IncidentId = [string]$_.incidentId; Open = $open; Link = [string]$_.alertWebUrl
                 DetectionSource = [string]$_.detectionSource; Determination = [string]$_.determination; Mitre = (@($_.mitreTechniques) -join ', '); ThreatName = [string]$_.threatName; Tags = (@($_.tags) -join ', '); Assets = (@($_.assets) -join ', ') } })
     $open = @($rows | Where-Object Open); $hc = @($open | Where-Object { $_.Severity -in 'high', 'critical' })
@@ -58,7 +58,7 @@ function New-AsoAlertsResult {
             @($rows | Sort-Object @{e = { -[int]$_.Open } }, @{e = { $rank[$_.Severity] } }, @{e = { $_.AgeHours } })))
     $res.Tables.Add((New-AsoTable 'incidents' 'Incidents' @((New-AsoCol Severity 'Severity' badge), (New-AsoCol Status 'Status' badge), (New-AsoCol Name 'Incident'), (New-AsoCol Classification 'Classification'), (New-AsoCol AssignedTo 'Assigned to'), (New-AsoCol Created 'Created' date), (New-AsoCol Updated 'Updated' date), (New-AsoCol Link 'Defender portal link')) `
             @($Incidents | ForEach-Object { [pscustomobject]@{ Severity = [string]$_.severity; Status = [string]$_.status; Name = [string]$_.displayName; Classification = [string]$_.classification; AssignedTo = [string]$_.assignedTo
-                        Created = if ($_.createdDateTime) { ([datetime]$_.createdDateTime).ToString('yyyy-MM-dd HH:mm') } else { '' }; Updated = if ($_.lastUpdateDateTime) { ([datetime]$_.lastUpdateDateTime).ToString('yyyy-MM-dd HH:mm') } else { '' }; Link = [string]$_.incidentWebUrl } } | Sort-Object Created -Descending)))
+                        Created = if ($_.createdDateTime) { ([datetime]$_.createdDateTime).ToUniversalTime().ToLocalTime().ToString('yyyy-MM-dd HH:mm') } else { '' }; Updated = if ($_.lastUpdateDateTime) { ([datetime]$_.lastUpdateDateTime).ToUniversalTime().ToLocalTime().ToString('yyyy-MM-dd HH:mm') } else { '' }; Link = [string]$_.incidentWebUrl } } | Sort-Object Created -Descending)))
     $res
 }
 
@@ -83,16 +83,25 @@ function Update-AsoAlertsIncremental {
     $oldFmt = $false; if (Test-Path $rawPath) { $peek = @(Read-AsoJson $rawPath); if ($peek.Count -and -not $peek[0].PSObject.Properties['detectionSource']) { $oldFmt = $true } }   # stored before the extra Defender fields existed: pull everything again once
     if (-not (Test-Path $rawPath) -or -not $prev -or $oldFmt) { $r = Invoke-AsoSecurityAlertsAssessment -Tenant $Tenant -Config $Config; Save-AsoResult $r; return [pscustomobject]@{ New = @() } }
     $existing = @(Read-AsoJson $rawPath); $known = @{}; foreach ($a in $existing) { $known[[string]$a.id] = $a }
-    $since = ([datetime]$prev.GeneratedUtc).ToUniversalTime().AddMinutes(-10).ToString('yyyy-MM-ddTHH:mm:ssZ')
+    # poll stamp kept OUTSIDE the customer folder: a poll that finds nothing new writes nothing there (no cache invalidation, no history noise)
+    $stDir = Get-AsoSubDir 'state'; $stFile = Join-Path $stDir "alerts-poll-$(([string]$Tenant.TenantId).ToLowerInvariant()).json"; $st = Read-AsoJson $stFile
+    $sinceBase = if ($st -and $st.pollUtc) { [datetime]$st.pollUtc } else { [datetime]$prev.GeneratedUtc }
+    $since = $sinceBase.ToUniversalTime().AddMinutes(-10).ToString('yyyy-MM-ddTHH:mm:ssZ'); $pollUtc = (Get-Date).ToUniversalTime().ToString('o')
     $changed = @(Invoke-AsoGraph -Tenant $Tenant -Uri "/security/alerts_v2?`$filter=lastUpdateDateTime ge $since&`$top=200" -MaxItems 1000)
-    $new = New-Object System.Collections.Generic.List[object]
+    $new = New-Object System.Collections.Generic.List[object]; $diffN = 0
     foreach ($c in $changed) {
         $raw = ConvertTo-AsoAlertRaw $c
+        if ($known.ContainsKey($raw.id) -and (($known[$raw.id] | ConvertTo-Json -Depth 4 -Compress) -eq ($raw | ConvertTo-Json -Depth 4 -Compress))) { continue }   # seen before, unchanged
+        $diffN++
         if (-not $known.ContainsKey($raw.id) -and $raw.status -ne 'resolved' -and $raw.severity -in 'high', 'critical') { $new.Add([pscustomobject]@{ Tenant = $Tenant.DisplayName; TenantId = $Tenant.TenantId; Id = $raw.id; Title = $raw.title; Severity = $raw.severity; Link = $raw.alertWebUrl; Created = $raw.createdDateTime }) }
         $known[$raw.id] = $raw
     }
     $all = @($known.Values)
     $inc = @(); try { $inc = @(Invoke-AsoGraph -Tenant $Tenant -Uri '/security/incidents?$top=50' -MaxItems 200) } catch { }
+    $incSig = (@($inc | ForEach-Object { "$($_.id)|$($_.status)|$($_.lastUpdateDateTime)" } | Sort-Object) -join ';')
+    $staleHours = ((Get-Date).ToUniversalTime() - ([datetime]$prev.GeneratedUtc).ToUniversalTime()).TotalHours
+    if (-not $diffN -and $st -and [string]$st.incSig -eq $incSig -and $staleHours -lt 1) { Save-AsoJson -Object @{ pollUtc = $pollUtc; incSig = $incSig } -Path $stFile; return [pscustomobject]@{ New = @() } }   # nothing changed (ages are refreshed at least hourly)
+    Save-AsoJson -Object @{ pollUtc = $pollUtc; incSig = $incSig } -Path $stFile
     Save-AsoJson -Object $all -Path $rawPath -Depth 4
     $res = New-AsoAlertsResult -Tenant $Tenant -Alerts $all -Incidents $inc -Days $days -Notes @()
     Save-AsoResult $res

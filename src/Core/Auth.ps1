@@ -291,7 +291,7 @@ function Invoke-AsoBrowserSignIn {
 
     $ProgressPreference = 'SilentlyContinue'
     try {
-        Invoke-RestMethod -Method Post -Uri "https://login.microsoftonline.com/$Authority/oauth2/v2.0/token" -Body @{
+        Invoke-RestMethod -TimeoutSec 30 -Method Post -Uri "https://login.microsoftonline.com/$Authority/oauth2/v2.0/token" -Body @{
             client_id = $ClientId; grant_type = 'authorization_code'; code = $resp['code']; redirect_uri = $redirect; code_verifier = $verifier; scope = $scope }
     } catch {
         $d = ''; try { $d = [string]$_.ErrorDetails.Message } catch { }; if (-not $d) { $d = [string]$_.Exception.Message }
@@ -408,7 +408,10 @@ $script:AsoIppsClient = 'fb78d390-0c51-40cd-8e17-fdbfab77341b'
 $script:AsoIppsScope = 'https://ps.compliance.protection.outlook.com/.default'
 function Connect-AsoIpps {
     param([Parameter(Mandatory)][string]$TenantId, [string]$LoginHint = '')
-    $tok = Invoke-AsoBrowserSignIn -ClientId $script:AsoIppsClient -Scopes @($script:AsoIppsScope) -Authority $TenantId -LoginHint $LoginHint -Prompt '' -RedirectNoSlash -StepTitle 'Purview connected' -StepText 'ALSecuro is now signed in to Security & Compliance for this customer. You can close this tab and go back to ALSecuro.'
+    $tok = $null
+    try { $tok = Invoke-AsoBrowserSignIn -ClientId $script:AsoIppsClient -Scopes @($script:AsoIppsScope) -Authority $TenantId -LoginHint $LoginHint -Prompt '' -RedirectNoSlash -StepTitle 'Purview connected' -StepText 'ALSecuro is now signed in to Security & Compliance for this customer. You can close this tab and go back to ALSecuro.' }
+    catch { if ([string]$_.Exception.Message -notmatch '^InteractionRequired') { throw } }
+    if (-not $tok) { $tok = Invoke-AsoBrowserSignIn -ClientId $script:AsoIppsClient -Scopes @($script:AsoIppsScope) -Authority $TenantId -LoginHint $LoginHint -Prompt 'select_account' -RedirectNoSlash -StepTitle 'Purview connected' -StepText 'ALSecuro is now signed in to Security & Compliance for this customer. You can close this tab and go back to ALSecuro.' }
     $state = Get-AsoAuthState; $tid = $TenantId.ToLowerInvariant()
     $state.Sessions["Ipps|$tid"] = @{ RefreshToken = $tok.refresh_token; Account = ''; HomeTenantId = $tid }
     $state.Tokens["Ipps|$tid|ipps"] = @{ AccessToken = $tok.access_token; Expires = (Get-Date).AddSeconds([int]$tok.expires_in - 120) }
@@ -420,8 +423,8 @@ function Get-AsoIppsToken($Tenant) {
     $c = $state.Tokens["Ipps|$tid|ipps"]; if ($c -and $c.Expires -gt (Get-Date).AddMinutes(20)) { return @{ AccessToken = $c.AccessToken; Expires = $c.Expires } }
     $sess = $state.Sessions["Ipps|$tid"]; if (-not $sess) { return $null }
     $ProgressPreference = 'SilentlyContinue'
-    try { $r = Invoke-RestMethod -Method Post -Uri "https://login.microsoftonline.com/$tid/oauth2/v2.0/token" -Body @{ client_id = $script:AsoIppsClient; grant_type = 'refresh_token'; refresh_token = $sess.RefreshToken; scope = "$($script:AsoIppsScope) offline_access" } }
-    catch { $state.Sessions.Remove("Ipps|$tid"); return $null }
+    try { $r = Invoke-RestMethod -TimeoutSec 30 -Method Post -Uri "https://login.microsoftonline.com/$tid/oauth2/v2.0/token" -Body @{ client_id = $script:AsoIppsClient; grant_type = 'refresh_token'; refresh_token = $sess.RefreshToken; scope = "$($script:AsoIppsScope) offline_access" } }
+    catch { $d = ''; try { $d = [string]$_.ErrorDetails.Message } catch { }; if ($d -match 'invalid_grant|interaction_required|AADSTS(50173|700082|700084|65001)') { $state.Sessions.Remove("Ipps|$tid") }; return $null }
     if ($r.refresh_token) { $sess.RefreshToken = $r.refresh_token }
     $e = (Get-Date).AddSeconds([int]$r.expires_in - 120); $state.Tokens["Ipps|$tid|ipps"] = @{ AccessToken = $r.access_token; Expires = $e }
     @{ AccessToken = $r.access_token; Expires = $e }
@@ -431,6 +434,7 @@ function Get-AsoArmFallbackSession($Tenant) {
     # Azure sessions themselves are never written to disk; this only works when the app was approved for the Azure management API (Connect Azure did that once).
     if ((Get-AsoClientId 'Arm') -ne (Get-AsoClientId 'Graph')) { return $null }
     $s = Get-AsoAuthState; $tid = ([string]$Tenant.TenantId).ToLowerInvariant()
+    if ($s.ArmFallbackFail -and $s.ArmFallbackFail[$tid] -and ((Get-Date) - $s.ArmFallbackFail[$tid]).TotalHours -lt 6) { return $null }   # Azure was refused recently: do not try again every round
     $g = $s.Sessions["Graph|$tid"]; if (-not $g -and $Tenant.Via) { $g = $s.Sessions["Graph|$(([string]$Tenant.Via).ToLowerInvariant())"] }
     $g
 }
@@ -465,17 +469,19 @@ function Get-AsoToken {
     $scope = if ($Resource -in 'arm', 'armwrite') { 'https://management.azure.com/.default' } else { 'https://graph.microsoft.com/.default' }
     $ProgressPreference = 'SilentlyContinue'
     try {
-        $r = Invoke-RestMethod -Method Post -Uri "https://login.microsoftonline.com/$tid/oauth2/v2.0/token" -Body @{
+        $r = Invoke-RestMethod -TimeoutSec 30 -Method Post -Uri "https://login.microsoftonline.com/$tid/oauth2/v2.0/token" -Body @{
             client_id = (Get-AsoClientId $client); grant_type = 'refresh_token'; refresh_token = $sess.RefreshToken; scope = "$scope offline_access" }
     } catch {
         $detail = ''; try { $detail = [string]$_.ErrorDetails.Message } catch { }
-        if ($fromGraph) { throw "NotSignedIn: Azure is not connected for '$($Tenant.DisplayName)' (the Azure management permission was not approved with the customer sign-in). Press Connect Azure on the Customers page. $(if ($detail.Length -gt 160) { $detail.Substring(0, 160) } else { $detail })" }
+        if ($fromGraph) { if (-not $state.ArmFallbackFail) { $state.ArmFallbackFail = [hashtable]::Synchronized(@{}) }; $state.ArmFallbackFail[$tid] = Get-Date; throw "NotSignedIn: Azure is not connected for '$($Tenant.DisplayName)' (the Azure management permission was not approved with the customer sign-in). Press Connect Azure on the Customers page. $(if ($detail.Length -gt 160) { $detail.Substring(0, 160) } else { $detail })" }
         $viaPartner = ($sessKey -ne "$client|$tid")
         if ($viaPartner -and $detail -match 'consent_required|AADSTS(65001|650052|90094|500011|70011)') {
             $state.NeedsConsent[$tid] = $(if ($detail.Length -gt 200) { $detail.Substring(0, 200) } else { $detail })
             Write-AsoLog "Customer '$($Tenant.DisplayName)' has not approved the ALSecuro app yet" 'WARN'
             throw "ConsentRequired: '$($Tenant.DisplayName)' has not approved the ALSecuro app yet. Use Grant access."
         }
+        # GDAP: an MFA / Conditional Access demand of ONE customer must not mark the partner sign-in (and so every GDAP customer) as expired
+        if ($viaPartner -and $detail -notmatch 'invalid_grant.*AADSTS(50173|700082|700084)|AADSTS(50173|700082|700084)') { throw "CustomerSignInBlocked: the sign-in to '$($Tenant.DisplayName)' was refused by this customer (for example MFA or Conditional Access of the customer): $(if ($detail.Length -gt 200) { $detail.Substring(0, 200) } else { $detail })" }
         if ($detail -match 'invalid_grant|interaction_required|consent_required|AADSTS(50173|700082|50076|50079|65001|70043|50078)') {
             $state.NeedsReauth[$sessKey] = $(if ($detail.Length -gt 200) { $detail.Substring(0, 200) } else { $detail })
             Write-AsoLog "Sign-in for '$($Tenant.DisplayName)' needs to be renewed ($sessKey)" 'WARN'
@@ -507,7 +513,11 @@ function Save-AsoTokenCache {
         $enc = ConvertFrom-SecureString (ConvertTo-SecureString $json -AsPlainText -Force)   # DPAPI, CurrentUser scope
         $f = Get-AsoTokenCachePath; $dir = Split-Path $f
         if (-not (Test-Path (Join-Path $dir '.protected'))) { Protect-AsoFolder $dir; Set-Content (Join-Path $dir '.protected') 'x' -Encoding ASCII }
-        [IO.File]::WriteAllText($f, $enc, [Text.Encoding]::ASCII)
+        $m = New-Object System.Threading.Mutex($false, 'ALSecuro-token-cache'); $got = $false
+        try { try { $got = $m.WaitOne(10000) } catch [System.Threading.AbandonedMutexException] { $got = $true }
+            $tmp = "$f.$([guid]::NewGuid().ToString('N')).tmp"; [IO.File]::WriteAllText($tmp, $enc, [Text.Encoding]::ASCII)   # never a half-written cache: write aside, then replace
+            if ([IO.File]::Exists($f)) { [IO.File]::Replace($tmp, $f, [NullString]::Value) } else { [IO.File]::Move($tmp, $f) }
+        } finally { if ($got) { try { $m.ReleaseMutex() } catch { } }; $m.Dispose() }
     } catch { Write-AsoLog "Could not save remembered sign-ins: $($_.Exception.Message)" 'WARN' }
 }
 
@@ -518,7 +528,7 @@ function Restore-AsoTokenCache {
     try {
         $sec = ConvertTo-SecureString ([IO.File]::ReadAllText($f).Trim())
         $json = ConvertFrom-SecureString $sec -AsPlainText; $o = $json | ConvertFrom-Json; $st = Get-AsoAuthState; $n = 0
-        foreach ($p in $o.PSObject.Properties) { $st.Sessions[$p.Name] = @{ RefreshToken = [string]$p.Value.RefreshToken; Account = [string]$p.Value.Account; HomeTenantId = [string]$p.Value.HomeTenantId }; $n++ }
+        foreach ($p in $o.PSObject.Properties) { $st.Sessions[$p.Name] = @{ RefreshToken = [string]$p.Value.RefreshToken; Account = [string]$p.Value.Account; HomeTenantId = [string]$p.Value.HomeTenantId; Scopes = @($p.Value.Scopes | Where-Object { $_ }) }; $n++ }
         Write-AsoLog "Restored $n remembered sign-in(s)"; $n
     } catch { Write-AsoLog "Remembered sign-ins could not be read (different Windows user or corrupted): $($_.Exception.Message)" 'WARN'; 0 }
 }

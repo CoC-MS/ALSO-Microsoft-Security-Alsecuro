@@ -73,7 +73,7 @@ function Invoke-AsoTick {
         catch { $script:QueueText = "Failed to start $($task.Title): $($_.Exception.Message)"; Write-AsoLog "$($task.Title): $($_.Exception.Message)" 'ERROR' }
     } elseif (-not $script:ConsoleProc -and $script:QueueText -like 'Running*') { $script:QueueText = 'Console queue finished. Import the latest reports to see results on the dashboard.' }
     Invoke-AsoScheduler
-    if (((Get-Date) - $script:TokCleanTick).TotalSeconds -ge 60) { $script:TokCleanTick = Get-Date; try { Get-ChildItem (Get-AsoSubDir 'tokens') -Filter 'azrun-*.json' -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt (Get-Date).AddMinutes(-3) } | Remove-Item -Force -ErrorAction SilentlyContinue } catch { } }
+    if (((Get-Date) - $script:TokCleanTick).TotalSeconds -ge 60) { $script:TokCleanTick = Get-Date; try { @(Get-ChildItem (Get-AsoSubDir 'tokens') -Filter 'azrun-*.json' -ErrorAction SilentlyContinue) + @(Get-ChildItem (Get-AsoSubDir 'tokens') -Filter 'ipps-*.json' -ErrorAction SilentlyContinue) | Where-Object { $_.LastWriteTime -lt (Get-Date).AddMinutes(-3) } | Remove-Item -Force -ErrorAction SilentlyContinue } catch { } }
     $cfg = Get-AsoConfig; $iv = [int]$cfg.autoSync.intervalMinutes; if ($iv -lt 5) { $iv = 60 }
     if ($cfg.autoSync.enabled -ne $false -and ((Get-Date) - $script:SyncTick).TotalMinutes -ge $iv -and $script:ActiveJobs.Count -eq 0) { [void](Start-AsoSyncJob $false) }
 }
@@ -113,7 +113,7 @@ function Invoke-AsoScheduler {
     # 2b) New customers: assess them as soon as they are signed in (read-only, no deep scan). Once per customer per run; a few at a time.
     if (($now - $script:NewCustTick).TotalSeconds -ge 8 -and -not @($script:ActiveJobs | Where-Object { $_.Name -like 'Assessment*' }).Count) {
         $script:NewCustTick = $now
-        $cand = @(Get-AsoCustomers | Where-Object { -not $script:AutoAssessed.ContainsKey($_.TenantId) -and ($_.Source -eq 'Demo' -or (Get-AsoSessionState $_) -eq 'signed-in') -and -not (Get-AsoResult $_.TenantId 'TenantSettings') } | Select-Object -First 5)
+        $cand = @(Get-AsoCustomers | Where-Object { -not $script:AutoAssessed.ContainsKey($_.TenantId) } | Where-Object { if (Test-Path -LiteralPath (Join-Path (Join-Path (Get-AsoSubDir 'tenants') ([string]$_.TenantId).ToLowerInvariant()) 'TenantSettings.json')) { $script:AutoAssessed[$_.TenantId] = $true; $false } else { $_.Source -eq 'Demo' -or (Get-AsoSessionState $_) -eq 'signed-in' } } | Select-Object -First 5)
         if ($cand.Count) {
             foreach ($c in $cand) { $script:AutoAssessed[$c.TenantId] = $true }
             Write-AsoLog "New customer(s) - assessing automatically: $(($cand | ForEach-Object { $_.DisplayName }) -join ', ')"
@@ -127,7 +127,8 @@ function Invoke-AsoScheduler {
     if ($ah -gt 0 -and ($now - $script:AssessTick).TotalMinutes -ge 15 -and $busy -eq 0 -and -not $script:ConsoleProc -and $script:ConsoleQueue.Count -eq 0) {
         $script:AssessTick = $now
         $age = @{}
-        $due = @(Get-AsoLiveTenants | ForEach-Object { $res = Get-AsoResult $_.TenantId 'TenantSettings'; $h = if ($res) { ($now.ToUniversalTime() - ([datetime]$res.GeneratedUtc).ToUniversalTime()).TotalHours } else { 1e6 }; $age[$_.TenantId] = $h; $_ } | Where-Object { $age[$_.TenantId] -ge $ah } | Sort-Object { - $age[$_.TenantId] } | Select-Object -First 30)
+        $rowAge = @{}; foreach ($cr in @(Get-AsoCustomerRows)) { $rowAge[$cr.tenantId] = $cr.ageMinutes }
+        $due = @(Get-AsoLiveTenants | ForEach-Object { $am = $rowAge[$_.TenantId]; $h = if ($null -ne $am) { [double]$am / 60 } else { 1e6 }; $age[$_.TenantId] = $h; $_ } | Where-Object { $age[$_.TenantId] -ge $ah } | Sort-Object { - $age[$_.TenantId] } | Select-Object -First 30)
         if ($due.Count) {
             $ids = @(Get-AsoAssessmentCatalog | Where-Object { $_.Id -ne 'SecurityAlerts' } | ForEach-Object { $_.Id }) + 'SecurityAlerts'
             Write-AsoLog "Auto-refresh: assessing $($due.Count) customer(s) older than $ah h (oldest first)"
@@ -154,11 +155,9 @@ function Start-AsoSyncJob([bool]$Force) {
 # ---------- helpers ----------
 $script:AsoRowCache = @{}
 function Get-AsoTenantSig([string]$TenantId) {
-    # cheap change marker of a customer's saved results (file count + newest write time): heavy per-customer numbers are only recomputed when a result really changed
-    $d = Join-Path (Get-AsoSubDir 'tenants') $TenantId.ToLowerInvariant(); if (-not (Test-Path -LiteralPath $d)) { return '0' }
-    $f = @(Get-ChildItem -LiteralPath $d -Filter '*.json' -File -ErrorAction SilentlyContinue); if (-not $f.Count) { return '0' }
-    $mx = 0L; $len = 0L; foreach ($x in $f) { if ($x.LastWriteTimeUtc.Ticks -gt $mx) { $mx = $x.LastWriteTimeUtc.Ticks }; $len += $x.Length }
-    "$($f.Count)|$mx|$len"
+    # cheap change marker: results are always written by replacing the file, which updates the folder time - ONE file-system call per customer per poll
+    $d = Join-Path (Get-AsoSubDir 'tenants') $TenantId.ToLowerInvariant()
+    try { $i = [IO.DirectoryInfo]::new($d); if (-not $i.Exists) { return '0' }; [string]$i.LastWriteTimeUtc.Ticks } catch { '0' }
 }
 function Get-AsoCustomerRows {
     # Polled every few seconds by the app: the expensive part (reading every result file) is cached per customer and only rebuilt when that customer's results changed.
@@ -314,8 +313,9 @@ function Invoke-AsoApi {
         }
         # --- assessments / dashboard ---
         'POST assess' { return Api-Assess $Body }
-        'POST dashboard' { $p = Export-AsoDashboard; return @{ ok = $true; url = '/reports/dashboard.html' } }   # printable HTML report
-        'POST report' { $c = Get-AsoCustomer ([string]$Body.tenantId); if (-not $c) { return New-AsoErr 'Unknown customer.' }; [void](Export-AsoDashboard); $f = Join-Path (Get-AsoSubDir 'reports') "tenants/$($c.TenantId)/index.html"; if (-not (Test-Path $f)) { return New-AsoErr 'No assessment results for this customer yet - run an assessment first.' }; $pg = [string]$Body.page; if ($pg -match '^[A-Za-z0-9]+$' -and (Test-Path (Join-Path (Get-AsoSubDir 'reports') "tenants/$($c.TenantId)/$pg.html"))) { return @{ ok = $true; url = "/reports/tenants/$($c.TenantId)/$pg.html" } }; return @{ ok = $true; url = "/reports/tenants/$($c.TenantId)/index.html" } }
+        'POST dashboard' { $r = Start-AsoAsync 'Printable report' { [void](Export-AsoDashboard -SkipTenantPages); [pscustomobject]@{ url = '/reports/dashboard.html' } } @{}; $r.url = '/reports/dashboard.html'; return $r }   # printable HTML report, built in the background
+        'POST report' { $c = Get-AsoCustomer ([string]$Body.tenantId); if (-not $c) { return New-AsoErr 'Unknown customer.' }; [void](Export-AsoTenantReports -Customer $c);   # only THIS customer's pages (fast)
+            $f = Join-Path (Get-AsoSubDir 'reports') "tenants/$($c.TenantId)/index.html"; if (-not (Test-Path $f)) { return New-AsoErr 'No assessment results for this customer yet - run an assessment first.' }; $pg = [string]$Body.page; if ($pg -match '^[A-Za-z0-9]+$' -and (Test-Path (Join-Path (Get-AsoSubDir 'reports') "tenants/$($c.TenantId)/$pg.html"))) { return @{ ok = $true; url = "/reports/tenants/$($c.TenantId)/$pg.html" } }; return @{ ok = $true; url = "/reports/tenants/$($c.TenantId)/index.html" } }
         'POST pim/authcontext' { return Api-PimAuthContext $Body }
         'POST boxreport' { return Api-BoxReport $Body }
         'GET tsettings' { return Api-TSettings $Query }
@@ -341,7 +341,7 @@ function Invoke-AsoApi {
         'GET dashboard' {
             # the dashboard is polled every few seconds: rebuild it only when a customer's results (or the customer list) changed
             $sig = (@(Get-AsoCustomers | ForEach-Object { "$($_.TenantId)=$(Get-AsoTenantSig $_.TenantId)=$($_.AzureStatus)=$($_.DisplayName)=$(Get-AsoSessionState $_)" }) -join ';')
-            if ($script:AsoDashCache -and $script:AsoDashCache.sig -eq $sig -and ((Get-Date) - $script:AsoDashCache.at).TotalMinutes -lt 10) { return $script:AsoDashCache.data }
+            if ($script:AsoDashCache -and $script:AsoDashCache.sig -eq $sig -and ((Get-Date) - $script:AsoDashCache.at).TotalMinutes -lt 60) { return $script:AsoDashCache.data }
             $d = Api-Dashboard; $script:AsoDashCache = @{ sig = $sig; at = Get-Date; data = $d }; return $d }
         'GET owners' { return Api-Owners }
         'GET drill' { return Api-Drill $Query }
@@ -446,7 +446,7 @@ function Api-Security {
     )
     @{
         ok = $true; dataDir = $d; remember = $remember; canRemember = [bool]$IsWindows; locations = $locs
-        memoryOnly = @('Access tokens (about 1 hour, never written to disk)', 'Write-access sign-ins used to deploy policies (never stored, ask again each session)', 'Azure management sign-ins (never stored; when the Azure audit window opens, its short-lived tokens are handed over in a file in the locked data folder\tokens that the window deletes within seconds)')
+        memoryOnly = @('Access tokens (about 1 hour, never written to disk)', 'Azure READ access is derived from the remembered read-only customer sign-in when Azure and Microsoft 365 use the same ALSecuro app (Azure grants access by the signed-in user''s Azure roles - there is no separate read-only Azure permission)', 'Write-access sign-ins used to deploy policies (never stored, ask again each session)', 'Azure management sign-ins (never stored; when the Azure audit window opens, its short-lived tokens are handed over in a file in the locked data folder\tokens that the window deletes within seconds)')
         leaves = @('login.microsoftonline.com - Microsoft sign-in', 'graph.microsoft.com - reading (and, only when you deploy, changing) customer tenant settings', 'management.azure.com - Azure subscriptions and the Azure baseline (only if you run it)', 'github.com / codeload.github.com - one-way download of ALSO policies and licensing guides (nothing is uploaded)', 'DNS queries for the verified domains of your customers - email authentication (SPF / DMARC / DKIM) checks', 'github.com (PowerShell releases) - only if you let the tool install PowerShell 7 for your user (Start.cmd or the Deep scan page)')
         network = 'The console listens on 127.0.0.1 only (this computer), on a random port, protected by a one-time secret; it stops after 30 idle minutes.'
         scopes = @($script:AsoBaseScopes); sectionScopes = @($script:AsoSectionScopes.Keys | Sort-Object | ForEach-Object { [pscustomobject]@{ section = (Get-AsoSectionTitle $_); scopes = @($script:AsoSectionScopes[$_]) } }); writeScopes = @($script:AsoWriteScopeByType.Keys | Sort-Object | ForEach-Object { [pscustomobject]@{ type = $_; scopes = @($script:AsoWriteScopeByType[$_]) } }); apps = (Get-AsoAppStatus)
@@ -459,7 +459,7 @@ function Get-AsoApiState {
         jobs = (@($script:ActiveJobs | Where-Object { -not $_.Info.quiet } | ForEach-Object { $_.Info }) + $script:JobHistory.ToArray())
         progress = $script:Progress; queue = $script:QueueText; sync = $script:SyncText
         assessments = @(Get-AsoAssessmentCatalog | ForEach-Object { [pscustomobject]@{ id = $_.Id; title = $_.Title } })
-        busy = ($script:ActiveJobs.Count -gt 0)
+        busy = (@($script:ActiveJobs | Where-Object { -not ($_.Info -and $_.Info.quiet) }).Count -gt 0)
         policyUpdates = @($script:PolicyUpdates); alertSeq = $script:AlertSeq; newAlerts = @($script:NewAlerts.ToArray() | Select-Object -Last 5); alertsText = $script:AlertsText
     }
 }
@@ -494,7 +494,7 @@ function Api-Assess($Body) {
     $ids = @($Body.ids | Where-Object { $_ }); if (-not $ids.Count) { $ids = @(Get-AsoAssessmentCatalog | ForEach-Object { $_.Id }) }
     $auto = [bool]$Body.auto; $skip = $auto -or [bool]$Body.skipSignedOut
     $need = Test-AsoNeedSignIn $targets
-    if ($need.Count) { if ($skip) { $targets = @($targets | Where-Object { $_.DisplayName -notin $need }); if (-not $targets.Count) { return @{ ok = $true } } } else { return New-AsoErr ("These customers need a sign-in first: " + ($need -join ', ')) } }
+    if ($need.Count) { if ($skip) { $needIds = @($targets | Where-Object { $_.Source -ne 'Demo' -and -not (Test-AsoSignedIn -Tenant $_) } | ForEach-Object { $_.TenantId }); $targets = @($targets | Where-Object { $_.TenantId -notin $needIds }); if (-not $targets.Count) { return @{ ok = $true } } } else { return New-AsoErr ("These customers need a sign-in first: " + ($need -join ', ')) } }
     # Permissions on demand: manual runs ask for the missing permissions; automatic runs only use what is already granted.
     $idsBy = @{}
     if (-not ($auto -or [bool]$Body.limitToGranted)) { $ns = New-AsoNeedScopes $targets $ids; if ($ns) { return $ns } }
@@ -508,7 +508,6 @@ function Api-Assess($Body) {
         $targets = @($keepT); if (-not $targets.Count) { return @{ ok = $true } }
     }
     if (-not $auto) { $script:Progress.value = 0 }
-    $script:PendingConsole = @{ tenants = @($targets | Where-Object { $_.Source -ne 'Demo' }); auto = $auto }
     [void](Add-AsoWebJob -Quiet:$auto -Name $(if ($auto) { 'Assessment (auto-refresh)' } else { 'Assessment' }) -Arguments @{ Tenants = @($targets); Ids = @($ids); IdsBy = $idsBy; Auto = $auto } -Script {
             $cfg = Get-AsoConfig; $n = @($AsoArgs.Tenants).Count; $i = 0
             foreach ($t in @($AsoArgs.Tenants)) {
@@ -528,9 +527,9 @@ function Api-Assess($Body) {
                     if ($pre) { if ($pre.Count -gt 0) { try { $nr = Invoke-AsoAzureNativeAssessment -Tenant (Get-AsoCustomer $t.TenantId); if ($nr) { Save-AsoResult $nr } } catch { Write-AsoLog "Azure checks failed for $($t.DisplayName): $($_.Exception.Message)" 'WARN' } }; [pscustomobject]@{ AzureCheck = $t.TenantId; Count = $pre.Count; Error = $pre.Error } }
                 }
             }
-            Stop-AsoDemo; if (-not $AsoArgs.Auto) { Send-AsoMessage 'PROGRESS|100|Assessment finished.' }; [void](Export-AsoDashboard)
+            Stop-AsoDemo; foreach ($t in @($AsoArgs.Tenants)) { try { [void](Export-AsoTenantReports -Customer (Get-AsoCustomer $t.TenantId)) } catch { } }; [pscustomobject]@{ AsoPending = $true; Tenants = @($AsoArgs.Tenants | Where-Object { $_.Source -ne 'Demo' } | ForEach-Object { [string]$_.TenantId }); Auto = [bool]$AsoArgs.Auto };   # this job's own list (parallel batches never mix them up) if (-not $AsoArgs.Auto) { Send-AsoMessage 'PROGRESS|100|Assessment finished.' }   # only the assessed customers' pages
         } -OnDone { param($s)
-            $pc = $script:PendingConsole; $script:PendingConsole = $null; $notes = @(); $n = 0
+            $pco = @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['AsoPending'] })[0]; $pc = if ($pco) { @{ tenants = @(@($pco.Tenants) | ForEach-Object { Get-AsoCustomer $_ } | Where-Object { $_ }); auto = [bool]$pco.Auto } } else { $null }; $notes = @(); $n = 0
             if ($pc -and -not $s.Failed -and @($pc.tenants).Count) {
                 $azure = @{}; foreach ($o in @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['AzureCheck'] })) { $azure[[string]$o.AzureCheck] = $o }
                 $hrs = 24; try { if ((Get-AsoConfig).refresh.azureAuditHours) { $hrs = [double](Get-AsoConfig).refresh.azureAuditHours } } catch { }
@@ -950,7 +949,7 @@ function Api-Library {
 
 function Api-AzureCheck($Body) {
     $t = @(Get-AsoTenantsFromBody $Body -AllIfEmpty | Where-Object { $_.Source -ne 'Demo' }); if (-not $t.Count) { return New-AsoErr 'No customers to check.' }
-    [void](Add-AsoWebJob -Name 'Azure subscriptions check' -Arguments @{ Tenants = @($t) } -Script { foreach ($t in @($AsoArgs.Tenants)) { $r = Invoke-AsoAzurePrecheck -Tenant $t -Force; Send-AsoMessage "$($t.DisplayName): $(if ($r.Count -ge 0) { "$($r.Count) subscription(s)" } else { $r.Error })" } } -OnDone { param($s) 'Azure check finished - customers without subscriptions are skipped automatically.' })
+    [void](Add-AsoWebJob -Name 'Azure subscriptions check' -Arguments @{ Tenants = @($t); All = -not @($Body.tenantIds | Where-Object { $_ }).Count } -Script { foreach ($t in @($AsoArgs.Tenants)) { $r = Invoke-AsoAzurePrecheck -Tenant $t -Force -NoPrompt:([bool]$AsoArgs.All); Send-AsoMessage "$($t.DisplayName): $(if ($r.Count -ge 0) { "$($r.Count) subscription(s)" } else { $r.Error })" } } -OnDone { param($s) 'Azure check finished - customers without subscriptions are skipped automatically.' })
     @{ ok = $true }
 }
 
@@ -1301,7 +1300,7 @@ function Start-AsoPurviewWorker($Tenant) {
         foreach ($old in @(Get-ChildItem -LiteralPath $dir -ErrorAction SilentlyContinue | Where-Object { -not ($_.Name -like 'job-*.ps1' -and $_.LastWriteTime -gt (Get-Date).AddMinutes(-10)) })) { Remove-Item -LiteralPath $old.FullName -Force -ErrorAction SilentlyContinue }   # queued jobs survive a worker restart
         # ALSecuro's own sign-in token when there is one (silent renewal); otherwise the module's Microsoft sign-in
         $tf = ''; try { $it = Get-AsoIppsToken $Tenant; if ($it) { $tf = Join-Path (Get-AsoSubDir 'tokens') ('ipps-' + [guid]::NewGuid().ToString('N') + '.json'); [IO.File]::WriteAllText($tf, (@{ t = $it.AccessToken; exp = $it.Expires.ToString('o'); org = $(if ($Tenant.DefaultDomain) { [string]$Tenant.DefaultDomain } else { [string]$Tenant.TenantId }) } | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding($false))) } } catch { $tf = '' }
-        $w = New-AsoPurviewWorkerCommand -Tenant $Tenant -TokenFile $tf
+        try { $w = New-AsoPurviewWorkerCommand -Tenant $Tenant -TokenFile $tf } catch { if ($tf) { Remove-Item -LiteralPath $tf -Force -ErrorAction SilentlyContinue }; throw }
         $script:PurviewWorkers[$tid] = Start-AsoHiddenRun -Title $w.Title -Command $w.Command -WorkingDirectory $w.WorkingDirectory -LogFile $w.Log
     }
 }
