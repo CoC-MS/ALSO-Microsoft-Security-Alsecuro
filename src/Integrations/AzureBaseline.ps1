@@ -102,6 +102,7 @@ function Start-AsoAzureRemediation {
     if ([string]$Inputs.email -match '^[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+$') { $cmd += " -SecurityContactEmail $(ConvertTo-AsoPsLiteral ([string]$Inputs.email))" }
     if ($ConfirmHighImpact) { $cmd += ' -ConfirmHighImpact' }
     if ($WhatIf) { $cmd += ' -WhatIf' }
+    $lf = Get-AsoAzureRemediationLog $Tenant; if (Test-Path -LiteralPath $lf) { Remove-Item -LiteralPath $lf -Force -ErrorAction SilentlyContinue }   # never show the previous run's log as this run's result
     Start-AsoHiddenRun -Title "ALSecuro - Azure remediation - $($Tenant.DisplayName)" -Command $cmd -WorkingDirectory (Get-AsoAzureDir) -LogFile (Get-AsoAzureRemediationLog $Tenant)
 }
 
@@ -116,6 +117,7 @@ function Start-AsoAzureRollback {
     if (-not $WhatIf -and -not (Test-AsoSignedIn -Tenant $Tenant -Client ArmWrite)) { throw 'NeedsAzureWrite: sign in for Azure changes first.' }
     $cmd = "$(New-AsoAzAuthSnippet -Tenant $Tenant -Write:(-not $WhatIf)); & $(ConvertTo-AsoPsLiteral (Join-Path (Get-AsoAzureDir) 'Invoke-AzureSecurityRollback.ps1')) @auth -SnapshotPath $(ConvertTo-AsoPsLiteral $snap.FullName) -OutputPath $(ConvertTo-AsoPsLiteral $out)"
     if ($WhatIf) { $cmd += ' -WhatIf' } else { $cmd += ' -Force' }   # the app already asked for the typed UNDO: no prompt in a window
+    $lf = Get-AsoAzureRollbackLog $Tenant; if (Test-Path -LiteralPath $lf) { Remove-Item -LiteralPath $lf -Force -ErrorAction SilentlyContinue }
     Start-AsoHiddenRun -Title "ALSecuro - Azure rollback - $($Tenant.DisplayName)" -Command $cmd -WorkingDirectory (Get-AsoAzureDir) -LogFile (Get-AsoAzureRollbackLog $Tenant)
 }
 

@@ -187,6 +187,6 @@ function Invoke-AsoTenantSettingsAssessment {
     if ($unavailable.Count) { $res.Notes.Add("Some settings could not be read (permissions or licence): $($unavailable -join '; '). Sign in again to consent to new read permissions."); if ($res.Status -eq 'Completed') { $res.Status = 'Partial' } }
     $order = @{ Drift = 0; Unavailable = 1; Compliant = 2; Info = 3 }
     $res.Tables.Add((New-AsoTable 'settings' 'Tenant-wide settings' @((New-AsoCol Area 'Area'), (New-AsoCol Setting 'Setting'), (New-AsoCol Status 'Status' badge), (New-AsoCol Severity 'Severity' badge), (New-AsoCol Current 'Current'), (New-AsoCol Expected 'Expected'), (New-AsoCol Why 'Why it matters'), (New-AsoCol Link 'Portal')) `
-            @($rows | Sort-Object @{e = { $order[$_.Status] } }, Area, Setting | Select-Object Area, Setting, Status, Severity, Current, Expected, Why, Link)))
+            @($rows | Sort-Object @{e = { $order[$_.Status] } }, Area, Setting | Select-Object Area, Setting, Status, Severity, Current, Expected, Why, Link, Key)))
     $res
 }

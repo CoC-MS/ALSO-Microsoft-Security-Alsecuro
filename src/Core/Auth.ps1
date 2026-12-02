@@ -157,7 +157,11 @@ function Get-AsoGrantedScopes {
     <# Scopes this tenant's sign-in already has (decoded from the access token). $null = could not be determined. #>
     param([Parameter(Mandatory)]$Tenant, [ValidateSet('graph', 'graphwrite')][string]$Resource = 'graph')
     if ($script:AsoHttpHandler) { return @('*') }
-    try { $tok = Get-AsoToken -Tenant $Tenant -Resource $Resource } catch { return $null }
+    # a failing token request is not repeated for every section / every poll (each try can take long): remembered for 2 minutes
+    if (-not $script:AsoTokFail) { $script:AsoTokFail = @{} }; $fk = "$($Tenant.TenantId)|$Resource"
+    if ($script:AsoTokFail[$fk] -and ((Get-Date) - $script:AsoTokFail[$fk]).TotalMinutes -lt 2) { return $null }
+    try { $tok = Get-AsoToken -Tenant $Tenant -Resource $Resource } catch { $script:AsoTokFail[$fk] = Get-Date; return $null }
+    $script:AsoTokFail.Remove($fk)
     $c = ConvertFrom-AsoJwt $tok; if (-not $c -or -not $c.scp) { return $null }
     $out = @(([string]$c.scp) -split ' ' | Where-Object { $_ })
     # the scopes Microsoft reported at sign-in are remembered on the session: a harmless difference in the token claim must not trigger another prompt

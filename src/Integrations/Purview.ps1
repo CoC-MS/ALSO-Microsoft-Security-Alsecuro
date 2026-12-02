@@ -81,7 +81,7 @@ Set-Content -LiteralPath (Join-Path $jobDir 'worker.alive') -Value (Get-Date).To
 while (((Get-Date) - $idle).TotalMinutes -lt 240) {
     Set-Content -LiteralPath (Join-Path $jobDir 'worker.alive') -Value (Get-Date).ToString('o')
     $job = Get-ChildItem -LiteralPath $jobDir -Filter 'job-*.ps1' -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -First 1
-    if (-not $job) { if ($asoExp -and (Get-Date) -gt $asoExp.AddMinutes(-5)) { break }; Start-Sleep -Milliseconds 700; continue }   # token about to expire and nothing to do: end - the next job starts a new session silently
+    if (-not $job) { if ($asoExp -and (Get-Date) -gt $asoExp.AddMinutes(-5) -and -not (Get-ChildItem -LiteralPath $jobDir -Filter 'job-*.ps1' -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 700; continue }   # token about to expire and nothing to do: end - the next job starts a new session silently
     $idle = Get-Date
     $first = (Get-Content -LiteralPath $job.FullName -TotalCount 1); $logFile = ($first -replace '^#LOG=', '')
     $run = Join-Path $jobDir ('run-' + $job.Name); Move-Item -LiteralPath $job.FullName -Destination $run -Force
