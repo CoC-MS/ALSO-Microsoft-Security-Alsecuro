@@ -329,6 +329,7 @@ function Invoke-AsoApi {
             $ids = @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' }); $ty = @(([string]$Query['types']) -split ',' | Where-Object { $_ -match '^[A-Za-z0-9]+$' })
             $tn = @($ids | ForEach-Object { Get-AsoCustomer $_ } | Where-Object { $_ }); $nw = New-AsoNeedWrite $tn $ty; if ($nw) { return $nw }; return @{ ok = $true } }
         'POST purview/run' { return Api-PurviewRun $Body }
+        'POST purview/warm' { foreach ($c in @(Get-AsoPurviewTenants $Body | Where-Object { $_.Source -ne 'Demo' })) { try { Start-AsoPurviewWorker $c } catch { } }; return @{ ok = $true } }
         'POST purview/list' { return Api-PurviewList $Body }
         'GET purview/rows' { return Api-PurviewRows $Query }
         'POST purview/remove' { return Api-PurviewRemove $Body }
@@ -1058,14 +1059,18 @@ function Test-AsoPurviewWorkerAlive([string]$TenantId) {
     $p = $script:PurviewWorkers[$TenantId]; if (-not $p -or $p.HasExited) { return $false }
     $f = Join-Path (Get-AsoPurviewJobDir $TenantId) 'worker.alive'; (Test-Path -LiteralPath $f) -and (((Get-Date) - (Get-Item -LiteralPath $f).LastWriteTime).TotalSeconds -lt 45)
 }
+function Start-AsoPurviewWorker($Tenant) {
+    $tid = [string]$Tenant.TenantId; $dir = Get-AsoPurviewJobDir $tid
+    if (-not (Test-AsoPurviewWorkerAlive $tid)) {
+        foreach ($old in @(Get-ChildItem -LiteralPath $dir -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $old.FullName -Force -ErrorAction SilentlyContinue }
+        $w = New-AsoPurviewWorkerCommand -Tenant $Tenant
+        $script:PurviewWorkers[$tid] = Start-AsoHiddenRun -Title $w.Title -Command $w.Command -WorkingDirectory $w.WorkingDirectory -LogFile $w.Log
+    }
+}
 function Send-AsoPurviewJob($Cmd) {
     # list / remove jobs go to ONE hidden worker per customer that stays signed in to Security & Compliance (no new sign-in per step)
     $tid = [string]$Cmd.Tenant.TenantId; $dir = Get-AsoPurviewJobDir $tid
-    if (-not (Test-AsoPurviewWorkerAlive $tid)) {
-        foreach ($old in @(Get-ChildItem -LiteralPath $dir -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $old.FullName -Force -ErrorAction SilentlyContinue }
-        $w = New-AsoPurviewWorkerCommand -Tenant $Cmd.Tenant
-        $script:PurviewWorkers[$tid] = Start-AsoHiddenRun -Title $w.Title -Command $w.Command -WorkingDirectory $w.WorkingDirectory -LogFile $w.Log
-    }
+    Start-AsoPurviewWorker $Cmd.Tenant
     if (Test-Path -LiteralPath $Cmd.Log) { Remove-Item -LiteralPath $Cmd.Log -Force -ErrorAction SilentlyContinue }
     Set-Content -LiteralPath $Cmd.Log -Value 'Waiting for the Purview session (a Microsoft sign-in window may open - sign in there)...' -Encoding UTF8
     $f = Join-Path $dir ('job-{0}-{1}.ps1' -f (Get-Date).Ticks, $Cmd.Kind)

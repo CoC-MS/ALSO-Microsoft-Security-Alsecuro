@@ -52,10 +52,13 @@ function Get-AsoPurviewConnectArgs($Tenant, [string]$Upn) {
 
 function Get-AsoPurviewSessionConnect($Tenant, [string]$Upn) {
     # Security & Compliance (IPPS) only: that is all the list / remove jobs need, one sign-in instead of three.
+    # -CommandName loads only the cmdlets the jobs use (the full Security & Compliance proxy has ~1000 and takes much longer); format data is skipped when this module version can
+    $cmds = 'Get-AdminAuditLogConfig,Get-AutoSensitivityLabelPolicy,Get-AutoSensitivityLabelRule,Get-ComplianceTag,Get-DlpCompliancePolicy,Get-DlpComplianceRule,Get-InsiderRiskPolicy,Get-Label,Get-LabelPolicy,Get-RetentionCompliancePolicy,Get-SupervisoryReviewPolicyV2,Get-SupervisoryReviewRule,Remove-AutoSensitivityLabelPolicy,Remove-AutoSensitivityLabelRule,Remove-ComplianceTag,Remove-DlpCompliancePolicy,Remove-InsiderRiskPolicy,Remove-Label,Remove-LabelPolicy,Remove-RetentionCompliancePolicy,Remove-SupervisoryReviewPolicyV2,Remove-SupervisoryReviewRule'
     $c = "Import-Module ExchangeOnlineManagement -ErrorAction Stop`
-Connect-IPPSSession -UserPrincipalName $(ConvertTo-AsoPsLiteral $Upn)"
+`$ippsOpt = @{ CommandName = '$cmds' -split ','; ShowBanner = `$false }; if ((Get-Command Connect-IPPSSession).Parameters.ContainsKey('SkipLoadingFormatData')) { `$ippsOpt['SkipLoadingFormatData'] = `$true }`
+Connect-IPPSSession @ippsOpt -UserPrincipalName $(ConvertTo-AsoPsLiteral $Upn)"
     if ([string]$Tenant.Source -eq 'GDAP' -and $Tenant.DefaultDomain) { $c += " -DelegatedOrganization $(ConvertTo-AsoPsLiteral ([string]$Tenant.DefaultDomain))" }
-    $c + " -ShowBanner:`$false -ErrorAction Stop | Out-Null`
+    $c + " -ErrorAction Stop | Out-Null`
 Write-Host 'Connected to Security & Compliance.'"
 }
 function Get-AsoPurviewJobDir($TenantId) { $d = Join-Path (Get-AsoPurviewDir) "jobs-$TenantId"; if (-not (Test-Path $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }; $d }

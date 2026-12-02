@@ -1456,7 +1456,7 @@ function openDeleteWizard() {
   function draw() { sh.steps = STEPS; sh.idx = STEPS.map(function (x) { return x[0]; }).indexOf(cur); sh.drawHead(); sh.body.textContent = ''; ({ customers: dCust, choose: dChoose, preview: dPreview, delete: dDelete, result: dResult })[cur](); }
   function dCust() { wzCustomerStep(sh, W, function () { W.rows = {}; W.loaded = {}; W.selBy = {}; go('choose'); }); }
   function dChoose() {
-    sh.body.appendChild(el('h4', { text: 'Choose what to delete or change' }));
+    sh.body.appendChild(el('h4', { text: 'Choose what to delete or change' })); if (!W.pvWarmed) { W.pvWarmed = true; api('POST', 'purview/warm', { tenantIds: chosen() }); }
     sh.body.appendChild(el('p', { class: 'muted', text: 'Each tab lists what is really in the tenant - ALSO templates or not. A tab is read when you open it.' }));
     var tabs = el('div', { class: 'ptabs' }), area = el('div'); sh.body.appendChild(tabs); sh.body.appendChild(area);
     var nb = sh.nav(function () { go('customers'); }, function () { go('preview'); }, 'Next: preview', true);
