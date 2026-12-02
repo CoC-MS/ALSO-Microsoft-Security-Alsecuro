@@ -72,8 +72,9 @@ if ($bgPw.Count -ne 2 -or @($bgPw | Where-Object { $_.Secret.Length -ne 32 }).Co
 # ---- Purview command builders + inventory table ----
 $pvDir = Join-Path (Get-AsoSubDir 'sources') 'purview/content/Purview'; New-Item -ItemType Directory -Path $pvDir -Force | Out-Null; Set-Content -Path (Join-Path $pvDir 'Deploy-PurviewBestPractice.ps1') -Value '# test stub'
 $pvT = [pscustomobject]@{ TenantId = '99999999-aaaa-4aaa-8aaa-000000000009'; DisplayName = 'PV Test'; Source = 'Direct'; DefaultDomain = 'pv.onmicrosoft.com' }; [void](Set-AsoCustomer -TenantId $pvT.TenantId -DisplayName 'PV Test' -DefaultDomain 'pv.onmicrosoft.com' -Source Direct -SignedInAs 'admin@pv.onmicrosoft.com')
-$pvC = New-AsoPurviewDeployCommand -Tenant $pvT -Options @{ skipAi = $true; bpOnly = $true } -WhatIf $true
-$pvOk = ($pvC.Command -match 'Deploy-PurviewBestPractice\.ps1') -and ($pvC.Command -match '-WhatIf') -and ($pvC.Command -match '-TenantAdminUpn ''admin@pv.onmicrosoft.com''') -and ($pvC.Command -match '-SkipAIControls') -and ($pvC.Command -match '-BPOnly')
+$pvC = New-AsoPurviewNativeDeployCommand -Tenant $pvT -Options @{ skipDlp = $true } -WhatIf $true
+$pvErr = $null; [void][Management.Automation.Language.Parser]::ParseInput($pvC.Body, [ref]$null, [ref]$pvErr)
+$pvOk = ($pvErr.Count -eq 0) -and ($pvC.Body -match 'New-Label') -and ($pvC.Body -match 'whatIf = \$true') -and ($pvC.Body -match 'dlp = \$false') -and ($pvC.Kind -eq 'deploy')
 $pvL = New-AsoPurviewListCommand -Tenant $pvT -OutFile (Join-Path $pvDir 'x.json'); $pvR = New-AsoPurviewRemoveCommand -Tenant $pvT -InFile 'a.json' -ResultFile 'b.json' -BackupFile 'c.json' -WhatIf $true
 $invTypes = @(Get-AsoInventoryTypes); $secs = @($invTypes | Select-Object -ExpandProperty section -Unique)
 Write-Host ("Purview: deploy command ok={0}, list/remove commands built={1}; inventory: {2} types in {3} sections" -f $pvOk, ($pvL.Command -match 'Get-DlpCompliancePolicy' -and $pvR.Command -match 'Remove-DlpCompliancePolicy'), $invTypes.Count, $secs.Count)
