@@ -50,6 +50,42 @@ function Get-AsoPurviewConnectArgs($Tenant, [string]$Upn) {
     $a
 }
 
+function Get-AsoPurviewSessionConnect($Tenant, [string]$Upn) {
+    # Security & Compliance (IPPS) only: that is all the list / remove jobs need, one sign-in instead of three.
+    $c = "Import-Module ExchangeOnlineManagement -ErrorAction Stop`
+Connect-IPPSSession -UserPrincipalName $(ConvertTo-AsoPsLiteral $Upn)"
+    if ([string]$Tenant.Source -eq 'GDAP' -and $Tenant.DefaultDomain) { $c += " -DelegatedOrganization $(ConvertTo-AsoPsLiteral ([string]$Tenant.DefaultDomain))" }
+    $c + " -ShowBanner:`$false -ErrorAction Stop | Out-Null`
+Write-Host 'Connected to Security & Compliance.'"
+}
+function Get-AsoPurviewJobDir($TenantId) { $d = Join-Path (Get-AsoPurviewDir) "jobs-$TenantId"; if (-not (Test-Path $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }; $d }
+function New-AsoPurviewWorkerCommand {
+    # A hidden worker keeps ONE Security & Compliance session open for a customer and runs the list / remove jobs dropped into its job folder (no new sign-in per step). Ends after 20 idle minutes.
+    param([Parameter(Mandatory)]$Tenant)
+    $root = Get-AsoPurviewRoot; if (-not $root) { throw 'The Purview templates have not been downloaded yet.' }
+    $upn = Get-AsoPurviewAdmin $Tenant; $pre = Get-AsoPurviewPrelude; $dir = Get-AsoPurviewJobDir $Tenant.TenantId
+    $loop = @'
+$jobDir = __DIR__
+$idle = Get-Date
+Set-Content -LiteralPath (Join-Path $jobDir 'worker.alive') -Value (Get-Date).ToString('o')
+while (((Get-Date) - $idle).TotalMinutes -lt 20) {
+    Set-Content -LiteralPath (Join-Path $jobDir 'worker.alive') -Value (Get-Date).ToString('o')
+    $job = Get-ChildItem -LiteralPath $jobDir -Filter 'job-*.ps1' -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -First 1
+    if (-not $job) { Start-Sleep -Milliseconds 700; continue }
+    $idle = Get-Date
+    $first = (Get-Content -LiteralPath $job.FullName -TotalCount 1); $logFile = ($first -replace '^#LOG=', '')
+    $run = Join-Path $jobDir ('run-' + $job.Name); Move-Item -LiteralPath $job.FullName -Destination $run -Force
+    Set-Content -LiteralPath $logFile -Value '' -Encoding UTF8
+    try { & { try { . $run } catch { Write-Host ('ERROR: ' + $_.Exception.Message) } } *>&1 | ForEach-Object { ($_ | Out-String).TrimEnd() } | Add-Content -LiteralPath $logFile -Encoding UTF8 } catch { Add-Content -LiteralPath $logFile -Value ('ERROR: ' + $_.Exception.Message) -Encoding UTF8 }
+    Add-Content -LiteralPath $logFile -Value '##DONE##' -Encoding UTF8
+    Remove-Item -LiteralPath $run -Force -ErrorAction SilentlyContinue
+}
+Remove-Item -LiteralPath (Join-Path $jobDir 'worker.alive') -Force -ErrorAction SilentlyContinue
+'@
+    $loop = $loop.Replace('__DIR__', (ConvertTo-AsoPsLiteral $dir))
+    [pscustomobject]@{ Title = "ALSecuro - Purview session - $($Tenant.DisplayName)"; Command = (@($pre.Lines) + (Get-AsoPurviewSessionConnect $Tenant $upn) + $loop) -join "`
+"; WorkingDirectory = $root; JobDir = $dir; Log = (Get-AsoPurviewLogFile 'worker' $Tenant.TenantId) }
+}
 function New-AsoPurviewDeployCommand {
     param([Parameter(Mandatory)]$Tenant, [hashtable]$Options = @{}, [bool]$WhatIf = $true)
     $root = Get-AsoPurviewRoot; if (-not $root) { throw 'The Purview templates have not been downloaded yet. Open Settings > Policy sources and run "Check for updates now".' }
@@ -72,7 +108,7 @@ function New-AsoPurviewListCommand {
     $body = @'
 $ErrorActionPreference = 'Stop'
 $all = __ALL__
-& __CONNECT__ __CONNARGS__ | Out-Null
+# __CONNECT__
 $tag = '__TAG__'
 function Test-Managed($o) { ([string]$o.Comment + ' ' + [string]$o.Description) -like "*$tag*" -or ([string]$o.Name -match '^(BP|E5-PS)-ALSO') }
 function Cut([string]$t, [int]$n = 140) { if ($t.Length -gt $n) { $t.Substring(0, $n) } else { $t } }
@@ -81,7 +117,15 @@ function Add-Item($kind, $o, [string]$state = '', [string]$info = '', [bool]$ro 
     $n = if ($name) { $name } else { [string]$o.Name }
     $items.Add([pscustomobject]@{ kind = $kind; name = $n; identity = [string]$o.Identity; guid = [string]$o.Guid; info = (Cut ($info + ' ' + [string]$o.Comment + [string]$o.Description).Trim()); managed = [bool](Test-Managed $o); state = $state; readonly = $ro })
 }
-function Read-Area([string]$label, [scriptblock]$sb) { try { & $sb } catch { Write-Host ("Could not read {0}: {1}" -f $label, $_.Exception.Message) -ForegroundColor Yellow } }
+$st = @{ no = 0 }; $areaTotal = __TOTAL__; $started = Get-Date
+function Save-Out { ConvertTo-Json -InputObject $items.ToArray() -Depth 4 | Set-Content -LiteralPath '__OUT__' -Encoding UTF8 }
+function Read-Area([string]$label, [scriptblock]$sb) {
+    $st.no++; $t0 = Get-Date
+    Set-Content -LiteralPath '__OUT__.progress' -Value ("Reading {0} ({1}/{2}) - {3} s so far" -f $label, $st.no, $areaTotal, [int]((Get-Date) - $started).TotalSeconds) -Encoding UTF8
+    Write-Host ("Reading {0}..." -f $label)
+    try { & $sb } catch { Write-Host ("Could not read {0}: {1}" -f $label, $_.Exception.Message) -ForegroundColor Yellow }
+    Write-Host ("  {0}: {1} s, {2} object(s) so far" -f $label, [int]((Get-Date) - $t0).TotalSeconds, $items.Count); Save-Out
+}
 Read-Area 'DLP policies' { foreach ($o in @(Get-DlpCompliancePolicy)) { if ($all -or (Test-Managed $o)) { $kind = if ([string]$o.Name -match 'DSPM for AI|Copilot') { 'DSPM for AI policy' } else { 'DLP policy' }; Add-Item $kind $o ([string]$o.Mode) } } }
 Read-Area 'auto-labeling policies' { foreach ($o in @(Get-AutoSensitivityLabelPolicy)) { if ($all -or (Test-Managed $o)) { Add-Item 'Auto-labeling policy' $o ([string]$o.Mode) ([string]$o.ApplySensitivityLabel) } } }
 Read-Area 'label policies' { foreach ($o in @(Get-LabelPolicy)) { if ($all -or (Test-Managed $o)) { Add-Item 'Label policy' $o ([string]$(if ($o.Enabled -eq $false) { 'Disabled' } else { 'Published' })) } } }
@@ -95,11 +139,14 @@ if ($all) {
     $ai = @($items | Where-Object { $_.kind -eq 'DSPM for AI policy' }).Count
     $items.Add([pscustomobject]@{ kind = 'DSPM for AI status'; name = 'DSPM for AI / Copilot DLP policies'; identity = ''; guid = ''; info = ($ai.ToString() + ' policy/policies found'); managed = $false; state = $(if ($ai) { 'Present' } else { 'None' }); readonly = $true })
 }
-ConvertTo-Json -InputObject @($items) -Depth 4 | Set-Content -LiteralPath '__OUT__' -Encoding UTF8
+Save-Out
+Remove-Item -LiteralPath '__OUT__.progress' -Force -ErrorAction SilentlyContinue
 Write-Host ("Found {0} object(s). ALSecuro reads this list now." -f $items.Count) -ForegroundColor Green
 '@
-    $body = $body.Replace('__ALL__', $(if ($All) { '$true' } else { '$false' })).Replace('__CONNECT__', (ConvertTo-AsoPsLiteral (Join-Path $root 'Modules/Connect-PurviewServices.ps1'))).Replace('__CONNARGS__', (Get-AsoPurviewConnectArgs $Tenant $upn)).Replace('__TAG__', $script:AsoPurviewTag).Replace('__OUT__', ($OutFile -replace "'", "''"))
-    [pscustomobject]@{ Title = "ALSecuro - Purview: read $(if ($All) { 'everything that exists' } else { 'what ALSO deployed' }) - $($Tenant.DisplayName)"; Command = (@($pre.Lines) + (($body -split "`r?`n") -join "`n")) -join "`n"; WorkingDirectory = $root; Log = (Get-AsoPurviewLogFile 'list' $Tenant.TenantId) }
+    $body = $body.Replace('__ALL__', $(if ($All) { '$true' } else { '$false' })).Replace('__TOTAL__', $(if ($All) { '9' } else { '5' })).Replace('__TAG__', $script:AsoPurviewTag).Replace('__OUT__', ($OutFile -replace "'", "''"))
+    $body = (($body -split "`r?`n") -join "`n")
+    $conn = Get-AsoPurviewSessionConnect $Tenant $upn
+    [pscustomobject]@{ Title = "ALSecuro - Purview: read $(if ($All) { 'everything that exists' } else { 'what ALSO deployed' }) - $($Tenant.DisplayName)"; Body = $body.Replace('# __CONNECT__', ''); Command = (@($pre.Lines) + $body.Replace('# __CONNECT__', $conn)) -join "`n"; WorkingDirectory = $root; Log = (Get-AsoPurviewLogFile 'list' $Tenant.TenantId); Kind = 'list'; Tenant = $Tenant }
 }
 
 function New-AsoPurviewRemoveCommand {
@@ -109,7 +156,7 @@ function New-AsoPurviewRemoveCommand {
     $body = @'
 $ErrorActionPreference = 'Stop'
 $whatIf = __WHATIF__
-& __CONNECT__ __CONNARGS__ | Out-Null
+# __CONNECT__
 $todo = @(Get-Content -LiteralPath '__IN__' -Raw | ConvertFrom-Json)
 $order = @{ 'DLP policy' = 1; 'DSPM for AI policy' = 1; 'Auto-labeling policy' = 2; 'Label policy' = 3; 'Sensitivity label' = 4; 'Retention policy' = 5; 'Retention label' = 6; 'Insider Risk policy' = 7; 'Communication compliance policy' = 8 }
 $results = New-Object System.Collections.Generic.List[object]; $backup = New-Object System.Collections.Generic.List[object]
@@ -135,12 +182,13 @@ foreach ($t in @($todo | Sort-Object { $order[$_.kind] })) {
     Write-Host ("{0,-9} {1}: {2}" -f $r.Outcome, $t.kind, $t.name)
     $results.Add([pscustomobject]$r)
 }
-if ($backup.Count) { ConvertTo-Json -InputObject @($backup) -Depth 6 | Set-Content -LiteralPath '__BACKUP__' -Encoding UTF8 }
-ConvertTo-Json -InputObject @($results) -Depth 4 | Set-Content -LiteralPath '__RES__' -Encoding UTF8
+if ($backup.Count) { ConvertTo-Json -InputObject $backup.ToArray() -Depth 6 | Set-Content -LiteralPath '__BACKUP__' -Encoding UTF8 }
+ConvertTo-Json -InputObject $results.ToArray() -Depth 4 | Set-Content -LiteralPath '__RES__' -Encoding UTF8
 Write-Host 'Done - ALSecuro reads the result now. Note: labels that are still published or in use cannot be removed until their policy is gone.' -ForegroundColor Green
 '@
-    $body = $body.Replace('__WHATIF__', $(if ($WhatIf) { '$true' } else { '$false' })).Replace('__CONNECT__', (ConvertTo-AsoPsLiteral (Join-Path $root 'Modules/Connect-PurviewServices.ps1'))).Replace('__CONNARGS__', (Get-AsoPurviewConnectArgs $Tenant $upn)).Replace('__IN__', ($InFile -replace "'", "''")).Replace('__RES__', ($ResultFile -replace "'", "''")).Replace('__BACKUP__', ($BackupFile -replace "'", "''"))
-    [pscustomobject]@{ Title = "ALSecuro - Purview $(if ($WhatIf) { 'removal preview' } else { 'removal' }) - $($Tenant.DisplayName)"; Command = (@($pre.Lines) + $body) -join "`n"; WorkingDirectory = $root; Log = (Get-AsoPurviewLogFile 'remove' $Tenant.TenantId) }
+    $conn = Get-AsoPurviewSessionConnect $Tenant $upn
+    $body = $body.Replace('__WHATIF__', $(if ($WhatIf) { '$true' } else { '$false' })).Replace('__IN__', ($InFile -replace "'", "''")).Replace('__RES__', ($ResultFile -replace "'", "''")).Replace('__BACKUP__', ($BackupFile -replace "'", "''"))
+    [pscustomobject]@{ Title = "ALSecuro - Purview $(if ($WhatIf) { 'removal preview' } else { 'removal' }) - $($Tenant.DisplayName)"; Body = $body.Replace('# __CONNECT__', ''); Command = (@($pre.Lines) + $body.Replace('# __CONNECT__', $conn)) -join "`n"; WorkingDirectory = $root; Log = (Get-AsoPurviewLogFile 'remove' $Tenant.TenantId); Kind = 'remove'; Tenant = $Tenant }
 }
 
 function Read-AsoPurviewJson([string]$Path, [datetime]$NotBefore) {

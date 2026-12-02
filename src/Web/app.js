@@ -1345,7 +1345,7 @@ function openUndoWizard(opts) {
     }
     function find() {
       if (!pvChosen().length) { toast('Tick at least one customer.', true); return; }
-      pvInfo.textContent = ''; pvTable.textContent = ''; pvTb = null; W.pvFound = false; findBtn.disabled = true; var logBox = purviewLogBox('list', pvChosen()); pvInfo.appendChild(logBox); var t0 = Date.now(); sh.busy = true;
+      pvInfo.textContent = ''; pvTable.textContent = ''; pvTb = null; W.pvFound = false; W.pvPartialN = 0; findBtn.disabled = true; var logBox = purviewLogBox('list', pvChosen()); pvInfo.appendChild(logBox); var t0 = Date.now(); sh.busy = true;
       act('purview/list', { tenantIds: pvChosen() }).then(function (r) {
         if (!sh.alive()) { return; } if (!r || r.ok === false) { sh.busy = false; findBtn.disabled = false; pvInfo.textContent = ''; sh.setStatus((r && r.error) || 'Could not start.', 'warn'); return; }
         (function poll() {
@@ -1353,7 +1353,7 @@ function openUndoWizard(opts) {
           Promise.all([api('GET', 'purview/rows?tenants=' + encodeURIComponent(pvChosen().join(','))), api('GET', 'purview/log?kind=list&tenants=' + encodeURIComponent(pvChosen().join(',')))]).then(function (x) {
             if (!sh.alive()) { return; } var p = x[0], lg = (x[1] && x[1].logs) || [], bad = lg.filter(function (l) { return l.done && l.failed; })[0];
             if ((p.pending || []).length && bad) { sh.busy = false; findBtn.disabled = false; sh.setStatus('Purview could not be read for ' + bad.name + ' - see the output.', 'warn'); return; }
-            if ((p.pending || []).length && Date.now() - t0 < 900000) { setTimeout(poll, 3000); return; }
+            if ((p.pending || []).length && Date.now() - t0 < 1500000) { var part = (p.rows || []); if (part.length !== (W.pvPartialN || 0)) { W.pvPartialN = part.length; W.pvRows = part; W.pvFound = true; drawPvTable(); } sh.setStatus((p.progress && p.progress.length ? p.progress.join(' | ') : 'Reading Purview in the background') + ' ...', 'busy'); setTimeout(poll, 2500); return; }
             sh.busy = false; findBtn.disabled = false; logBox.stop(); pvInfo.textContent = ''; W.pvRows = p.rows || []; W.pvFound = true; sh.setStatus(''); drawPvTable();
           });
         })();
@@ -1450,12 +1450,12 @@ function openDeleteWizard() {
     }
     function failSec(sec, m) { W.loaded[sec] = 'error'; area.textContent = ''; area.appendChild(note(m, 'warn')); area.appendChild(btn('Try again', '', function () { W.loaded[sec] = ''; drawArea(); })); }
     function load(sec) {
-      W.loaded[sec] = 'loading'; drawArea(); var t0 = Date.now();
+      W.loaded[sec] = 'loading'; W.pvPartialN = 0; drawArea(); var t0 = Date.now();
       if (sec === 'Purview') {
         act('purview/list', { tenantIds: chosen(), all: true }).then(function (r) {
           if (!r || r.ok === false) { failSec(sec, (r && r.error) || 'Could not start.'); return; }
           if (r.message) { sh.setStatus(r.message, 'busy'); }
-          (function poll() { if (!sh.alive() || W.cur !== sec && false) { return; } Promise.all([api('GET', 'purview/rows?tenants=' + encodeURIComponent(chosen().join(','))), api('GET', 'purview/log?kind=list&tenants=' + encodeURIComponent(chosen().join(',')))]).then(function (x) { var p = x[0], lg = ((x[1] && x[1].logs) || []); if (!sh.alive()) { return; } var failedLog = lg.filter(function (l) { return l.done && l.failed; })[0]; if ((p.pending || []).length && failedLog) { failSec(sec, 'Purview could not be read for ' + failedLog.name + ':\n' + failedLog.text.slice(-1200)); sh.setStatus(''); return; } if ((p.pending || []).length && Date.now() - t0 < 900000) { sh.setStatus('Reading Purview in the background (' + p.pending.join(', ') + ') - if a Microsoft sign-in window opens, sign in there. This list fills in by itself.', 'busy'); setTimeout(poll, 3000); } else { sh.setStatus(''); var allRows = p.rows || []; W.pvStatus = allRows.filter(function (r) { return r.readonly; }); W.rows[sec] = allRows.filter(function (r) { return !r.readonly; }); W.loaded[sec] = 'done'; drawTabs(); if (W.cur === sec) { drawArea(); } } }); })();
+          (function poll() { if (!sh.alive() || W.cur !== sec && false) { return; } Promise.all([api('GET', 'purview/rows?tenants=' + encodeURIComponent(chosen().join(','))), api('GET', 'purview/log?kind=list&tenants=' + encodeURIComponent(chosen().join(',')))]).then(function (x) { var p = x[0], lg = ((x[1] && x[1].logs) || []); if (!sh.alive()) { return; } var failedLog = lg.filter(function (l) { return l.done && l.failed; })[0]; if ((p.pending || []).length && failedLog) { failSec(sec, 'Purview could not be read for ' + failedLog.name + ':\n' + failedLog.text.slice(-1200)); sh.setStatus(''); return; } if ((p.pending || []).length && Date.now() - t0 < 1500000) { var part = (p.rows || []); if (part.length !== (W.pvPartialN || 0)) { W.pvPartialN = part.length; W.pvStatus = part.filter(function (r) { return r.readonly; }); W.rows[sec] = part.filter(function (r) { return !r.readonly; }); var wasLoaded = W.loaded[sec]; W.loaded[sec] = 'done'; drawTabs(); if (W.cur === sec) { drawArea(); } } sh.setStatus((p.progress && p.progress.length ? p.progress.join(' | ') : 'Reading Purview in the background') + ' - if a Microsoft sign-in window opens, sign in there. The list fills in by itself.', 'busy'); setTimeout(poll, 2500); } else { sh.setStatus(''); var allRows = p.rows || []; W.pvStatus = allRows.filter(function (r) { return r.readonly; }); W.rows[sec] = allRows.filter(function (r) { return !r.readonly; }); W.loaded[sec] = 'done'; drawTabs(); if (W.cur === sec) { drawArea(); } } }); })();
         });
         return;
       }
@@ -1805,5 +1805,19 @@ $('#msgbtn').onclick = function () { msgToggle(); };
 function purviewPollResult(tids, t0, alive, onTick) {
   return new Promise(function (resolve) { (function poll() { api('GET', 'purview/result?tenants=' + encodeURIComponent(tids.join(','))).then(function (p) { if (!alive()) { resolve([]); return; } if ((p.pending || []).length && Date.now() - t0 < 1800000) { onTick(p.pending); setTimeout(poll, 3000); } else { resolve(p.rows || []); } }); })(); });
 }
+
+
+/* ---------- ring gauges for the tiles (value inside a ring, status colour + glow) ---------- */
+function ringify(root) {
+  Array.prototype.forEach.call((root || document).querySelectorAll('.tile'), function (t) {
+    if (t.getAttribute('data-ring')) { return; } var v = t.querySelector(':scope > .v'); if (!v) { return; } t.setAttribute('data-ring', '1');
+    var txt = (v.textContent || '').trim(), m = /^(-?[0-9.]+)\s*%$/.exec(txt), ring = el('div', { class: 'ring' }), body = el('div', { class: 'tbody' });
+    ring.style.setProperty('--p', m ? Math.max(0, Math.min(100, parseFloat(m[1]))) : 100); if (/^(n\/a|-)$/i.test(txt)) { t.classList.add('na'); }
+    Array.prototype.slice.call(t.childNodes).forEach(function (k) { if (k === v) { ring.appendChild(v); } else { body.appendChild(k); } });
+    t.appendChild(ring); t.appendChild(body);
+  });
+}
+try { new MutationObserver(function () { ringify(document); }).observe(document.body, { childList: true, subtree: true }); } catch (e) { }
+ringify(document);
 
 })();

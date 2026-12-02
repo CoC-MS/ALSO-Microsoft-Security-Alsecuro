@@ -47,8 +47,8 @@ function Get-AsoLogoDataUri {
 
 function Get-AsoHtmlCss {
 @'
-:root{--bg:#f5f7fa;--panel:#fff;--panel2:#eef2f7;--text:#172033;--muted:#5b6678;--line:#dbe1e8;--accent:#00677f;--violet:#00677f;--orange:#ff7a1a;--hero:linear-gradient(135deg,#e4f6fa 0%,#f3eeff 55%,#fff1e6 100%);--accent-ink:#fff;--ok:#12805c;--okbg:#dff5ec;--warn:#9a6700;--warnbg:#fff1cc;--bad:#b42318;--badbg:#fde3e0;--info:#33527f;--infobg:#e6eefb;--shadow:0 2px 4px rgba(16,42,67,.04),0 10px 28px rgba(16,42,67,.08)}
-[data-theme=dark]{--bg:#0f172a;--panel:#162033;--panel2:#1e2b44;--text:#e8edf7;--muted:#9aa9c6;--line:#2a3757;--accent:#3cc3df;--violet:#3cc3df;--hero:linear-gradient(135deg,#12303d,#162033);--accent-ink:#06142e;--ok:#4ade9f;--okbg:#10382d;--warn:#fbc34a;--warnbg:#3c2f0c;--bad:#ff8a80;--badbg:#431a18;--info:#9db9e8;--infobg:#1c2c4d;--shadow:0 1px 2px rgba(0,0,0,.4),0 4px 14px rgba(0,0,0,.35)}
+:root{--bg:#faf9f8;--panel:#fff;--panel2:#f3f2f1;--text:#242424;--muted:#616161;--line:#e1dfdd;--accent:#0f6cbd;--primary:#0f6cbd;--primary-h:#115ea3;--violet:#0f6cbd;--orange:#c75b00;--hero:#fff;--accent-ink:#fff;--ok:#107c10;--okbg:#dff6dd;--warn:#8a5a00;--warnbg:#fff4ce;--bad:#a4262c;--badbg:#fde7e9;--info:#0f548c;--infobg:#deecf9;--topbar:#1f1f1f;--navbg:#f3f2f1;--shadow:0 1.6px 3.6px rgba(0,0,0,.13),0 .3px .9px rgba(0,0,0,.1)}
+[data-theme=dark]{--bg:#1b1a19;--panel:#292827;--panel2:#323130;--text:#f3f2f1;--muted:#c8c6c4;--line:#484644;--accent:#479ef5;--primary:#115ea3;--primary-h:#0f548c;--violet:#479ef5;--hero:#292827;--accent-ink:#fff;--ok:#6bb700;--okbg:#2b3a1d;--warn:#f7c948;--warnbg:#463a14;--bad:#f1707b;--badbg:#4a2326;--info:#8fc7f5;--infobg:#2a3a4d;--topbar:#141414;--navbg:#201f1e;--shadow:0 1.6px 3.6px rgba(0,0,0,.5),0 .3px .9px rgba(0,0,0,.4)}
 *{box-sizing:border-box}html,body{margin:0}body{font-family:"Segoe UI",system-ui,-apple-system,Roboto,Arial,sans-serif;background:var(--bg);color:var(--text);font-size:14px;line-height:1.45}
 a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
 html.embed header.top,html.embed body:before{display:none}html.embed main{padding-top:10px}
@@ -75,6 +75,38 @@ th{background:var(--panel2);font-weight:600;font-size:12px;color:var(--muted);wh
 .score{display:inline-block;width:46px;height:46px;border-radius:50%;line-height:46px;text-align:center;font-weight:700;border:4px solid var(--info)}.score.ok{border-color:var(--ok)}.score.warn{border-color:var(--warn)}.score.bad{border-color:var(--bad)}
 .note{background:var(--infobg);color:var(--info);border-radius:8px;padding:8px 12px;margin:6px 0;font-size:13px}.muted{color:var(--muted)}.more{padding:10px;text-align:center}
 .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:16px}
+/* ===== Microsoft admin-portal look (same as the app): neutral greys, Segoe UI, flat components, dark top bar, left navigation ===== */
+body{font-family:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,Roboto,Arial,sans-serif;font-size:14px;line-height:1.43}
+body:before{display:none}
+header.top{background:var(--topbar);color:#fff;border-bottom:0;padding:0 16px;height:48px;gap:12px;top:0;backdrop-filter:none}
+header.top .brand{align-items:baseline;gap:8px;color:#fff}header.top .brand b.wm{font-size:26px;color:#fff;font-weight:800;letter-spacing:-.5px}header.top .brand span{color:#c8c6c4;font-size:12px}
+.wm i,.wm .wA,.wm .wL,.wm .wS,.wm .wO{color:inherit;background:none;background-image:none;-webkit-background-clip:border-box;background-clip:border-box}header.top .wm .wA{color:#4fd18b}header.top .wm .wL{color:#a98bff}header.top .wm .wS{color:#5aa0ff}
+header.top a{color:#9fd0ff}header.top .btn{background:transparent;border:0;color:#fff;border-radius:2px;padding:6px 10px}header.top .btn:hover{background:#3b3a39}
+.shell{display:flex;align-items:stretch;min-height:calc(100vh - 48px)}
+#side{width:232px;flex:none;background:var(--navbg);border-right:1px solid var(--line);padding:8px 0;position:sticky;top:48px;align-self:flex-start;height:calc(100vh - 48px);overflow-y:auto}
+#side a{display:block;color:var(--text);padding:7px 16px 7px 13px;border-left:3px solid transparent;font-size:13.5px}#side a:hover{background:var(--panel2);text-decoration:none}#side a.on{background:var(--panel);border-left-color:var(--accent);font-weight:600}
+#side .grp{padding:12px 16px 4px;font-size:12px;color:var(--muted);font-weight:600}
+.shell>main{flex:1;min-width:0}main{padding:20px 28px 28px}h1{font-size:24px;font-weight:600}h2{font-weight:600}.eyebrow{text-transform:none;letter-spacing:0;font-weight:400}
+.card{border-radius:4px;box-shadow:none}.tile{border-radius:4px;box-shadow:none;border:1px solid var(--line);border-left:1px solid var(--line);padding:14px 16px}
+.btn{border-radius:4px;background:var(--panel);border:1px solid #8a8886}.btn.primary{background:var(--primary);border-color:var(--primary);color:#fff}
+.badge{border-radius:2px}.tab{border-radius:2px}.tab.on{background:var(--primary);border-color:var(--primary);color:#fff}
+.bar input,select{border-radius:4px;border:1px solid #8a8886;background:var(--panel);color:var(--text)}
+th{color:var(--text)}.note{border-radius:4px;border-left:4px solid var(--accent)}.cell{border-radius:2px}
+[data-theme] .wm i{background:none!important;background-image:none!important;-webkit-background-clip:border-box!important;background-clip:border-box!important}
+.hero{border-radius:4px;box-shadow:none;background:var(--panel)}td:first-child{min-width:120px}
+html.embed header.top,html.embed #side{display:none}html.embed .shell{min-height:0}
+@media(max-width:900px){#side{width:52px}#side a{overflow:hidden;white-space:nowrap}main{padding:12px}}
+@media print{header.top,#side{display:none}main{padding:0}}
+
+/* ring gauges (shared with the app): value inside a ring, status colour + glow, percentage fills the ring */
+.tile{display:flex;align-items:center;gap:14px;--rc:var(--accent)}.tile.ok{--rc:var(--ok)}.tile.warn{--rc:var(--warn)}.tile.bad{--rc:var(--bad)}.tile.info{--rc:var(--accent)}
+.tile .ring{flex:none;width:66px;height:66px;border-radius:50%;display:grid;place-items:center;position:relative;background:conic-gradient(var(--rc) calc(var(--p,100) * 1%),color-mix(in srgb,var(--rc) 20%,transparent) 0);box-shadow:0 0 14px color-mix(in srgb,var(--rc) 55%,transparent)}
+.tile .ring::before{content:'';position:absolute;inset:6px;border-radius:50%;background:var(--panel)}
+.tile .ring .v{position:relative;font-size:18px;font-weight:600;line-height:1;color:var(--text);text-align:center;max-width:52px;overflow:hidden}
+.tile .tbody{min-width:0}.tile .tbody .l{font-weight:600;color:var(--text)}.tile .tbody .hint{font-size:12px;color:var(--muted)}
+.tile.first{background:var(--primary);border-color:var(--primary);--rc:#fff}.tile.first .ring::before{background:var(--primary)}.tile.first .ring .v,.tile.first .tbody .l,.tile.first .tbody .hint{color:#fff}
+.tile.na .ring{background:color-mix(in srgb,var(--muted) 30%,transparent);box-shadow:none}
+
 '@
 }
 
@@ -83,9 +115,15 @@ function Get-AsoHtmlThemeJs {
 function asoTheme(){var t='light';try{var m=/theme=(dark|light)/.exec(location.hash);if(m){t=m[1];}else{var s=localStorage.getItem('aso-theme');if(s){t=s;}}}catch(e){}
 document.documentElement.setAttribute('data-theme',t);return t;}
 function asoToggle(){var t=document.documentElement.getAttribute('data-theme')==='dark'?'light':'dark';document.documentElement.setAttribute('data-theme',t);try{localStorage.setItem('aso-theme',t);}catch(e){}
-var b=document.getElementById('themeBtn');if(b){b.textContent=t==='dark'?'Light mode':'Dark mode';}}
+asoThemeIcon(t);}
+function asoThemeIcon(t){var b=document.getElementById('themeBtn');if(!b){return;}b.innerHTML=t==='dark'?'<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11z"/></svg>':'<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></svg>';b.title=t==='dark'?'Switch to light mode':'Switch to dark mode';}
 if(/embed=1/.test(location.hash)){document.documentElement.className='embed';}
-asoTheme();
+asoTheme();asoThemeIcon(document.documentElement.getAttribute('data-theme'));
+function asoRingify(root){var ts=(root||document).querySelectorAll('.tile');for(var i=0;i<ts.length;i++){var t=ts[i];if(t.getAttribute('data-ring')||!t.querySelector('.v')){continue;}t.setAttribute('data-ring','1');
+var v=t.querySelector('.v');var txt=(v.textContent||'').trim();var ring=document.createElement('div');ring.className='ring';var m=/^(-?[0-9.]+)\s*%$/.exec(txt);ring.style.setProperty('--p',m?Math.max(0,Math.min(100,parseFloat(m[1]))):100);if(/^(n\/a|-)$/i.test(txt)){t.className+=' na';}
+var body=document.createElement('div');body.className='tbody';var kids=[];for(var j=0;j<t.childNodes.length;j++){kids.push(t.childNodes[j]);}
+kids.forEach(function(k){if(k===v){ring.appendChild(v);}else{body.appendChild(k);}});t.appendChild(ring);t.appendChild(body);}}
+(function(){try{var mo=new MutationObserver(function(){asoRingify(document);});mo.observe(document.documentElement,{childList:true,subtree:true});}catch(e){}document.addEventListener('DOMContentLoaded',function(){asoRingify(document);});})();
 function el(tag,cls,text){var e=document.createElement(tag);if(cls){e.className=cls;}if(text!==undefined&&text!==null){e.textContent=String(text);}return e;}
 function badgeClass(v){v=String(v||'').toLowerCase();
 if(/^(critical|high|bad|expired|gap|non-compliant|noncompliant|expired|weak|none|no mfa)/.test(v)){return 'badge b-bad';}
@@ -94,8 +132,29 @@ if(/^(low|ok|covered|on|compliant|phishing|standard|admin)/.test(v)){return 'bad
 '@
 }
 
+function Get-AsoReportNavHtml {
+    # Left navigation of the report pages: overview + the customer's report pages grouped like the dashboard (Microsoft 365 / Azure), or Dashboard + customers.
+    param([string]$TenantId, [string]$ActiveHref = '', [string]$Mode = 'customer')
+    $e = { param($x) ConvertTo-AsoHtml ([string]$x) }
+    $h = New-Object System.Text.StringBuilder
+    if ($Mode -eq 'dashboard') {
+        [void]$h.Append('<a class="on" href="dashboard.html">Dashboard</a><div class="grp">Customers</div>')
+        foreach ($c in @(Get-AsoCustomers | Sort-Object DisplayName)) { [void]$h.Append("<a href=""tenants/$($c.TenantId)/index.html"">$(& $e $c.DisplayName)</a>") }
+        return $h.ToString()
+    }
+    [void]$h.Append("<a href=""../../dashboard.html"">&larr; Dashboard</a><a href=""index.html""$(if ($ActiveHref -in '', 'index.html') { ' class="on"' })>Customer overview</a>")
+    $cfg = Get-AsoCategoryConfig; $byCat = [ordered]@{}
+    foreach ($id in (Get-AsoAllResultIds)) {
+        $r = Get-AsoResult $TenantId $id; if (-not $r) { continue }
+        $c0 = Get-AsoCategory $id; $ct = @($cfg.categories | Where-Object { $_.id -eq $c0.Cat })[0]; $cn = if ($ct) { [string]$ct.title } else { 'Overview' }
+        if (-not $byCat.Contains($cn)) { $byCat[$cn] = New-Object System.Collections.Generic.List[object] }; $byCat[$cn].Add([pscustomobject]@{ T = [string]$r.Title; H = "$(ConvertTo-AsoSlug $id).html" })
+    }
+    foreach ($k in $byCat.Keys) { [void]$h.Append("<div class=""grp"">$(& $e $k)</div>"); foreach ($i in $byCat[$k]) { [void]$h.Append("<a href=""$($i.H)""$(if ($i.H -eq $ActiveHref) { ' class="on"' })>$(& $e $i.T)</a>") } }
+    $h.ToString()
+}
+
 function Get-AsoHtmlShell {
-    param([string]$Title, [string]$Crumb, [string]$BodyHtml, [string]$DataJson, [string]$Script)
+    param([string]$Title, [string]$Crumb, [string]$BodyHtml, [string]$DataJson, [string]$Script, [string]$NavHtml = '')
     $css = Get-AsoHtmlCss; $theme = Get-AsoHtmlThemeJs
     $t = ConvertTo-AsoHtml $Title; $c = $Crumb
     @"
@@ -103,11 +162,11 @@ function Get-AsoHtmlShell {
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;">
 <title>$t - $($script:AsoBrand)</title><style>$css</style></head><body>
 <header class="top"><div class="brand"><b class="wm"><i class="wA">A</i><i class="wL">L</i><i class="wS">S</i>ecur<i class="wO">o</i></b><span>$($script:AsoBrandSub)</span></div><div>$c</div><div class="spacer"></div>
-<button class="btn" id="themeBtn" onclick="asoToggle()">Dark mode</button></header>
-<main>$BodyHtml</main>
+<button class="btn" id="themeBtn" onclick="asoToggle()" title="Switch theme"></button></header>
+<div class="shell">$(if ($NavHtml) { '<nav id="side">' + $NavHtml + '</nav>' })<main>$BodyHtml</main></div>
 <script type="application/json" id="data">$DataJson</script>
 <script>$theme
-(function(){var b=document.getElementById('themeBtn');if(b){b.textContent=document.documentElement.getAttribute('data-theme')==='dark'?'Light mode':'Dark mode';}})();
+asoThemeIcon(document.documentElement.getAttribute('data-theme'));
 var DATA=JSON.parse(document.getElementById('data').textContent);
 $Script
 </script></body></html>
@@ -185,7 +244,7 @@ var a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{typ
 draw();
 '@
     $crumb = "<a href=""$BackHref"">&larr; Customer overview</a>"
-    $html = Get-AsoHtmlShell -Title $title -Crumb $crumb -BodyHtml $body -DataJson $json -Script $js
+    $html = Get-AsoHtmlShell -Title $title -Crumb $crumb -BodyHtml $body -DataJson $json -Script $js -NavHtml (Get-AsoReportNavHtml -TenantId $Result.TenantId -ActiveHref (Split-Path $Path -Leaf))
     Export-Utf8NoBomFile -Path $Path -Content $html
 }
 
@@ -239,7 +298,7 @@ document.getElementById('freset').onclick=function(){F={cat:'',sub:'',sev:'',q:'
 fillCat();fillSub();draw();
 window.addEventListener('hashchange',function(){readHash();fillCat();fillSub();draw();});
 '@
-    $html = Get-AsoHtmlShell -Title $Customer.DisplayName -Crumb '<a href="../../dashboard.html">&larr; Dashboard</a>' -BodyHtml $body -DataJson (ConvertTo-AsoSafeJsonForHtml $data 12) -Script $js
+    $html = Get-AsoHtmlShell -Title $Customer.DisplayName -Crumb '<a href="../../dashboard.html">&larr; Dashboard</a>' -BodyHtml $body -DataJson (ConvertTo-AsoSafeJsonForHtml $data 12) -Script $js -NavHtml (Get-AsoReportNavHtml -TenantId $Customer.TenantId -ActiveHref 'index.html')
     Export-Utf8NoBomFile -Path $Path -Content $html
 }
 
@@ -304,7 +363,7 @@ var topEl=document.getElementById('top');if(!DATA.Findings.length){topEl.appendC
 function drawTop(){topEl.textContent='';var fl=DATA.Findings.filter(function(f){return findOk(f)&&(!F.cust||f.CustomerId===F.cust);});if(!fl.length){topEl.appendChild(el('div','find','No findings for this filter.'));}fl.slice(0,40).forEach(function(f){var r=el('div','find');r.appendChild(el('span',badgeClass(f.Severity),f.Severity));var d=el('div');var a=el('a','t',f.Title+(f.Count?' ('+f.Count+')':''));a.href=f.Href;d.appendChild(a);d.appendChild(el('div','d',f.Customer+' | '+f.Area));r.appendChild(d);topEl.appendChild(r);});}drawTop();
 '@
     $path = Join-Path $OutDir 'dashboard.html'
-    Export-Utf8NoBomFile -Path $path -Content (Get-AsoHtmlShell -Title 'Dashboard' -Crumb '' -BodyHtml $body -DataJson (ConvertTo-AsoSafeJsonForHtml $data 10) -Script $js)
+    Export-Utf8NoBomFile -Path $path -Content (Get-AsoHtmlShell -Title 'Dashboard' -Crumb '' -BodyHtml $body -DataJson (ConvertTo-AsoSafeJsonForHtml $data 10) -Script $js -NavHtml (Get-AsoReportNavHtml -Mode dashboard))
     $path
 }
 

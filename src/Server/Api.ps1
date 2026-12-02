@@ -1042,9 +1042,30 @@ function Api-TenantDelete($Body) {
 
 $script:PurviewAllMode = @{}; $script:PurviewIndex = @{}; $script:PurviewStart = @{}; $script:PurviewDemoDone = @{}
 function Get-AsoPurviewTenants($Body) { @(Get-AsoTenantsFromBody $Body) }
+$script:PurviewWorkers = @{}
+function Test-AsoPurviewWorkerAlive([string]$TenantId) {
+    $p = $script:PurviewWorkers[$TenantId]; if (-not $p -or $p.HasExited) { return $false }
+    $f = Join-Path (Get-AsoPurviewJobDir $TenantId) 'worker.alive'; (Test-Path -LiteralPath $f) -and (((Get-Date) - (Get-Item -LiteralPath $f).LastWriteTime).TotalSeconds -lt 45)
+}
+function Send-AsoPurviewJob($Cmd) {
+    # list / remove jobs go to ONE hidden worker per customer that stays signed in to Security & Compliance (no new sign-in per step)
+    $tid = [string]$Cmd.Tenant.TenantId; $dir = Get-AsoPurviewJobDir $tid
+    if (-not (Test-AsoPurviewWorkerAlive $tid)) {
+        foreach ($old in @(Get-ChildItem -LiteralPath $dir -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $old.FullName -Force -ErrorAction SilentlyContinue }
+        $w = New-AsoPurviewWorkerCommand -Tenant $Cmd.Tenant
+        $script:PurviewWorkers[$tid] = Start-AsoHiddenRun -Title $w.Title -Command $w.Command -WorkingDirectory $w.WorkingDirectory -LogFile $w.Log
+    }
+    if (Test-Path -LiteralPath $Cmd.Log) { Remove-Item -LiteralPath $Cmd.Log -Force -ErrorAction SilentlyContinue }
+    Set-Content -LiteralPath $Cmd.Log -Value 'Waiting for the Purview session (a Microsoft sign-in window may open - sign in there)...' -Encoding UTF8
+    $f = Join-Path $dir ('job-{0}-{1}.ps1' -f (Get-Date).Ticks, $Cmd.Kind)
+    [IO.File]::WriteAllText($f, ("#LOG=$($Cmd.Log)`n" + $Cmd.Body), (New-Object Text.UTF8Encoding($false)))
+    Write-AsoLog "Purview job queued: $($Cmd.Title)"
+}
 function Add-AsoPurviewConsole($Cmd) {
     # Runs hidden (no console window): the output goes to a log file the app shows; Microsoft sign-in windows still open where a service needs them.
-    $c = $Cmd; if ($c.Log -and (Test-Path -LiteralPath $c.Log)) { Remove-Item -LiteralPath $c.Log -Force -ErrorAction SilentlyContinue }
+    $c = $Cmd
+    if ($c.Kind -in 'list', 'remove') { Send-AsoPurviewJob $c; return }
+    if ($c.Log -and (Test-Path -LiteralPath $c.Log)) { Remove-Item -LiteralPath $c.Log -Force -ErrorAction SilentlyContinue }
     $sb = { Start-AsoHiddenRun -Title $c.Title -Command $c.Command -WorkingDirectory $c.WorkingDirectory -LogFile $c.Log }.GetNewClosure(); Add-AsoConsoleTask $c.Title $sb
 }
 function Get-AsoPurviewLogInfo([string]$Kind, [string]$TenantId) {
@@ -1081,7 +1102,7 @@ function Api-PurviewList($Body) {
     @{ ok = $true; queued = $queued; message = $(if ($queued) { "ALSecuro reads what ALSO deployed in Purview in the background. A Microsoft sign-in window may open - sign in there. This list fills in by itself." } else { '' }) }
 }
 function Api-PurviewRows($Query) {
-    $ids = @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' }); $rows = New-Object System.Collections.Generic.List[object]; $pending = @()
+    $ids = @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' }); $rows = New-Object System.Collections.Generic.List[object]; $pending = @(); $progress = @()
     foreach ($id in $ids) {
         $c = Get-AsoCustomer $id; if (-not $c) { continue }
         $src = $null
@@ -1091,7 +1112,13 @@ function Api-PurviewRows($Query) {
                 (& $m 'Retention policy' 'Mail 7 years' 'demo-ret-1' 'Enabled' $false $false), (& $m 'Retention label' 'Contracts 10 years' 'demo-tag-1' 'KeepAndDelete' $false $false), (& $m 'Insider Risk policy' 'Data theft by departing users' 'demo-ir-1' 'Enabled' $false $false),
                 (& $m 'Audit log status' 'Unified audit log ingestion' 'audit' 'Enabled' $false $true), (& $m 'DSPM for AI status' 'DSPM for AI / Copilot DLP policies' 'dspm' 'Present' $false $true)); if (-not $script:PurviewAllMode[$id]) { $src = @($src | Where-Object { $_.managed }) } } }
         elseif ($script:PurviewStart.ContainsKey($id)) { $src = Read-AsoPurviewJson (Join-Path (Get-AsoPurviewDir) "inventory-$id.json") $script:PurviewStart[$id] }
+        $stillReading = $false
+        if ($c.Source -ne 'Demo' -and $script:PurviewStart.ContainsKey($id)) {
+            $li = Get-AsoPurviewLogInfo 'list' $id; $stillReading = -not $li.done
+            if ($stillReading) { $pf = (Join-Path (Get-AsoPurviewDir) "inventory-$id.json.progress"); $ptxt = if (Test-Path -LiteralPath $pf) { (Get-Content -LiteralPath $pf -Raw).Trim() } else { 'Connecting to Security & Compliance...' }; $progress += "$($c.DisplayName): $ptxt" }
+        }
         if ($null -eq $src) { if ($script:PurviewStart.ContainsKey($id)) { $pending += $c.DisplayName }; continue }
+        if ($stillReading) { $pending += $c.DisplayName }
         foreach ($x in @($src | Where-Object { $_ -and $_.name })) {
             $r = [pscustomobject]@{ Tenant = $c.DisplayName; TenantId = $c.TenantId; State = 'Present'; Type = 'Purview'; Name = [string]$x.name; CurrentId = [string]$x.identity; Detail = ''; Family = ''; Tier = ''; Risk = '' }
             $u = Register-AsoRow $r 'purview'
@@ -1100,7 +1127,7 @@ function Api-PurviewRows($Query) {
             $u | Add-Member -NotePropertyName source -NotePropertyValue $(if ($x.managed) { 'ALSO template' } else { 'Existing' }) -Force; $u | Add-Member -NotePropertyName modified -NotePropertyValue ([string]$x.state) -Force; $u | Add-Member -NotePropertyName readonly -NotePropertyValue ([bool]$x.readonly) -Force; $rows.Add($u)
         }
     }
-    @{ ok = $true; rows = $rows.ToArray(); pending = $pending }
+    @{ ok = $true; rows = $rows.ToArray(); pending = $pending; progress = $progress }
 }
 function Api-PurviewRemove($Body) {
     $sel = @($Body.rowIds | ForEach-Object { $script:PurviewIndex[[string]$_] } | Where-Object { $_ -and -not $_.readonly }); if (-not $sel.Count) { return New-AsoErr 'Select Purview items first.' }
