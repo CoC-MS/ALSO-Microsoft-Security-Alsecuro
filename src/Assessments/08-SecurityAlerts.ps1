@@ -3,9 +3,22 @@
 
 function Get-AsoAlertsRawPath($Tenant) { Join-Path (Get-AsoTenantDir $Tenant.TenantId) 'alerts-raw.json' }
 
+function Get-AsoAlertAssets($a) {
+    # impacted assets from the alert evidence (devices, users, mailboxes, IPs) - shown and filterable like the Defender portal
+    $out = New-Object System.Collections.Generic.List[string]
+    foreach ($e in @($a.evidence)) {
+        $t = [string]$e.'@odata.type'
+        $v = if ($t -like '*deviceEvidence') { [string]$e.deviceDnsName } elseif ($t -like '*userEvidence') { $(if ($e.userAccount.userPrincipalName) { [string]$e.userAccount.userPrincipalName } else { [string]$e.userAccount.accountName }) } elseif ($t -like '*mailboxEvidence') { [string]$e.primaryAddress } elseif ($t -like '*ipEvidence') { [string]$e.ipAddress } else { '' }
+        if ($v -and -not $out.Contains($v)) { $out.Add($v) }
+    }
+    if (-not $out.Count -and $a.assets) { foreach ($x in @($a.assets)) { if ($x -and -not $out.Contains([string]$x)) { $out.Add([string]$x) } } }
+    @($out | Select-Object -First 8)
+}
 function ConvertTo-AsoAlertRaw($a) {
     [pscustomobject]@{ id = [string]$a.id; title = [string]$a.title; severity = [string]$a.severity; status = [string]$a.status; serviceSource = [string]$a.serviceSource; category = [string]$a.category
-        createdDateTime = [string]$a.createdDateTime; lastUpdateDateTime = [string]$a.lastUpdateDateTime; assignedTo = [string]$a.assignedTo; classification = [string]$a.classification; incidentId = [string]$a.incidentId; alertWebUrl = [string]$a.alertWebUrl }
+        createdDateTime = [string]$a.createdDateTime; lastUpdateDateTime = [string]$a.lastUpdateDateTime; assignedTo = [string]$a.assignedTo; classification = [string]$a.classification; incidentId = [string]$a.incidentId; alertWebUrl = [string]$a.alertWebUrl
+        detectionSource = [string]$a.detectionSource; determination = [string]$a.determination; mitreTechniques = @($a.mitreTechniques | ForEach-Object { [string]$_ }); threatName = $(if ($a.threatDisplayName) { [string]$a.threatDisplayName } else { [string]$a.threatFamilyName })
+        tags = @($a.systemTags | ForEach-Object { [string]$_ }); assets = @(Get-AsoAlertAssets $a) }
 }
 
 function New-AsoAlertsResult {
@@ -19,7 +32,8 @@ function New-AsoAlertsResult {
                 Id = [string]$_.id; Severity = [string]$_.severity; Status = [string]$_.status; Title = [string]$_.title; Source = [string]$_.serviceSource; Category = [string]$_.category
                 Created = $created.ToString('yyyy-MM-dd HH:mm'); AgeHours = [int]($now - $created).TotalHours
                 Updated = if ($_.lastUpdateDateTime) { ([datetime]$_.lastUpdateDateTime).ToString('yyyy-MM-dd HH:mm') } else { '' }
-                AssignedTo = [string]$_.assignedTo; Classification = [string]$_.classification; IncidentId = [string]$_.incidentId; Open = $open; Link = [string]$_.alertWebUrl } })
+                AssignedTo = [string]$_.assignedTo; Classification = [string]$_.classification; IncidentId = [string]$_.incidentId; Open = $open; Link = [string]$_.alertWebUrl
+                DetectionSource = [string]$_.detectionSource; Determination = [string]$_.determination; Mitre = (@($_.mitreTechniques) -join ', '); ThreatName = [string]$_.threatName; Tags = (@($_.tags) -join ', '); Assets = (@($_.assets) -join ', ') } })
     $open = @($rows | Where-Object Open); $hc = @($open | Where-Object { $_.Severity -in 'high', 'critical' })
     $new24 = @($rows | Where-Object { $_.AgeHours -le 24 }); $unassigned = @($open | Where-Object { -not $_.AssignedTo -and $_.Severity -in 'high', 'medium' })
     $oldest = ($open | Sort-Object AgeHours -Descending | Select-Object -First 1).AgeHours
@@ -34,7 +48,7 @@ function New-AsoAlertsResult {
     foreach ($n in $Notes) { if ($n) { $res.Notes.Add($n) } }
     $res.Notes.Add("Alerts created in the last $Days days. Refreshed incrementally about every 90 seconds while ALSecuro is open.")
     $res.Tables.Add((New-AsoTable 'alerts' 'Alerts' @((New-AsoCol Severity 'Severity' badge), (New-AsoCol Status 'Status' badge), (New-AsoCol Title 'Alert'), (New-AsoCol Source 'Source'), (New-AsoCol Category 'Category'), (New-AsoCol Created 'Created' date), (New-AsoCol AgeHours 'Age (h)' number),
-                (New-AsoCol AssignedTo 'Assigned to'), (New-AsoCol Classification 'Classification'), (New-AsoCol IncidentId 'Incident'), (New-AsoCol Link 'Defender portal link')) `
+                (New-AsoCol AssignedTo 'Assigned to'), (New-AsoCol Classification 'Classification'), (New-AsoCol Determination 'Determination'), (New-AsoCol DetectionSource 'Detection source'), (New-AsoCol ThreatName 'Threat'), (New-AsoCol Mitre 'MITRE techniques'), (New-AsoCol Tags 'Tags'), (New-AsoCol Assets 'Impacted assets'), (New-AsoCol IncidentId 'Incident'), (New-AsoCol Link 'Defender portal link')) `
             @($rows | Sort-Object @{e = { -[int]$_.Open } }, @{e = { $rank[$_.Severity] } }, @{e = { $_.AgeHours } })))
     $res.Tables.Add((New-AsoTable 'incidents' 'Incidents' @((New-AsoCol Severity 'Severity' badge), (New-AsoCol Status 'Status' badge), (New-AsoCol Name 'Incident'), (New-AsoCol Classification 'Classification'), (New-AsoCol AssignedTo 'Assigned to'), (New-AsoCol Created 'Created' date), (New-AsoCol Updated 'Updated' date), (New-AsoCol Link 'Defender portal link')) `
             @($Incidents | ForEach-Object { [pscustomobject]@{ Severity = [string]$_.severity; Status = [string]$_.status; Name = [string]$_.displayName; Classification = [string]$_.classification; AssignedTo = [string]$_.assignedTo
@@ -60,7 +74,8 @@ function Update-AsoAlertsIncremental {
     if (-not $Config) { $Config = Get-AsoConfig }
     $days = if ($Config.thresholds.alertLookbackDays) { [int]$Config.thresholds.alertLookbackDays } else { 30 }
     $rawPath = Get-AsoAlertsRawPath $Tenant; $prev = Get-AsoResult $Tenant.TenantId 'SecurityAlerts'
-    if (-not (Test-Path $rawPath) -or -not $prev) { $r = Invoke-AsoSecurityAlertsAssessment -Tenant $Tenant -Config $Config; Save-AsoResult $r; return [pscustomobject]@{ New = @() } }
+    $oldFmt = $false; if (Test-Path $rawPath) { $peek = @(Read-AsoJson $rawPath); if ($peek.Count -and -not $peek[0].PSObject.Properties['detectionSource']) { $oldFmt = $true } }   # stored before the extra Defender fields existed: pull everything again once
+    if (-not (Test-Path $rawPath) -or -not $prev -or $oldFmt) { $r = Invoke-AsoSecurityAlertsAssessment -Tenant $Tenant -Config $Config; Save-AsoResult $r; return [pscustomobject]@{ New = @() } }
     $existing = @(Read-AsoJson $rawPath); $known = @{}; foreach ($a in $existing) { $known[[string]$a.id] = $a }
     $since = ([datetime]$prev.GeneratedUtc).ToUniversalTime().AddMinutes(-10).ToString('yyyy-MM-ddTHH:mm:ssZ')
     $changed = @(Invoke-AsoGraph -Tenant $Tenant -Uri "/security/alerts_v2?`$filter=lastUpdateDateTime ge $since&`$top=200" -MaxItems 1000)

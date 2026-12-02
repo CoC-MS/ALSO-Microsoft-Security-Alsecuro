@@ -307,6 +307,7 @@ function Invoke-AsoApi {
         'POST tenant/inventory' { return Api-TenantInventory $Body }
         'GET tenant/policies' { $sec = [string]$Query['section']; return @{ ok = $true; rows = @($script:InvUi | Where-Object { -not $sec -or $_.section -eq $sec }) } }
         'POST tenant/delete' { return Api-TenantDelete $Body }
+        'GET categories' { return @{ ok = $true; categories = @((Get-AsoCategoryConfig).categories) } }
         'GET breakglass' { return Api-BreakGlassState $Query }
         'POST breakglass/setup' { return Api-BreakGlassSetup $Body }
         'GET breakglass/credentials' { $c = @($script:BgCreds); $script:BgCreds = @(); return @{ ok = $true; rows = $c } }
@@ -461,12 +462,17 @@ function Api-Dashboard {
         $ea = Get-AsoKpiMap $res.EnterpriseApps; $sa = Get-AsoKpiMap $res.SecurityAlerts; $ts = Get-AsoKpiMap $res.TenantSettings; $am = Get-AsoKpiMap $res.AuthMethods
         $total = $null; $with = $null; if ($null -ne $ea['appsWithOwner']) { $with = [int]$ea['appsWithOwner']; $total = $with + [int]$ea['noOwner'] }
         $c = Get-AsoCustomer $r.tenantId; $azure = if ($res.AzureBaseline) { "$([int]$az['nonCompliant']) finding(s)" } elseif ($null -eq $c.AzureSubCount -or $c.AzureCheckedUtc -eq $null) { 'not checked' } elseif ([int]$c.AzureSubCount -eq 0) { 'no subscriptions' } else { "$([int]$c.AzureSubCount) subscription(s)" }
+        $dsub = @{ Identity = 0; Devices = 0; Apps = 0; Data = 0 }; $tst = @($res.TenantSettings.Tables | Where-Object { $_.Id -eq 'settings' })[0]
+        foreach ($sr in @($tst.Rows | Where-Object { $_.Status -eq 'Drift' })) { $cx0 = Get-AsoCategory 'TenantSettings' ([string]$sr.Area); if ($dsub.ContainsKey($cx0.Sub)) { $dsub[$cx0.Sub]++ } }
+        $azsubs = @{}; if ($res.AzureBaseline) { $azt2 = @($res.AzureBaseline.Tables | Where-Object { $_.Id -eq 'findings' })[0]; foreach ($ar in @($azt2.Rows | Where-Object { $_.Status -eq 'NonCompliant' })) { $cx0 = Get-AsoCategory 'AzureBaseline' ([string]$ar.Area); $azsubs[$cx0.Sub] = 1 + [int]$azsubs[$cx0.Sub] } }
+        $sg = Get-AsoKpiMap $res.SitesGroups
         $matrix.Add([pscustomobject]@{ tenantId = $r.tenantId; name = $r.name; domain = $r.domain; session = $r.session; action = $r.action; score = $r.score; critical = $r.critical; high = $r.high
                 alertsHigh = $(if ($null -ne $sa['openHighCritical']) { [int]$sa['openHighCritical'] } else { $null }); alertsOpen = $sa['open']; appsOwners = $(if ($null -ne $total) { "$with / $total" } else { '' }); appsNoOwner = $ea['noOwner']
-                secureScore = $ssk['percent']; vulnCritical = $vk['critical']; vulnHigh = $vk['high']; vulnExploit = $vk['exploitable']; drift = $ts['drift']; tsHigh = $ts['highDrift']; azureNc = $az['nonCompliant']; azureHigh = $azHigh; mfaPct = $am['mfaPct']; globalAdmins = $ro['gaActive']; gaEligible = $ro['gaEligible']; permPriv = $ro['permanentPriv']; guestPriv = $ro['guestPriv']; adminNoMfa = $am['adminNoMfa']; adminNoPhish = $am['adminNoPhishRes']; criticalApps = $ea['riskCritical']; dangerousApps = $ea['dangerousAppPerms']; expiredCreds = $ea['expiredCreds']; caGaps = $ca['gaps']; nonCompliant = $dv['nonCompliant']; azure = $azure; plan = $r.plan; lastAssessed = $r.lastAssessed; ageMinutes = $r.ageMinutes; stale = ($null -ne $r.ageMinutes -and $r.ageMinutes -gt ($ah * 90)) })
+                secureScore = $ssk['percent']; vulnCritical = $vk['critical']; vulnHigh = $vk['high']; vulnExploit = $vk['exploitable']; drift = $ts['drift']; tsHigh = $ts['highDrift']; azureNc = $az['nonCompliant']; azureHigh = $azHigh; mfaPct = $am['mfaPct']; globalAdmins = $ro['gaActive']; gaEligible = $ro['gaEligible']; permPriv = $ro['permanentPriv']; guestPriv = $ro['guestPriv']; adminNoMfa = $am['adminNoMfa']; adminNoPhish = $am['adminNoPhishRes']; criticalApps = $ea['riskCritical']; dangerousApps = $ea['dangerousAppPerms']; expiredCreds = $ea['expiredCreds']; caGaps = $ca['gaps']; nonCompliant = $dv['nonCompliant']; inactiveDevices = $dv['inactiveIntune']; unencWindows = $dv['unencryptedWindows']; unencMacOS = $dv['unencryptedmacOS']; unencAndroid = $dv['unencryptedAndroid']; unencIos = $dv['unencryptediOS']; unencTotal = $dv['unencryptedAll']; notUpdated = $dv['notUpdated']
+                inactiveSites = $sg['inactiveSites']; m365NoOwner = $sg['m365NoOwner']; azureStandingOwner = $ro['azureStandingOwner']; azureEligible = $ro['azureEligible']; driftIdentity = $dsub.Identity; driftDevices = $dsub.Devices; driftApps = $dsub.Apps; driftData = $dsub.Data; azSubs = $azsubs; azure = $azure; plan = $r.plan; lastAssessed = $r.lastAssessed; ageMinutes = $r.ageMinutes; stale = ($null -ne $r.ageMinutes -and $r.ageMinutes -gt ($ah * 90)) })
         foreach ($id in (Get-AsoAllResultIds)) {
             $x = Get-AsoResult $r.tenantId $id; if (-not $x -or $id -eq 'SecurityAssessment') { continue }
-            foreach ($f in @($x.Findings)) { if ($f.Severity -in 'Critical', 'High') { $att.Add([pscustomobject]@{ tenantId = $r.tenantId; tenant = $r.name; severity = $f.Severity; area = [string]$x.Title; title = $f.Title; detail = [string]$f.Detail; count = [int]$f.Count; rec = [string]$f.Recommendation }) } }
+            foreach ($f in @($x.Findings)) { if ($f.Severity -in 'Critical', 'High') { $cx1 = Get-AsoCategory $id $(if ($id -eq 'AzureBaseline') { ([string]$f.Title) -replace '^Azure: ', '' } else { '' }); $att.Add([pscustomobject]@{ tenantId = $r.tenantId; tenant = $r.name; resultId = $id; cat = $cx1.Cat; sub = $cx1.Sub; severity = $f.Severity; area = [string]$x.Title; title = $f.Title; detail = [string]$f.Detail; count = [int]$f.Count; rec = [string]$f.Recommendation }) } }
         }
         $tbl = @($res.SecurityAlerts.Tables | Where-Object { $_.Id -eq 'alerts' })[0]
         foreach ($a in @($tbl.Rows)) { if ($a.Open -and $a.Severity -in 'high', 'critical') { $alerts.Add([pscustomobject]@{ tenant = $r.name; severity = [string]$a.Severity; title = $a.Title; source = $a.Source; ageHours = $a.AgeHours; created = $a.Created; status = $a.Status; link = $a.Link }) } }
@@ -477,7 +483,7 @@ function Api-Dashboard {
     @{ ok = $true; generated = (Get-Date).ToString('HH:mm:ss'); generatedUtc = (Get-Date).ToUniversalTime().ToString('o'); refreshHours = $ah
         totals = @{ avgSecureScore = $(if (@($matrix | Where-Object { $null -ne $_.secureScore }).Count) { [math]::Round((@($matrix | Where-Object { $null -ne $_.secureScore }) | Measure-Object secureScore -Average).Average, 1) } else { $null }); customers = $rows.Count; assessed = $assessed.Count; avgScore = $(if ($assessed.Count) { [int][math]::Round(($assessed | Measure-Object score -Average).Average) } else { $null }); critical = [int](($rows | Measure-Object critical -Sum).Sum); high = [int](($rows | Measure-Object high -Sum).Sum)
             alertsHigh = $alerts.Count; keyRisks = @{ vulnCritical = [int](($matrix | Measure-Object vulnCritical -Sum).Sum); vulnHigh = [int](($matrix | Measure-Object vulnHigh -Sum).Sum); vulnExploit = [int](($matrix | Measure-Object vulnExploit -Sum).Sum); gaEligible = [int](($matrix | Measure-Object gaEligible -Sum).Sum); globalAdmins = [int](($matrix | Measure-Object globalAdmins -Sum).Sum); permPriv = [int](($matrix | Measure-Object permPriv -Sum).Sum); adminNoPhish = [int](($matrix | Measure-Object adminNoPhish -Sum).Sum); adminNoMfa = [int](($matrix | Measure-Object adminNoMfa -Sum).Sum); criticalApps = [int](($matrix | Measure-Object criticalApps -Sum).Sum); dangerousApps = [int](($matrix | Measure-Object dangerousApps -Sum).Sum); expiredCreds = [int](($matrix | Measure-Object expiredCreds -Sum).Sum); caGaps = [int](($matrix | Measure-Object caGaps -Sum).Sum); tsDrift = [int](($matrix | Measure-Object drift -Sum).Sum); tsHigh = [int](($matrix | Measure-Object tsHigh -Sum).Sum); azureFindings = [int](($matrix | Measure-Object azureNc -Sum).Sum); azureHigh = [int](($matrix | Measure-Object azureHigh -Sum).Sum) }; reauth = @($rows | Where-Object { $_.action }).Count; stale = @($matrix | Where-Object stale).Count }
-        customers = @($matrix | Sort-Object @{e = { if ($null -eq $_.score) { -1 } else { $_.score } } }); attention = $attSorted; alerts = $alertSorted }
+        customers = @($matrix | Sort-Object @{e = { if ($null -eq $_.score) { -1 } else { $_.score } } }); attention = $attSorted; alerts = $alertSorted; categories = @((Get-AsoCategoryConfig).categories); tiles = @((Get-AsoCategoryConfig).tiles); columns = @((Get-AsoCategoryConfig).columns) }
 }
 
 
@@ -498,6 +504,21 @@ function Api-Drill($Query) {
         vulnCritical  = @{ Title = 'Critical vulnerabilities on devices'; R = 'Vulnerabilities'; T = 'cves'; F = { $_.Severity -eq 'Critical' }; C = 'CveId', 'CvssScore', 'IsExploitAvailable', 'ExposedDevices', 'Software' }
         vulnHigh      = @{ Title = 'High vulnerabilities on devices'; R = 'Vulnerabilities'; T = 'cves'; F = { $_.Severity -eq 'High' }; C = 'CveId', 'CvssScore', 'IsExploitAvailable', 'ExposedDevices', 'Software' }
         vulnExploit   = @{ Title = 'Critical / high vulnerabilities with a known exploit'; R = 'Vulnerabilities'; T = 'cves'; F = { $_.IsExploitAvailable -eq 'Yes' }; C = 'CveId', 'Severity', 'CvssScore', 'ExposedDevices', 'Software' }
+        devNonCompliant = @{ Title = 'Non-compliant devices'; R = 'Devices'; T = 'intune'; F = { $_.Flags -like '*Non-compliant*' }; C = 'Device', 'User', 'OS', 'OSVersion', 'Compliance' }
+        devInactive   = @{ Title = 'Inactive managed devices'; R = 'Devices'; T = 'intune'; F = { $_.Flags -like '*Inactive*' }; C = 'Device', 'User', 'OS', 'LastSync', 'DaysInactive' }
+        devUnencWindows = @{ Title = 'Windows devices without encryption'; R = 'Devices'; T = 'unencrypted'; F = { $_.OS -eq 'Windows' }; C = 'Device', 'User', 'OSVersion', 'Compliance', 'LastSync' }
+        devUnencMacOS = @{ Title = 'macOS devices without encryption'; R = 'Devices'; T = 'unencrypted'; F = { $_.OS -eq 'macOS' }; C = 'Device', 'User', 'OSVersion', 'Compliance', 'LastSync' }
+        devUnencAndroid = @{ Title = 'Android devices without encryption'; R = 'Devices'; T = 'unencrypted'; F = { $_.OS -eq 'Android' }; C = 'Device', 'User', 'OSVersion', 'Compliance', 'LastSync' }
+        devUnencIos   = @{ Title = 'iOS / iPadOS devices without encryption'; R = 'Devices'; T = 'unencrypted'; F = { $_.OS -eq 'iOS' }; C = 'Device', 'User', 'OSVersion', 'Compliance', 'LastSync' }
+        devNotUpdated = @{ Title = 'Devices not updated (behind the newest OS version in the customer)'; R = 'Devices'; T = 'notupdated'; F = { $true }; C = 'OS', 'Device', 'User', 'OSVersion', 'NewestVersion', 'Behind' }
+        inactiveSites = @{ Title = 'Inactive SharePoint sites'; R = 'SitesGroups'; T = 'sites'; F = { $_.Status -like 'Inactive*' }; C = 'Site', 'Status', 'Owner', 'DaysInactive', 'StorageGB' }
+        m365NoOwner   = @{ Title = 'Microsoft 365 groups / Teams without owner'; R = 'SitesGroups'; T = 'groups'; F = { [int]$_.OwnerCount -eq 0 }; C = 'Name', 'Type', 'Flags', 'Members' }
+        azureOwners   = @{ Title = 'Azure standing Owner / User Access Administrator (users)'; R = 'Roles'; T = 'azure'; F = { $_.Role -in 'Owner', 'User Access Administrator' -and $_.State -like 'Active (permanent)*' -and $_.Type -in 'User', 'Guest' }; C = 'Subscription', 'Role', 'Principal', 'Upn', 'State', 'Via' }
+        azureEligible = @{ Title = 'Azure eligible role assignments (PIM)'; R = 'Roles'; T = 'azure'; F = { $_.State -like 'Eligible*' }; C = 'Subscription', 'Role', 'Principal', 'Type', 'State', 'Via' }
+        tsDriftIdentity = @{ Title = 'Identity settings that differ from the baseline'; R = 'TenantSettings'; T = 'settings'; F = { $_.Status -eq 'Drift' -and (Get-AsoCategory 'TenantSettings' ([string]$_.Area)).Sub -eq 'Identity' }; C = 'Area', 'Setting', 'Severity', 'Current', 'Expected' }
+        tsDriftDevices = @{ Title = 'Device settings that differ from the baseline'; R = 'TenantSettings'; T = 'settings'; F = { $_.Status -eq 'Drift' -and (Get-AsoCategory 'TenantSettings' ([string]$_.Area)).Sub -eq 'Devices' }; C = 'Area', 'Setting', 'Severity', 'Current', 'Expected' }
+        tsDriftApps   = @{ Title = 'App settings that differ from the baseline'; R = 'TenantSettings'; T = 'settings'; F = { $_.Status -eq 'Drift' -and (Get-AsoCategory 'TenantSettings' ([string]$_.Area)).Sub -eq 'Apps' }; C = 'Area', 'Setting', 'Severity', 'Current', 'Expected' }
+        tsDriftData   = @{ Title = 'SharePoint / email settings that differ from the baseline'; R = 'TenantSettings'; T = 'settings'; F = { $_.Status -eq 'Drift' -and (Get-AsoCategory 'TenantSettings' ([string]$_.Area)).Sub -eq 'Data' }; C = 'Area', 'Setting', 'Severity', 'Current', 'Expected' }
         caGaps        = @{ Title = 'Conditional Access gaps'; R = 'ConditionalAccess'; T = 'gaps'; F = { $_.Status -notin 'Covered', 'OK', 'Pass' }; C = 'Check', 'Severity', 'Status', 'Detail' }
     }
     $d = $defs[[string]$Query['metric']]; if (-not $d) { return New-AsoErr 'Unknown metric.' }
@@ -702,18 +723,23 @@ function Api-AzureCheck($Body) {
 }
 
 function Api-Alerts($Query) {
+    # All alerts of the last 30 days (capped); the page filters them like the Defender portal (customer, status, severity, sources, category, classification ...).
     $rows = New-Object System.Collections.Generic.List[object]
     foreach ($c in Get-AsoCustomers) {
         $r = Get-AsoResult $c.TenantId 'SecurityAlerts'; if (-not $r) { continue }
         $tbl = @($r.Tables | Where-Object { $_.Id -eq 'alerts' })[0]
-        foreach ($a in @($tbl.Rows)) { $rows.Add([pscustomobject]@{ tenant = $c.DisplayName; severity = $a.Severity; status = $a.Status; title = $a.Title; source = $a.Source; created = $a.Created; ageHours = $a.AgeHours; assignedTo = $a.AssignedTo; link = $a.Link; open = [bool]$a.Open }) }
+        foreach ($a in @($tbl.Rows)) {
+            $rows.Add([pscustomobject]@{ tenant = $c.DisplayName; tenantId = $c.TenantId; severity = [string]$a.Severity; status = [string]$a.Status; title = [string]$a.Title; source = [string]$a.Source; detectionSource = [string]$a.DetectionSource; category = [string]$a.Category
+                    created = [string]$a.Created; ageHours = $a.AgeHours; assignedTo = [string]$a.AssignedTo; classification = [string]$a.Classification; determination = [string]$a.Determination; threat = [string]$a.ThreatName; mitre = [string]$a.Mitre
+                    tags = [string]$a.Tags; assets = [string]$a.Assets; incidentId = [string]$a.IncidentId; link = [string]$a.Link; open = [bool]$a.Open })
+        }
     }
     $mode = [string]$Query['filter']
-    $f = @($rows | Where-Object { $r0 = $_; switch ($mode) { 'all' { $true } 'high' { $r0.open -and $r0.severity -in 'high', 'critical' } default { $r0.open } } } | Sort-Object @{e = { switch ($_.severity) { 'high' { 0 } 'medium' { 1 } 'low' { 2 } default { 3 } } } }, @{e = { [int]$_.ageHours } })
+    $all = @($rows | Sort-Object @{e = { switch ([string]$_.severity) { 'high' { 0 } 'medium' { 1 } 'low' { 2 } default { 3 } } } }, @{e = { [int]$_.ageHours } })
+    $f = if ($mode -eq 'open') { @($all | Where-Object { $_.open }) } elseif ($mode -eq 'high') { @($all | Where-Object { $_.open -and $_.severity -in 'high', 'critical' }) } else { $all }
     $hi = @($rows | Where-Object { $_.open -and $_.severity -in 'high', 'critical' }).Count
-    @{ ok = $true; rows = $f; open = @($rows | Where-Object open).Count; high = $hi; customers = @($rows | Select-Object -ExpandProperty tenant -Unique).Count }
+    @{ ok = $true; rows = @($f | Select-Object -First 5000); open = @($rows | Where-Object open).Count; high = $hi; total = $rows.Count; customers = @($rows | Select-Object -ExpandProperty tenant -Unique).Count }
 }
-
 function Api-AlertsRefresh($Body) {
     $t = @(Get-AsoTenantsFromBody $Body -AllIfEmpty | Where-Object { $_.Source -eq 'Demo' -or (Test-AsoSignedIn -Tenant $_) } | Where-Object { $_.Source -eq 'Demo' -or -not @(Get-AsoMissingScopes -Tenant $_ -Needed (Get-AsoReadScopesFor @('SecurityAlerts'))).Count }); if (-not $t.Count) { return New-AsoErr 'No signed-in customers with the Defender alerts permission (run an assessment and approve the permissions first).' }
     [void](Add-AsoWebJob -Name 'Refresh Defender alerts' -Arguments @{ Tenants = @($t) } -Script {

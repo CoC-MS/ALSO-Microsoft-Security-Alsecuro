@@ -1,0 +1,16 @@
+# Dashboard / report grouping: Microsoft 365 (Identity, Devices, Apps, Data) and Azure (sub-categories by area).
+# Everything is driven by config/report-categories.json so a teammate can re-sort items without code changes.
+
+function Get-AsoCategoryConfig { if (-not $script:AsoCatCfg) { $script:AsoCatCfg = Read-AsoJson (Join-Path (Get-AsoRoot) 'config/report-categories.json') }; $script:AsoCatCfg }
+
+function Get-AsoCategory {
+    <# Returns @{ Cat; Sub } for a result id, optionally refined by an area (setting area / Azure area) or a table id. 'Overview' = shown in the overview strip. #>
+    param([Parameter(Mandatory)][string]$ResultId, [string]$Area, [string]$Table)
+    $cfg = Get-AsoCategoryConfig
+    if ($Table) { $t = @($cfg.tableRules | Where-Object { $_.result -eq $ResultId -and $_.table -eq $Table })[0]; if ($t) { return @{ Cat = [string]$t.cat; Sub = [string]$t.sub } } }
+    if ($Area) { $r = @($cfg.areaRules | Where-Object { $_.result -eq $ResultId -and $_.area -eq $Area })[0]; if ($r) { return @{ Cat = [string]$r.cat; Sub = [string]$r.sub } } }
+    $d = $cfg.resultDefaults.$ResultId
+    if ($d) { return @{ Cat = [string]$d.cat; Sub = [string]$d.sub } }
+    @{ Cat = 'M365'; Sub = 'Identity' }
+}
+function Get-AsoCategoryId([string]$Cat) { $c = @((Get-AsoCategoryConfig).categories | Where-Object { $_.id -eq $Cat -or $_.title -eq $Cat })[0]; if ($c) { [string]$c.id } else { $Cat } }

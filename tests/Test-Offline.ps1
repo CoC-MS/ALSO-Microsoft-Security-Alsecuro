@@ -87,4 +87,13 @@ Write-Host ("Authorize scopes (worst case: every write type + every read section
 if ($encLen -gt 1500 -or $sstr -match 'https://graph\.microsoft\.com/' -or $dup -or $readTwin) { Write-Host '  authorize scope string too long or not normalised' -ForegroundColor Red; $fail++ }
 $guard = $false; try { $huge = 1..120 | ForEach-Object { "Some.Made.Up$_" }; $null = Invoke-AsoBrowserSignIn -ClientId 'x' -Scopes $huge -TimeoutSeconds 1 } catch { $guard = ($_.Exception.Message -match 'Too many permissions') }
 if (-not $guard) { Write-Host '  oversize guard did not trigger' -ForegroundColor Red; $fail++ }
+# ---- categories (Microsoft 365 / Azure) and the new Devices content ----
+$catCfg = Get-AsoCategoryConfig; $subIds = @{}; foreach ($c in $catCfg.categories) { foreach ($sb in $c.subs) { $subIds["$($c.id)|$($sb.id)"] = $true } }
+$badRules = @(@($catCfg.areaRules) + @($catCfg.tableRules) | Where-Object { -not $subIds["$($_.cat)|$($_.sub)"] }).Count
+$badTiles = @($catCfg.tiles | Where-Object { $_.sub -ne '*' -and -not $subIds["$($_.cat)|$($_.sub)"] }).Count
+$ids = @(Get-AsoAssessmentCatalog | ForEach-Object { $_.Id }); $noCat = @($ids | Where-Object { -not $catCfg.resultDefaults.$_ }).Count
+$devR = Get-AsoResult (Get-AsoCustomers)[0].TenantId 'Devices'; $devTables = @($devR.Tables | ForEach-Object { $_.Id })
+$azSub = (Get-AsoCategory 'AzureBaseline' 'Key Vault').Sub; $rolesAz = (Get-AsoCategory 'Roles' -Table 'azure').Cat
+Write-Host ("Categories: {0} tiles, bad rules={1}, bad tiles={2}, results without category={3}; Devices tables: {4}; Key Vault -> {5}; Roles azure table -> {6}" -f @($catCfg.tiles).Count, $badRules, $badTiles, $noCat, ($devTables -join ','), $azSub, $rolesAz)
+if ($badRules -or $badTiles -or $noCat -or ($devTables -notcontains 'encbyos') -or ($devTables -notcontains 'notupdated') -or $azSub -ne 'Key Vault' -or $rolesAz -ne 'Azure') { Write-Host '  category map check failed' -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

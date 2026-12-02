@@ -1,0 +1,564 @@
+{
+ "_comment": "How the Dashboard, Reports and Alerts are grouped. Edit this file to move a result, an area or a tile to another category / sub-category (first matching rule wins). cat = Microsoft 365 or Azure, sub = the sub-category. No re-assessment is needed.",
+ "categories": [
+  {
+   "id": "M365",
+   "title": "Microsoft 365",
+   "subs": [
+    {
+     "id": "Identity",
+     "title": "Identity"
+    },
+    {
+     "id": "Devices",
+     "title": "Devices"
+    },
+    {
+     "id": "Apps",
+     "title": "Apps"
+    },
+    {
+     "id": "Data",
+     "title": "Data"
+    }
+   ]
+  },
+  {
+   "id": "Azure",
+   "title": "Azure",
+   "subs": [
+    {
+     "id": "Access",
+     "title": "Access (IAM / roles)"
+    },
+    {
+     "id": "Compute",
+     "title": "Compute and App Service"
+    },
+    {
+     "id": "Storage",
+     "title": "Storage"
+    },
+    {
+     "id": "Networking",
+     "title": "Networking"
+    },
+    {
+     "id": "Key Vault",
+     "title": "Key Vault"
+    },
+    {
+     "id": "Databases",
+     "title": "Databases (SQL)"
+    },
+    {
+     "id": "Defender for Cloud",
+     "title": "Defender for Cloud"
+    },
+    {
+     "id": "Other",
+     "title": "Other"
+    }
+   ]
+  }
+ ],
+ "resultDefaults": {
+  "Roles": {
+   "cat": "M365",
+   "sub": "Identity"
+  },
+  "AuthMethods": {
+   "cat": "M365",
+   "sub": "Identity"
+  },
+  "InactiveUsers": {
+   "cat": "M365",
+   "sub": "Identity"
+  },
+  "ConditionalAccess": {
+   "cat": "M365",
+   "sub": "Identity"
+  },
+  "Devices": {
+   "cat": "M365",
+   "sub": "Devices"
+  },
+  "Vulnerabilities": {
+   "cat": "M365",
+   "sub": "Devices"
+  },
+  "EnterpriseApps": {
+   "cat": "M365",
+   "sub": "Apps"
+  },
+  "SitesGroups": {
+   "cat": "M365",
+   "sub": "Data"
+  },
+  "TenantSettings": {
+   "cat": "M365",
+   "sub": "Identity"
+  },
+  "AzureBaseline": {
+   "cat": "Azure",
+   "sub": "Other"
+  },
+  "ZeroTrust": {
+   "cat": "M365",
+   "sub": "Identity"
+  },
+  "SecureScore": {
+   "cat": "Overview",
+   "sub": ""
+  },
+  "Licensing": {
+   "cat": "Overview",
+   "sub": ""
+  },
+  "SecurityAlerts": {
+   "cat": "Overview",
+   "sub": ""
+  },
+  "SecurityAssessment": {
+   "cat": "Overview",
+   "sub": ""
+  }
+ },
+ "areaRules": [
+  {
+   "result": "TenantSettings",
+   "area": "Devices",
+   "cat": "M365",
+   "sub": "Devices"
+  },
+  {
+   "result": "TenantSettings",
+   "area": "SharePoint and OneDrive",
+   "cat": "M365",
+   "sub": "Data"
+  },
+  {
+   "result": "TenantSettings",
+   "area": "Email authentication",
+   "cat": "M365",
+   "sub": "Data"
+  },
+  {
+   "result": "TenantSettings",
+   "area": "Applications",
+   "cat": "M365",
+   "sub": "Apps"
+  },
+  {
+   "result": "AzureBaseline",
+   "area": "Access",
+   "cat": "Azure",
+   "sub": "Access"
+  },
+  {
+   "result": "AzureBaseline",
+   "area": "App Service",
+   "cat": "Azure",
+   "sub": "Compute"
+  },
+  {
+   "result": "AzureBaseline",
+   "area": "Storage",
+   "cat": "Azure",
+   "sub": "Storage"
+  },
+  {
+   "result": "AzureBaseline",
+   "area": "Networking",
+   "cat": "Azure",
+   "sub": "Networking"
+  },
+  {
+   "result": "AzureBaseline",
+   "area": "Key Vault",
+   "cat": "Azure",
+   "sub": "Key Vault"
+  },
+  {
+   "result": "AzureBaseline",
+   "area": "SQL",
+   "cat": "Azure",
+   "sub": "Databases"
+  },
+  {
+   "result": "AzureBaseline",
+   "area": "Defender for Cloud",
+   "cat": "Azure",
+   "sub": "Defender for Cloud"
+  }
+ ],
+ "tableRules": [
+  {
+   "result": "Roles",
+   "table": "azure",
+   "cat": "Azure",
+   "sub": "Access"
+  }
+ ],
+ "tiles": [
+  {
+   "key": "globalAdmins",
+   "label": "Global admins - active",
+   "field": "globalAdmins",
+   "sev": "warn",
+   "cat": "M365",
+   "sub": "Identity",
+   "drill": "globalAdmins"
+  },
+  {
+   "key": "gaEligible",
+   "label": "Global admins - eligible (PIM)",
+   "field": "gaEligible",
+   "sev": "warn",
+   "cat": "M365",
+   "sub": "Identity",
+   "drill": "gaEligible"
+  },
+  {
+   "key": "permPriv",
+   "label": "Permanent privileged roles (no PIM)",
+   "field": "permPriv",
+   "sev": "warn",
+   "cat": "M365",
+   "sub": "Identity",
+   "drill": "permPriv"
+  },
+  {
+   "key": "adminNoPhish",
+   "label": "Admins without phishing-resistant MFA",
+   "field": "adminNoPhish",
+   "sev": "bad",
+   "cat": "M365",
+   "sub": "Identity",
+   "drill": "adminNoPhish"
+  },
+  {
+   "key": "adminNoMfa",
+   "label": "Admins without any MFA",
+   "field": "adminNoMfa",
+   "sev": "bad",
+   "cat": "M365",
+   "sub": "Identity",
+   "drill": "adminNoMfa"
+  },
+  {
+   "key": "caGaps",
+   "label": "Conditional Access gaps",
+   "field": "caGaps",
+   "sev": "warn",
+   "cat": "M365",
+   "sub": "Identity",
+   "drill": "caGaps"
+  },
+  {
+   "key": "driftIdentity",
+   "label": "Identity settings off baseline",
+   "field": "driftIdentity",
+   "sev": "warn",
+   "cat": "M365",
+   "sub": "Identity",
+   "drill": "tsDriftIdentity"
+  },
+  {
+   "key": "nonCompliant",
+   "label": "Non-compliant devices",
+   "field": "nonCompliant",
+   "sev": "bad",
+   "cat": "M365",
+   "sub": "Devices",
+   "drill": "devNonCompliant"
+  },
+  {
+   "key": "inactiveDevices",
+   "label": "Inactive managed devices",
+   "field": "inactiveDevices",
+   "sev": "warn",
+   "cat": "M365",
+   "sub": "Devices",
+   "drill": "devInactive"
+  },
+  {
+   "key": "unencryptedWindows",
+   "label": "Windows devices without encryption",
+   "field": "unencWindows",
+   "sev": "bad",
+   "cat": "M365",
+   "sub": "Devices",
+   "drill": "devUnencWindows"
+  },
+  {
+   "key": "unencryptedMacOS",
+   "label": "macOS devices without encryption",
+   "field": "unencMacOS",
+   "sev": "bad",
+   "cat": "M365",
+   "sub": "Devices",
+   "drill": "devUnencMacOS"
+  },
+  {
+   "key": "unencryptedAndroid",
+   "label": "Android devices without encryption",
+   "field": "unencAndroid",
+   "sev": "bad",
+   "cat": "M365",
+   "sub": "Devices",
+   "drill": "devUnencAndroid"
+  },
+  {
+   "key": "unencryptedIos",
+   "label": "iOS / iPadOS devices without encryption",
+   "field": "unencIos",
+   "sev": "bad",
+   "cat": "M365",
+   "sub": "Devices",
+   "drill": "devUnencIos"
+  },
+  {
+   "key": "notUpdated",
+   "label": "Devices not updated (behind newest OS)",
+   "field": "notUpdated",
+   "sev": "warn",
+   "cat": "M365",
+   "sub": "Devices",
+   "drill": "devNotUpdated"
+  },
+  {
+   "key": "vulnCritical",
+   "label": "Critical vulnerabilities (Defender)",
+   "field": "vulnCritical",
+   "sev": "bad",
+   "cat": "M365",
+   "sub": "Devices",
+   "drill": "vulnCritical"
+  },
+  {
+   "key": "vulnHigh",
+   "label": "High vulnerabilities (Defender)",
+   "field": "vulnHigh",
+   "sev": "warn",
+   "cat": "M365",
+   "sub": "Devices",
+   "drill": "vulnHigh"
+  },
+  {
+   "key": "vulnExploit",
+   "label": "Vulnerabilities with known exploit",
+   "field": "vulnExploit",
+   "sev": "bad",
+   "cat": "M365",
+   "sub": "Devices",
+   "drill": "vulnExploit"
+  },
+  {
+   "key": "driftDevices",
+   "label": "Device settings off baseline",
+   "field": "driftDevices",
+   "sev": "warn",
+   "cat": "M365",
+   "sub": "Devices",
+   "drill": "tsDriftDevices"
+  },
+  {
+   "key": "criticalApps",
+   "label": "Apps with critical permissions",
+   "field": "criticalApps",
+   "sev": "bad",
+   "cat": "M365",
+   "sub": "Apps",
+   "drill": "criticalApps"
+  },
+  {
+   "key": "dangerousApps",
+   "label": "Apps with dangerous app permissions",
+   "field": "dangerousApps",
+   "sev": "warn",
+   "cat": "M365",
+   "sub": "Apps",
+   "drill": "dangerousApps"
+  },
+  {
+   "key": "expiredCreds",
+   "label": "Expired app credentials",
+   "field": "expiredCreds",
+   "sev": "warn",
+   "cat": "M365",
+   "sub": "Apps",
+   "drill": "expiredCreds"
+  },
+  {
+   "key": "driftApps",
+   "label": "App settings off baseline",
+   "field": "driftApps",
+   "sev": "warn",
+   "cat": "M365",
+   "sub": "Apps",
+   "drill": "tsDriftApps"
+  },
+  {
+   "key": "inactiveSites",
+   "label": "Inactive SharePoint sites",
+   "field": "inactiveSites",
+   "sev": "warn",
+   "cat": "M365",
+   "sub": "Data",
+   "drill": "inactiveSites"
+  },
+  {
+   "key": "m365NoOwner",
+   "label": "Microsoft 365 groups without owner",
+   "field": "m365NoOwner",
+   "sev": "warn",
+   "cat": "M365",
+   "sub": "Data",
+   "drill": "m365NoOwner"
+  },
+  {
+   "key": "driftData",
+   "label": "SharePoint / email settings off baseline",
+   "field": "driftData",
+   "sev": "warn",
+   "cat": "M365",
+   "sub": "Data",
+   "drill": "tsDriftData"
+  },
+  {
+   "key": "azureStandingOwner",
+   "label": "Azure standing Owner / User Access Administrator",
+   "field": "azureStandingOwner",
+   "sev": "warn",
+   "cat": "Azure",
+   "sub": "Access",
+   "drill": "azureOwners"
+  },
+  {
+   "key": "azureEligible",
+   "label": "Azure eligible role assignments (PIM)",
+   "field": "azureEligible",
+   "sev": "info",
+   "cat": "Azure",
+   "sub": "Access",
+   "drill": "azureEligible"
+  },
+  {
+   "key": "azureFindings",
+   "label": "Azure baseline findings",
+   "field": "azureNc",
+   "sev": "warn",
+   "cat": "Azure",
+   "sub": "*",
+   "drill": "azureFindings"
+  },
+  {
+   "key": "azureHigh",
+   "label": "High-severity Azure findings",
+   "field": "azureHigh",
+   "sev": "bad",
+   "cat": "Azure",
+   "sub": "*",
+   "drill": "azureHigh"
+  }
+ ],
+ "columns": [
+  {
+   "field": "mfaPct",
+   "label": "MFA %",
+   "cat": "M365",
+   "sub": "Identity"
+  },
+  {
+   "field": "globalAdmins",
+   "label": "Global admins (active)",
+   "cat": "M365",
+   "sub": "Identity"
+  },
+  {
+   "field": "gaEligible",
+   "label": "Global admins (eligible, PIM)",
+   "cat": "M365",
+   "sub": "Identity"
+  },
+  {
+   "field": "adminNoPhish",
+   "label": "Admins w/o phishing-resistant MFA",
+   "cat": "M365",
+   "sub": "Identity"
+  },
+  {
+   "field": "permPriv",
+   "label": "Permanent privileged roles",
+   "cat": "M365",
+   "sub": "Identity"
+  },
+  {
+   "field": "caGaps",
+   "label": "CA gaps",
+   "cat": "M365",
+   "sub": "Identity"
+  },
+  {
+   "field": "nonCompliant",
+   "label": "Non-compliant devices",
+   "cat": "M365",
+   "sub": "Devices"
+  },
+  {
+   "field": "unencTotal",
+   "label": "Not encrypted",
+   "cat": "M365",
+   "sub": "Devices"
+  },
+  {
+   "field": "notUpdated",
+   "label": "Not updated",
+   "cat": "M365",
+   "sub": "Devices"
+  },
+  {
+   "field": "vulnCritical",
+   "label": "Critical CVEs",
+   "cat": "M365",
+   "sub": "Devices"
+  },
+  {
+   "field": "vulnHigh",
+   "label": "High CVEs",
+   "cat": "M365",
+   "sub": "Devices"
+  },
+  {
+   "field": "criticalApps",
+   "label": "Apps with critical permissions",
+   "cat": "M365",
+   "sub": "Apps"
+  },
+  {
+   "field": "appsOwners",
+   "label": "Apps with owners",
+   "cat": "M365",
+   "sub": "Apps"
+  },
+  {
+   "field": "inactiveSites",
+   "label": "Inactive sites",
+   "cat": "M365",
+   "sub": "Data"
+  },
+  {
+   "field": "m365NoOwner",
+   "label": "Groups w/o owner",
+   "cat": "M365",
+   "sub": "Data"
+  },
+  {
+   "field": "azure",
+   "label": "Azure",
+   "cat": "Azure",
+   "sub": "*"
+  }
+ ]
+}

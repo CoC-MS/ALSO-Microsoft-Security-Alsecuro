@@ -118,3 +118,8 @@ tests            Test-Offline.ps1, Test-Packages.ps1
 ## Credits and licences
 
 The deep-scan engine is Microsoft's open-source *Zero Trust Assessment* module (MIT, https://github.com/microsoft/zerotrustassessment); it is presented in the tool simply as a deep scan. Policy packages come from the CoC-MS ALSO repositories. See `LICENSE`.
+
+
+**Dashboard and reports in two sections.** The Dashboard and the customer reports are grouped as **Microsoft 365** (Identity, Devices, Apps, Data) and **Azure** (sub-categories by area), with filters for category, sub-category and customer. Secure Score, licences and alert counts stay in an overview strip. Devices include encryption per OS and devices not updated (behind the newest OS version in the same customer) next to the Intune and vulnerability data. The grouping lives in `config/report-categories.json` - move a result, an area or a tile to another category there; no re-assessment is needed.
+
+**Alerts** can be filtered like the Defender portal: customer, status, severity, service source, detection source, category, classification, determination, assigned to, tags, impacted asset, incident ID and time range, with removable filter chips, presets and CSV export.
