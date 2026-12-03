@@ -129,7 +129,21 @@ function Start-AsoAzureRollback {
     $cmd = "$(New-AsoAzAuthSnippet -Tenant $Tenant -Write:(-not $WhatIf)); & $(ConvertTo-AsoPsLiteral (Join-Path (Get-AsoAzureDir) 'Invoke-AzureSecurityRollback.ps1')) @auth -SnapshotPath $(ConvertTo-AsoPsLiteral $snap.FullName) -OutputPath $(ConvertTo-AsoPsLiteral $out)"
     if ($WhatIf) { $cmd += ' -WhatIf' } else { $cmd += ' -Force' }   # the app already asked for the typed UNDO: no prompt in a window
     $lf = Get-AsoAzureRollbackLog $Tenant; if (Test-Path -LiteralPath $lf) { Remove-Item -LiteralPath $lf -Force -ErrorAction SilentlyContinue }
-    Start-AsoHiddenRun -Title "ALSecuro - Azure rollback - $($Tenant.DisplayName)" -Command $cmd -WorkingDirectory (Get-AsoAzureDir) -LogFile (Get-AsoAzureRollbackLog $Tenant)
+    $proc = Start-AsoHiddenRun -Title "ALSecuro - Azure rollback - $($Tenant.DisplayName)" -Command $cmd -WorkingDirectory (Get-AsoAzureDir) -LogFile (Get-AsoAzureRollbackLog $Tenant)
+    if ($proc) { $proc | Add-Member -NotePropertyName AsoSnapshot -NotePropertyValue $snap.FullName -Force }
+    $proc
+}
+function Complete-AsoAzureRollback {
+    <# After a REAL rollback: reads the rollback result file; when nothing failed, the snapshot is renamed RolledBack_* so it is never applied a second time
+       (a later rollback would otherwise overwrite newer changes with these old values). Returns the summary. #>
+    param([Parameter(Mandatory)]$Tenant, [string]$Snapshot, [datetime]$Since)
+    $dir = Join-Path (Get-AsoTenantDir $Tenant.TenantId) 'azure'
+    $f = Get-ChildItem $dir -Filter 'AzureSecurityRollback_*.json' -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike '*WhatIf*' -and $_.LastWriteTime -ge $Since.AddSeconds(-2) } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if (-not $f) { return [pscustomobject]@{ Ok = $false; Failed = 0; RolledBack = 0; Text = 'The rollback did not write a result - see the output.' } }
+    $sum = (Read-AsoJson $f.FullName).Summary
+    $ok = ([int]$sum.Failed -eq 0)
+    if ($ok -and $Snapshot -and (Test-Path -LiteralPath $Snapshot)) { Rename-Item -LiteralPath $Snapshot -NewName ('RolledBack_' + [IO.Path]::GetFileName($Snapshot)) -Force -ErrorAction SilentlyContinue }
+    [pscustomobject]@{ Ok = $ok; Failed = [int]$sum.Failed; RolledBack = [int]$sum.RolledBack; Text = '' }
 }
 
 function Get-AsoAzSevRank([string]$s) { switch ($s) { 'Critical' { 0 } 'High' { 1 } 'Medium' { 2 } 'Low' { 3 } default { 4 } } }
@@ -138,7 +152,7 @@ function Import-AsoAzureReport {
     $dir = Join-Path (Get-AsoTenantDir $Tenant.TenantId) 'azure'
     $review = Get-ChildItem $dir -Filter 'AzureSecurityReview_*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     $audit = Get-ChildItem $dir -Filter 'AzureSecurityAudit_*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    $file = @($review, $audit | Where-Object { $_ } | Sort-Object LastWriteTime -Descending) | Select-Object -First 1
+    $file = $audit   # always the AUDIT: a remediation review (possibly only a preview) never replaces the measured state - a real remediation is followed by a new audit
     if (-not $file) { return $null }
     $doc = Read-AsoJson $file.FullName; $sum = $doc.Summary
     $res = New-AsoResult -Id 'AzureBaseline' -Title 'Azure security baseline (47 controls)' -Tenant $Tenant

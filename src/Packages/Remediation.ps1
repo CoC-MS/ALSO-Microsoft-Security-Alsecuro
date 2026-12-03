@@ -175,7 +175,8 @@ function New-AsoAppPolicyPatch {
     param($Current, $Spec, [bool]$On)
     $h = $Current | ConvertTo-Json -Depth 20 | ConvertFrom-Json -AsHashtable
     $keep = 'applicationRestrictions', 'servicePrincipalRestrictions'
-    $prior = [ordered]@{ isEnabled = $h['isEnabled'] }; foreach ($k in $keep) { $prior[$k] = $h[$k] }
+    $hp = $Current | ConvertTo-Json -Depth 20 | ConvertFrom-Json -AsHashtable   # separate copy: $h is changed below, the restore point must keep the untouched values
+    $prior = [ordered]@{ isEnabled = $hp['isEnabled'] }; foreach ($k in $keep) { $prior[$k] = $hp[$k] }
     foreach ($k in $keep) { if (-not $h[$k]) { $h[$k] = @{} } }
     $sec = $h[[string]$Spec.section]; $kind, $name = ([string]$Spec.kind).Split(':')
     $stamp = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
@@ -240,7 +241,15 @@ function Set-AsoPimAuthContext {
         # the plain MFA requirement and an authentication context cannot be combined: drop MFA, keep justification / ticketing
         $newEn = @{ '@odata.type' = '#microsoft.graph.unifiedRoleManagementPolicyEnablementRule'; id = 'Enablement_EndUser_Assignment'; enabledRules = @(@($priorEn['enabledRules']) | Where-Object { $_ -and $_ -ne 'MultiFactorAuthentication' }); target = $priorEn['target'] }
         [void](Invoke-AsoGraph -Tenant $Tenant -Method PATCH -Uri "$base/Enablement_EndUser_Assignment" -Body $newEn -Write)
-        [void](Invoke-AsoGraph -Tenant $Tenant -Method PATCH -Uri "$base/AuthenticationContext_EndUser_Assignment" -Body $newCtx -Write)
+        try { [void](Invoke-AsoGraph -Tenant $Tenant -Method PATCH -Uri "$base/AuthenticationContext_EndUser_Assignment" -Body $newCtx -Write) }
+        catch {
+            # the MFA requirement was already removed: put it back at once, so a role is never left without MFA AND without the authentication context
+            $err = Get-AsoErrText $_
+            try { [void](Invoke-AsoGraph -Tenant $Tenant -Method PATCH -Uri "$base/Enablement_EndUser_Assignment" -Body $priorEn -Write); $err += ' The previous activation requirements (MFA) were put back, nothing is changed.' }
+            catch { $err += " IMPORTANT: the previous activation requirements could not be put back ($(Get-AsoErrText $_)) - check the PIM settings of '$RoleName' or use Undo." ; throw $err }
+            $Rp.updated = @($Rp.updated | Select-Object -SkipLast 2)
+            throw $err
+        }
         $o.Outcome = 'Updated'; $o.Detail = 'Changed'
     } catch { $o.Outcome = 'Failed'; $o.Detail = Get-AsoErrText $_ }
     [pscustomobject]$o

@@ -157,3 +157,4 @@ header.top .wm .wA{color:#4fd18b}header.top .wm .wL{color:#a98bff}header.top .wm
 [data-theme=dark] .osico-windows,[data-theme=dark] .osico-azure{color:#4aa3ff}
 .azstep{margin-top:10px}.azstep h3{margin:0 0 8px}.azrow{display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--line,#e1dfdd)}.azrow:last-child{border-bottom:0}.azctl{font-weight:600;min-width:64px}.azwhat{flex:1}.azcust{max-width:260px}.azpick{display:flex;flex-direction:column;gap:3px;margin:4px 0}.azpick select{max-width:100%}
 .pimgroup{border-left:3px solid var(--accent,#0f6cbd);margin:12px 0 4px;padding:6px 10px}.pimhead{display:flex;align-items:center;gap:4px;margin-bottom:6px}
+.azlist .azcard{margin:0 0 10px;padding:10px 14px}.azcard-head{display:flex;align-items:center;gap:10px;padding:2px 0 8px;border-bottom:1px solid var(--line,#e1dfdd);flex-wrap:wrap}.azcard .azrow .badge{white-space:nowrap}.azcard-none{padding:4px 0}

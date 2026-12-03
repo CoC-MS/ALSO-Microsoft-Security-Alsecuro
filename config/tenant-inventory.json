@@ -9,7 +9,8 @@
       "key": "displayName",
       "beta": false,
       "restore": "recreate",
-      "create": "/deviceManagement/deviceCompliancePolicies"
+      "create": "/deviceManagement/deviceCompliancePolicies",
+      "expand": "scheduledActionsForRule($expand=scheduledActionConfigurations)"
     },
     {
       "section": "Intune",
@@ -19,7 +20,9 @@
       "key": "name",
       "beta": true,
       "restore": "recreate",
-      "create": "/deviceManagement/compliancePolicies"
+      "create": "/deviceManagement/compliancePolicies",
+      "settings": true,
+      "expand": "scheduledActionsForRule($expand=scheduledActionConfigurations)"
     },
     {
       "section": "Intune",

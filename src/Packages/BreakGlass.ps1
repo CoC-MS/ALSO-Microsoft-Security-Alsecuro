@@ -3,6 +3,7 @@
 # Passwords are generated here, shown to the operator ONCE (to store offline) and never written to disk.
 
 $script:AsoBgGroupName = 'ALSO-CA-BreakGlass-Exclude'
+function Get-AsoBgGroupName { $script:AsoBgGroupName }
 $script:AsoGlobalAdminRoleId = '62e90394-69f5-4237-9190-012177145e10'
 
 function Get-AsoBgPrefix { $b = Read-AsoJson (Join-Path (Get-AsoRoot) 'config/tenant-baseline.json'); $p = [string]$b.expected.emergencyAccountPrefix; if ($p) { $p } else { 'svr_ea_' } }
@@ -23,10 +24,11 @@ function Get-AsoBreakGlassState {
     <# Read-only: does this tenant have the break-glass group and emergency accounts? #>
     param([Parameter(Mandatory)]$Tenant)
     $pre = Get-AsoBgPrefix
-    $g = $null; $users = @()
-    try { $g = @(Invoke-AsoGraph -Tenant $Tenant -Uri ("/groups?`$filter=displayName eq '" + $script:AsoBgGroupName + "'&`$select=id,displayName")) | Where-Object { [string]$_.displayName -eq $script:AsoBgGroupName } | Select-Object -First 1 } catch { }
-    try { $users = @(Invoke-AsoGraph -Tenant $Tenant -Uri ("/users?`$filter=startswith(userPrincipalName,'$pre')&`$select=id,userPrincipalName,accountEnabled")) } catch { }
-    [pscustomobject]@{ TenantId = [string]$Tenant.TenantId; Tenant = [string]$Tenant.DisplayName; GroupId = $(if ($g) { [string]$g.id } else { '' }); GroupName = $script:AsoBgGroupName; Accounts = @($users | ForEach-Object { [string]$_.userPrincipalName }); Prefix = $pre }
+    $g = $null; $users = @(); $err = ''
+    # a read error is reported (ReadError), never taken as "not there": otherwise a second group / account would be created next to the existing one
+    try { $g = @(Invoke-AsoGraph -Tenant $Tenant -Uri ("/groups?`$filter=displayName eq '" + $script:AsoBgGroupName + "'&`$select=id,displayName")) | Where-Object { [string]$_.displayName -eq $script:AsoBgGroupName } | Select-Object -First 1 } catch { $err = "The groups could not be read: $(Get-AsoErrText $_)" }
+    try { $users = @(Invoke-AsoGraph -Tenant $Tenant -Uri ("/users?`$filter=startswith(userPrincipalName,'$pre')&`$select=id,userPrincipalName,accountEnabled")) } catch { if (-not $err) { $err = "The users could not be read: $(Get-AsoErrText $_)" } }
+    [pscustomobject]@{ TenantId = [string]$Tenant.TenantId; Tenant = [string]$Tenant.DisplayName; GroupId = $(if ($g) { [string]$g.id } else { '' }); GroupName = $script:AsoBgGroupName; Accounts = @($users | ForEach-Object { [string]$_.userPrincipalName }); Prefix = $pre; ReadError = $err }
 }
 
 function Invoke-AsoBreakGlassSetup {
@@ -43,6 +45,7 @@ function Invoke-AsoBreakGlassSetup {
     $domain = [string]$Tenant.DefaultDomain
     if (-not $domain) { try { $dm = @(Invoke-AsoGraph -Tenant $Tenant -Uri '/domains'); $d1 = $dm | Where-Object { $_.isDefault } | Select-Object -First 1; if (-not $d1) { $d1 = $dm | Where-Object { $_.isInitial } | Select-Object -First 1 }; if (-not $d1) { $d1 = $dm | Select-Object -First 1 }; $domain = [string]$d1.id } catch { } }
     $rows = New-Object System.Collections.Generic.List[object]
+    if ($st.ReadError) { $rows.Add((& $mk 'BreakGlass' 'Break-glass setup' 'Failed' "$($st.ReadError) Nothing was created, so no duplicate group or account can appear - try again.")); return $rows.ToArray() }
     try {
         # 1) group
         $gid = $st.GroupId
@@ -73,10 +76,10 @@ function Invoke-AsoBreakGlassSetup {
                     } else { $rows.Add((& $mk 'BreakGlassUser' $upn 'WhatIf' 'Would create a cloud-only account with a long random password (shown once)')) }
                     if ($isGa) { $rows.Add((& $mk 'BreakGlassRole' $upn 'Skipped' 'Already Global Administrator')) }
                     elseif ($WhatIf) { $rows.Add((& $mk 'BreakGlassRole' $upn 'WhatIf' 'Would assign Global Administrator (permanent)')) }
-                    elseif ($uid) { try { [void](Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri '/roleManagement/directory/roleAssignments' -Body @{ principalId = $uid; roleDefinitionId = $script:AsoGlobalAdminRoleId; directoryScopeId = '/' } -Write); $rows.Add((& $mk 'BreakGlassRole' $upn 'Created' 'Global Administrator assigned (permanent)')) } catch { $rows.Add((& $mk 'BreakGlassRole' $upn 'Failed' (Get-AsoErrText $_))) } }
+                    elseif ($uid) { try { $ra = Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri '/roleManagement/directory/roleAssignments' -Body @{ principalId = $uid; roleDefinitionId = $script:AsoGlobalAdminRoleId; directoryScopeId = '/' } -Write; if ($ra.id) { $rp.created += [ordered]@{ type = 'BreakGlassRole'; name = "Global Administrator for $upn"; id = [string]$ra.id; uri = '/roleManagement/directory/roleAssignments'; beta = $false } }; $rows.Add((& $mk 'BreakGlassRole' $upn 'Created' 'Global Administrator assigned (permanent)')) } catch { $rows.Add((& $mk 'BreakGlassRole' $upn 'Failed' (Get-AsoErrText $_))) } }
                     if ($isMember) { $rows.Add((& $mk 'BreakGlassMember' $upn 'Skipped' 'Already in the break-glass group')) }
                     elseif ($WhatIf) { $rows.Add((& $mk 'BreakGlassMember' $upn 'WhatIf' "Would add to the group $($script:AsoBgGroupName)")) }
-                    elseif ($uid -and $gid -and $gid -ne 'planned') { try { [void](Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri "/groups/$gid/members/`$ref" -Body @{ '@odata.id' = "https://graph.microsoft.com/v1.0/directoryObjects/$uid" } -Write); $rows.Add((& $mk 'BreakGlassMember' $upn 'Created' 'Added to the break-glass group')) } catch { $rows.Add((& $mk 'BreakGlassMember' $upn 'Failed' (Get-AsoErrText $_))) } }
+                    elseif ($uid -and $gid -and $gid -ne 'planned') { try { [void](Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri "/groups/$gid/members/`$ref" -Body @{ '@odata.id' = "https://graph.microsoft.com/v1.0/directoryObjects/$uid" } -Write); $rp.created += [ordered]@{ type = 'BreakGlassMember'; name = "$upn in $($script:AsoBgGroupName)"; id = "$uid/`$ref"; uri = "/groups/$gid/members"; beta = $false }; $rows.Add((& $mk 'BreakGlassMember' $upn 'Created' 'Added to the break-glass group')) } catch { $rows.Add((& $mk 'BreakGlassMember' $upn 'Failed' (Get-AsoErrText $_))) } }
                     continue
                 }
                 if ($OnProgress) { & $OnProgress "Creating $upn" }
