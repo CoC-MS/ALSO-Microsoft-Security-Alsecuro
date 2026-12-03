@@ -357,7 +357,7 @@ function Connect-AsoTenant {
     param([string]$TenantHint = 'organizations', [string]$LoginHint = '', [string[]]$Scopes = @(), [switch]$AzureFollows)
     $state = Get-AsoAuthState
     $scopes = Get-AsoGraphScopeList 'Graph'; if (-not $scopes) { $scopes = @(Get-AsoAllReadScopes) + @($Scopes | Where-Object { $_ }) | Select-Object -Unique | ForEach-Object { "https://graph.microsoft.com/$_" } }   # the full READ-ONLY set, once (no write scope)
-    $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Graph') -Scopes $scopes -Authority $TenantHint -LoginHint $LoginHint -StepTitle $(if ($AzureFollows) { 'Step 1 of 2 complete' } else { 'Sign-in complete' }) -StepText $(if ($AzureFollows) { 'Microsoft 365 / Entra is connected. A second tab for Azure opens in a moment and closes by itself - please keep ALSecuro open. After it, everything is done: go back to ALSecuro, where your customers and their status are on the Customers page.' } else { 'You are signed in. Go back to ALSecuro.' })
+    $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Graph') -Scopes $scopes -Authority $TenantHint -LoginHint $LoginHint -StepTitle $(if ($AzureFollows) { 'Step 1 of 3 complete' } else { 'Sign-in complete' }) -StepText $(if ($AzureFollows) { 'Microsoft 365 / Entra is connected. Two more short tabs (Azure, then Exchange and Purview) open in a moment and connect by themselves - please keep ALSecuro open. After them, everything is done: go back to ALSecuro, where your customers and their status are on the Customers page.' } else { 'You are signed in. Go back to ALSecuro.' })
     $id = ConvertFrom-AsoJwt $tok.id_token
     if (-not $id.tid) { throw 'Sign-in did not return a tenant id.' }
     $tid = $id.tid.ToLowerInvariant()
@@ -433,11 +433,11 @@ function Connect-AsoAzure {
     # Azure Resource Manager sign-in for a tenant (Azure roles / Azure baseline). Separate consent (Azure management API).
     # With a login hint the token is first requested SILENTLY (prompt=none: the browser tab opens and closes by itself, no click) because the operator just signed in to Entra.
     # Only when Microsoft needs interaction does a normal sign-in window appear (never with -Silent).
-    param([Parameter(Mandatory)][string]$TenantId, [string]$LoginHint = '', [switch]$Silent)
+    param([Parameter(Mandatory)][string]$TenantId, [string]$LoginHint = '', [switch]$Silent, [string]$StepTitle = 'Step 2 of 2 complete - all done')
     $state = Get-AsoAuthState; $state["AzureSilentWhy|$($TenantId.ToLowerInvariant())"] = ''
     $scopes = @('https://management.azure.com/user_impersonation'); $tok = $null
     if ($LoginHint) {
-        try { $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Arm') -Scopes $scopes -Authority $TenantId -LoginHint $LoginHint -Prompt 'none' -TimeoutSeconds 45 -StepTitle 'Step 2 of 2 complete - all done' -StepText 'Azure is connected too. Close this tab and go back to ALSecuro: the customer is ready, and you will find it and its status on the Customers page.' }
+        try { $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Arm') -Scopes $scopes -Authority $TenantId -LoginHint $LoginHint -Prompt 'none' -TimeoutSeconds 45 -StepTitle $StepTitle -StepText 'Azure is connected too. Close this tab and go back to ALSecuro: the customer is ready, and you will find it and its status on the Customers page.' }
         catch {
             # a silent attempt is never fatal: whatever Microsoft says, fall back to the normal Azure sign-in (or report 'not connected' with -Silent)
             $why = Get-AsoAadstsShort ([string]$_.Exception.Message -replace '^InteractionRequired:\s*', '')
@@ -486,16 +486,42 @@ function Get-AsoPartnerAzureSubscriptions([string]$PartnerTenantId) {
 $script:AsoIppsClient = 'fb78d390-0c51-40cd-8e17-fdbfab77341b'
 $script:AsoIppsScope = 'https://ps.compliance.protection.outlook.com/.default'
 function Connect-AsoIpps {
-    param([Parameter(Mandatory)][string]$TenantId, [string]$LoginHint = '')
-    $tok = $null
-    try { $tok = Invoke-AsoBrowserSignIn -ClientId $script:AsoIppsClient -Scopes @($script:AsoIppsScope) -Authority $TenantId -LoginHint $LoginHint -Prompt '' -RedirectNoSlash -StepTitle 'Purview connected' -StepText 'ALSecuro is now signed in to Security & Compliance for this customer. You can close this tab and go back to ALSecuro.' }
-    catch { if ([string]$_.Exception.Message -notmatch '^InteractionRequired') { throw } }
-    if (-not $tok) { $tok = Invoke-AsoBrowserSignIn -ClientId $script:AsoIppsClient -Scopes @($script:AsoIppsScope) -Authority $TenantId -LoginHint $LoginHint -Prompt 'select_account' -RedirectNoSlash -StepTitle 'Purview connected' -StepText 'ALSecuro is now signed in to Security & Compliance for this customer. You can close this tab and go back to ALSecuro.' }
+    # -Silent: only the automatic attempt (prompt=none, right after the Microsoft 365 sign-in, no click); returns $false with the reason in the log instead of opening a sign-in window.
+    param([Parameter(Mandatory)][string]$TenantId, [string]$LoginHint = '', [switch]$Silent, [string]$StepTitle = 'Purview connected')
+    $tok = $null; $txt = 'ALSecuro is now connected to Exchange Online and Purview (Security & Compliance) for this customer. You can close this tab and go back to ALSecuro.'
+    try { $tok = Invoke-AsoBrowserSignIn -ClientId $script:AsoIppsClient -Scopes @($script:AsoIppsScope) -Authority $TenantId -LoginHint $LoginHint -Prompt $(if ($Silent -and $LoginHint) { 'none' } else { '' }) -TimeoutSeconds $(if ($Silent) { 45 } else { 300 }) -RedirectNoSlash -StepTitle $StepTitle -StepText $txt }
+    catch {
+        $why = Get-AsoAadstsShort ([string]$_.Exception.Message -replace '^InteractionRequired:\s*', '')
+        if ($Silent) { $st = Get-AsoAuthState; $st["IppsSilentWhy|$($TenantId.ToLowerInvariant())"] = $why; Write-AsoLog "Exchange / Purview was not connected silently for tenant $TenantId ($why)" 'INFO'; return $false }
+        if ([string]$_.Exception.Message -notmatch '^InteractionRequired') { throw }
+    }
+    if (-not $tok) { $tok = Invoke-AsoBrowserSignIn -ClientId $script:AsoIppsClient -Scopes @($script:AsoIppsScope) -Authority $TenantId -LoginHint $LoginHint -Prompt 'select_account' -RedirectNoSlash -StepTitle $StepTitle -StepText $txt }
     $state = Get-AsoAuthState; $tid = $TenantId.ToLowerInvariant()
-    $state.Sessions["Ipps|$tid"] = @{ RefreshToken = $tok.refresh_token; Account = ''; HomeTenantId = $tid }
+    $acct = ''; try { $acct = [string](ConvertFrom-AsoJwt $tok.id_token).preferred_username } catch { }
+    $state.Sessions["Ipps|$tid"] = @{ RefreshToken = $tok.refresh_token; Account = $acct; HomeTenantId = $tid }
     $state.Tokens["Ipps|$tid|ipps"] = @{ AccessToken = $tok.access_token; Expires = (Get-Date).AddSeconds([int]$tok.expires_in - 120) }
-    Write-AsoLog "Purview (Security & Compliance) sign-in for tenant $TenantId"
+    $state.Remove("IppsSilentWhy|$tid"); Save-AsoTokenCache
+    Write-AsoLog "Exchange / Purview (Security & Compliance) sign-in for tenant $TenantId"
     $true
+}
+function Get-AsoIppsWhyText($Tenant) {
+    # why the automatic Exchange / Purview connection did not work (for the report note), '' when unknown
+    $st = Get-AsoAuthState; $w = ''
+    foreach ($k in @([string]$Tenant.TenantId, [string]$Tenant.Via)) { if ($k -and $st["IppsSilentWhy|$($k.ToLowerInvariant())"]) { $w = [string]$st["IppsSilentWhy|$($k.ToLowerInvariant())"]; break } }
+    if ($w) { " Last automatic attempt: $w" } else { '' }
+}
+function Connect-AsoFollowUps {
+    <# After a customer (or partner) sign-in: connect Azure and Exchange / Purview silently (no click: the operator has just signed in). Returns a one-line summary; never throws. #>
+    param([Parameter(Mandatory)][string]$TenantId, [string]$LoginHint = '', [switch]$Partner)
+    $tid = $TenantId.ToLowerInvariant(); $st = Get-AsoAuthState; $miss = @()
+    if (-not $Partner) {
+        $az = $null; try { $az = Connect-AsoAzure -TenantId $TenantId -LoginHint $LoginHint -Silent -StepTitle 'Step 2 of 3 complete' } catch { $st["AzureSilentWhy|$tid"] = Get-AsoAadstsShort $_.Exception.Message }
+        if (-not $az) { $miss += "Azure ($([string]$st["AzureSilentWhy|$tid"]))" }
+    }
+    $ip = $false; try { $ip = Connect-AsoIpps -TenantId $TenantId -LoginHint $LoginHint -Silent -StepTitle $(if ($Partner) { 'Exchange and Purview connected for your GDAP customers' } else { 'Step 3 of 3 complete - all done' }) } catch { $st["IppsSilentWhy|$tid"] = Get-AsoAadstsShort $_.Exception.Message }
+    if (-not $ip) { $miss += "Exchange / Purview ($([string]$st["IppsSilentWhy|$tid"]))" }
+    if ($miss.Count) { Write-AsoLog "Sign-in follow-up for tenant ${TenantId}: not connected - $($miss -join '; ')" 'WARN' }
+    if ($miss.Count) { 'Not connected: ' + ($miss -join '; ') + '. Use Connect Azure / Sign in to Purview on the Customers page when needed.' } else { '' }
 }
 function Get-AsoIppsSessionKey($Tenant) {
     # the customer's own Purview sign-in, or (GDAP) the partner's Purview sign-in: Microsoft's Exchange / Security & Compliance client honours GDAP, so ONE partner sign-in reaches every customer
@@ -516,7 +542,7 @@ function Get-AsoIppsToken($Tenant, [ValidateSet('ipps', 'exo')][string]$Resource
         $d = ''; try { $d = [string]$_.ErrorDetails.Message } catch { }
         $partner = ($key -ne "Ipps|$tid")
         # an expired / revoked sign-in is forgotten; a refusal by ONE GDAP customer (missing GDAP role, MFA demand) never drops the partner sign-in
-        if ($d -match 'invalid_grant.*AADSTS(50173|700082|700084)|AADSTS(50173|700082|700084)' -or (-not $partner -and $d -match 'invalid_grant|interaction_required|AADSTS(65001)')) { $state.Sessions.Remove($key) }
+        if ($d -match 'invalid_grant.*AADSTS(50173|700082|700084)|AADSTS(50173|700082|700084)' -or (-not $partner -and $d -match 'invalid_grant|interaction_required|AADSTS(65001)')) { $state.Sessions.Remove($key); Write-AsoLog "Exchange / Purview sign-in for '$($Tenant.DisplayName)' expired: $(Get-AsoAadstsShort $d)" 'WARN'; Save-AsoTokenCache }
         if ($partner) { $script:AsoIppsLastError = "The partner Purview sign-in cannot reach '$($Tenant.DisplayName)': $(if ($d.Length -gt 220) { $d.Substring(0, 220) } else { $d })" }
         return $null
     }
@@ -617,7 +643,7 @@ function Save-AsoTokenCache {
     if (-not (Get-AsoLocalSetting 'rememberSignIns' $true)) { return }
     try {
         $st = Get-AsoAuthState; $o = [ordered]@{}
-        foreach ($k in @($st.Sessions.Keys)) { if ($k -like 'Graph|*') { $o[$k] = $st.Sessions[$k] } }
+        foreach ($k in @($st.Sessions.Keys)) { if ($k -like 'Graph|*' -or $k -like 'Ipps|*') { $o[$k] = $st.Sessions[$k] } }   # Exchange / Purview too: reports must not lose it at every restart
         $json = $o | ConvertTo-Json -Depth 4 -Compress
         $enc = ConvertFrom-SecureString (ConvertTo-SecureString $json -AsPlainText -Force)   # DPAPI, CurrentUser scope
         $f = Get-AsoTokenCachePath; $dir = Split-Path $f

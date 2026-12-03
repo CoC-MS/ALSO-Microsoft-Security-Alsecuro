@@ -321,15 +321,9 @@ function Invoke-AsoApi {
             $keep = @(); $ss = (Get-AsoAuthState).Sessions["Graph|$($c.TenantId.ToLowerInvariant())"]; if ($ss -and $ss.Scopes) { $keep = @($ss.Scopes) }
             [void](Add-AsoWebJob -Name "Re-authenticate $($c.DisplayName)" -Arguments @{ T = $c.TenantId; U = [string]$c.SignedInAs; S = $keep } -Script {
                     Connect-AsoTenant -TenantHint $AsoArgs.T -LoginHint $AsoArgs.U -Scopes $AsoArgs.S -AzureFollows | Out-Null
-                    $az = $null; $why = ''
-                    try { $az = Connect-AsoAzure -TenantId $AsoArgs.T -LoginHint $AsoArgs.U -Silent; if (-not $az) { $why = [string](Get-AsoAuthState)["AzureSilentWhy|$(([string]$AsoArgs.T).ToLowerInvariant())"] } } catch { $why = Get-AsoAadstsShort $_.Exception.Message }
-                    if ($az) { 'Signed in again (Microsoft 365 and Azure).' }
-                    else {
-                        $t = Get-AsoCustomer $AsoArgs.T
-                        Write-AsoLog "Re-authenticate '$($t.DisplayName)': Microsoft 365 is signed in again; Azure was not connected$(if ($why) { " ($why)" })" 'WARN'
-                        "Microsoft 365 is signed in again. Azure was not connected$(if ($why) { " ($why)" }) - use Connect Azure on the customer when Azure checks are needed."
-                    }
-                } -OnDone { param($s) $m = @($s.Output | Where-Object { $_ -is [string] }) | Select-Object -Last 1; if ($m) { $m } else { 'Signed in again.' } })
+                    $miss = Connect-AsoFollowUps -TenantId $AsoArgs.T -LoginHint $AsoArgs.U
+                    if ($miss) { "Microsoft 365 is signed in again. $miss" } else { 'Signed in again (Microsoft 365, Azure, Exchange and Purview).' }
+                } -OnDone ([scriptblock]::Create("param(`$s) Invoke-AsoAfterSignIn @('$($c.TenantId)'); `$m = @(`$s.Output | Where-Object { `$_ -is [string] }) | Select-Object -Last 1; if (`$m) { `$m } else { 'Signed in again.' }")))
             return @{ ok = $true; message = 'A browser window opens for the sign-in.' }
         }
         'GET settings' { return @{ ok = $true; apps = (Get-AsoAppStatus); dataDir = (Get-AsoDataDir); version = '1.0'; pwsh = $PSVersionTable.PSVersion.ToString(); config = (Get-AsoConfig).thresholds } }
@@ -339,8 +333,14 @@ function Invoke-AsoApi {
         }
         'POST openconfig' { Start-Process (Join-Path (Get-AsoRoot) 'config/app.json'); return @{ ok = $true } }
         # --- customers & sign-in ---
-        'POST signin' { $na = New-AsoNeedApps; if ($na) { return $na }; [void](Add-AsoWebJob -Name 'Customer sign-in (browser)' -Script { $c = Connect-AsoTenant -AzureFollows; try { if ($c -and $c.Source -ne 'GDAP') { [void](Connect-AsoAzure -TenantId $c.TenantId -LoginHint ([string]$c.SignedInAs) -Silent); [void](Invoke-AsoAzurePrecheck -Tenant $c -Force -NoPrompt) } } catch { Write-AsoLog "Azure step after sign-in: $(Get-AsoAadstsShort $_.Exception.Message)" 'WARN' } } -OnDone { param($s) 'Signed in.' }); return @{ ok = $true } }
-        'POST partner' { $na = New-AsoNeedApps; if ($na) { return $na }; [void](Add-AsoWebJob -Name 'Partner sign-in (GDAP import)' -Script { $c = Connect-AsoPartner; Send-AsoMessage "Imported $(@($c).Count) GDAP customer(s)" } -OnDone { param($s) 'GDAP customers imported.' }); return @{ ok = $true } }
+        'POST signin' { $na = New-AsoNeedApps; if ($na) { return $na }; [void](Add-AsoWebJob -Name 'Customer sign-in (browser)' -Script { $c = Connect-AsoTenant -AzureFollows; $miss = ''; if ($c -and $c.Source -ne 'GDAP') { $miss = Connect-AsoFollowUps -TenantId $c.TenantId -LoginHint ([string]$c.SignedInAs); try { [void](Invoke-AsoAzurePrecheck -Tenant $c -Force -NoPrompt) } catch { Write-AsoLog "Azure check after sign-in: $(Get-AsoAadstsShort $_.Exception.Message)" 'WARN' } }; [pscustomobject]@{ TenantId = [string]$c.TenantId }; if ($miss) { "Signed in. $miss" } else { 'Signed in.' } } -OnDone { param($s) Invoke-AsoAfterSignIn @($s.Output | Where-Object { $_ -isnot [string] -and $_.TenantId } | ForEach-Object { $_.TenantId }); $m = @($s.Output | Where-Object { $_ -is [string] }) | Select-Object -Last 1; if ($m) { $m } else { 'Signed in.' } }); return @{ ok = $true } }
+        'POST partner' { $na = New-AsoNeedApps; if ($na) { return $na }; [void](Add-AsoWebJob -Name 'Partner sign-in (GDAP import)' -Script {
+                $c = @(Connect-AsoPartner); Send-AsoMessage "Imported $($c.Count) GDAP customer(s)"
+                $ptid = [string]@($c | Where-Object { $_.Via } | Select-Object -First 1).Via; $miss = ''
+                if ($ptid) { $pa = (Get-AsoAuthState).Sessions["Graph|$($ptid.ToLowerInvariant())"]; $miss = Connect-AsoFollowUps -TenantId $ptid -LoginHint $(if ($pa) { [string]$pa.Account } else { '' }) -Partner }   # ONE partner Exchange / Purview sign-in covers every GDAP customer
+                $c | ForEach-Object { [pscustomobject]@{ TenantId = [string]$_.TenantId } }
+                "Imported $($c.Count) GDAP customer(s).$(if ($miss) { ' ' + $miss })"
+            } -OnDone { param($s) Invoke-AsoAfterSignIn @($s.Output | Where-Object { $_ -isnot [string] -and $_.TenantId } | ForEach-Object { $_.TenantId }); $m = @($s.Output | Where-Object { $_ -is [string] }) | Select-Object -Last 1; if ($m) { $m } else { 'GDAP customers imported.' } }); return @{ ok = $true } }
         'POST demo' { Initialize-AsoDemo -RegisterCustomers; Stop-AsoDemo; return @{ ok = $true; message = 'Demo customers loaded (fake data).' } }
         'POST remove' {
             $t = Get-AsoTenantsFromBody $Body; if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
@@ -415,9 +415,9 @@ function Invoke-AsoApi {
             # GDAP customers: ONE Purview sign-in with the partner account (in the partner tenant) reaches all of them
             foreach ($v in @($sel | Where-Object { $_.Via } | ForEach-Object { ([string]$_.Via).ToLowerInvariant() } | Select-Object -Unique)) {
                 $script:IppsTried["via|$v"] = $true; $pa = (Get-AsoAuthState).Sessions["Graph|$v"]
-                [void](Add-AsoWebJob -Name 'Purview sign-in (partner, all GDAP customers)' -Arguments @{ T = $v; U = $(if ($pa) { [string]$pa.Account } else { '' }) } -Script { [void](Connect-AsoIpps -TenantId $AsoArgs.T -LoginHint $AsoArgs.U) } -OnDone { param($s) if ($s.Failed) { 'The partner Purview sign-in did not work - the Microsoft sign-in is used instead.' } else { 'Signed in to Purview for your GDAP customers.' } })
+                [void](Add-AsoWebJob -Name 'Purview sign-in (partner, all GDAP customers)' -Arguments @{ T = $v; U = $(if ($pa) { [string]$pa.Account } else { '' }) } -Script { [void](Connect-AsoIpps -TenantId $AsoArgs.T -LoginHint $AsoArgs.U) } -OnDone ([scriptblock]::Create("param(`$s) if (`$s.Failed) { 'The partner Purview sign-in did not work - the Microsoft sign-in is used instead.' } else { Invoke-AsoAfterSignIn @(Get-AsoCustomers | Where-Object { ([string]`$_.Via).ToLowerInvariant() -eq '$v' } | ForEach-Object { `$_.TenantId }); 'Signed in to Exchange / Purview for your GDAP customers.' }")))
             }
-            foreach ($c in @($sel | Where-Object { -not $_.Via })) { $script:IppsTried[[string]$c.TenantId] = $true; [void](Add-AsoWebJob -Name "Purview sign-in $($c.DisplayName)" -Arguments @{ T = $c.TenantId; U = [string]$c.SignedInAs } -Script { [void](Connect-AsoIpps -TenantId $AsoArgs.T -LoginHint $AsoArgs.U) } -OnDone { param($s) if ($s.Failed) { 'The ALSecuro Purview sign-in did not work - the Microsoft sign-in is used instead.' } else { 'Signed in to Purview.' } }) }
+            foreach ($c in @($sel | Where-Object { -not $_.Via })) { $script:IppsTried[[string]$c.TenantId] = $true; [void](Add-AsoWebJob -Name "Purview sign-in $($c.DisplayName)" -Arguments @{ T = $c.TenantId; U = [string]$c.SignedInAs } -Script { [void](Connect-AsoIpps -TenantId $AsoArgs.T -LoginHint $AsoArgs.U) } -OnDone ([scriptblock]::Create("param(`$s) if (`$s.Failed) { 'The ALSecuro Purview sign-in did not work - the Microsoft sign-in is used instead.' } else { Invoke-AsoAfterSignIn @('$($c.TenantId)'); 'Signed in to Exchange / Purview.' }"))) }
             return @{ ok = $true } }
         'POST purview/warm' { return @{ ok = $true } }   # nothing to pre-start: Purview runs over Microsoft's admin API (the module worker only starts when that is not possible)   # only pre-starts when no sign-in window would appear by surprise
         'POST purview/list' { return Api-PurviewList $Body }
@@ -1302,6 +1302,14 @@ function Api-Azure($Body) {
     @{ ok = $true; errors = $azErrs; message = $(if ($azErrs.Count) { 'Not started for: ' + ($azErrs -join ' | ') + '. ' } else { '' }) + $(if ($what -eq 'Remediate') { "Azure remediation $(if ($whatIf) { 'preview' } else { 'run' }) started in the background for $($t.Count) customer(s)." } elseif ($what -eq 'Rollback') { "Azure rollback $(if ($whatIf) { 'preview' } else { 'run' }) started in the background." } else { "$($t.Count) console(s) queued." }) }
 }
 
+function Invoke-AsoAfterSignIn([string[]]$TenantIds) {
+    # Exchange / Purview reports that said "not signed in" are read again as soon as the Exchange / Purview sign-in exists (server thread, queued like any assessment)
+    $t = @($TenantIds | Where-Object { $_ } | Select-Object -Unique | ForEach-Object { Get-AsoCustomer $_ } | Where-Object { $_ -and $_.Source -ne 'Demo' -and (Get-AsoIppsSessionKey $_) } | Where-Object {
+            $c = $_; @('Exchange', 'Purview' | Where-Object { $r = Get-AsoResult $c.TenantId $_; -not $r -or $r.Status -eq 'Unavailable' }).Count })
+    if (-not $t.Count) { return }
+    Write-AsoLog "Exchange / Purview connected - reading the Exchange and Purview reports again for: $(($t | ForEach-Object { $_.DisplayName }) -join ', ')"
+    try { [void](Api-Assess @{ tenantIds = @($t | ForEach-Object { $_.TenantId }); ids = @('Exchange', 'Purview'); skipSignedOut = $true; limitToGranted = $true }) } catch { Write-AsoLog "Exchange / Purview refresh after sign-in: $($_.Exception.Message)" 'WARN' }
+}
 function Api-AzureTargets($Query) {
     # the customer's Log Analytics workspaces and storage accounts (picked instead of typing ARM ids) - read in the background
     $t = @(@(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' }) | ForEach-Object { Get-AsoCustomer $_ } | Where-Object { $_ })

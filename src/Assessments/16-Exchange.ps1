@@ -18,7 +18,7 @@ function Invoke-AsoExchangeAssessment {
     catch {
         $m = [string]$_.Exception.Message
         $res.Status = 'Unavailable'
-        $res.Notes.Add($(if ($m -match '^NotSignedIn|no Purview sign-in') { 'Exchange Online is read with the Exchange / Purview sign-in, which is not active for this customer. Use "Sign in to Purview / Exchange" on the Customers page and run the report again to include mailboxes, forwarding, mail flow and Defender for Office 365.' }
+        $res.Notes.Add($(if ($m -match '^NotSignedIn|no Purview sign-in') { ("Exchange Online is read with the Exchange / Purview sign-in, which is not connected for this customer yet. It connects by itself when you sign in to the customer or press Re-authenticate (GDAP customers: Partner sign-in); otherwise use `"Sign in to Purview / Exchange`" on the Customers page. The report is then read again automatically." + $(Get-AsoIppsWhyText $Tenant)) }
                 elseif ($m -match '(?i)partner Purview sign-in cannot reach|AADSTS') { "Exchange Online could not be reached with the partner sign-in: $m (the GDAP relationship needs the Exchange Administrator or Global Reader role)." }
                 else { "Exchange Online could not be read: $(($m -replace '\s+', ' ').Substring(0, [math]::Min(240, $m.Length)))" }))
         return $res

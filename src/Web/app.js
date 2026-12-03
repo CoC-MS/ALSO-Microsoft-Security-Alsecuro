@@ -983,7 +983,7 @@ function renderAzureDashboard(sec, cat, r, rows, tids, TL, L, D, sum) {
 
   renderMainCards();
   if (mainGrid.childNodes.length) { sec.appendChild(mainGrid); }
-  else { sec.appendChild(note('No boxes are shown for Azure: they are all hidden. Customize dashboard boxes > Reset to default shows them again.', 'warn')); }
+  else { var azT = TL.filter(function (t) { return t.cat === 'Azure' && !t.hidden; }); sec.appendChild(note(azT.length && azT.every(function (t) { return t.pinned; }) ? 'All Azure boxes are pinned to the top row. Customize dashboard boxes moves them back here (unpin).' : 'No boxes are shown for Azure: they are all hidden. Customize dashboard boxes > Reset to default shows them again.', 'warn')); }
   sec.appendChild(detailHost);
   renderDetail();
 
@@ -1054,7 +1054,12 @@ function drawDashboardInner() {
   var tids = D.customers.length ? D.customers : null;
   function sum(f) { var n = 0, any = false; rows.forEach(function (c) { var v = Number(c[f]); if (!isNaN(v) && c[f] !== null && c[f] !== undefined && c[f] !== '') { n += v; any = true; } }); return any ? n : 0; }
   var avgs = rows.filter(function (c) { return c.secureScore !== null && c.secureScore !== undefined; }); var avg = avgs.length ? Math.round(10 * avgs.reduce(function (a, c) { return a + Number(c.secureScore); }, 0) / avgs.length) / 10 : null;
-  var L = dashLayout(), TL = dashTiles(r, L); if (!L.seen) { L.seen = TL.map(function (t) { return t.key; }); saveUi({ dashLayout: L }); TL.forEach(function (t) { t.isNew = false; }); }
+  var L = dashLayout(), TL = dashTiles(r, L);
+  (function () {   // a layout with (almost) every box pinned is broken, not a choice: the sections below would be empty. Pins are cleared once; hidden boxes and order are kept.
+    var secT = TL.filter(function (t) { return t.cat !== 'Overview'; }), pinnedN = secT.filter(function (t) { return L.pin.indexOf(t.key) >= 0; }).length;
+    if (secT.length >= 6 && pinnedN > secT.length / 2) { L.pin = []; saveUi({ dashLayout: L }); TL = dashTiles(r, L); toast('The dashboard layout had every box pinned to the top row - the pins were reset, so the boxes are back in their sections. Customize dashboard boxes can pin a few again.'); }
+  })();
+  if (!L.seen) { L.seen = TL.map(function (t) { return t.key; }); saveUi({ dashLayout: L }); TL.forEach(function (t) { t.isNew = false; }); }
   function mean(f) { var a = rows.map(function (c) { return c[f]; }).filter(function (v) { return v !== null && v !== undefined && v !== '' && !isNaN(Number(v)); }); return a.length ? Math.round(10 * a.reduce(function (s, v) { return s + Number(v); }, 0) / a.length) / 10 : null; }
   function tval(t) { if (t.field === '@customers') { return rows.length; } if (t.field === '@secureScoreAvg') { return avg === null ? 'n/a' : avg + '%'; } if (t.agg === 'avg') { var m = mean(t.field); return m === null ? 'n/a' : m + '%'; } return sum(t.field); }
   function tsev(t, v) { if (t.sev === 'first') { return 'first'; } if (t.sev === 'auto') { var a = t.agg === 'avg' ? mean(t.field) : avg; return a === null ? '' : (a >= 70 ? 'ok' : a >= 50 ? 'warn' : 'bad'); } return v ? t.sev : 'ok'; }
@@ -1091,7 +1096,10 @@ function drawDashboardInner() {
       if (grid.childNodes.length) { blk.appendChild(grid); sec.appendChild(blk); shownAny = true; }
     });
     if (!D.sub) { var all = dashOrdered(tiles.filter(function (t) { return !t.pinned && !t.hidden && t.cat === cat.id && t.sub === '*'; }), cat.id + '|*', L); if (all.length) { var g2 = el('div', { class: 'tiles wide' }); all.forEach(function (t) { var n = sum(t.field); g2.appendChild(newBadge(clickTileMulti(t.label, n, n ? t.sev : 'ok', t.drill || ('cat:' + t.cat + '|' + (t.sub || '')), tids, 'cat:' + t.cat + '|', t), t)); }); var b2 = el('div', { class: 'catblk' }, [el('h3', { text: cat.title + ' - findings and alerts' }), g2]); sec.insertBefore(b2, sec.childNodes[1] || null); shownAny = true; } }
-    if (!shownAny && !D.sub) { sec.appendChild(note('No boxes are shown for ' + cat.title + ': they are all hidden. Customize dashboard boxes > Reset to default shows them again.', 'warn')); shownAny = true; }
+    if (!shownAny && !D.sub) {
+      var catT = tiles.filter(function (t) { return t.cat === cat.id; }), nPin = catT.filter(function (t) { return t.pinned && !t.hidden; }).length;
+      sec.appendChild(note(nPin && nPin === catT.filter(function (t) { return !t.hidden; }).length ? 'All boxes of ' + cat.title + ' are pinned to the top row. Customize dashboard boxes moves them back here (unpin).' : 'No boxes are shown for ' + cat.title + ': they are all hidden. Customize dashboard boxes > Reset to default shows them again.', 'warn')); shownAny = true;
+    }
     if (shownAny) { box.appendChild(sec); }
   });
   if (!box.childNodes.length) { box.appendChild(note('Nothing to show for this filter.')); }
@@ -2578,6 +2586,9 @@ function ringify(root) {
   Array.prototype.forEach.call((root || document).querySelectorAll('.tile'), function (t) {
     if (t.getAttribute('data-ring')) { return; } var v = t.querySelector(':scope > .v'); if (!v) { return; } t.setAttribute('data-ring', '1');
     var txt = (v.textContent || '').trim(), m = /^(-?[0-9.]+)\s*%$/.exec(txt), ring = el('div', { class: 'ring' }), body = el('div', { class: 'tbody' });
+    if (/[A-Za-z]/.test(txt) && txt.length > 4 && !/^n\/a$/i.test(txt)) {   // a word value (e.g. a licence plan) never fits in a ring: shown as a heading with a coloured side bar
+      t.classList.add('ttext'); v.classList.add('tv'); Array.prototype.slice.call(t.childNodes).forEach(function (k) { body.appendChild(k); }); t.appendChild(body); return;
+    }
     ring.style.setProperty('--p', m ? Math.max(0, Math.min(100, parseFloat(m[1]))) : 100); if (/^(n\/a|-)$/i.test(txt)) { t.classList.add('na'); }
     Array.prototype.slice.call(t.childNodes).forEach(function (k) { if (k === v) { ring.appendChild(v); } else { body.appendChild(k); } });
     t.appendChild(ring); t.appendChild(body);

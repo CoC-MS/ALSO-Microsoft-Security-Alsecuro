@@ -464,6 +464,24 @@ Remove-Item function:xdg-open, function:Invoke-RestMethod
 $raLoopOk = ($raEx1 -like 'InteractionRequired: AADSTS65001*') -and ($raPg1 -match 'Azure was not connected silently') -and ($raPg1 -notmatch 'Step 2 of 2 complete') -and ($raEx2 -match 'approve') -and ($raPg2 -match 'Sign-in was not completed') -and ($raPg2 -notmatch 'Step 2 of 2 complete')
 Write-Host ("Re-auth: role notes collapsed={0}; AADSTS short={1}; silent Azure fallback={2}; exchange-before-page={3}" -f $raRoleOk, $raShortOk, $raAzOk, $raLoopOk)
 if (-not ($raRoleOk -and $raShortOk -and $raAzOk -and $raLoopOk)) { Write-Host '  re-auth check FAILED' -ForegroundColor Red; $raR.Notes | ForEach-Object { Write-Host "   $_" }; Write-Host "   short=$raShort; calls=$($script:raCalls -join ','); why=$raSilWhy; ex1=$raEx1; ex2=$raEx2"; Write-Host "   pg1=$($raPg1.Length) $(if ($raPg1 -match '<h1>([^<]+)') { $Matches[1] })"; Write-Host "   pg2=$(if ($raPg2 -match '<h1>([^<]+)') { $Matches[1] })"; $fail++ }
+# ---- Sign-in follow-ups: Azure + Exchange / Purview connect silently after the Microsoft 365 sign-in ----
+$fuOrig = ${function:Invoke-AsoBrowserSignIn}; $script:fuMode = 'ok'; $script:fuCalls = @()
+function Invoke-AsoBrowserSignIn { param($ClientId, $Scopes, $Authority, $LoginHint, $Prompt, $TimeoutSeconds, $StepTitle, $StepText, [switch]$RedirectNoSlash) $script:fuCalls += "$Prompt|$StepTitle"; if ($script:fuMode -eq 'noipps' -and $ClientId -eq $script:AsoIppsClient) { throw 'InteractionRequired: AADSTS50076: MFA required' }; [pscustomobject]@{ id_token = $raJwt; access_token = 'a'; refresh_token = 'r'; expires_in = 3600 } }
+$fuT = '22222222-aaaa-bbbb-cccc-000000000002'
+$fu1 = Connect-AsoFollowUps -TenantId $fuT -LoginHint 'a@x.example'
+$fuOk1 = (-not $fu1) -and (Get-AsoAuthState).Sessions.ContainsKey("Ipps|$fuT") -and (Get-AsoAuthState).Sessions.ContainsKey("Arm|$fuT") -and (($script:fuCalls -join ';') -match 'none\|Step 2 of 3.*;none\|Step 3 of 3')
+(Get-AsoAuthState).Sessions.Remove("Ipps|$fuT"); $script:fuMode = 'noipps'; $script:fuCalls = @()
+$fu2 = Connect-AsoFollowUps -TenantId $fuT -LoginHint 'a@x.example'
+$fuWhy = Get-AsoIppsWhyText ([pscustomobject]@{ TenantId = $fuT })
+$fuOk2 = ($fu2 -match 'Exchange / Purview \(AADSTS50076') -and -not (Get-AsoAuthState).Sessions.ContainsKey("Ipps|$fuT") -and ($fuWhy -match 'AADSTS50076') -and @($script:fuCalls | Where-Object { $_ -notlike 'none|*' }).Count -eq 0
+$script:fuCalls = @(); $fu3 = Connect-AsoFollowUps -TenantId 'aaaaaaaa-0000-0000-0000-00000000000a' -LoginHint 'p@partner.example' -Partner
+$fuOk3 = ($script:fuCalls.Count -eq 1) -and ($script:fuCalls[0] -like 'none|*GDAP*')
+Set-Item function:Invoke-AsoBrowserSignIn $fuOrig
+foreach ($k in "Arm|$fuT", "Ipps|$fuT") { (Get-AsoAuthState).Sessions.Remove($k) }
+$fuEx = Invoke-AsoExchangeAssessment -Tenant ([pscustomobject]@{ TenantId = $fuT; DisplayName = 'FU Co'; Source = 'Direct'; DefaultDomain = 'fu.example' }) -Config (Get-AsoConfig)
+$fuNoteOk = ($fuEx.Status -eq 'Unavailable') -and (@($fuEx.Notes) -join ' ') -match 'connects by itself when you sign in.*AADSTS50076'
+Write-Host ("Sign-in follow-ups: all connected silently={0}; Exchange refused -> reported, no window={1}; partner = Exchange only={2}; report note explains={3}" -f $fuOk1, $fuOk2, $fuOk3, $fuNoteOk)
+if (-not ($fuOk1 -and $fuOk2 -and $fuOk3 -and $fuNoteOk)) { Write-Host '  sign-in follow-up check FAILED' -ForegroundColor Red; Write-Host "   fu1=$fu1; fu2=$fu2; calls=$($script:fuCalls -join ' ; '); notes=$(@($fuEx.Notes) -join ' | ')"; $fail++ }
 # ---- Purview run log -> result rows for the GUI (no console text) ----
 $pvLt = (Get-AsoCustomers | Where-Object { $_.Source -ne 'Demo' } | Select-Object -First 1); if (-not $pvLt) { $pvLt = $rt }
 $pvLf = Get-AsoPurviewLogFile 'run' $pvLt.TenantId

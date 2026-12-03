@@ -151,6 +151,7 @@ header.top .wm .wA{color:#4fd18b}header.top .wm .wL{color:#a98bff}header.top .wm
 .tile .tbody{min-width:0}.tile .tbody .l{font-weight:600}.tile .tbody .hint{font-size:12px;color:var(--muted)}
 .tile.first{background:var(--primary);border-color:var(--primary);--rc:#fff}.tile.first .ring::before{background:var(--primary)}.tile.first .ring .v,.tile.first .tbody .l,.tile.first .tbody .hint{color:#fff}
 .tile.na .ring{background:color-mix(in srgb,var(--muted) 30%,transparent);box-shadow:none}
+.tile.ttext{border-left:5px solid var(--rc);padding-left:14px}.tile.ttext .tv{display:block;font-size:20px;font-weight:600;line-height:1.2;color:var(--text);margin-bottom:4px;white-space:normal}.tile.first.ttext .tv{color:#fff}
 .score.ok{box-shadow:0 0 10px color-mix(in srgb,var(--ok) 55%,transparent)}.score.warn{box-shadow:0 0 10px color-mix(in srgb,var(--warn) 55%,transparent)}.score.bad{box-shadow:0 0 10px color-mix(in srgb,var(--bad) 55%,transparent)}
 
 .osico{display:inline-flex;width:18px;height:18px;margin:0 7px 0 2px;vertical-align:-3px;flex:none}.osico svg{width:100%;height:100%;fill:currentColor}.osico-windows,.osico-azure{color:#0078d4}.osico-android{color:#3ddc84}.osico-shield{color:#107c10}.osico-key{color:#c19c00}

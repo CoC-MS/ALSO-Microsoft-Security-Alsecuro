@@ -18,7 +18,7 @@ function Invoke-AsoPurviewAssessment {
         $m = [string]$_.Exception.Message
         if ($m -match '^NotSignedIn|no Purview sign-in|partner Purview sign-in cannot reach|AADSTS') {
             $res.Status = 'Unavailable'
-            $res.Notes.Add($(if ($m -match '^NotSignedIn|no Purview sign-in') { 'Purview is read with the Purview / Exchange sign-in, which is not active for this customer. Use "Sign in to Purview / Exchange" on the Customers page and run the report again.' } else { "Purview could not be reached with the partner sign-in: $m (the GDAP relationship needs the Compliance Administrator or Global Reader role)." }))
+            $res.Notes.Add($(if ($m -match '^NotSignedIn|no Purview sign-in') { ("Purview is read with the Exchange / Purview sign-in, which is not connected for this customer yet. It connects by itself when you sign in to the customer or press Re-authenticate (GDAP customers: Partner sign-in); otherwise use `"Sign in to Purview / Exchange`" on the Customers page. The report is then read again automatically." + $(Get-AsoIppsWhyText $Tenant)) } else { "Purview could not be reached with the partner sign-in: $m (the GDAP relationship needs the Compliance Administrator or Global Reader role)." }))
             return $res
         }
         $res.Notes.Add("Section 'Sensitivity labels' could not be completed: $m"); $res.Status = 'Partial'
