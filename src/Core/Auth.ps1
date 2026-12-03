@@ -276,7 +276,7 @@ function Invoke-AsoBrowserSignIn {
     try {
         if ($env:OS -like '*Windows*' -or $IsWindows) { Start-Process $authUrl } elseif ($IsMacOS) { & open $authUrl } else { & xdg-open $authUrl }
         $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-        $resp = $null
+        $resp = $null; $tokRes = $null; $exErr = ''
         while (-not $resp -and (Get-Date) -lt $deadline) {
             $task = $listener.GetContextAsync()
             while (-not $task.Wait(500)) { if ((Get-Date) -gt $deadline -or $AsoCancelState.CancelSignIn) { break } }
@@ -287,10 +287,20 @@ function Invoke-AsoBrowserSignIn {
             $ok = [bool]$qs['code']
             $isAuth = $ok -or $qs['error']
             $enc = { param($t) [Net.WebUtility]::HtmlEncode([string]$t) }
-            $card = if (-not $isAuth) { '' } elseif ($ok) { "<div class=ic>&#10003;</div><h1>$(& $enc $StepTitle)</h1><p>$(& $enc $StepText)</p><p class=m>You can close this tab.</p>" }
-                    elseif ($Prompt -eq '') { "<div class=ic>&#8987;</div><h1>Microsoft needs a confirmation</h1><p>New permissions have to be approved. A normal sign-in window opens next.</p>" }
-                    elseif ($Prompt -eq 'none') { "<div class=ic>&#8987;</div><h1>Azure was not connected silently</h1><p>That is fine: ALSecuro asks again, with one click, when an Azure check needs it. You can close this tab and go back to ALSecuro.</p>" }
-                    else { "<div class=ic style='background:#a4262c;box-shadow:0 0 14px rgba(164,38,44,.5)'>!</div><h1>Sign-in was not completed</h1><p>Go back to ALSecuro for details.</p>" }
+            # Redeem the code BEFORE answering the browser: the page must only say 'complete' when the token was really issued
+            if ($ok -and [string]$qs['state'] -eq $state) {
+                $ProgressPreference = 'SilentlyContinue'
+                try {
+                    $tokRes = Invoke-RestMethod -TimeoutSec 30 -Method Post -Uri "https://login.microsoftonline.com/$Authority/oauth2/v2.0/token" -Body @{
+                        client_id = $ClientId; grant_type = 'authorization_code'; code = [string]$qs['code']; redirect_uri = $redirect; code_verifier = $verifier; scope = $scope }
+                } catch {
+                    $exErr = ''; try { $exErr = [string]$_.ErrorDetails.Message } catch { }; if (-not $exErr) { $exErr = [string]$_.Exception.Message }; if (-not $exErr) { $exErr = 'token request failed' }
+                }
+            }
+            $card = if (-not $isAuth) { '' } elseif ($ok -and $tokRes) { "<div class=ic>&#10003;</div><h1>$(& $enc $StepTitle)</h1><p>$(& $enc $StepText)</p><p class=m>You can close this tab.</p>" }
+                    elseif ($Prompt -eq '' -and -not $ok) { "<div class=ic>&#8987;</div><h1>Microsoft needs a confirmation</h1><p>New permissions have to be approved. A normal sign-in window opens next.</p>" }
+                    elseif ($Prompt -eq 'none') { "<div class=ic>&#8987;</div><h1>$(if ($StepTitle -match 'Step 2') { 'Azure was not connected silently' } else { 'Not connected silently' })</h1><p>That is fine: ALSecuro asks again, with one click, when an Azure check needs it. You can close this tab and go back to ALSecuro.</p>" }
+                    else { "<div class=ic style='background:#a4262c;box-shadow:0 0 14px rgba(164,38,44,.5)'>!</div><h1>Sign-in was not completed</h1><p>$(if ($exErr) { & $enc $(if ((Get-AsoAuthErrorHelp $exErr)) { Get-AsoAuthErrorHelp $exErr } else { 'Microsoft did not issue the token.' }) } else { 'Go back to ALSecuro for details.' })</p>" }
             $page = "<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><meta name=color-scheme content='dark light'><title>ALSecuro by ALSO Group</title><style>:root{--bg:#faf9f8;--panel:#fff;--text:#242424;--muted:#616161;--line:#e1dfdd}@media(prefers-color-scheme:dark){:root{--bg:#1b1a19;--panel:#292827;--text:#f3f2f1;--muted:#c8c6c4;--line:#484644}}html,body{margin:0;height:100%}body{background:var(--bg);color:var(--text);font-family:'Segoe UI Variable Text','Segoe UI',system-ui,Arial,sans-serif;display:flex;flex-direction:column}header{background:#1f1f1f;color:#fff;height:48px;display:flex;align-items:baseline;padding:0 16px;gap:8px;flex:none;line-height:48px}header b{font-size:26px;font-weight:800;letter-spacing:-.5px}header .a{color:#4fd18b}header .l{color:#a98bff}header .s{color:#5aa0ff}header span{color:#c8c6c4;font-size:12px}main{flex:1;display:grid;place-items:center;padding:24px}.c{max-width:560px;width:100%;padding:32px;text-align:center;background:var(--panel);border:1px solid var(--line);border-radius:4px;box-shadow:0 1.6px 3.6px rgba(0,0,0,.13),0 .3px .9px rgba(0,0,0,.1)}.ic{width:56px;height:56px;border-radius:50%;background:#107c10;color:#fff;font-size:30px;line-height:56px;margin:0 auto 16px;box-shadow:0 0 14px rgba(16,124,16,.5)}h1{font-size:22px;font-weight:600;margin:0 0 10px}p{font-size:15px;line-height:1.5;margin:6px 0}.m{color:var(--muted);font-size:13px}</style></head><body><header><b><span class=a style='font-size:26px;color:#4fd18b;font-weight:800'>A</span><span class=l style='font-size:26px;color:#a98bff;font-weight:800'>L</span><span class=s style='font-size:26px;color:#5aa0ff;font-weight:800'>S</span>ecuro</b><span>by ALSO Group</span></header><main><div class=c>$card</div></main></body></html>"
             $bytes = [Text.Encoding]::UTF8.GetBytes($page)
             $ctx.Response.StatusCode = if ($isAuth) { 200 } else { 404 }
@@ -317,14 +327,26 @@ function Invoke-AsoBrowserSignIn {
     }
     finally { try { $listener.Stop(); $listener.Close() } catch { } }
 
-    $ProgressPreference = 'SilentlyContinue'
-    try {
-        Invoke-RestMethod -TimeoutSec 30 -Method Post -Uri "https://login.microsoftonline.com/$Authority/oauth2/v2.0/token" -Body @{
-            client_id = $ClientId; grant_type = 'authorization_code'; code = $resp['code']; redirect_uri = $redirect; code_verifier = $verifier; scope = $scope }
-    } catch {
-        $d = ''; try { $d = [string]$_.ErrorDetails.Message } catch { }; if (-not $d) { $d = [string]$_.Exception.Message }
-        $help = Get-AsoAuthErrorHelp $d; if ($help) { throw "$help (Microsoft said: $(($d -replace '\s+', ' ').Substring(0, [math]::Min(220, ($d -replace '\s+', ' ').Length))))" }; throw
+    if ($exErr) {
+        $d = ($exErr -replace '\s+', ' ').Trim()
+        # silent attempts (prompt=none): anything Microsoft wants the user to see becomes 'InteractionRequired' so the caller falls back to a normal sign-in
+        if ($Prompt -eq 'none' -and $d -match 'interaction_required|consent_required|login_required|invalid_grant|AADSTS(65001|90094|50058|50076|50079|50072|50173|700082|70043|50078|53003|530003|50158|50097|50105)') { throw "InteractionRequired: $(Get-AsoAadstsShort $d)" }
+        $help = Get-AsoAuthErrorHelp $d; if ($help) { throw "$help (Microsoft said: $($d.Substring(0, [math]::Min(220, $d.Length))))" }
+        throw "Microsoft did not issue the token: $($d.Substring(0, [math]::Min(300, $d.Length)))"
     }
+    if (-not $tokRes) { throw 'Microsoft did not issue the token (no answer from the token service).' }
+    $tokRes
+}
+
+function Get-AsoAadstsShort {
+    # 'AADSTS70043: The refresh token has expired ...' -> 'AADSTS70043 The refresh token has expired ...' (first sentence, max 180 chars) for the log / UI
+    param([string]$Text)
+    $t = [string]$Text
+    try { $j = $t | ConvertFrom-Json -ErrorAction Stop; if ($j.error_description) { $t = [string]$j.error_description } elseif ($j.error) { $t = [string]$j.error } } catch { }
+    $t = (($t -split "`r?`n")[0] -replace '\s+', ' ').Trim()
+    $t = $t -replace '\s*Trace ID:.*$', ''
+    if ($t.Length -gt 180) { $t = $t.Substring(0, 180) + '...' }
+    $t
 }
 
 function Connect-AsoTenant {
@@ -412,11 +434,16 @@ function Connect-AsoAzure {
     # With a login hint the token is first requested SILENTLY (prompt=none: the browser tab opens and closes by itself, no click) because the operator just signed in to Entra.
     # Only when Microsoft needs interaction does a normal sign-in window appear (never with -Silent).
     param([Parameter(Mandatory)][string]$TenantId, [string]$LoginHint = '', [switch]$Silent)
-    $state = Get-AsoAuthState
+    $state = Get-AsoAuthState; $state["AzureSilentWhy|$($TenantId.ToLowerInvariant())"] = ''
     $scopes = @('https://management.azure.com/user_impersonation'); $tok = $null
     if ($LoginHint) {
         try { $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Arm') -Scopes $scopes -Authority $TenantId -LoginHint $LoginHint -Prompt 'none' -TimeoutSeconds 45 -StepTitle 'Step 2 of 2 complete - all done' -StepText 'Azure is connected too. Close this tab and go back to ALSecuro: the customer is ready, and you will find it and its status on the Customers page.' }
-        catch { if ([string]$_.Exception.Message -notmatch '^InteractionRequired|Timed out') { throw } }
+        catch {
+            # a silent attempt is never fatal: whatever Microsoft says, fall back to the normal Azure sign-in (or report 'not connected' with -Silent)
+            $why = Get-AsoAadstsShort ([string]$_.Exception.Message -replace '^InteractionRequired:\s*', '')
+            $state["AzureSilentWhy|$($TenantId.ToLowerInvariant())"] = $why
+            Write-AsoLog "Azure was not connected silently for tenant $TenantId ($why)$(if ($Silent) { '' } else { ' - asking with a normal sign-in' })" 'INFO'
+        }
     }
     if (-not $tok) {
         if ($Silent) { return $null }
@@ -564,8 +591,9 @@ function Get-AsoToken {
         # GDAP: an MFA / Conditional Access demand of ONE customer must not mark the partner sign-in (and so every GDAP customer) as expired
         if ($viaPartner -and $detail -notmatch 'invalid_grant.*AADSTS(50173|700082|700084)|AADSTS(50173|700082|700084)') { throw "CustomerSignInBlocked: the sign-in to '$($Tenant.DisplayName)' was refused by this customer (for example MFA or Conditional Access of the customer): $(if ($detail.Length -gt 200) { $detail.Substring(0, 200) } else { $detail })" }
         if ($detail -match 'invalid_grant|interaction_required|consent_required|AADSTS(50173|700082|50076|50079|65001|70043|50078)') {
-            $state.NeedsReauth[$sessKey] = $(if ($detail.Length -gt 200) { $detail.Substring(0, 200) } else { $detail })
-            Write-AsoLog "Sign-in for '$($Tenant.DisplayName)' needs to be renewed ($sessKey)" 'WARN'
+            $why = Get-AsoAadstsShort $detail
+            $state.NeedsReauth[$sessKey] = $why
+            Write-AsoLog "Sign-in for '$($Tenant.DisplayName)' needs to be renewed ($sessKey): $why" 'WARN'
             throw "NeedsReauth: the sign-in for '$($Tenant.DisplayName)' has expired or was revoked. Use Re-authenticate."
         }
         throw

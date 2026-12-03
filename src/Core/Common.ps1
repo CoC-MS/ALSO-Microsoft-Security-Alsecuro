@@ -127,14 +127,26 @@ function New-AsoCol([string]$Key, [string]$Label, [ValidateSet('text', 'date', '
     [pscustomobject]@{ key = $Key; label = $Label; type = $Type }
 }
 
+function Test-AsoRoleError([string]$Text) {
+    # Microsoft's answers when the signed-in user has no directory / Intune / security role that allows reading (the app permission itself is fine)
+    [string]$Text -match 'Authentication_RequestFromUnsupportedUserRole|One of the following roles is required|does not have valid roles|user does not have (a |the )?(valid |required )?role|S2SUnauthorized'
+}
 function Add-AsoSafe {
     # Run one assessment section; a failing section must not kill the whole assessment.
     param($Result, [string]$Section, [scriptblock]$Body)
     try { & $Body }
     catch {
         $msg = $_.Exception.Message
-        Write-AsoLog "Section '$Section' failed for $($Result.TenantName): $msg" 'WARN'
-        $Result.Notes.Add("Section '$Section' could not be completed: $msg")
+        if (Test-AsoRoleError $msg) {
+            # the account has no (active) admin / reader role: ONE clear note per result instead of one per section
+            $lead = 'The signed-in account has no admin role that can read this (for example an expired PIM activation). Activate the PIM role or assign Global Reader + Security Reader (Intune: Intune Administrator or a read-only Intune role), then run again. Affected: '
+            $i = -1; for ($n = 0; $n -lt $Result.Notes.Count; $n++) { if ([string]$Result.Notes[$n] -like "$lead*") { $i = $n; break } }
+            if ($i -ge 0) { $Result.Notes[$i] = "$($Result.Notes[$i]), $Section" }
+            else { $Result.Notes.Add("$lead$Section"); Write-AsoLog "Section '$Section' failed for $($Result.TenantName): missing admin role ($msg)" 'WARN' }
+        } else {
+            Write-AsoLog "Section '$Section' failed for $($Result.TenantName): $msg" 'WARN'
+            $Result.Notes.Add("Section '$Section' could not be completed: $msg")
+        }
         if ($Result.Status -eq 'Completed') { $Result.Status = 'Partial' }
     }
 }

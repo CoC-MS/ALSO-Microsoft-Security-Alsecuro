@@ -548,7 +548,7 @@ function azureInfo(r) {
   });
 }
 function sessionCell(td, r) {
-  td.appendChild(el('span', { class: badgeClass(r.session), text: r.session }));
+  var sb = el('span', { class: badgeClass(r.session), text: r.session }); if (r.reauthReason) { sb.title = 'Microsoft said: ' + r.reauthReason; } td.appendChild(sb);
   if (r.action === 'reauth') { td.appendChild(btn('Re-authenticate', 'sm', function (e) { e.stopPropagation(); act('reauth', { tenantId: r.tenantId }); })); }
   else if (r.action === 'consent') { td.appendChild(btn('Grant access', 'sm', function (e) { e.stopPropagation(); act('consent', { tenantIds: [r.tenantId] }); })); }
   else if (r.action === 'partner') { td.appendChild(btn('Partner sign-in', 'sm', function (e) { e.stopPropagation(); act('partner'); })); }

@@ -434,4 +434,34 @@ $kvDrill = Get-AsoDrillData 'azureChecks' 'Key Vault'
 $azAttnOk = ($dash.azureAttention.baselineHigh.Count -gt 0) -and ($dash.azureAttention.mdcHighRecs.Count -gt 0) -and ($dash.azureAttention.mdcHighAlerts.Count -gt 0)
 Write-Host ("Dashboard scores & Azure: scoresOk={0}; kvNaCustomers={1}; kvChecks={2}; azureAttention(base/recs/alerts)={3}/{4}/{5}" -f $dashScoreOk, $kvNaCust.Count, $kvDrill.rows.Count, $dash.azureAttention.baselineHigh.Count, $dash.azureAttention.mdcHighRecs.Count, $dash.azureAttention.mdcHighAlerts.Count)
 if (-not ($dashScoreOk -and $kvNaCust.Count -gt 0 -and $kvDrill.rows.Count -gt 0 -and $azAttnOk)) { Write-Host '  Dashboard scores / Azure dashboard check FAILED' -ForegroundColor Red; $fail++ }
+# ---- Re-authentication: role errors collapse, silent Azure never fatal, code exchange before the 'complete' page ----
+$raR = [pscustomobject]@{ TenantName = 'Role Co'; Status = 'Completed'; Notes = (New-Object System.Collections.Generic.List[string]) }
+Add-AsoSafe $raR 'Users' { throw 'HTTP 403: Authentication_RequestFromUnsupportedUserRole' }
+Add-AsoSafe $raR 'Intune' { throw 'HTTP 403: One of the following roles is required: Intune Administrator' }
+Add-AsoSafe $raR 'Secure Score' { throw 'HTTP 401: user does not have valid roles' }
+Add-AsoSafe $raR 'Other' { throw 'HTTP 500: boom' }
+$raRoleOk = ($raR.Notes.Count -eq 2) -and ([string]$raR.Notes[0] -match 'Affected: Users, Intune, Secure Score$') -and ($raR.Status -eq 'Partial')
+$raShort = Get-AsoAadstsShort '{"error":"invalid_grant","error_description":"AADSTS70043: The refresh token has expired due to sign-in frequency checks by conditional access.\r\nTrace ID: 123"}'
+$raShortOk = $raShort -like 'AADSTS70043: The refresh token has expired*' -and $raShort -notmatch 'Trace'
+$raOrig = ${function:Invoke-AsoBrowserSignIn}; $script:raCalls = @()
+$raJwt = 'e30.' + ([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('{"preferred_username":"a@x.example","tid":"t1"}')).TrimEnd('=').Replace('+', '-').Replace('/', '_')) + '.s'
+function Invoke-AsoBrowserSignIn { param($ClientId, $Scopes, $Authority, $LoginHint, $Prompt, $TimeoutSeconds, $StepTitle, $StepText) $script:raCalls += [string]$Prompt; if ($Prompt -eq 'none') { throw 'AADSTS7000112: Application is disabled.' }; [pscustomobject]@{ id_token = $raJwt; access_token = 'a'; refresh_token = 'r'; expires_in = 3600 } }
+$raSil = Connect-AsoAzure -TenantId '11111111-aaaa-bbbb-cccc-000000000001' -LoginHint 'a@x.example' -Silent
+$raSilWhy = [string](Get-AsoAuthState)['AzureSilentWhy|11111111-aaaa-bbbb-cccc-000000000001']
+$script:raCalls = @(); $raInt = Connect-AsoAzure -TenantId '11111111-aaaa-bbbb-cccc-000000000001' -LoginHint 'a@x.example'
+$raAzOk = ($null -eq $raSil) -and ($raSilWhy -match 'AADSTS7000112') -and ($raInt -eq 'a@x.example') -and (($script:raCalls -join ',') -eq 'none,')
+Set-Item function:Invoke-AsoBrowserSignIn $raOrig
+(Get-AsoAuthState).Sessions.Remove('Arm|11111111-aaaa-bbbb-cccc-000000000001'); (Get-AsoAuthState).Tokens.Remove('Arm|11111111-aaaa-bbbb-cccc-000000000001|arm')
+# real loopback listener: the browser gets a code, the token exchange fails -> page must NOT say 'complete', silent -> InteractionRequired
+$raPages = New-Object System.Collections.Generic.List[object]
+function xdg-open { param($u) $q = [uri]$u; $st = ([regex]::Match($q.Query, 'state=([^&]+)')).Groups[1].Value; $rd = [uri]::UnescapeDataString(([regex]::Match($q.Query, 'redirect_uri=([^&]+)')).Groups[1].Value); $hc = New-Object Net.Http.HttpClient; $raPages.Add($hc.GetStringAsync("$($rd)?code=c1&state=$st")) }
+function Invoke-RestMethod { throw 'AADSTS65001: The user or administrator has not consented to use the application.' }
+$raEx1 = ''; try { [void](Invoke-AsoBrowserSignIn -ClientId 'c' -Scopes @('https://management.azure.com/user_impersonation') -Authority 't' -LoginHint 'a' -Prompt 'none' -TimeoutSeconds 15 -StepTitle 'Step 2 of 2 complete - all done') } catch { $raEx1 = $_.Exception.Message }
+$raPg1 = ''; try { $raPg1 = $raPages[0].GetAwaiter().GetResult() } catch { }
+$raEx2 = ''; try { [void](Invoke-AsoBrowserSignIn -ClientId 'c' -Scopes @('https://management.azure.com/user_impersonation') -Authority 't' -Prompt 'select_account' -TimeoutSeconds 15 -StepTitle 'Step 2 of 2 complete - all done') } catch { $raEx2 = $_.Exception.Message }
+$raPg2 = ''; try { $raPg2 = $raPages[1].GetAwaiter().GetResult() } catch { }
+Remove-Item function:xdg-open, function:Invoke-RestMethod
+$raLoopOk = ($raEx1 -like 'InteractionRequired: AADSTS65001*') -and ($raPg1 -match 'Azure was not connected silently') -and ($raPg1 -notmatch 'Step 2 of 2 complete') -and ($raEx2 -match 'approve') -and ($raPg2 -match 'Sign-in was not completed') -and ($raPg2 -notmatch 'Step 2 of 2 complete')
+Write-Host ("Re-auth: role notes collapsed={0}; AADSTS short={1}; silent Azure fallback={2}; exchange-before-page={3}" -f $raRoleOk, $raShortOk, $raAzOk, $raLoopOk)
+if (-not ($raRoleOk -and $raShortOk -and $raAzOk -and $raLoopOk)) { Write-Host '  re-auth check FAILED' -ForegroundColor Red; $raR.Notes | ForEach-Object { Write-Host "   $_" }; Write-Host "   short=$raShort; calls=$($script:raCalls -join ','); why=$raSilWhy; ex1=$raEx1; ex2=$raEx2"; Write-Host "   pg1=$($raPg1.Length) $(if ($raPg1 -match '<h1>([^<]+)') { $Matches[1] })"; Write-Host "   pg2=$(if ($raPg2 -match '<h1>([^<]+)') { $Matches[1] })"; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

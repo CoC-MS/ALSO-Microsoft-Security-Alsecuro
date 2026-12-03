@@ -211,6 +211,7 @@ function Get-AsoCustomerRows {
             m365Score = $h.m365Score; m365Critical = $h.m365Critical; m365High = $h.m365High
             azureStatus = $(if ($demo) { $(if ($null -eq $c.AzureSubCount) { '' } elseif ([int]$c.AzureSubCount -gt 0) { 'Connected' } else { 'NoSubscriptions' }) } else { [string]$c.AzureStatus }); azureMessage = $(if ($demo) { $(if ($null -eq $c.AzureSubCount) { '' } else { (Get-AsoAzureOutcome -Count ([int]$c.AzureSubCount)).Message }) } else { [string]$c.AzureMessage }); readScopes = $(if ($demo) { 0 } else { @((Get-AsoAuthState).Sessions["Graph|$(([string]$c.TenantId).ToLowerInvariant())"].Scopes).Count })
             plan = $h.plan; refreshError = $h.refreshError
+            reauthReason = $(if ($ss -eq 'reauth') { [string](Get-AsoAuthState).NeedsReauth["Graph|$(([string]$c.TenantId).ToLowerInvariant())"] } else { '' })
         }
     }
 }
@@ -318,7 +319,17 @@ function Invoke-AsoApi {
             $c = Get-AsoCustomer ([string]$Body.tenantId); if (-not $c) { return New-AsoErr 'Unknown customer.' }
             if ($c.Source -eq 'GDAP') { return New-AsoErr 'GDAP customers use the partner sign-in - use Partner sign-in.' }
             $keep = @(); $ss = (Get-AsoAuthState).Sessions["Graph|$($c.TenantId.ToLowerInvariant())"]; if ($ss -and $ss.Scopes) { $keep = @($ss.Scopes) }
-            [void](Add-AsoWebJob -Name "Re-authenticate $($c.DisplayName)" -Arguments @{ T = $c.TenantId; U = [string]$c.SignedInAs; S = $keep } -Script { Connect-AsoTenant -TenantHint $AsoArgs.T -LoginHint $AsoArgs.U -Scopes $AsoArgs.S -AzureFollows | Out-Null; try { [void](Connect-AsoAzure -TenantId $AsoArgs.T -LoginHint $AsoArgs.U -Silent) } catch { } } -OnDone { param($s) 'Signed in again.' })
+            [void](Add-AsoWebJob -Name "Re-authenticate $($c.DisplayName)" -Arguments @{ T = $c.TenantId; U = [string]$c.SignedInAs; S = $keep } -Script {
+                    Connect-AsoTenant -TenantHint $AsoArgs.T -LoginHint $AsoArgs.U -Scopes $AsoArgs.S -AzureFollows | Out-Null
+                    $az = $null; $why = ''
+                    try { $az = Connect-AsoAzure -TenantId $AsoArgs.T -LoginHint $AsoArgs.U -Silent; if (-not $az) { $why = [string](Get-AsoAuthState)["AzureSilentWhy|$(([string]$AsoArgs.T).ToLowerInvariant())"] } } catch { $why = Get-AsoAadstsShort $_.Exception.Message }
+                    if ($az) { 'Signed in again (Microsoft 365 and Azure).' }
+                    else {
+                        $t = Get-AsoCustomer $AsoArgs.T
+                        Write-AsoLog "Re-authenticate '$($t.DisplayName)': Microsoft 365 is signed in again; Azure was not connected$(if ($why) { " ($why)" })" 'WARN'
+                        "Microsoft 365 is signed in again. Azure was not connected$(if ($why) { " ($why)" }) - use Connect Azure on the customer when Azure checks are needed."
+                    }
+                } -OnDone { param($s) $m = @($s.Output | Where-Object { $_ -is [string] }) | Select-Object -Last 1; if ($m) { $m } else { 'Signed in again.' } })
             return @{ ok = $true; message = 'A browser window opens for the sign-in.' }
         }
         'GET settings' { return @{ ok = $true; apps = (Get-AsoAppStatus); dataDir = (Get-AsoDataDir); version = '1.0'; pwsh = $PSVersionTable.PSVersion.ToString(); config = (Get-AsoConfig).thresholds } }
@@ -328,7 +339,7 @@ function Invoke-AsoApi {
         }
         'POST openconfig' { Start-Process (Join-Path (Get-AsoRoot) 'config/app.json'); return @{ ok = $true } }
         # --- customers & sign-in ---
-        'POST signin' { $na = New-AsoNeedApps; if ($na) { return $na }; [void](Add-AsoWebJob -Name 'Customer sign-in (browser)' -Script { $c = Connect-AsoTenant -AzureFollows; try { if ($c -and $c.Source -ne 'GDAP') { [void](Connect-AsoAzure -TenantId $c.TenantId -LoginHint ([string]$c.SignedInAs) -Silent); [void](Invoke-AsoAzurePrecheck -Tenant $c -Force -NoPrompt) } } catch { Write-AsoLog "Azure step after sign-in: $($_.Exception.Message)" 'INFO' } } -OnDone { param($s) 'Signed in.' }); return @{ ok = $true } }
+        'POST signin' { $na = New-AsoNeedApps; if ($na) { return $na }; [void](Add-AsoWebJob -Name 'Customer sign-in (browser)' -Script { $c = Connect-AsoTenant -AzureFollows; try { if ($c -and $c.Source -ne 'GDAP') { [void](Connect-AsoAzure -TenantId $c.TenantId -LoginHint ([string]$c.SignedInAs) -Silent); [void](Invoke-AsoAzurePrecheck -Tenant $c -Force -NoPrompt) } } catch { Write-AsoLog "Azure step after sign-in: $(Get-AsoAadstsShort $_.Exception.Message)" 'WARN' } } -OnDone { param($s) 'Signed in.' }); return @{ ok = $true } }
         'POST partner' { $na = New-AsoNeedApps; if ($na) { return $na }; [void](Add-AsoWebJob -Name 'Partner sign-in (GDAP import)' -Script { $c = Connect-AsoPartner; Send-AsoMessage "Imported $(@($c).Count) GDAP customer(s)" } -OnDone { param($s) 'GDAP customers imported.' }); return @{ ok = $true } }
         'POST demo' { Initialize-AsoDemo -RegisterCustomers; Stop-AsoDemo; return @{ ok = $true; message = 'Demo customers loaded (fake data).' } }
         'POST remove' {
