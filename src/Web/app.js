@@ -21,7 +21,7 @@ function badgeClass(v) {
   v = String(v === null || v === undefined ? '' : v).toLowerCase();
   if (/^(notapplicable|not applicable|n\/a)$/.test(v)) { return 'badge'; }
   if (v === 'microsoft default') { return 'badge b-warn'; }
-  if (/^(critical|high|bad|failed|expired|gap|non-compliant|noncompliant|drifted|missing|error|unreadable|sign-in needed|re-auth|partner|no)/.test(v)) { return 'badge b-bad'; }
+  if (/^(critical|high|bad|failed|expired|gap|non-compliant|noncompliant|drifted|missing|error|unreadable|sign-in needed|re-auth|partner|gdap|no)/.test(v)) { return 'badge b-bad'; }
   if (/^(medium|warn|partial|limited|expiring|stale|inactive|report-only|unsupported|needsmapping|new|inprogress)/.test(v)) { return 'badge b-warn'; }
   if (/^(low|ok|covered|on|compliant|full|indesiredstate|signed in|yes|done|resolved)/.test(v)) { return 'badge b-ok'; }
   return 'badge';
@@ -608,6 +608,10 @@ function sessionCell(td, r) {
   if (r.action === 'reauth') { td.appendChild(btn('Re-authenticate', 'sm', function (e) { e.stopPropagation(); act('reauth', { tenantId: r.tenantId }); })); }
   else if (r.action === 'consent') { td.appendChild(btn('Grant access', 'sm', function (e) { e.stopPropagation(); act('consent', { tenantIds: [r.tenantId] }); })); }
   else if (r.action === 'partner') { td.appendChild(btn('Partner sign-in', 'sm', function (e) { e.stopPropagation(); act('partner'); })); }
+  else if (r.action === 'gdap') { td.appendChild(btn('How to fix', 'sm', function (e) { e.stopPropagation(); modal('GDAP - ' + r.name, r.gdapText || 'The GDAP relationship with this customer is not active.', { ok: 'Close', noCancel: true }); })); }
+  if (r.gdapText && r.action !== 'gdap') { td.appendChild(el('span', { class: 'badge b-bad', style: 'margin-left:6px', text: 'GDAP ' + (r.gdapStatus === 'none' ? 'missing' : r.gdapStatus), title: r.gdapText })); }
+  if (r.gdapDaysLeft !== null && r.gdapDaysLeft !== undefined && r.gdapDaysLeft <= 30) { td.appendChild(el('span', { class: 'badge b-warn', style: 'margin-left:6px', text: r.gdapDaysLeft <= 0 ? 'GDAP ends today' : 'GDAP ends in ' + r.gdapDaysLeft + ' d', title: 'The GDAP relationship with this customer ends soon. Extend it (auto-extend) or create a new one in Partner Center (Customers > Admin relationships), then use Partner sign-in again.' })); }
+  if (r.blocked) { td.appendChild(el('span', { class: 'badge b-warn', style: 'margin-left:6px', text: 'Refused by customer', title: 'This customer refused the partner sign-in (for example MFA or Conditional Access of the customer). Background refresh pauses for 30 minutes.\nMicrosoft said: ' + r.blocked })); }
   if (r.missingPerms) { var mp = el('span', { class: 'badge b-warn', style: 'margin-left:6px', text: 'Missing permissions', title: 'Not approved yet: ' + (r.missingPerms.scopes || []).join(', ') + '\nAffected reports: ' + (r.missingPerms.sections || []).join(', ') }); td.appendChild(mp); td.appendChild(btn('Update permissions', 'sm', function (e) { e.stopPropagation(); act('perms/update', { tenantIds: [r.tenantId] }); })); }
 }
 function ageText(v) { if (v === null || v === undefined || v === '') { return 'never'; } if (v < 2) { return 'just now'; } if (v < 60) { return v + ' min ago'; } if (v < 1440) { return Math.round(v / 60) + ' h ago'; } return Math.round(v / 1440) + ' d ago'; }

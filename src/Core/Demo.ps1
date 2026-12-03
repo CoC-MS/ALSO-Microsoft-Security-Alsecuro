@@ -16,7 +16,16 @@ function Get-AsoDemoTenants {
 function Initialize-AsoDemo {
     param([switch]$RegisterCustomers)
     Set-AsoHttpHandler { param($m, $u, $b) Invoke-AsoDemoHandler $m $u $b }
-    if ($RegisterCustomers) { foreach ($t in Get-AsoDemoTenants) { [void](Set-AsoCustomer -TenantId $t.Id -DisplayName $t.Name -DefaultDomain $t.Domain -Source Demo -Tags @('demo')) } }
+    if ($RegisterCustomers) {
+        $i = 0
+        foreach ($t in Get-AsoDemoTenants) {
+            $i++; $g = @{}
+            # fake GDAP states so the Customers page shows the warnings: one relationship ending soon, one expired
+            if ($i -eq 2) { $g = @{ GdapStatus = 'active'; GdapEnds = (Get-Date).ToUniversalTime().AddDays(12).ToString('yyyy-MM-ddTHH:mm:ssZ'); GdapRoles = @(); GdapCheckedUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } }
+            if ($i -eq 3) { $g = @{ GdapStatus = 'expired'; GdapEnds = (Get-Date).ToUniversalTime().AddDays(-5).ToString('yyyy-MM-ddTHH:mm:ssZ'); GdapRoles = @(); GdapCheckedUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } }
+            [void](Set-AsoCustomer -TenantId $t.Id -DisplayName $t.Name -DefaultDomain $t.Domain -Source Demo -Tags @('demo') @g)
+        }
+    }
 }
 function Stop-AsoDemo { Set-AsoHttpHandler $null }
 

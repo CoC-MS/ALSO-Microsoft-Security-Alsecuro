@@ -228,6 +228,16 @@ function New-AsoAuthState {
 }
 function Set-AsoAuthState($State) { $script:AsoAuthState = $State }
 function Get-AsoAuthState { if (-not $script:AsoAuthState) { $script:AsoAuthState = New-AsoAuthState }; $script:AsoAuthState }
+function ConvertTo-AsoScopeNames([string]$Scope) {
+    <# token 'scope' text -> plain permission names (Microsoft may return them with or without the resource prefix) #>
+    @($Scope -split ' ' | ForEach-Object { $_ -replace '^https://graph\.microsoft\.com/', '' } | Where-Object { $_ -and $_ -notin 'openid', 'profile', 'offline_access', 'email', '.default' })
+}
+function Get-AsoBlocked { $s = Get-AsoAuthState; if (-not $s.ContainsKey('Blocked') -or $null -eq $s.Blocked) { $s.Blocked = [hashtable]::Synchronized(@{}) }; $s.Blocked }
+function Test-AsoTenantBlocked($Tenant, [int]$Minutes = 30) {
+    <# a customer refused the partner sign-in (MFA / Conditional Access of the customer): background polls leave it alone for a while instead of retrying every 90 s #>
+    $b = (Get-AsoBlocked)[([string]$Tenant.TenantId).ToLowerInvariant()]
+    [bool]($b -and ((Get-Date) - $b.Since).TotalMinutes -lt $Minutes)
+}
 function Get-AsoBadScopes { $s = Get-AsoAuthState; if (-not $s.ContainsKey('BadScopes') -or $null -eq $s.BadScopes) { $s.BadScopes = [hashtable]::Synchronized(@{}) }; $s.BadScopes }
 
 function ConvertFrom-AsoJwt([string]$Jwt) {
@@ -443,10 +453,16 @@ function Connect-AsoTenant {
     $id = ConvertFrom-AsoJwt $tok.id_token
     if (-not $id.tid) { Close-AsoBrowserTab -Title 'Sign-in was not completed' -Text 'Microsoft did not return a tenant. Go back to ALSecuro and try again.'; throw 'Sign-in did not return a tenant id.' }
     $tid = $id.tid.ToLowerInvariant()
-    $state.Sessions["Graph|$tid"] = @{ RefreshToken = $tok.refresh_token; ClientId = [string]$tok.client_id; Account = [string]$id.preferred_username; HomeTenantId = $tid; Scopes = @(([string]$tok.scope) -split ' ' | Where-Object { $_ -and $_ -notin 'openid', 'profile', 'offline_access', 'email' }) }
+    $state.Sessions["Graph|$tid"] = @{ RefreshToken = $tok.refresh_token; ClientId = [string]$tok.client_id; Account = [string]$id.preferred_username; HomeTenantId = $tid; Scopes = @(ConvertTo-AsoScopeNames ([string]$tok.scope)) }
     $state.Tokens["Graph|$tid|graph"] = @{ AccessToken = $tok.access_token; Expires = (Get-Date).AddSeconds([int]$tok.expires_in - 120) }
-    $state.NeedsReauth.Remove("Graph|$tid"); Save-AsoTokenCache
-    $org = (Invoke-RestMethod -Uri 'https://graph.microsoft.com/v1.0/organization?$select=id,displayName,verifiedDomains' -Headers @{ Authorization = "Bearer $($tok.access_token)" }).value | Select-Object -First 1
+    $state.NeedsReauth.Remove("Graph|$tid")
+    try { $org = @((Invoke-AsoHttp -Uri 'https://graph.microsoft.com/v1.0/organization?$select=id,displayName,verifiedDomains' -Headers @{ Authorization = "Bearer $($tok.access_token)" }).value) | Select-Object -First 1 }
+    catch {
+        # no customer can be added without its organization details: do not leave a sign-in behind that belongs to no customer
+        if (-not (Get-AsoCustomer $tid)) { $state.Sessions.Remove("Graph|$tid"); $state.Tokens.Remove("Graph|$tid|graph") }
+        throw "Signed in, but the organization details of the tenant could not be read: $($_.Exception.Message)"
+    }
+    Save-AsoTokenCache
     $dom = ($org.verifiedDomains | Where-Object { $_.isInitial } | Select-Object -First 1).name
     $c = Set-AsoCustomer -TenantId $tid -DisplayName $org.displayName -DefaultDomain $dom -Source Direct -SignedInAs ([string]$id.preferred_username)
     Write-AsoLog "Signed in to tenant $($org.displayName) ($tid) as $($id.preferred_username)"
@@ -464,26 +480,121 @@ function Connect-AsoPartner {
     $scopes = Get-AsoGraphScopeList 'Graph'; if (-not $scopes) { $scopes = ($script:AsoPartnerScopes | Select-Object -Unique) | ForEach-Object { "https://graph.microsoft.com/$_" } }
     $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Graph') -Scopes $scopes -Authority 'organizations' -LoginHint $LoginHint
     $id = ConvertFrom-AsoJwt $tok.id_token
-    $ptid = $id.tid.ToLowerInvariant()
-    $state.Sessions["Graph|$ptid"] = @{ RefreshToken = $tok.refresh_token; ClientId = [string]$tok.client_id; Account = [string]$id.preferred_username; HomeTenantId = $ptid }
-    $state.Tokens["Graph|$ptid|graph"] = @{ AccessToken = $tok.access_token; Expires = (Get-Date).AddSeconds([int]$tok.expires_in - 120) }
+    if (-not $id -or -not $id.tid) { throw 'Partner sign-in: Microsoft did not say which partner tenant signed in. Please try again.' }
+    $ptid = ([string]$id.tid).ToLowerInvariant()
+    # the partner tenant can also be a Direct customer (the MSP's own tenant): keep what that direct sign-in knew (its approved permissions)
+    $prev = $state.Sessions["Graph|$ptid"]
+    $ns = @{ RefreshToken = $tok.refresh_token; ClientId = [string]$tok.client_id; Account = [string]$id.preferred_username; HomeTenantId = $ptid }
+    if ($prev -and $prev.Scopes) { $ns.Scopes = $prev.Scopes; $state.Tokens.Remove("Graph|$ptid|graph") }   # its next token is renewed with every approved permission, not the partner-only ones
+    else { $state.Tokens["Graph|$ptid|graph"] = @{ AccessToken = $tok.access_token; Expires = (Get-Date).AddSeconds([int]$tok.expires_in - 120) } }
+    $state.Sessions["Graph|$ptid"] = $ns
     $state.NeedsReauth.Remove("Graph|$ptid"); Save-AsoTokenCache
     $h = @{ Authorization = "Bearer $($tok.access_token)" }
+    # GDAP relationships: only an ACTIVE relationship gives access. Pending, approved-but-not-active, expired and terminated ones must never count as connected.
+    $rel = $null
+    try { $rel = Get-AsoGdapRelationshipMap -Headers $h }
+    catch { Write-AsoLog "Partner sign-in: the GDAP relationships could not be read ($($_.Exception.Message)) - relationship status is not checked this time" 'WARN' }
+    $nowUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     $uri = 'https://graph.microsoft.com/v1.0/tenantRelationships/delegatedAdminCustomers'
     $added = New-Object System.Collections.Generic.List[object]
+    try {
+        while ($uri) {
+            $r = Invoke-AsoHttp -Uri $uri -Headers $h
+            foreach ($cu in @($r.value)) {
+                $ctid = ([string]$cu.tenantId).ToLowerInvariant()
+                if ($ctid -notmatch '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') { continue }
+                $ex = Get-AsoCustomer $ctid
+                $keepDirect = $ex -and [string]$ex.Source -eq 'Direct'   # a customer you added with its own sign-in stays Direct; GDAP is only remembered as a second route
+                $p = @{ TenantId = $ctid; DisplayName = [string]$cu.displayName; Via = $ptid; SignedInAs = [string]$id.preferred_username }
+                if (-not $keepDirect) { $p.Source = 'GDAP' }
+                if ($rel) { $g = $rel[$ctid]; $p.GdapStatus = $(if ($g) { $g.Status } else { 'none' }); $p.GdapEnds = $(if ($g) { [string]$g.Ends } else { '' }); $p.GdapRoles = $(if ($g) { @($g.Roles) } else { @() }); $p.GdapCheckedUtc = $nowUtc }
+                $added.Add((Set-AsoCustomer @p))
+                $ck = "Graph|$ctid"; if (-not $keepDirect -and $state.Sessions.ContainsKey($ck)) { $state.Sessions.Remove($ck); $state.NeedsReauth.Remove($ck) }   # GDAP reads through this partner sign-in only
+            }
+            $uri = $r.'@odata.nextLink'
+        }
+    }
+    catch {
+        Save-AsoTokenCache
+        if ($added.Count) { throw "Partner sign-in: the customer list stopped after $($added.Count) customer(s) ($($_.Exception.Message)). Those are imported; run Partner sign-in again to import the rest." }
+        throw
+    }
+    Save-AsoTokenCache; $script:AsoPartnerCheck = @{}
+    $inactive = @($added | Where-Object { $_ -and -not (Test-AsoGdapUsable $_) }).Count
+    Write-AsoLog "Partner sign-in $($id.preferred_username): imported $($added.Count) GDAP customer(s)$(if ($inactive) { " - $inactive without an active GDAP relationship" })"
+    $added.ToArray()
+}
+
+$script:AsoGdapOrder = @('activating', 'approved', 'approvalPending', 'created', 'terminationRequested', 'terminating', 'expired', 'terminated', 'none')
+function Get-AsoGdapRelationshipMap {
+    <# Reads every GDAP relationship of the signed-in partner and folds them per customer tenant:
+       Status = 'active' when at least one relationship is active (or 'expiring', which is still active) and not past its end date; otherwise the most hopeful other status.
+       Ends   = the latest end date of the active relationships. Roles = Entra role template ids granted by the active relationships. #>
+    param([hashtable]$Headers)
+    $map = @{}
+    $now = [datetimeoffset]::UtcNow
+    $uri = 'https://graph.microsoft.com/v1.0/tenantRelationships/delegatedAdminRelationships'
     while ($uri) {
-        $r = Invoke-RestMethod -Uri $uri -Headers $h
-        foreach ($cu in @($r.value)) {
-            if (-not $cu.tenantId) { continue }
-            $added.Add((Set-AsoCustomer -TenantId $cu.tenantId -DisplayName $cu.displayName -Source GDAP -Via $ptid -SignedInAs ([string]$id.preferred_username)))
-            $ck = "Graph|$(([string]$cu.tenantId).ToLowerInvariant())"; if ($state.Sessions.ContainsKey($ck)) { $state.Sessions.Remove($ck); $state.NeedsReauth.Remove($ck) }   # GDAP reads through this partner sign-in only
+        $r = Invoke-AsoHttp -Uri $uri -Headers $Headers
+        foreach ($x in @($r.value)) {
+            $ctid = ''; try { $ctid = ([string]$x.customer.tenantId).ToLowerInvariant() } catch { }
+            if (-not $ctid) { continue }
+            if (-not $map.ContainsKey($ctid)) { $map[$ctid] = @{ Status = 'none'; Ends = ''; Roles = New-Object System.Collections.Generic.HashSet[string]; Names = New-Object System.Collections.Generic.List[string] } }
+            $m = $map[$ctid]; $st = [string]$x.status
+            $end = Get-AsoGdapEndDate @{ GdapEnds = $x.endDateTime }   # JSON gives a DateTime or text: both handled, always UTC
+            if ($st -in 'active', 'expiring' -and $end -and $end -le $now) { $st = 'expired' }   # the status can lag behind the end date
+            if ($st -in 'active', 'expiring') {
+                $m.Status = 'active'
+                if ($end -and (-not $m.Ends -or $end -gt [datetimeoffset]::Parse($m.Ends, [Globalization.CultureInfo]::InvariantCulture))) { $m.Ends = $end.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ssZ') }
+                foreach ($ur in @($x.accessDetails.unifiedRoles)) { if ($ur.roleDefinitionId) { [void]$m.Roles.Add(([string]$ur.roleDefinitionId).ToLowerInvariant()) } }
+            }
+            elseif ($m.Status -ne 'active') {
+                $a = [array]::IndexOf($script:AsoGdapOrder, $st); $b = [array]::IndexOf($script:AsoGdapOrder, [string]$m.Status)
+                if ($a -ge 0 -and ($b -lt 0 -or $a -lt $b)) { $m.Status = $st }
+                if ($st -eq 'expired' -and $end -and -not $m.Ends) { $m.Ends = $end.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ssZ') }
+            }
+            if ($x.displayName) { $m.Names.Add([string]$x.displayName) }
         }
         $uri = $r.'@odata.nextLink'
     }
-    Save-AsoTokenCache; $script:AsoPartnerCheck = @{}
-    Write-AsoLog "Partner sign-in $($id.preferred_username): imported $($added.Count) GDAP customer(s)"
-    $added.ToArray()
+    foreach ($k in @($map.Keys)) { $map[$k].Roles = @($map[$k].Roles) }
+    $map
 }
+
+function Test-AsoGdapUsable($Tenant) {
+    <# $true when the customer's GDAP relationship is active - or was never checked (customers imported by an older version keep working as before) #>
+    $s = ''; try { if ($Tenant.PSObject.Properties['GdapStatus']) { $s = [string]$Tenant.GdapStatus } elseif ($Tenant -is [hashtable]) { $s = [string]$Tenant['GdapStatus'] } } catch { }
+    (-not $s) -or $s -eq 'active'
+}
+
+function Get-AsoGdapEndDate($Tenant) {
+    <# GdapEnds as [datetimeoffset] (customers.json gives it back as text or, after JSON parsing, as a DateTime), $null when unknown #>
+    $v = $null; try { $v = $Tenant.GdapEnds } catch { }
+    if (-not $v) { return $null }
+    if ($v -is [datetime]) { return [datetimeoffset]$(if ($v.Kind -eq 'Unspecified') { [datetime]::SpecifyKind($v, 'Utc') } else { $v }) }
+    if ($v -is [datetimeoffset]) { return $v }
+    $d = [datetimeoffset]::MinValue
+    if ([datetimeoffset]::TryParse([string]$v, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$d)) { return $d }
+    $null
+}
+function Get-AsoGdapText($Tenant) {
+    <# What is wrong with this customer's GDAP relationship and how to fix it ('' when nothing). #>
+    $s = ''; try { $s = [string]$Tenant.GdapStatus } catch { }
+    if (-not $s) { return '' }
+    $ends = ''; $ed = Get-AsoGdapEndDate $Tenant; if ($ed) { $ends = $ed.ToLocalTime().ToString('yyyy-MM-dd') }
+    $fix = 'Then use Partner sign-in again so ALSecuro reads the new status.'
+    switch ($s) {
+        'active' { return '' }
+        'expired' { return "The GDAP relationship with this customer expired$(if ($ends) { " on $ends" }). Create a new relationship in Partner Center (Customers > Admin relationships) and have the customer approve it. $fix" }
+        'terminated' { return "The GDAP relationship with this customer was terminated. Create a new relationship in Partner Center (Customers > Admin relationships) and have the customer approve it. $fix" }
+        { $_ -in 'terminationRequested', 'terminating' } { return "The GDAP relationship with this customer is being terminated. Create a new relationship in Partner Center if you still manage this customer. $fix" }
+        { $_ -in 'approvalPending', 'created' } { return "The GDAP relationship is not approved yet. Send the approval link from Partner Center (Customers > Admin relationships) to a Global Administrator of the customer. $fix" }
+        { $_ -in 'approved', 'activating' } { return "The customer approved the GDAP relationship and Microsoft is still activating it (this can take a few minutes). $fix" }
+        'none' { return "No GDAP relationship with this customer was found for your partner account. Create one in Partner Center (Customers > Admin relationships). $fix" }
+        default { return "The GDAP relationship status is '$s', which gives no access. Check it in Partner Center (Customers > Admin relationships). $fix" }
+    }
+}
+
 
 function Connect-AsoTenantWrite {
     <# Separate sign-in with write scopes for ONE tenant (needed to apply a golden config or restore a backup). #>
@@ -682,6 +793,11 @@ function Get-AsoToken {
     if (-not $sess -and $Tenant.Via -and $client -in 'Graph', 'Arm', 'ArmWrite') { $k2 = "$client|$(([string]$Tenant.Via).ToLowerInvariant())"; if ($state.Sessions[$k2]) { $sessKey = $k2; $sess = $state.Sessions[$k2] } }
     $fromGraph = $false
     if (-not $sess -and $client -eq 'Arm') { $gs = Get-AsoArmFallbackSession $Tenant; if ($gs) { $sess = @{ RefreshToken = $gs.RefreshToken; Account = $gs.Account; HomeTenantId = $gs.HomeTenantId; ClientId = [string]$gs.ClientId }; $fromGraph = $true } }
+    $viaRoute = ($sessKey -ne "$client|$tid") -or ($fromGraph -and -not $state.Sessions.ContainsKey("Graph|$tid"))
+    if ($sess -and $viaRoute -and $Tenant.Via -and -not (Test-AsoGdapUsable $Tenant)) {
+        # the partner route only works while the GDAP relationship is active: never try it for an expired / pending / terminated one
+        throw "GdapInactive: $(Get-AsoGdapText $Tenant)"
+    }
     if (-not $sess) { throw $(if ($client -eq 'GraphWrite') { "NotSignedIn: changes are not enabled for '$($Tenant.DisplayName)'. Use 'Enable changes' first." } else { "NotSignedIn: no active $client sign-in for '$($Tenant.DisplayName)'. Use Sign in." }) }
 
     $scope = if ($Resource -in 'arm', 'armwrite') { 'https://management.azure.com/.default' } elseif ($Resource -in 'mde', 'mdewrite') { 'https://api.securitycenter.microsoft.com/.default' } else { 'https://graph.microsoft.com/.default' }
@@ -723,7 +839,7 @@ function Get-AsoToken {
             throw "ConsentRequired: '$($Tenant.DisplayName)' has not approved the ALSecuro app yet. Use Grant access."
         }
         # GDAP: an MFA / Conditional Access demand of ONE customer must not mark the partner sign-in (and so every GDAP customer) as expired
-        if ($viaPartner -and $detail -notmatch 'invalid_grant.*AADSTS(50173|700082|700084)|AADSTS(50173|700082|700084)') { throw "CustomerSignInBlocked: the sign-in to '$($Tenant.DisplayName)' was refused by this customer (for example MFA or Conditional Access of the customer): $(if ($detail.Length -gt 200) { $detail.Substring(0, 200) } else { $detail })" }
+        if ($viaPartner -and $detail -notmatch 'invalid_grant.*AADSTS(50173|700082|700084)|AADSTS(50173|700082|700084)') { (Get-AsoBlocked)[$tid] = @{ Reason = (Get-AsoAadstsShort $detail); Since = Get-Date }; throw "CustomerSignInBlocked: the sign-in to '$($Tenant.DisplayName)' was refused by this customer (for example MFA or Conditional Access of the customer): $(if ($detail.Length -gt 200) { $detail.Substring(0, 200) } else { $detail })" }
         if ($detail -match 'invalid_grant|interaction_required|consent_required|AADSTS(50173|700082|50076|50079|65001|70043|50078)') {
             $why = Get-AsoRenewReason $detail
             # several reads ask at the same time (alerts, dashboard, permission check): the reason is logged once, not once per read
@@ -735,7 +851,7 @@ function Get-AsoToken {
     }
     if ($r.refresh_token -and $r.refresh_token -ne $sess.RefreshToken) { $sess.RefreshToken = $r.refresh_token; if ($client -eq 'Graph') { Save-AsoTokenCache } }
     if ($fromGraph) { $state.Sessions["Arm|$tid"] = @{ RefreshToken = $(if ($r.refresh_token) { $r.refresh_token } else { $sess.RefreshToken }); Account = $sess.Account; HomeTenantId = $sess.HomeTenantId; ClientId = [string]$sess.ClientId }; Write-AsoLog "Azure read access for '$($Tenant.DisplayName)' taken from the customer sign-in (no extra Azure sign-in)" }
-    $state.NeedsReauth.Remove($sessKey); $state.NeedsConsent.Remove($tid)
+    $state.NeedsReauth.Remove($sessKey); $state.NeedsConsent.Remove($tid); (Get-AsoBlocked).Remove($tid)
     $state.Tokens[$cacheKey] = @{ AccessToken = $r.access_token; Expires = (Get-Date).AddSeconds([int]$r.expires_in - 120) }
     $r.access_token
 }
@@ -798,7 +914,7 @@ function Disconnect-AsoAll { $s = Get-AsoAuthState; $s.Sessions.Clear(); $s.Toke
 
 
 # ---------- remembered sign-ins (encrypted with Windows DPAPI, this Windows user only) ----------
-# Only READ-ONLY Microsoft Graph sessions are remembered. Write-access and Azure sessions are never stored.
+# Remembered: the read-only Microsoft Graph sessions and the Exchange Online / Purview (IPPS) sessions. Graph write-access and Azure sessions are never stored.
 function Get-AsoTokenCachePath { Join-Path (Get-AsoSubDir 'tokens') 'graph-sessions.dpapi' }
 
 function Save-AsoTokenCache {
@@ -834,7 +950,7 @@ function Restore-AsoTokenCache {
 function Clear-AsoTokenCache { $f = Get-AsoTokenCachePath; if (Test-Path $f) { Remove-Item $f -Force -ErrorAction SilentlyContinue } }
 
 function Get-AsoSessionState {
-    <# 'signed-in' | 'reauth' | 'none' | 'partner-reauth' | 'partner-none' for a customer #>
+    <# 'signed-in' | 'reauth' | 'none' | 'partner-reauth' | 'partner-none' | 'gdap-inactive' (the GDAP relationship is not active) for a customer #>
     param($Tenant)
     $st = Get-AsoAuthState; $tid = ([string]$Tenant.TenantId).ToLowerInvariant()
     $key = "Graph|$tid"
@@ -842,7 +958,7 @@ function Get-AsoSessionState {
     if ($st.Sessions.ContainsKey($key) -and -not ($Tenant.Via -and $st.NeedsReauth.ContainsKey($key))) { if ($st.NeedsReauth.ContainsKey($key)) { return 'reauth' } else { return 'signed-in' } }
     if ($Tenant.Via) {
         $pk = "Graph|$(([string]$Tenant.Via).ToLowerInvariant())"
-        if ($st.Sessions.ContainsKey($pk)) { if ($st.NeedsReauth.ContainsKey($pk)) { return 'partner-reauth' } else { return 'signed-in' } }
+        if ($st.Sessions.ContainsKey($pk)) { if (-not (Test-AsoGdapUsable $Tenant)) { return 'gdap-inactive' }; if ($st.NeedsReauth.ContainsKey($pk)) { return 'partner-reauth' } else { return 'signed-in' } }
         return 'partner-none'
     }
     if ($st.NeedsReauth.ContainsKey($key)) { return 'reauth' }
@@ -857,12 +973,14 @@ function Grant-AsoConsent {
     $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId $Kind) -Scopes $scopes -Authority $tid -LoginHint ([string]$Tenant.SignedInAs) -Prompt 'consent'
     $id = ConvertFrom-AsoJwt $tok.id_token
     $res = if ($Kind -eq 'Graph') { 'graph' } else { 'graphwrite' }
-    if ($Kind -eq 'Graph' -and $Tenant.Via) {
+    if ($Kind -eq 'Graph' -and $Tenant.Via -and [string]$Tenant.Source -ne 'Direct') {
         # GDAP: this sign-in only APPROVES the app in the customer. Reading keeps going through the ONE partner sign-in (renewed by Partner sign-in),
         # so no customer session is stored that could expire later without a way to renew it.
         $state.Sessions.Remove("Graph|$tid"); $state.NeedsReauth.Remove("Graph|$tid")
     } else {
-        $state.Sessions["$Kind|$tid"] = @{ RefreshToken = $tok.refresh_token; ClientId = [string]$tok.client_id; Account = [string]$id.preferred_username; HomeTenantId = [string]$id.tid }
+        # keep the permissions this sign-in already knew and add the newly approved ones (the 'read permissions' count must not drop to 0)
+        $prevS = @(); if ($state.Sessions["$Kind|$tid"]) { $prevS = @($state.Sessions["$Kind|$tid"].Scopes) }
+        $state.Sessions["$Kind|$tid"] = @{ RefreshToken = $tok.refresh_token; ClientId = [string]$tok.client_id; Account = [string]$id.preferred_username; HomeTenantId = [string]$id.tid; Scopes = @(@($prevS) + @(ConvertTo-AsoScopeNames ([string]$tok.scope)) | Where-Object { $_ } | Select-Object -Unique) }
     }
     $state.Tokens["$Kind|$tid|$res"] = @{ AccessToken = $tok.access_token; Expires = (Get-Date).AddSeconds([int]$tok.expires_in - 120) }
     $state.NeedsConsent.Remove($tid); $state.NeedsReauth.Remove("$Kind|$tid"); if ($Kind -eq 'Graph') { Save-AsoTokenCache }

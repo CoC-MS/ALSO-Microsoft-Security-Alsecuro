@@ -104,7 +104,8 @@ function Invoke-AsoTick {
 
 # ---------- scheduler: keeps data fresh without the operator asking ----------
 $script:TokCleanTick = [datetime]::MinValue; $script:AutoAssessed = @{}; $script:NewCustTick = [datetime]::MinValue; $script:NewAlerts = New-Object System.Collections.Generic.List[object]; $script:AlertSeq = 0; $script:AlertsText = ''
-function Get-AsoLiveTenants { @(Get-AsoCustomers | Where-Object { $_.Source -ne 'Demo' -and (Get-AsoSessionState $_) -eq 'signed-in' }) }
+# background polls skip customers that refused the partner sign-in a moment ago (MFA / Conditional Access of that customer): no retry storm every 90 s
+function Get-AsoLiveTenants { @(Get-AsoCustomers | Where-Object { $_.Source -ne 'Demo' -and (Get-AsoSessionState $_) -eq 'signed-in' -and -not (Test-AsoTenantBlocked $_) }) }
 function Test-AsoJobRunning([string]$Name) { @($script:ActiveJobs | Where-Object { $_.Name -eq $Name }).Count -gt 0 }
 
 function Invoke-AsoScheduler {
@@ -131,7 +132,7 @@ function Invoke-AsoScheduler {
     # 2) Sign-in health: silently refresh tokens so tenants that need a new sign-in are flagged (Re-authenticate button) before the MSP needs them.
     $sm = if ($r.signInCheckMinutes) { [int]$r.signInCheckMinutes } else { 60 }
     if (($now - $script:SessionCheckTick).TotalMinutes -ge $sm -and -not (Test-AsoJobRunning 'Sign-in check')) {
-        $script:SessionCheckTick = $now; $t = @(Get-AsoCustomers | Where-Object { $_.Source -ne 'Demo' -and (Get-AsoSessionState $_) -in 'signed-in', 'reauth', 'partner-reauth' })
+        $script:SessionCheckTick = $now; $t = @(Get-AsoCustomers | Where-Object { $_.Source -ne 'Demo' -and (Get-AsoSessionState $_) -in 'signed-in', 'reauth', 'partner-reauth' -and -not (Test-AsoTenantBlocked $_) })
         if ($t.Count) {
             [void](Add-AsoWebJob -Quiet -Name 'Sign-in check' -Arguments @{ Tenants = @($t) } -Script {
                     $all = @(Get-AsoAllReadScopes)
@@ -223,8 +224,8 @@ function Get-AsoCustomerRows {
         }
         $last = $h.last
         $demo = ($c.Source -eq 'Demo'); $ss = if ($demo) { 'demo' } else { Get-AsoSessionState $c }
-        $label = switch ($ss) { 'demo' { 'Demo' } 'signed-in' { 'Signed in' } 'reauth' { 'Re-auth needed' } 'none' { 'Sign-in needed' } 'partner-reauth' { 'Partner re-auth needed' } 'consent' { 'Needs approval' } default { 'Partner sign-in needed' } }
-        $action = if ($ss -in 'reauth', 'none' -and $c.Source -eq 'Direct') { 'reauth' } elseif ($ss -eq 'consent') { 'consent' } elseif ($ss -like 'partner-*') { 'partner' } else { '' }
+        $label = switch ($ss) { 'demo' { 'Demo' } 'signed-in' { 'Signed in' } 'reauth' { 'Re-auth needed' } 'none' { 'Sign-in needed' } 'partner-reauth' { 'Partner re-auth needed' } 'consent' { 'Needs approval' } 'gdap-inactive' { 'GDAP not active' } default { 'Partner sign-in needed' } }
+        $action = if ($ss -in 'reauth', 'none' -and $c.Source -eq 'Direct') { 'reauth' } elseif ($ss -eq 'consent') { 'consent' } elseif ($ss -like 'partner-*') { 'partner' } elseif ($ss -eq 'gdap-inactive') { 'gdap' } else { '' }
         [pscustomobject]@{
             tenantId = $c.TenantId; name = $c.DisplayName; domain = $c.DefaultDomain; source = $c.Source
             session = $label; action = $action; write = ($demo -or (Test-AsoSignedIn -Tenant $c -Client GraphWrite)); azureWrite = ($demo -or (Test-AsoSignedIn -Tenant $c -Client ArmWrite))
@@ -234,6 +235,9 @@ function Get-AsoCustomerRows {
             azureStatus = $(if ($demo) { $(if ($null -eq $c.AzureSubCount) { '' } elseif ([int]$c.AzureSubCount -gt 0) { 'Connected' } else { 'NoSubscriptions' }) } else { [string]$c.AzureStatus }); azureMessage = $(if ($demo) { $(if ($null -eq $c.AzureSubCount) { '' } else { (Get-AsoAzureOutcome -Count ([int]$c.AzureSubCount)).Message }) } else { [string]$c.AzureMessage }); readScopes = $(if ($demo) { 0 } else { @((Get-AsoAuthState).Sessions["Graph|$(([string]$c.TenantId).ToLowerInvariant())"].Scopes).Count })
             plan = $h.plan; refreshError = $h.refreshError
             missingPerms = $(if ($script:MissingPerms[([string]$c.TenantId).ToLowerInvariant()]) { $script:MissingPerms[([string]$c.TenantId).ToLowerInvariant()] } else { $null })
+            gdapStatus = [string]$c.GdapStatus; gdapText = $(if ($c.PSObject.Properties['GdapStatus']) { Get-AsoGdapText $c } else { '' })
+            gdapDaysLeft = $(if ([string]$c.GdapStatus -eq 'active' -and (Get-AsoGdapEndDate $c)) { [int][math]::Floor(((Get-AsoGdapEndDate $c) - [datetimeoffset]::UtcNow).TotalDays) } else { $null })
+            blocked = $(if (-not $demo -and (Test-AsoTenantBlocked $c)) { [string](Get-AsoBlocked)[([string]$c.TenantId).ToLowerInvariant()].Reason } else { '' })
             reauthReason = $(if ($ss -eq 'reauth') { [string](Get-AsoAuthState).NeedsReauth["Graph|$(([string]$c.TenantId).ToLowerInvariant())"] } elseif ($ss -eq 'partner-reauth' -and $c.Via) { [string](Get-AsoAuthState).NeedsReauth["Graph|$(([string]$c.Via).ToLowerInvariant())"] } else { '' })
         }
     }
@@ -556,7 +560,7 @@ function Api-Security {
         @{ what = 'Reports'; path = (Join-Path $d 'reports'); note = 'Generated HTML reports.'; size = & $mb (Get-AsoFolderSize (Join-Path $d 'reports')) }
         @{ what = 'Golden configurations'; path = (Join-Path $d 'golden'); note = 'Tenant configuration snapshots you created.'; size = & $mb (Get-AsoFolderSize (Join-Path $d 'golden')) }
         @{ what = 'Policy library cache'; path = (Join-Path $d 'sources'); note = 'ALSO policies and licensing guides downloaded one-way from GitHub.'; size = & $mb (Get-AsoFolderSize (Join-Path $d 'sources')) }
-        @{ what = 'Remembered sign-ins'; path = (Get-AsoTokenCachePath); note = $(if (-not $IsWindows) { 'Not available on this operating system - sign-ins are kept in memory only.' } elseif ($remember) { 'Encrypted with Windows DPAPI: only your Windows account on this PC can decrypt it. Contains refresh tokens for read-only Microsoft Graph sessions only.' } else { 'Switched off - nothing is stored.' }); size = $(if (Test-Path (Get-AsoTokenCachePath)) { & $mb (Get-Item (Get-AsoTokenCachePath)).Length } else { 'none' }) }
+        @{ what = 'Remembered sign-ins'; path = (Get-AsoTokenCachePath); note = $(if (-not $IsWindows) { 'Not available on this operating system - sign-ins are kept in memory only.' } elseif ($remember) { 'Encrypted with Windows DPAPI: only your Windows account on this PC can decrypt it. Contains refresh tokens for the read-only Microsoft Graph sign-ins and for the Exchange Online / Purview sign-ins (the Exchange / Purview sign-in can also change settings when you deploy Exchange or Purview policies). Graph write-access and Azure sign-ins are never stored.' } else { 'Switched off - nothing is stored.' }); size = $(if (Test-Path (Get-AsoTokenCachePath)) { & $mb (Get-Item (Get-AsoTokenCachePath)).Length } else { 'none' }) }
         @{ what = 'Activity log'; path = (Join-Path $d 'logs'); note = 'What the tool did. Never contains tokens or passwords.'; size = & $mb (Get-AsoFolderSize (Join-Path $d 'logs')) }
     )
     @{
@@ -623,6 +627,13 @@ function Api-Assess($Body) {
     $targets = @(Get-AsoTenantsFromBody $Body); if (-not $targets.Count) { return New-AsoErr $(if ($Body.all) { 'No customers yet - add customers on the Customers page first.' } else { 'Select customers (or choose all).' }) }
     $ids = @($Body.ids | Where-Object { $_ }); if (-not $ids.Count) { $ids = @(Get-AsoAssessmentCatalog | ForEach-Object { $_.Id }) }
     $auto = [bool]$Body.auto; $skip = $auto -or [bool]$Body.skipSignedOut
+    # customers without an active GDAP relationship cannot be read: leave them out with the reason instead of asking for a sign-in that cannot help
+    $gdapOff = @($targets | Where-Object { $_.Source -ne 'Demo' -and (Get-AsoSessionState $_) -eq 'gdap-inactive' })
+    if ($gdapOff.Count) {
+        $targets = @($targets | Where-Object { $_ -notin $gdapOff })
+        Write-AsoLog "Assessment: left out $($gdapOff.Count) customer(s) without an active GDAP relationship: $(($gdapOff | ForEach-Object { $_.DisplayName }) -join ', ')" 'WARN'
+        if (-not $targets.Count) { return New-AsoErr "No active GDAP relationship for: $(($gdapOff | ForEach-Object { $_.DisplayName }) -join ', '). $(Get-AsoGdapText $gdapOff[0])" }
+    }
     $need = Test-AsoNeedSignIn $targets
     if ($need.Count) { if ($skip) { $needIds = @($targets | Where-Object { $_.Source -ne 'Demo' -and -not (Test-AsoSignedIn -Tenant $_) } | ForEach-Object { $_.TenantId }); $targets = @($targets | Where-Object { $_.TenantId -notin $needIds }); if (-not $targets.Count) { return @{ ok = $true } } } else { return New-AsoErr ("These customers need a sign-in first: " + ($need -join ', ')) } }
     # Permissions on demand: manual runs ask for the missing permissions; automatic runs only use what is already granted.

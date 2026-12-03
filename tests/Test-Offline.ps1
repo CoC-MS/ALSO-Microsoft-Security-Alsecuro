@@ -840,4 +840,103 @@ $ctOk = -not $ctErr -and $script:ctOpened -eq 1 -and $ctHeld -and @($ctRes.steps
 Write-Host ("One-tab sign-in: browser opened {0}x, steps in the tab={1} ({2}), summary page={3}, Exchange/Purview connected={4}, Azure not connected={5}, browserless Azure tried={6} {7}" -f $script:ctOpened, @($ctRes.steps).Count, (@($ctRes.steps) -join ', '), [bool]$ctRes.final, $ctIpps, (-not $ctArm), @($ctTokCalls | Where-Object { $_ -like 'refresh_token|*' }).Count, $ctErr)
 if (-not $ctOk) { Write-Host '  One-tab sign-in FAILED' -ForegroundColor Red; $fail++ }
 (Get-AsoAuthState).Sessions.Remove("Graph|$ctTid"); (Get-AsoAuthState).Sessions.Remove("Ipps|$ctTid")
+# ---- GDAP onboarding audit: relationship status, Direct customer kept, token isolation, loopback state, HTTP retry rules, PowerShell literals ----
+$gdOrigH = $script:AsoHttpHandler; $gdOrigB = ${function:Invoke-AsoBrowserSignIn}
+$gP = 'aaaaaaaa-0000-4000-8000-0000000000a1'
+$gC = @{}; foreach ($n in 1..9) { $gC[$n] = 'cccccccc-0000-4000-8000-00000000000' + $n }
+$gOld = 'cccccccc-0000-4000-8000-000000000010'
+$gNow = [datetimeoffset]::UtcNow
+function gdIso($d) { $gNow.AddDays($d).ToString('yyyy-MM-ddTHH:mm:ssZ') }
+$gRel = @(
+    @{ id = 'r1'; displayName = 'r1'; status = 'active'; endDateTime = (gdIso 300); customer = @{ tenantId = $gC[1] }; accessDetails = @{ unifiedRoles = @(@{ roleDefinitionId = '5d6b6bb7-de71-4623-b4af-96380a352509' }) } }
+    @{ id = 'r2'; displayName = 'r2'; status = 'approvalPending'; endDateTime = (gdIso 300); customer = @{ tenantId = $gC[2] } }
+    @{ id = 'r3'; displayName = 'r3'; status = 'active'; endDateTime = (gdIso -2); customer = @{ tenantId = $gC[3] } }
+    @{ id = 'r4'; displayName = 'r4'; status = 'terminated'; endDateTime = (gdIso -40); customer = @{ tenantId = $gC[4] } }
+    @{ id = 'r5a'; displayName = 'r5a'; status = 'expired'; endDateTime = (gdIso -100); customer = @{ tenantId = $gC[5] } }
+    @{ id = 'r5b'; displayName = 'r5b'; status = 'active'; endDateTime = (gdIso 200); customer = @{ tenantId = $gC[5] }; accessDetails = @{ unifiedRoles = @(@{ roleDefinitionId = '62e90394-69f5-4237-9190-012177145e10' }) } }
+    @{ id = 'r6'; displayName = 'r6'; status = 'active'; endDateTime = (gdIso 10.5); customer = @{ tenantId = $gC[6] } }
+    @{ id = 'r8'; displayName = 'r8'; status = 'approved'; endDateTime = (gdIso 300); customer = @{ tenantId = $gC[8] } }
+    @{ id = 'r9'; displayName = 'r9'; status = 'active'; endDateTime = (gdIso 300); customer = @{ tenantId = $gC[9] } }
+)
+$script:gdCalls = New-Object System.Collections.Generic.List[string]
+Set-AsoHttpHandler {
+    param($Method, $Uri, $Body)
+    $script:gdCalls.Add($Uri)
+    $o = if ($Uri -like '*delegatedAdminRelationships*') { @{ value = $gRel } }
+    elseif ($Uri -like '*delegatedAdminCustomers?page=2') { @{ value = @(5..9 | ForEach-Object { @{ tenantId = $gC[$_]; displayName = "GDAP Co $_" } }) } }
+    elseif ($Uri -like '*delegatedAdminCustomers') { @{ value = @(1..4 | ForEach-Object { @{ tenantId = $gC[$_]; displayName = "GDAP Co $_" } }) + @(@{ tenantId = 'not-a-guid'; displayName = 'Bad' }); '@odata.nextLink' = 'https://graph.microsoft.com/v1.0/tenantRelationships/delegatedAdminCustomers?page=2' } }
+    else { @{ value = @() } }
+    $o | ConvertTo-Json -Depth 10 | ConvertFrom-Json
+}
+$gJwt = 'e30.' + ([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("{`"preferred_username`":`"admin@partner.example`",`"tid`":`"$gP`"}")).TrimEnd('=').Replace('+', '-').Replace('/', '_')) + '.s'
+function Invoke-AsoBrowserSignIn { param($ClientId, $Scopes, $Authority, $LoginHint, $Prompt, $TimeoutSeconds, $StepTitle, $StepText) @{ id_token = $gJwt; access_token = 'partner-at'; refresh_token = 'partner-rt'; expires_in = 3600; client_id = 'cid' } }
+# a customer you added Direct (its own sign-in with approved permissions) that also has a GDAP relationship, and one imported by an older version (no status)
+[void](Set-AsoCustomer -TenantId $gC[9] -DisplayName 'Direct Co' -Source Direct)
+$st = Get-AsoAuthState; $st.Sessions["Graph|$($gC[9])"] = @{ RefreshToken = 'direct-rt'; ClientId = 'cid'; Account = 'a@direct.example'; HomeTenantId = $gC[9]; Scopes = @('Directory.Read.All', 'Policy.Read.All') }
+[void](Set-AsoCustomer -TenantId $gOld -DisplayName 'Old GDAP Co' -Source GDAP -Via $gP)
+$gdErr = ''; $gdImp = @(); try { $gdImp = @(Connect-AsoPartner) } catch { $gdErr = $_.Exception.Message }
+$gS = @{}; foreach ($n in 1..9) { $gS[$n] = Get-AsoSessionState (Get-AsoCustomer $gC[$n]) }
+$gOldS = Get-AsoSessionState (Get-AsoCustomer $gOld)
+$gRows = @{}; foreach ($r in @(Get-AsoCustomerRows)) { $gRows[$r.tenantId] = $r }
+$gStatusOk = $gS[1] -eq 'signed-in' -and $gS[2] -eq 'gdap-inactive' -and $gS[3] -eq 'gdap-inactive' -and $gS[4] -eq 'gdap-inactive' -and $gS[5] -eq 'signed-in' -and $gS[6] -eq 'signed-in' -and $gS[7] -eq 'gdap-inactive' -and $gS[8] -eq 'gdap-inactive' -and $gOldS -eq 'signed-in'
+$gTextOk = $gRows[$gC[3]].gdapText -match 'expired' -and $gRows[$gC[2]].gdapText -match 'not approved' -and $gRows[$gC[7]].gdapText -match 'No GDAP relationship' -and $gRows[$gC[4]].action -eq 'gdap' -and $gRows[$gC[6]].gdapDaysLeft -eq 10 -and $gRows[$gC[1]].gdapDaysLeft -ge 298 -and $gRows[$gC[1]].gdapText -eq ''
+$gRolesOk = @((Get-AsoCustomer $gC[5]).GdapRoles) -contains '62e90394-69f5-4237-9190-012177145e10' -and @((Get-AsoCustomer $gC[1]).GdapRoles).Count -eq 1
+$gLive = @(Get-AsoLiveTenants | ForEach-Object { $_.TenantId })
+$gLiveOk = ($gC[1] -in $gLive) -and ($gC[2] -notin $gLive) -and ($gC[3] -notin $gLive) -and ($gC[4] -notin $gLive) -and ($gOld -in $gLive)
+$gNoDelOk = @(1..9 | Where-Object { Get-AsoCustomer $gC[$_] }).Count -eq 9 -and -not (Get-AsoCustomer 'not-a-guid')
+$gD = Get-AsoCustomer $gC[9]
+$gDirectOk = $gD.Source -eq 'Direct' -and $gD.Via -eq $gP -and $st.Sessions["Graph|$($gC[9])"].RefreshToken -eq 'direct-rt' -and @($st.Sessions["Graph|$($gC[9])"].Scopes).Count -eq 2 -and (Get-AsoCustomer $gC[1]).Source -eq 'GDAP'
+# the assessment leaves out an inactive customer with the reason instead of asking for a sign-in
+$gAs = Api-Assess @{ tenantIds = @($gC[3]); ids = @('Users') }
+$gAssessOk = ($gAs.ok -eq $false) -and ([string]$gAs.error -match 'No active GDAP relationship')
+# token isolation: no partner token for an inactive customer; an active GDAP customer redeems the PARTNER refresh token against the CUSTOMER authority; a Direct customer uses its own
+$script:AsoHttpHandler = $null
+$script:gdRef = @(); $gdRefOrig = ${function:Invoke-AsoRefreshToken}
+function Invoke-AsoRefreshToken { param($Session, $Client, $Authority, $Scope) $script:gdRef += "$($Session.RefreshToken)@$Authority"; @{ access_token = "at-$Authority"; refresh_token = $Session.RefreshToken; expires_in = 3600 } }
+$gT3 = ''; try { [void](Get-AsoToken -Tenant (Get-AsoCustomer $gC[3])) } catch { $gT3 = $_.Exception.Message }
+$gT1 = Get-AsoToken -Tenant (Get-AsoCustomer $gC[1]); $gT9 = Get-AsoToken -Tenant (Get-AsoCustomer $gC[9])
+$gIsoOk = ($gT3 -like 'GdapInactive:*expired*') -and ($gT1 -eq "at-$($gC[1])") -and ($gT9 -eq "at-$($gC[9])") -and (($script:gdRef -join ',') -eq "partner-rt@$($gC[1]),direct-rt@$($gC[9])") -and ($st.Tokens.Keys -notcontains "Graph|$($gC[3])|graph")
+# a customer that refuses the partner sign-in is recorded and left alone by background polls for a while
+function Invoke-AsoRefreshToken { param($Session, $Client, $Authority, $Scope) $e = [Exception]::new('refused'); throw (New-Object Management.Automation.ErrorRecord($e, 'x', 'NotSpecified', $null)) }
+$gB = ''; try { [void](Get-AsoToken -Tenant (Get-AsoCustomer $gC[6])) } catch { $gB = $_.Exception.Message }
+$gBlockedOk = ($gB -like 'CustomerSignInBlocked:*') -and (Test-AsoTenantBlocked (Get-AsoCustomer $gC[6])) -and ($gC[6] -notin @(Get-AsoLiveTenants | ForEach-Object { $_.TenantId }))
+Set-Item function:Invoke-AsoRefreshToken $gdRefOrig; (Get-AsoBlocked).Remove($gC[6])
+# HTTP: a create (POST) that got 500 is not sent again (duplicate policy), a throttled one is; Retry-After as date is honoured and capped
+$script:gdHttp = 0; $script:gdSleep = @()
+function Start-Sleep { param([double]$Seconds) $script:gdSleep += $Seconds }
+function Invoke-WebRequest {
+    param($Method, $Uri, $Headers, $UseBasicParsing, $ErrorAction, $TimeoutSec, $Body, $ContentType)
+    $script:gdHttp++
+    $code = if ($Uri -like '*throttle*' -and $script:gdHttp -eq 1) { 429 } elseif ($Uri -like '*boom*') { 500 } else { 0 }
+    if ($code) { $m = [Net.Http.HttpResponseMessage]::new([Net.HttpStatusCode]$code); if ($code -eq 429) { [void]$m.Headers.TryAddWithoutValidation('Retry-After', $gNow.AddHours(1).ToString('r')) }; throw [Microsoft.PowerShell.Commands.HttpResponseException]::new('x', $m) }
+    [pscustomobject]@{ Content = '{"id":"new"}' }
+}
+$gH1 = ''; try { [void](Invoke-AsoHttp -Method POST -Uri 'https://graph.microsoft.com/v1.0/boom' -Body @{}) } catch { $gH1 = $_.Exception.Message }
+$gH1n = $script:gdHttp; $script:gdHttp = 0
+$gH2 = Invoke-AsoHttp -Method POST -Uri 'https://graph.microsoft.com/v1.0/throttle' -Body @{}
+$gH2n = $script:gdHttp; $script:gdHttp = 0
+$gH3 = ''; try { [void](Invoke-AsoHttp -Method GET -Uri 'https://graph.microsoft.com/v1.0/boom' -MaxRetries 2) } catch { $gH3 = $_.Exception.Message }
+$gH3n = $script:gdHttp
+Remove-Item function:Invoke-WebRequest, function:Start-Sleep
+$gHttpOk = ($gH1n -eq 1) -and ($gH1 -match 'may have been created') -and ($gH2n -eq 2) -and ($gH2.id -eq 'new') -and ($script:gdSleep[0] -ge 120 -and $script:gdSleep[0] -lt 121) -and ($gH3n -eq 3) -and (Test-AsoHttpRetryable -Method POST -Status 500 -Uri 'https://graph.microsoft.com/v1.0/$batch') -and -not (Test-AsoHttpRetryable -Method POST -Status 502 -Uri 'https://graph.microsoft.com/v1.0/deviceManagement/x')
+$script:AsoHttpHandler = $gdOrigH
+# loopback: a request without the matching state can neither end the sign-in nor drop a permission; the real answer still counts
+function xdg-open { param($u) $q = [uri]$u; $sx = ([regex]::Match($q.Query, 'state=([^&]+)')).Groups[1].Value; $rd = [uri]::UnescapeDataString(([regex]::Match($q.Query, 'redirect_uri=([^&]+)')).Groups[1].Value)
+    $script:gdLb = Start-ThreadJob -ArgumentList $rd, $sx { param($rd, $sx) $hc = [Net.Http.HttpClient]::new(); try { [void]$hc.GetStringAsync("$($rd)?error=invalid_scope&error_description=AADSTS70011+asked+for+scope+%27Evil.Read%27+that+doesn%27t+exist").GetAwaiter().GetResult() } catch { }; try { [void]$hc.GetStringAsync("$($rd)?error=access_denied&error_description=AADSTS65004+declined&state=$sx").GetAwaiter().GetResult() } catch { } } }
+Set-Item function:Invoke-AsoBrowserSignIn $gdOrigB
+$gL = ''; try { [void](Invoke-AsoBrowserSignIn -ClientId 'c' -Scopes @('https://graph.microsoft.com/User.Read') -Authority 't' -Prompt 'select_account' -TimeoutSeconds 20 -StepTitle 'x') } catch { $gL = $_.Exception.Message }
+if ($script:gdLb) { $script:gdLb | Wait-Job -Timeout 10 | Out-Null; $script:gdLb | Remove-Job -Force }
+Remove-Item function:xdg-open
+$gLoopOk = ($gL -notmatch 'Timed out') -and ($gL -match 'access_denied|65004|declined') -and -not (Get-AsoBadScopes).ContainsKey('evil.read')
+# literals for hidden PowerShell runs: every single-quote form is escaped, nothing runs
+$gLitOk = $true
+foreach ($v in @("a'b", "a$([char]0x2018)`$(1+1)$([char]0x2019)b", "x$([char]0x201A)y$([char]0x201B)z", 'plain')) { $tk = $null; $er = $null; $ast = [Management.Automation.Language.Parser]::ParseInput("Write-Output $(ConvertTo-AsoPsLiteral $v)", [ref]$tk, [ref]$er); if ($er.Count -or $ast.FindAll({ $args[0] -is [Management.Automation.Language.SubExpressionAst] }, $true).Count -or (& ([scriptblock]::Create("Write-Output $(ConvertTo-AsoPsLiteral $v)"))) -ne $v) { $gLitOk = $false } }
+Write-Host ("GDAP audit: import error='{0}'; states={1}; texts/expiry={2}; roles={3}; live list={4}; none deleted={5}; Direct kept={6}; assess leaves out={7}; token isolation={8}; refused customer paused={9}; HTTP retry rules={10}; loopback state={11}; literals={12}" -f $gdErr, $gStatusOk, $gTextOk, $gRolesOk, $gLiveOk, $gNoDelOk, $gDirectOk, $gAssessOk, $gIsoOk, $gBlockedOk, $gHttpOk, $gLoopOk, $gLitOk)
+if ($gdErr -or -not ($gStatusOk -and $gTextOk -and $gRolesOk -and $gLiveOk -and $gNoDelOk -and $gDirectOk -and $gAssessOk -and $gIsoOk -and $gBlockedOk -and $gHttpOk -and $gLoopOk -and $gLitOk)) {
+    Write-Host '  GDAP audit check FAILED' -ForegroundColor Red; $fail++
+    foreach ($n in 1, 2, 3, 4, 6, 7) { $rr = $gRows[$gC[$n]]; Write-Host "   row $n action=$($rr.action) days=$($rr.gdapDaysLeft) status=$($rr.gdapStatus) text=$($rr.gdapText)" }
+    Write-Host ("   states: " + (($gS.Keys | Sort-Object | ForEach-Object { "$_=$($gS[$_])" }) -join ' ') + " old=$gOldS; T3=$gT3; refs=$($script:gdRef -join ','); B=$gB; H1=$gH1n/$gH1; H2=$gH2n; sleep=$($script:gdSleep -join ','); H3=$gH3n; L=$gL; assess=$($gAs.error)")
+}
+Remove-AsoCustomers -TenantIds (@($gC.Values) + $gOld + $gP) | Out-Null
+foreach ($k in @($st.Sessions.Keys | Where-Object { $_ -like "*|$gP" })) { $st.Sessions.Remove($k) }; foreach ($k in @($st.Tokens.Keys | Where-Object { $_ -like "*$gP*" -or $_ -like '*cccccccc-0000-4000*' })) { $st.Tokens.Remove($k) }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }
