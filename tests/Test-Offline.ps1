@@ -690,20 +690,6 @@ $auAppOk = -not @($auAll | Where-Object { $_ -notin $auApp }).Count -and -not @(
 (Get-AsoBadScopes)['made.up.scope'] = $true; $auBad = (Get-AsoAuthState).BadScopes['made.up.scope'] -eq $true; (Get-AsoBadScopes).Remove('made.up.scope')
 Write-Host ("Sign-in GDAP/direct: GDAP consent keeps partner path={0}; expired old customer session -> partner={1}; partner expiry flagged on partner={2}; customer MFA only blocks that customer={3}; section permission gaps={4}; own apps carry every scope={5}; refused scope shared={6}" -f $au1, $au2, $au3, $au4, ($auGaps -join '; '), $auAppOk, $auBad)
 if (-not ($au1 -and $au2 -and $au3 -and $au4 -and -not $auGaps.Count -and $auAppOk -and $auBad)) { Write-Host "  sign-in check FAILED (au2tok=$au2tok calls=$($script:auCalls -join ',') au3e=$au3e au4e=$au4e)" -ForegroundColor Red; $fail++ }
-# ---- In-app update: package validation, config merge, version compare, helper script ----
-$upPkg = Test-AsoUpdatePackage -Dir $root
-$upTmp = Join-Path ([IO.Path]::GetTempPath()) ('aso-up-' + [guid]::NewGuid().ToString('N')); New-Item -ItemType Directory -Path (Join-Path $upTmp 'src/Core') -Force | Out-Null
-Set-Content -LiteralPath (Join-Path $upTmp 'src/Core/Common.ps1') -Value 'function x {'
-$upBad = Test-AsoUpdatePackage -Dir $upTmp; Remove-Item -LiteralPath $upTmp -Recurse -Force
-$upOld = '{"thresholds":{"inactiveUserDays":45},"entraApps":{"assessmentAppId":"abc"},"policySources":[{"id":"mine"}],"custom":1}' | ConvertFrom-Json
-$upNew = '{"thresholds":{"inactiveUserDays":90,"newKey":5},"entraApps":{"assessmentAppId":""},"policySources":[{"id":"also"}],"update":{"repo":"x/y"}}' | ConvertFrom-Json
-$upM = Merge-AsoAppConfig -Old $upOld -New $upNew
-$upMergeOk = $upM.thresholds.inactiveUserDays -eq 45 -and $upM.thresholds.newKey -eq 5 -and $upM.entraApps.assessmentAppId -eq 'abc' -and @($upM.policySources).Count -eq 2 -and $upM.custom -eq 1 -and $upM.update.repo -eq 'x/y'
-$upVerOk = (ConvertTo-AsoVersion '1.10.0') -gt (ConvertTo-AsoVersion '1.9.3') -and (ConvertTo-AsoVersion 'garbage') -eq [version]'0.0'
-$upHe = $null; [void][Management.Automation.Language.Parser]::ParseInput((Get-AsoUpdateHelperScript), [ref]$null, [ref]$upHe)
-$upOk = ($upPkg -eq '') -and ($upBad -match 'incomplete|does not parse') -and $upMergeOk -and $upVerOk -and -not @($upHe).Count
-Write-Host ("Update: package ok={0}; broken package refused={1}; config merge={2}; version compare={3}; helper parses={4}" -f ($upPkg -eq ''), [bool]($upBad), $upMergeOk, $upVerOk, (-not @($upHe).Count))
-if (-not $upOk) { Write-Host "  update check FAILED: pkg='$upPkg' bad='$upBad'" -ForegroundColor Red; $fail++ }
 # ---- Purview in Clone & Backup: golden copy (labels + sublabels, label policy, retention, DLP with several rules) -> empty tenant -> in desired state -> undo; backup round trip ----
 $pvG = @(Get-AsoCustomers) | Where-Object DisplayName -like 'Northwind*'; $pvTg = @(Get-AsoCustomers) | Where-Object DisplayName -like 'Contoso*'
 Set-AsoDemoTenant $pvG; $script:AsoCurrentTenantId = $pvG.TenantId
@@ -783,9 +769,8 @@ $rtFirst = @($rtCalls).Count; $rtCalls.Clear()
 $rtR2 = Invoke-AsoRefreshToken -Session $rtSess -Client 'Graph' -Authority 't' -Scope 'x'
 $rtExpired = $false; $rtSess2 = @{ RefreshToken = 'rt1'; ClientId = '14d82eec-204b-4c2f-b7e8-296a70dab67e' }; $rtCalls.Clear(); try { [void](Invoke-AsoRefreshToken -Session $rtSess2 -Client 'Graph' -Authority 't' -Scope 'x') } catch { $rtExpired = $true }
 Remove-Item Function:\Invoke-RestMethod; Set-AsoLocalSetting 'assessmentAppId' ''
-$rtMerge = Merge-AsoAppConfig -Old ([pscustomobject]@{ entraApps = [pscustomobject]@{ enabled = $true; assessmentAppId = '' } }) -New ([pscustomobject]@{ entraApps = [pscustomobject]@{ enabled = $false; assessmentAppId = '' } })
-$rtOk = $rtR.access_token -eq 'at' -and $rtSess.ClientId -eq $rtGood -and $rtFirst -ge 2 -and @($rtCalls).Count -eq 1 -and $rtExpired -and $rtMerge.entraApps.enabled -eq $true
-Write-Host ("Sign-in renewal: right app found after {0} tries, remembered={1}, next renewal 1 try, known app not retried={2}, update keeps own-apps choice={3}" -f $rtFirst, ($rtSess.ClientId -eq $rtGood), $rtExpired, $rtMerge.entraApps.enabled)
+$rtOk = $rtR.access_token -eq 'at' -and $rtSess.ClientId -eq $rtGood -and $rtFirst -ge 2 -and @($rtCalls).Count -eq 1 -and $rtExpired
+Write-Host ("Sign-in renewal: right app found after {0} tries, remembered={1}, next renewal 1 try, known app not retried={2}" -f $rtFirst, ($rtSess.ClientId -eq $rtGood), $rtExpired)
 if (-not $rtOk) { Write-Host '  Sign-in renewal FAILED' -ForegroundColor Red; $fail++ }
 # ---- drift watch: approved baseline -> change -> detect -> revert / approve; added + deleted objects ----
 $dwT = @(Get-AsoCustomers | Where-Object DisplayName -like 'Fabrikam*')[0]; Set-AsoDemoTenant $dwT; $script:AsoCurrentTenantId = $dwT.TenantId
@@ -1353,9 +1338,9 @@ if ($w8Az) { Initialize-AsoDemo; Set-AsoDemoTenant $w8Az; $script:AsoCurrentTena
 [void](Set-AsoCustomer -TenantId $w8Az0.TenantId -AzureSubscriptionIds $w8Subs)
 $w8Plans = @($w8Cp.Rows)
 $w8Rep = ($w8Tab -contains 'licencemix') -and @($w8LicR.Tables | Where-Object Id -eq 'mdcplans').Count -eq 1 -and $w8Dfs.State -in 'On', 'Off' -and $w8E5.Count -ge 1 -and @($w8Plans | Where-Object { $_.PlanName -eq 'Defender CSPM' }).Count -ge 1 -and @($w8Plans | Where-Object { $_.PlanName -eq 'Defender for Servers' }).Count -ge 1
-# updater: helper comes from the downloaded version, copies file by file, checks VERSION, reports the result
-$w8Up = Get-Content (Join-Path $root 'src/Core/Update.ps1') -Raw; $w8He = Get-AsoUpdateHelperScript
-$w8Upd = $w8Up -match 'Get-AsoUpdateHelperScript -From \$stage' -and $w8Up -match 'HasExited' -and $w8He -match 'Invoke-Retry' -and $w8He -match 'VERSION is \$got' -and $w8He -match 'last-update.json' -and $w8He -notmatch 'Remove-Item -LiteralPath \$t -Recurse' -and (Get-Content (Join-Path $root 'Start-ALSecuro.ps1') -Raw) -match 'installing\.lock'
-Write-Host ("Fixes 1.1.18: alert assets (named first, placeholder IP dropped)={0}; pins never reset={1}; mixed licences (per plan, partial add-on, none when single / override)={2}; licensing guide refreshed from GitHub={3}; Licensing report (licence mix, Defender for Cloud plans)={4}; updater (file by file, verified, reported)={5}" -f $w8Ok, $w8Pin, $w8Mix, $w8Guide2, $w8Rep, $w8Upd)
+# the in-app update is removed: no update code, routes, UI or config left
+$w8Js2 = Get-Content (Join-Path $root 'src/Web/app.js') -Raw; $w8Api = Get-Content (Join-Path $root 'src/Server/Api.ps1') -Raw
+$w8Upd = -not (Test-Path (Join-Path $root 'src/Core/Update.ps1')) -and -not (Test-Path (Join-Path $root 'tools/Apply-Update.ps1')) -and $w8Api -notmatch "'(GET|POST) update" -and $w8Api -notmatch 'Get-AsoUpdateInfo' -and $w8Js2 -notmatch 'startAppUpdate|Check for app update' -and -not (Get-AsoConfig).PSObject.Properties['update'] -and (Get-AsoLocalVersion) -match '^\d+\.\d+\.\d+$'
+Write-Host ("Fixes 1.1.18: alert assets (named first, placeholder IP dropped)={0}; pins never reset={1}; mixed licences (per plan, partial add-on, none when single / override)={2}; licensing guide refreshed from GitHub={3}; Licensing report (licence mix, Defender for Cloud plans)={4}; in-app update removed={5}" -f $w8Ok, $w8Pin, $w8Mix, $w8Guide2, $w8Rep, $w8Upd)
 if (-not ($w8Ok -and $w8Pin -and $w8Mix -and $w8Guide2 -and $w8Rep -and $w8Upd)) { Write-Host "  1.1.18 check FAILED (assets=$($w8 -join ',') r1=$($w8R1.Tier)/$($w8R1.LicenceNote) r2=$($w8R2.Tier)/$($w8R2.LicenceNote) r3=$($w8R3.Tier)/$($w8R3.LicenceNote) r4=$($w8R4.LicenceNote) g=$($w8G1.From)/$($w8G2.From) tabs=$($w8Tab -join ',') e5=$($w8E5.Count) plans=$($w8Plans.Count))" -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

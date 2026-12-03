@@ -97,7 +97,6 @@ function Format-AsoOutcomeSummary($Rows, [string]$Prefix) {
 
 function Invoke-AsoTick {
     $m = $null
-    if ($script:UpdateStopAt -and (Get-Date) -ge $script:UpdateStopAt) { Write-AsoLog 'Stopping for the update - the new version starts by itself'; $script:Web.Running = $false; return }   # the update helper waits for this process to end
     while ($script:JobQueue.Messages.TryDequeue([ref]$m)) {
         if ($m -like 'PROGRESS|*') { $p = $m.Split('|'); $script:Progress.value = [double]$p[1]; $script:Progress.text = $p[2] } else { $script:Progress.text = $m }
     }
@@ -158,11 +157,6 @@ function Invoke-AsoScheduler {
                     while ($script:NewAlerts.Count -gt 50) { $script:NewAlerts.RemoveAt(0) }
                     $script:AlertsText = 'Alerts checked ' + (Get-Date).ToString('HH:mm:ss'); '' })
         }
-    }
-    # 1b) Update check: at start and every 6 hours, in the background (never blocks the UI)
-    if ((-not $script:UpdateTick -or ($now - $script:UpdateTick).TotalHours -ge 6) -and -not (Test-AsoJobRunning 'Update check')) {
-        $script:UpdateTick = $now
-        [void](Add-AsoWebJob -Quiet -Name 'Update check' -Script { Get-AsoUpdateInfo -Force } -OnDone { param($s) $i = @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['current'] }) | Select-Object -Last 1; if ($i) { $script:UpdateInfo = $i }; '' })
     }
     # 2) Sign-in health: silently refresh tokens so tenants that need a new sign-in are flagged (Re-authenticate button) before the MSP needs them.
     $sm = if ($r.signInCheckMinutes) { [int]$r.signInCheckMinutes } else { 60 }
@@ -333,19 +327,6 @@ function Invoke-AsoApi {
         'GET state' { return Get-AsoApiState }
         'GET ping' { return @{ ok = $true } }
         'POST quit' { $script:Web.Running = $false; return @{ ok = $true } }
-        'GET update' {
-            if ([string]$Query['force'] -eq '1') { return Start-AsoAsync 'Check for app update' { Get-AsoUpdateInfo -Force } }   # GitHub can take seconds: never on the server thread
-            if (-not $script:UpdateInfo) { $script:UpdateInfo = Get-AsoUpdateInfo }
-            return @{ ok = $true; info = $script:UpdateInfo } }
-        'POST update' {
-            $busy = @($script:ActiveJobs | Where-Object { -not ($_.Info -and $_.Info.quiet) -and $_.Name -ne 'Install update' })
-            if ($busy.Count -and -not $Body.confirmed) { return New-AsoNeedConfirm "$($busy.Count) job(s) are still running ($(($busy | Select-Object -First 3 | ForEach-Object { $_.Name }) -join ', ')). The update restarts ALSecuro and stops them. Update anyway?" }
-            if (Test-AsoJobRunning 'Install update') { return New-AsoErr 'The update is already being installed.' }
-            $script:UpdateError = ''
-            [void](Add-AsoWebJob -Name 'Install update' -Script { Start-AsoUpdate } -OnDone { param($s) $r = @($s.Output | Where-Object { $_ -is [hashtable] }) | Select-Object -Last 1
-                    if ($r -and $r.ok) { $script:UpdateRestarting = [string]$r.message; $script:UpdateStopAt = (Get-Date).AddSeconds(3); $r.message } elseif ($r) { $script:UpdateError = [string]$r.error; [string]$r.error } else { $script:UpdateError = 'The update did not finish - see Settings > Activity log.'; $script:UpdateError } })
-            return @{ ok = $true; message = 'Downloading and checking the new version...' } }
-        'GET update/status' { return @{ ok = $true; restarting = [string]$script:UpdateRestarting; error = [string]$script:UpdateError; running = [bool](Test-AsoJobRunning 'Install update') } }
         'GET purview/log' { return Api-PurviewLog $Query }
         'GET azure/plan' { $ids = @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' }); return @{ ok = $true; rows = @(Get-AsoAzurePlanRows $ids); tenants = @(Get-AsoAzurePlanTenants $ids) } }
         'GET azure/targets' { return Api-AzureTargets $Query }
@@ -623,7 +604,7 @@ function Get-AsoApiState {
         signin = (Get-AsoSignInWait)   # a sign-in waiting in the browser: the job tray offers to open its page again
         assessments = @(Get-AsoAssessmentCatalog | ForEach-Object { [pscustomobject]@{ id = $_.Id; title = $_.Title } })
         busy = (@($script:ActiveJobs | Where-Object { -not ($_.Info -and $_.Info.quiet) }).Count -gt 0)
-        version = (Get-AsoLocalVersion); update = $(if ($script:UpdateInfo -and $script:UpdateInfo.available) { $script:UpdateInfo } else { $null })
+        version = (Get-AsoLocalVersion)
         policyUpdates = @($script:PolicyUpdates); alertSeq = $script:AlertSeq; newAlerts = @($script:NewAlerts.ToArray() | Select-Object -Last 5); alertsText = $script:AlertsText
     }
 }

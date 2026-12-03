@@ -295,34 +295,13 @@ function buildNav() {
   var GRP = { home: 'Overview', customers: 'Customers', alerts: 'Monitoring', packages: 'Changes' };
   PAGES.forEach(function (p) { if (GRP[p[0]]) { nav.appendChild(el('div', { class: 'navgrp', 'aria-hidden': 'true', text: GRP[p[0]] })); } var a = el('a', { href: '#' + p[0], 'data-p': p[0], title: p[1] }); a.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true">' + (NAVICON[p[0]] || '') + '</svg>'; a.appendChild(el('span', { text: p[1] })); if (p[0] === 'settings') { a.classList.add('navlow'); } nav.appendChild(a); });   // Settings + Security info sit at the bottom of the menu
 }
-function startAppUpdate(up) {
-  // one click: the app downloads + checks the new version, restarts itself and opens a new tab (data and sign-ins stay)
-  if (up && up.canInstall) { modal('Update ALSecuro', up.canInstall, { ok: 'OK', noCancel: true }); return; }
-  modal('Update ALSecuro', 'Install ALSecuro ' + (up ? up.latest : '') + ' now? The app downloads the new version, checks it, keeps a backup of the current version and restarts by itself (about half a minute). Your customers, reports and sign-ins stay.', { ok: 'Update now' }).then(function (ok) {
-    if (!ok) { return; }
-    act('update', {}).then(function (r) {
-      if (!r || r.ok === false) { return; }
-      var ov = el('div', { class: 'modal' }), box = el('div', { class: 'modalbox' }), msg = el('p', { text: 'Downloading and checking the new version...' }); box.appendChild(el('h3', { text: 'Updating ALSecuro' })); box.appendChild(el('p', {}, [el('span', { class: 'spin' })])); box.appendChild(msg); ov.appendChild(box); document.body.appendChild(ov);
-      var t0 = Date.now();
-      (function poll() {
-        api('GET', 'update/status').then(function (st) {
-          if (st && st.restarting) { msg.textContent = st.restarting; return; }
-          if (st && !st.running && (st.error || Date.now() - t0 > 5000)) { ov.remove(); modal('Update not installed', st.error || 'The update did not finish - see Settings > Activity log.', { ok: 'OK', noCancel: true }); return; }
-          if (Date.now() - t0 < 600000) { setTimeout(poll, 1500); } else { ov.remove(); modal('Update not installed', 'The update took too long - see Settings > Activity log.', { ok: 'OK', noCancel: true }); }
-        }, function () { msg.textContent = 'ALSecuro is restarting - the new version opens in a new browser tab. You can close this tab.'; });
-      })();
-    });
-  });
-}
 function updateChrome() {
   var s = S.state; if (!s) { return; }
   var n = selIds().length; $('#selchip').textContent = n + ' customer' + (n === 1 ? '' : 's') + ' selected'; Array.prototype.forEach.call(document.querySelectorAll('.selbar-n'), function (x) { x.textContent = n + ' selected'; });
   $('#syncstatus').textContent = s.sync;
   var bn = $('#banner'); var pu = s.policyUpdates || [];
-  var up = s.update, upKey = up ? up.latest : '';
-  if (bn.getAttribute('data-k') !== (pu.join(',') + '|' + upKey + '|' + (S.upHide || ''))) {
-    bn.setAttribute('data-k', pu.join(',') + '|' + upKey + '|' + (S.upHide || '')); bn.textContent = '';
-    if (up && S.upHide !== upKey) { var ub = el('div', { class: 'upbar' }, [el('b', { text: 'ALSecuro ' + up.latest + ' is available' }), el('span', { text: ' (you have ' + up.current + ')' + (up.notes ? ' - ' + up.notes : '') + '. ' })]); ub.appendChild(btn('Update now', 'sm primary', function () { startAppUpdate(up); })); ub.appendChild(btn('Later', 'sm', function () { S.upHide = upKey; updateChrome(); })); if (up.lastFailed) { ub.appendChild(el('div', { class: 'upfail', text: 'Last try: ' + up.lastFailed })); } bn.appendChild(ub); }
+  if (bn.getAttribute('data-k') !== pu.join(',')) {
+    bn.setAttribute('data-k', pu.join(',')); bn.textContent = '';
     if (pu.length) { var pb = el('div', {}, [el('span', { text: 'Updated policies are available on GitHub: ' + pu.join(', ') + '. ' })]); pb.appendChild(btn('Update now', 'sm primary', function () { act('sync', { force: true }); })); bn.appendChild(pb); }
     bn.classList.toggle('hidden', !bn.childNodes.length);
   }
@@ -1604,17 +1583,8 @@ var pageRefresh = {
     loadApiDiag();
     api('GET', 'sources').then(function (r) { if (view.src) { view.src.set(r.sources || []); view.sinfo.textContent = '  ' + r.text; } });
     api('GET', 'settings').then(function (r) {
-      if (!view.set) { return; } var ssig = JSON.stringify(r); if (view.setSig === ssig) { return; } view.setSig = ssig; view.set.textContent = '';   // unchanged settings: keep the page (an update-check result stays visible)
+      if (!view.set) { return; } var ssig = JSON.stringify(r); if (view.setSig === ssig) { return; } view.setSig = ssig; view.set.textContent = '';   // unchanged settings: keep the page
       var ap = r.apps || {}; view.set.appendChild(el('div', { class: 'kv' }, [el('b', { text: 'Version' }), el('span', { text: 'ALSecuro ' + (r.version || '') }), el('b', { text: 'Data folder' }), el('span', { text: r.dataDir }), el('b', { text: 'PowerShell' }), el('span', { text: r.pwsh })]));
-      var upInfo = el('span', { class: 'muted' }), upBtn = btn('Check for app update', '', function () {
-        upBtn.disabled = true; upInfo.textContent = ' Checking...';
-        api('GET', 'update?force=1').then(awaitAsync).then(function (u) { upBtn.disabled = false; var i = (u && (u.info || (u.rows || [])[0])) || {}; if (u && u.ok === false && !i.error) { i = { error: 'The update check failed: ' + (u.error || 'unknown error') }; } upInfo.textContent = '';
-          if (i.available && i.lastFailed) { upInfo.appendChild(el('div', { class: 'upfail', text: 'Last try: ' + i.lastFailed })); }
-          if (i.available) { upInfo.appendChild(document.createTextNode(' ALSecuro ' + i.latest + ' is available' + (i.notes ? ' - ' + i.notes : '') + '. ')); upInfo.appendChild(btn('Update now', 'sm primary', function () { startAppUpdate(i); })); }
-          else { upInfo.textContent = ' ' + (i.error || ('You have the newest version (' + i.current + ').')); }
-          if (S.state) { S.state.update = i.available ? i : null; updateChrome(); } });
-      });
-      view.set.appendChild(el('div', { class: 'toolbar' }, [upBtn, upInfo]));
       view.set.appendChild(el('div', { class: 'toolbar' }, [btn('Edit thresholds and refresh intervals (config\\app.json)', '', function () { api('POST', 'openconfig', {}).then(handle); }), btn('Quit ALSecuro', 'danger', function () { modal('Quit ALSecuro', 'Stop the local server and close the tool? Running jobs will be cancelled.', { ok: 'Quit' }).then(function (ok) { if (ok) { api('POST', 'quit', {}).then(function () { document.body.textContent = 'ALSecuro has stopped. You can close this tab.'; }); } }); })]));
     });
     api('GET', 'log?pos=0').then(function (r) { var b = $('#logbox'); if (b) { var atEnd = !b.textContent || b.scrollTop + b.clientHeight >= b.scrollHeight - 30, top = b.scrollTop; b.textContent = r.text; b.scrollTop = atEnd ? b.scrollHeight : top; S.logPos = r.pos; } });   // a reader scrolled up stays where they are

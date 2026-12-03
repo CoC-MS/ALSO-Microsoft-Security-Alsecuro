@@ -173,7 +173,7 @@ pre.log{background:#1b1a19;border-radius:4px;color:#e1dfdd}
 
 .tile.na .v{color:var(--muted)}.tile.na{--rc:var(--muted)}
 /* in-app update banner */
-.upbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 14px;background:color-mix(in srgb,var(--accent) 12%,var(--bg));border-bottom:1px solid color-mix(in srgb,var(--accent) 40%,transparent);font-size:13px}.upbar b{font-weight:600}.upbar .spacer{flex:1}
+
 #nav a.navlow{margin-top:auto;border-top:1px solid var(--line);padding-top:12px}
 #nav{padding-bottom:40px}
 /* wider wizards and breathing room between toolbar buttons and counters ("0 selected in this tab") */
@@ -241,4 +241,3 @@ td .small{font-size:12px;line-height:1.35;margin-top:3px;max-width:260px}
 
 .wzcompare { margin: 4px 0 10px; }
 
-.upfail { flex-basis: 100%; margin-top: 4px; color: var(--bad); font-size: 13px; }

@@ -214,3 +214,10 @@ function Initialize-AsoDataSecurity {
     $d = Get-AsoDataDir
     if (-not (Test-Path (Join-Path $d '.protected'))) { Protect-AsoFolder $d; try { Set-Content -Path (Join-Path $d '.protected') -Value (Get-Date).ToString('o') -Encoding ASCII } catch { } }
 }
+
+function Get-AsoLocalVersion {
+    # the installed version (VERSION file in the program folder)
+    $f = Join-Path (Get-AsoRoot) 'VERSION'
+    if (Test-Path -LiteralPath $f) { $v = ([IO.File]::ReadAllText($f)).Trim(); if ($v) { return $v } }
+    '0.0.0'
+}

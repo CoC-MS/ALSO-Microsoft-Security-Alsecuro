@@ -10,13 +10,6 @@
 param([switch]$NoBrowser, [int]$Port = 0)
 $ErrorActionPreference = 'Stop'
 try {
-    # an update is being installed (the helper copies the new files): wait, so this start never loads half-copied files
-    $ul = Join-Path $(if ($env:ASO_DATA_DIR) { $env:ASO_DATA_DIR } elseif ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'ALSecuro' } else { Join-Path $HOME '.alsecuro' }) 'updates/installing.lock'
-    for ($w = 0; $w -lt 240 -and (Test-Path -LiteralPath $ul); $w++) {
-        try { if (((Get-Date) - (Get-Item -LiteralPath $ul).LastWriteTime).TotalMinutes -gt 10) { break } } catch { break }   # left over from a stopped helper
-        try { if (-not (Get-Process -Id ([int]([IO.File]::ReadAllText($ul).Trim())) -ErrorAction Stop)) { break } } catch { break }
-        Start-Sleep -Seconds 1
-    }
     . (Join-Path $PSScriptRoot 'src/Core/Common.ps1')
     . (Join-Path $PSScriptRoot 'src/Core/Runner.ps1')
     foreach ($f in (Get-AsoModuleFiles -Root $PSScriptRoot)) { . $f }
