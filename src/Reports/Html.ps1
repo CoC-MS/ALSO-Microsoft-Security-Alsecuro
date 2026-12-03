@@ -263,7 +263,7 @@ if(window.navigator&&window.navigator.msSaveBlob){window.navigator.msSaveBlob(ne
 var a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.download=name;document.body.appendChild(a);a.click();document.body.removeChild(a);};
 draw();
 '@
-    $crumb = "<a href=""$BackHref"">&larr; Customer overview</a>"
+    $crumb = "<a data-app=""1"" href=""../../dashboard.html"">&larr; Dashboard</a>"   # the left menu has the customer overview; the top link goes back to the app
     $html = Get-AsoHtmlShell -Title $title -Crumb $crumb -BodyHtml $body -DataJson $json -Script $js -NavHtml (Get-AsoReportNavHtml -TenantId $Result.TenantId -ActiveHref (Split-Path $Path -Leaf))
     Export-Utf8NoBomFile -Path $Path -Content $html
 }

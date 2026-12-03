@@ -370,8 +370,8 @@ function Invoke-AsoApi {
             if ($c.Source -eq 'GDAP') { return New-AsoErr 'GDAP customers use the partner sign-in - use Partner sign-in.' }
             $keep = @(); $ss = (Get-AsoAuthState).Sessions["Graph|$($c.TenantId.ToLowerInvariant())"]; if ($ss -and $ss.Scopes) { $keep = @($ss.Scopes) }
             [void](Add-AsoWebJob -Name "Re-authenticate $($c.DisplayName)" -Arguments @{ T = $c.TenantId; U = [string]$c.SignedInAs; S = $keep } -Script {
-                    Connect-AsoTenant -TenantHint $AsoArgs.T -LoginHint $AsoArgs.U -Scopes $AsoArgs.S -AzureFollows | Out-Null
-                    $miss = Connect-AsoFollowUps -TenantId $AsoArgs.T -LoginHint $AsoArgs.U
+                    try { Connect-AsoTenant -TenantHint $AsoArgs.T -LoginHint $AsoArgs.U -Scopes $AsoArgs.S -AzureFollows | Out-Null
+                        $miss = Connect-AsoFollowUps -TenantId $AsoArgs.T -LoginHint $AsoArgs.U } finally { Close-AsoBrowserTab }
                     if ($miss) { "Microsoft 365 is signed in again. $miss" } else { 'Signed in again (Microsoft 365, Azure, Exchange and Purview).' }
                 } -OnDone ([scriptblock]::Create("param(`$s) Invoke-AsoAfterSignIn @('$($c.TenantId)'); `$m = @(`$s.Output | Where-Object { `$_ -is [string] }) | Select-Object -Last 1; if (`$m) { `$m } else { 'Signed in again.' }")))
             return @{ ok = $true; message = 'A browser window opens for the sign-in.' }
@@ -383,7 +383,7 @@ function Invoke-AsoApi {
         }
         'POST openconfig' { Start-Process (Join-Path (Get-AsoRoot) 'config/app.json'); return @{ ok = $true } }
         # --- customers & sign-in ---
-        'POST signin' { $na = New-AsoNeedApps; if ($na) { return $na }; [void](Add-AsoWebJob -Name 'Customer sign-in (browser)' -Script { $c = Connect-AsoTenant -AzureFollows; $miss = ''; if ($c -and $c.Source -ne 'GDAP') { $miss = Connect-AsoFollowUps -TenantId $c.TenantId -LoginHint ([string]$c.SignedInAs); try { [void](Invoke-AsoAzurePrecheck -Tenant $c -Force -NoPrompt) } catch { Write-AsoLog "Azure check after sign-in: $(Get-AsoAadstsShort $_.Exception.Message)" 'WARN' } }; [pscustomobject]@{ TenantId = [string]$c.TenantId }; if ($miss) { "Signed in. $miss" } else { 'Signed in.' } } -OnDone { param($s) Invoke-AsoAfterSignIn @($s.Output | Where-Object { $_ -isnot [string] -and $_.TenantId } | ForEach-Object { $_.TenantId }); $m = @($s.Output | Where-Object { $_ -is [string] }) | Select-Object -Last 1; if ($m) { $m } else { 'Signed in.' } }); return @{ ok = $true } }
+        'POST signin' { $na = New-AsoNeedApps; if ($na) { return $na }; [void](Add-AsoWebJob -Name 'Customer sign-in (browser)' -Script { $c = $null; $miss = ''; try { $c = Connect-AsoTenant -AzureFollows; if ($c -and $c.Source -ne 'GDAP') { $miss = Connect-AsoFollowUps -TenantId $c.TenantId -LoginHint ([string]$c.SignedInAs) } } finally { Close-AsoBrowserTab }; if ($c -and $c.Source -ne 'GDAP') { try { [void](Invoke-AsoAzurePrecheck -Tenant $c -Force -NoPrompt) } catch { Write-AsoLog "Azure check after sign-in: $(Get-AsoAadstsShort $_.Exception.Message)" 'WARN' } }; [pscustomobject]@{ TenantId = [string]$c.TenantId }; if ($miss) { "Signed in. $miss" } else { 'Signed in.' } } -OnDone { param($s) Invoke-AsoAfterSignIn @($s.Output | Where-Object { $_ -isnot [string] -and $_.TenantId } | ForEach-Object { $_.TenantId }); $m = @($s.Output | Where-Object { $_ -is [string] }) | Select-Object -Last 1; if ($m) { $m } else { 'Signed in.' } }); return @{ ok = $true } }
         'POST partner' { $na = New-AsoNeedApps; if ($na) { return $na }; [void](Add-AsoWebJob -Name 'Partner sign-in (GDAP import)' -Script {
                 $c = @(Connect-AsoPartner); Send-AsoMessage "Imported $($c.Count) GDAP customer(s)"
                 $ptid = [string]@($c | Where-Object { $_.Via } | Select-Object -First 1).Via; $miss = ''
@@ -396,7 +396,7 @@ function Invoke-AsoApi {
             $t = Get-AsoTenantsFromBody $Body; if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
             if (-not (Test-AsoConfirmed $Body 'DELETE')) { return New-AsoNeedConfirm -Typed 'DELETE' "Remove $($t.Count) customer(s) from ALSecuro and delete their stored data on this computer? Nothing changes in the tenants." }
             $bad = @(Remove-AsoCustomers -TenantIds @($t | ForEach-Object { $_.TenantId }) -DeleteData)
-            foreach ($c in $t) { if ($script:AsoDashFrag) { $script:AsoDashFrag.Remove([string]$c.TenantId) }; if ($script:AsoRowCache) { $script:AsoRowCache.Remove($c.TenantId) }; if ($script:AutoAssessed) { $script:AutoAssessed.Remove($c.TenantId) } }
+            foreach ($c in $t) { if ($script:AsoDashFrag) { $script:AsoDashFrag.Remove([string]$c.TenantId) }; if ($script:AsoRowCache) { $script:AsoRowCache.Remove($c.TenantId) }; if ($script:AutoAssessed) { $script:AutoAssessed.Remove($c.TenantId) }; try { Set-AsoMissingPerms ([string]$c.TenantId) @() } catch { } }
             $left = @(Get-AsoCustomers | Where-Object { $_.TenantId -in @($t | ForEach-Object { $_.TenantId }) })
             if ($left.Count) { return New-AsoErr "$($left.Count) customer(s) could not be removed (the customer list was busy). Try again." }
             return @{ ok = $true; message = "Removed $($t.Count) customer(s)." + $(if ($bad.Count) { " The stored data of $($bad.Count) could not be fully deleted because a running job still uses it - it is cleaned up automatically next time ALSecuro starts." } else { '' }) }

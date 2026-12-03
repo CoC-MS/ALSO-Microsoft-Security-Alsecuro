@@ -102,7 +102,8 @@ function Get-AsoAuthErrorHelp {
     if ($t -match 'Timed out') { return 'No sign-in was completed in the browser window in time. Press Try again and finish the Microsoft sign-in.' }
     if ($t -match 'AADSTS90094|AADSTS65001.*admin|admin(istrator)? (has to|must|needs to) (grant|approve|consent)|need admin approval') { return 'Microsoft needs an ADMINISTRATOR of this customer to approve these permissions (the customer does not allow users to consent). Sign in with a Global Administrator (or Privileged Role / Cloud Application Administrator) of the customer and accept.' }
     if ($t -match 'AADSTS65001|consent_required') { return 'The permissions have not been approved for this customer yet. Sign in again and accept the Microsoft permission screen (an admin of the customer may be needed).' }
-    if ($t -match 'AADSTS700016|AADSTS650052|AADSTS50020|application .* not found|service principal') { return 'The Microsoft Graph Command Line Tools enterprise app is missing in this customer tenant (for example it was deleted). Sign in again with an admin account and accept the permission screen - Microsoft re-creates it.' }
+    if ($t -match 'AADSTS700016|AADSTS650052|AADSTS50020|application .* not found|service principal') { return 'The sign-in app (ALSecuro or Microsoft Graph Command Line Tools) enterprise app is missing in this customer tenant - for example it was deleted. Use Re-authenticate with an admin account and accept the permission screen - Microsoft re-creates it.' }
+    if ($t -match 'AADSTS70000\b|AADSTS70008\b|AADSTS50173|AADSTS700082') { return 'The remembered sign-in can no longer be renewed: it was revoked, has expired, or the app it belongs to was removed from this customer. Use Re-authenticate.' }
     if ($t -match 'AADSTS50105|AADSTS53003|AADSTS530003|blocked by (a )?Conditional Access|AADSTS50158|AADSTS50097') { return 'A Conditional Access policy of the customer blocked this sign-in (for example it needs a compliant device or a trusted location). Sign in from a device / location the policy allows, or ask the customer admin.' }
     if ($t -match 'AADSTS50076|AADSTS50079|AADSTS50072') { return 'The customer requires multi-factor authentication for this account. Complete the MFA prompt in the browser window and try again.' }
     if ($t -match 'AADSTS50126|AADSTS50034|AADSTS90072|AADSTS50020') { return 'This account is not allowed in the customer tenant. Sign in with an administrator account of that tenant (or a GDAP partner account).' }
@@ -248,6 +249,39 @@ function Get-AsoAuthorizeScopeString {
     $out = @($seen | Where-Object { $n = $_; -not ($n -like '*.Read.*' -and @($rw | Where-Object { $_ -ieq ($n -replace '\.Read\.', '.ReadWrite.') }).Count) })
     (@($out) + 'offline_access' + 'openid' + 'profile') -join ' '
 }
+# ---- one browser tab for a chain of sign-in steps: the page of a finished step asks ALSecuro's loopback listener where to go next (/aso-next) ----
+$script:AsoTab = $null
+function Get-AsoTabPollScript {
+    "<script>(function(){var n=0;function p(){n++;fetch('/aso-next',{cache:'no-store'}).then(function(r){return r.json();}).then(function(j){if(j&&j.url){location.replace(j.url);return;}if(j&&j.html){document.querySelector('.c').innerHTML=j.html;return;}setTimeout(p,700);}).catch(function(){if(n<400){setTimeout(p,1500);}});}setTimeout(p,400);})();</script>"
+}
+function Send-AsoTabJson($Ctx, $Obj) {
+    try {
+        $b = [Text.Encoding]::UTF8.GetBytes(($Obj | ConvertTo-Json -Compress))
+        $Ctx.Response.StatusCode = 200; $Ctx.Response.ContentType = 'application/json; charset=utf-8'; $Ctx.Response.Headers['Cache-Control'] = 'no-store'
+        $Ctx.Response.ContentLength64 = $b.Length; $Ctx.Response.OutputStream.Write($b, 0, $b.Length); $Ctx.Response.Close()
+    } catch { }
+}
+function Close-AsoBrowserTab {
+    <# Ends a kept sign-in tab: the page shows the final summary card (a list of what was connected), then the loopback listener stops. Never throws. #>
+    param([string]$Title = 'Sign-in complete', [object[]]$Lines = @(), [string]$Text = 'Go back to ALSecuro: your customers and their status are on the Customers page.')
+    $t = $script:AsoTab; $script:AsoTab = $null
+    if (-not $t -or -not $t.Listener) { return }
+    $enc = { param($x) [Net.WebUtility]::HtmlEncode([string]$x) }
+    $li = (@($Lines) | ForEach-Object { "<li style='margin:4px 0'>$(if ($_.Ok) { '<b style=""color:#107c10"">&#10003;</b>' } else { '<b style=""color:#c19c00"">&ndash;</b>' }) $(& $enc $_.Name)$(if ($_.Why) { "<br><span class=m>$(& $enc $_.Why)</span>" })</li>" }) -join ''
+    $html = "<div class=ic>&#10003;</div><h1>$(& $enc $Title)</h1>$(if ($li) { "<ul style='text-align:left;list-style:none;padding:0;margin:12px auto;max-width:440px'>$li</ul>" })<p>$(& $enc $Text)</p><p class=m>You can close this tab.</p>"
+    try {
+        # the page polls every ~0.7 s: answer it (and anything else it asks) for a few seconds, then stop
+        $until = (Get-Date).AddSeconds(6); $answered = $false
+        while ((Get-Date) -lt $until -and -not $answered) {
+            $task = $t.Listener.GetContextAsync()
+            if (-not $task.Wait(2500)) { break }
+            $ctx = $task.Result
+            if ($ctx.Request.Url.AbsolutePath -eq '/aso-next') { Send-AsoTabJson $ctx @{ html = $html }; $answered = $true }
+            else { try { $ctx.Response.StatusCode = 404; $ctx.Response.Close() } catch { } }
+        }
+    } catch { }
+    finally { try { $t.Listener.Stop(); $t.Listener.Close() } catch { } }
+}
 function Invoke-AsoBrowserSignIn {
     <#
       Opens the system browser, waits for the loopback redirect, redeems the code.
@@ -262,7 +296,9 @@ function Invoke-AsoBrowserSignIn {
         [int]$TimeoutSeconds = 300,
         [string]$StepTitle = 'Sign-in complete',    # shown on the page the browser lands on after the sign-in
         [string]$StepText = 'You can close this tab and go back to ALSecuro. Your customers and their status are on the Customers page.',
-        [switch]$RedirectNoSlash                     # clients registered with 'http://localhost' (no path), e.g. the Exchange / Security & Compliance PowerShell client
+        [switch]$RedirectNoSlash,                    # clients registered with 'http://localhost' (no path), e.g. the Exchange / Security & Compliance PowerShell client
+        [switch]$HoldTab,                            # keep the browser tab on ALSecuro's page afterwards: the next step (-UseTab) continues in the SAME tab (one tab for the whole customer sign-in)
+        [switch]$UseTab                              # continue in the tab kept by -HoldTab instead of opening a new one (falls back to a new tab when none is kept)
     )
     $b64 = { param([byte[]]$b) [Convert]::ToBase64String($b).TrimEnd('=').Replace('+', '-').Replace('/', '_') }
     $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
@@ -270,7 +306,8 @@ function Invoke-AsoBrowserSignIn {
     $verifier = & $rand 48
     $challenge = & $b64 ([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::ASCII.GetBytes($verifier)))
     $state = & $rand 16
-    $port = Get-Random -Minimum 49200 -Maximum 65000
+    $held = $null; if ($UseTab -and $script:AsoTab -and $script:AsoTab.Listener -and $script:AsoTab.Listener.IsListening) { $held = $script:AsoTab }
+    $port = if ($held) { $held.Port } else { Get-Random -Minimum 49200 -Maximum 65000 }
     $listenPrefix = "http://localhost:$port/"; $redirect = if ($RedirectNoSlash) { "http://localhost:$port" } else { $listenPrefix }
     $scope = Get-AsoAuthorizeScopeString $Scopes
     $q = "client_id=$ClientId&response_type=code&response_mode=query&redirect_uri=$([uri]::EscapeDataString($redirect))" +
@@ -284,11 +321,17 @@ function Invoke-AsoBrowserSignIn {
 
     $AsoCancelState = Get-AsoAuthState; $AsoCancelState.CancelSignIn = $false
     if (Get-Command Send-AsoMessage -ErrorAction SilentlyContinue) { Send-AsoMessage 'Waiting for you to sign in in the browser window (press Cancel to stop)...' }
-    $listener = New-Object Net.HttpListener
-    $listener.Prefixes.Add($listenPrefix)
-    $listener.Start()
+    if ($held) { $listener = $held.Listener; $script:AsoTab = $null }
+    else {
+        if ($script:AsoTab) { Close-AsoBrowserTab }
+        $listener = New-Object Net.HttpListener
+        $listener.Prefixes.Add($listenPrefix)
+        $listener.Start()
+    }
+    $keep = $false
     try {
-        if ($env:OS -like '*Windows*' -or $IsWindows) { Start-Process $openUrl } elseif ($IsMacOS) { & open $openUrl } else { & xdg-open $openUrl }
+        if (-not $held) { if ($env:OS -like '*Windows*' -or $IsWindows) { Start-Process $openUrl } elseif ($IsMacOS) { & open $openUrl } else { & xdg-open $openUrl } }
+        else { Write-AsoLog "Sign-in step '$StepTitle' continues in the same browser tab" 'DEBUG' }
         $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
         $resp = $null; $tokRes = $null; $exErr = ''
         while (-not $resp -and (Get-Date) -lt $deadline) {
@@ -298,7 +341,9 @@ function Invoke-AsoBrowserSignIn {
             if (-not $task.IsCompleted) { break }
             $ctx = $task.Result
             if ($ctx.Request.Url.AbsolutePath -eq '/aso-start') { $ctx.Response.StatusCode = 302; $ctx.Response.RedirectLocation = $authUrl; $ctx.Response.Close(); continue }
+            if ($ctx.Request.Url.AbsolutePath -eq '/aso-next') { Send-AsoTabJson $ctx @{ url = $authUrl }; continue }   # the kept tab asks where to go next: this step's Microsoft address
             $qs = $ctx.Request.QueryString
+            if ($qs['error']) { Write-AsoLog "Sign-in step '$StepTitle': Microsoft answered $([string]$qs['error']) - $(Get-AsoAadstsShort ([string]$qs['error_description']))" 'DEBUG' }
             $ok = [bool]$qs['code']
             $isAuth = $ok -or $qs['error']
             $enc = { param($t) [Net.WebUtility]::HtmlEncode([string]$t) }
@@ -316,12 +361,14 @@ function Invoke-AsoBrowserSignIn {
                     elseif ($Prompt -eq '' -and -not $ok) { "<div class=ic>&#8987;</div><h1>Microsoft needs a confirmation</h1><p>New permissions have to be approved. A normal sign-in window opens next.</p>" }
                     elseif ($Prompt -eq 'none') { "<div class=ic>&#8987;</div><h1>$(if ($StepTitle -match 'Step 2') { 'Azure was not connected silently' } else { 'Not connected silently' })</h1><p>That is fine: ALSecuro asks again, with one click, when an Azure check needs it. You can close this tab and go back to ALSecuro.</p>" }
                     else { "<div class=ic style='background:#a4262c;box-shadow:0 0 14px rgba(164,38,44,.5)'>!</div><h1>Sign-in was not completed</h1><p>$(if ($exErr) { & $enc $(if ((Get-AsoAuthErrorHelp $exErr)) { Get-AsoAuthErrorHelp $exErr } else { 'Microsoft did not issue the token.' }) } else { 'Go back to ALSecuro for details.' })</p>" }
+            $hold = $HoldTab -and $isAuth -and ($ok -and $tokRes -or $Prompt -eq 'none')   # silent steps that were refused also keep the tab: the chain goes on
+            if ($hold) { $card = ($card -replace '<p class=m>You can close this tab\.</p>', '' -replace ' You can close this tab and go back to ALSecuro\.', '') + "<p class=m>Continuing with the next step in this tab - please wait...</p>" + (Get-AsoTabPollScript) }
             $page = "<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><meta name=color-scheme content='dark light'><title>ALSecuro by ALSO Group</title><style>:root{--bg:#faf9f8;--panel:#fff;--text:#242424;--muted:#616161;--line:#e1dfdd}@media(prefers-color-scheme:dark){:root{--bg:#1b1a19;--panel:#292827;--text:#f3f2f1;--muted:#c8c6c4;--line:#484644}}html,body{margin:0;height:100%}body{background:var(--bg);color:var(--text);font-family:'Segoe UI Variable Text','Segoe UI',system-ui,Arial,sans-serif;display:flex;flex-direction:column}header{background:#1f1f1f;color:#fff;height:48px;display:flex;align-items:baseline;padding:0 16px;gap:8px;flex:none;line-height:48px}header b{font-size:26px;font-weight:800;letter-spacing:-.5px}header .a{color:#4fd18b}header .l{color:#a98bff}header .s{color:#5aa0ff}header span{color:#c8c6c4;font-size:12px}main{flex:1;display:grid;place-items:center;padding:24px}.c{max-width:560px;width:100%;padding:32px;text-align:center;background:var(--panel);border:1px solid var(--line);border-radius:4px;box-shadow:0 1.6px 3.6px rgba(0,0,0,.13),0 .3px .9px rgba(0,0,0,.1)}.ic{width:56px;height:56px;border-radius:50%;background:#107c10;color:#fff;font-size:30px;line-height:56px;margin:0 auto 16px;box-shadow:0 0 14px rgba(16,124,16,.5)}h1{font-size:22px;font-weight:600;margin:0 0 10px}p{font-size:15px;line-height:1.5;margin:6px 0}.m{color:var(--muted);font-size:13px}</style></head><body><header><b><span class=a style='font-size:26px;color:#4fd18b;font-weight:800'>A</span><span class=l style='font-size:26px;color:#a98bff;font-weight:800'>L</span><span class=s style='font-size:26px;color:#5aa0ff;font-weight:800'>S</span>ecuro</b><span>by ALSO Group</span></header><main><div class=c>$card</div></main></body></html>"
             $bytes = [Text.Encoding]::UTF8.GetBytes($page)
             $ctx.Response.StatusCode = if ($isAuth) { 200 } else { 404 }
             $ctx.Response.ContentType = 'text/html; charset=utf-8'; $ctx.Response.ContentLength64 = $bytes.Length
             $ctx.Response.OutputStream.Write($bytes, 0, $bytes.Length); $ctx.Response.Close()
-            if ($isAuth) { $resp = $qs }
+            if ($isAuth) { $resp = $qs; if ($hold) { $keep = $true } }
         }
         if (-not $resp) { throw "Timed out waiting for browser sign-in ($TimeoutSeconds s)." }
         if ($resp['error']) {
@@ -330,7 +377,7 @@ function Invoke-AsoBrowserSignIn {
                 $bad = $Matches[1]; (Get-AsoBadScopes)[$bad.ToLowerInvariant()] = $true
                 Write-AsoLog "Microsoft does not know the permission '$bad' - it is left out and the sign-in is repeated" 'WARN'
                 $script:AsoScopeRetry = $true
-                try { return Invoke-AsoBrowserSignIn -ClientId $ClientId -Scopes @($Scopes | Where-Object { ($_ -replace '^https://graph\.microsoft\.com/', '') -ine $bad }) -Authority $Authority -LoginHint $LoginHint -Prompt $Prompt -TimeoutSeconds $TimeoutSeconds -StepTitle $StepTitle -StepText $StepText -RedirectNoSlash:$RedirectNoSlash }
+                try { return Invoke-AsoBrowserSignIn -ClientId $ClientId -Scopes @($Scopes | Where-Object { ($_ -replace '^https://graph\.microsoft\.com/', '') -ine $bad }) -Authority $Authority -LoginHint $LoginHint -Prompt $Prompt -TimeoutSeconds $TimeoutSeconds -StepTitle $StepTitle -StepText $StepText -RedirectNoSlash:$RedirectNoSlash -HoldTab:$HoldTab -UseTab:$UseTab }
                 finally { $script:AsoScopeRetry = $false }
             }
             if ($Prompt -in 'none', '' -and ($resp['error'] -in 'login_required', 'interaction_required', 'consent_required', 'account_selection_required' -or [string]$resp['error_description'] -match 'AADSTS(65001|90094|50058|50076|50079)')) { throw "InteractionRequired: $($resp['error'])" }
@@ -340,7 +387,10 @@ function Invoke-AsoBrowserSignIn {
         }
         if ($resp['state'] -ne $state) { throw 'Sign-in response state mismatch (possible tampering).' }
     }
-    finally { try { $listener.Stop(); $listener.Close() } catch { } }
+    finally {
+        if ($keep) { $script:AsoTab = @{ Listener = $listener; Port = $port; Since = Get-Date } }
+        else { try { $listener.Stop(); $listener.Close() } catch { } }
+    }
 
     if ($exErr) {
         $d = ($exErr -replace '\s+', ' ').Trim()
@@ -373,9 +423,9 @@ function Connect-AsoTenant {
     param([string]$TenantHint = 'organizations', [string]$LoginHint = '', [string[]]$Scopes = @(), [switch]$AzureFollows)
     $state = Get-AsoAuthState
     $scopes = Get-AsoGraphScopeList 'Graph'; if (-not $scopes) { $scopes = @(Get-AsoAllReadScopes) + @($Scopes | Where-Object { $_ }) | Select-Object -Unique | ForEach-Object { "https://graph.microsoft.com/$_" } }   # the full READ-ONLY set, once (no write scope)
-    $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Graph') -Scopes $scopes -Authority $TenantHint -LoginHint $LoginHint -StepTitle $(if ($AzureFollows) { 'Step 1 of 3 complete' } else { 'Sign-in complete' }) -StepText $(if ($AzureFollows) { 'Microsoft 365 / Entra is connected. Two more short tabs (Azure, then Exchange and Purview) open in a moment and connect by themselves - please keep ALSecuro open. After them, everything is done: go back to ALSecuro, where your customers and their status are on the Customers page.' } else { 'You are signed in. Go back to ALSecuro.' })
+    $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Graph') -Scopes $scopes -Authority $TenantHint -LoginHint $LoginHint -HoldTab:$AzureFollows -StepTitle $(if ($AzureFollows) { 'Step 1 of 3 complete' } else { 'Sign-in complete' }) -StepText $(if ($AzureFollows) { 'Microsoft 365 / Entra is connected. Azure, then Exchange and Purview connect next in this same tab, by themselves - keep it open for a few seconds.' } else { 'You are signed in. Go back to ALSecuro.' })
     $id = ConvertFrom-AsoJwt $tok.id_token
-    if (-not $id.tid) { throw 'Sign-in did not return a tenant id.' }
+    if (-not $id.tid) { Close-AsoBrowserTab -Title 'Sign-in was not completed' -Text 'Microsoft did not return a tenant. Go back to ALSecuro and try again.'; throw 'Sign-in did not return a tenant id.' }
     $tid = $id.tid.ToLowerInvariant()
     $state.Sessions["Graph|$tid"] = @{ RefreshToken = $tok.refresh_token; ClientId = [string]$tok.client_id; Account = [string]$id.preferred_username; HomeTenantId = $tid; Scopes = @(([string]$tok.scope) -split ' ' | Where-Object { $_ -and $_ -notin 'openid', 'profile', 'offline_access', 'email' }) }
     $state.Tokens["Graph|$tid|graph"] = @{ AccessToken = $tok.access_token; Expires = (Get-Date).AddSeconds([int]$tok.expires_in - 120) }
@@ -451,27 +501,29 @@ function Connect-AsoAzure {
     # Azure Resource Manager sign-in for a tenant (Azure roles / Azure baseline). Separate consent (Azure management API).
     # With a login hint the token is first requested SILENTLY (prompt=none: the browser tab opens and closes by itself, no click) because the operator just signed in to Entra.
     # Only when Microsoft needs interaction does a normal sign-in window appear (never with -Silent).
-    param([Parameter(Mandatory)][string]$TenantId, [string]$LoginHint = '', [switch]$Silent, [string]$StepTitle = 'Step 2 of 2 complete - all done')
+    param([Parameter(Mandatory)][string]$TenantId, [string]$LoginHint = '', [switch]$Silent, [string]$StepTitle = 'Step 2 of 2 complete - all done', [switch]$InTab)
     $state = Get-AsoAuthState; $state["AzureSilentWhy|$($TenantId.ToLowerInvariant())"] = ''
     $scopes = @('https://management.azure.com/user_impersonation'); $tok = $null
     if ($LoginHint) {
-        try { $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Arm') -Scopes $scopes -Authority $TenantId -LoginHint $LoginHint -Prompt 'none' -TimeoutSeconds 45 -StepTitle $StepTitle -StepText 'Azure is connected too. Close this tab and go back to ALSecuro: the customer is ready, and you will find it and its status on the Customers page.' }
+        # first WITHOUT the browser: the Microsoft 365 sign-in of a moment ago may already be valid for Azure (same app) - then no page is shown at all
+        if ($InTab) { $tok = Get-AsoTokenFromSibling -TenantId $TenantId -Scope 'https://management.azure.com/user_impersonation' }
+        if (-not $tok) { try { $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Arm') -Scopes $scopes -Authority $TenantId -LoginHint $LoginHint -Prompt 'none' -TimeoutSeconds 45 -UseTab:$InTab -HoldTab:$InTab -StepTitle $StepTitle -StepText 'Azure is connected too.' }
         catch {
             # a silent attempt is never fatal: whatever Microsoft says, fall back to the normal Azure sign-in (or report 'not connected' with -Silent)
             $why = Get-AsoAadstsShort ([string]$_.Exception.Message -replace '^InteractionRequired:\s*', '')
             $state["AzureSilentWhy|$($TenantId.ToLowerInvariant())"] = $why
             Write-AsoLog "Azure was not connected silently for tenant $TenantId ($why)$(if ($Silent) { '' } else { ' - asking with a normal sign-in' })" 'INFO'
-        }
+        } }
     }
     if (-not $tok) {
         if ($Silent) { return $null }
         $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Arm') -Scopes $scopes -Authority $TenantId -LoginHint $LoginHint -Prompt $(if ($LoginHint) { '' } else { 'select_account' })
     }
-    $id = ConvertFrom-AsoJwt $tok.id_token
-    $state.Sessions["Arm|$($TenantId.ToLowerInvariant())"] = @{ RefreshToken = $tok.refresh_token; ClientId = [string]$tok.client_id; Account = [string]$id.preferred_username; HomeTenantId = [string]$id.tid }
+    $id = ConvertFrom-AsoJwt $tok.id_token; $acct = if ($id -and $id.preferred_username) { [string]$id.preferred_username } elseif ($LoginHint) { $LoginHint } else { 'signed-in user' }
+    $state.Sessions["Arm|$($TenantId.ToLowerInvariant())"] = @{ RefreshToken = $tok.refresh_token; ClientId = [string]$tok.client_id; Account = $acct; HomeTenantId = $(if ($id -and $id.tid) { [string]$id.tid } else { $TenantId.ToLowerInvariant() }) }
     $state.Tokens["Arm|$($TenantId.ToLowerInvariant())|arm"] = @{ AccessToken = $tok.access_token; Expires = (Get-Date).AddSeconds([int]$tok.expires_in - 120) }
-    Write-AsoLog "Azure sign-in for tenant $TenantId as $($id.preferred_username)"
-    $id.preferred_username
+    Write-AsoLog "Azure sign-in for tenant $TenantId as $acct"
+    $acct
 }
 
 function Connect-AsoPartnerAzure {
@@ -494,9 +546,9 @@ $script:AsoIppsClient = 'fb78d390-0c51-40cd-8e17-fdbfab77341b'
 $script:AsoIppsScope = 'https://ps.compliance.protection.outlook.com/.default'
 function Connect-AsoIpps {
     # -Silent: only the automatic attempt (prompt=none, right after the Microsoft 365 sign-in, no click); returns $false with the reason in the log instead of opening a sign-in window.
-    param([Parameter(Mandatory)][string]$TenantId, [string]$LoginHint = '', [switch]$Silent, [string]$StepTitle = 'Purview connected')
+    param([Parameter(Mandatory)][string]$TenantId, [string]$LoginHint = '', [switch]$Silent, [string]$StepTitle = 'Purview connected', [switch]$InTab)
     $tok = $null; $txt = 'ALSecuro is now connected to Exchange Online and Purview (Security & Compliance) for this customer. You can close this tab and go back to ALSecuro.'
-    try { $tok = Invoke-AsoBrowserSignIn -ClientId $script:AsoIppsClient -Scopes @($script:AsoIppsScope) -Authority $TenantId -LoginHint $LoginHint -Prompt $(if ($Silent -and $LoginHint) { 'none' } else { '' }) -TimeoutSeconds $(if ($Silent) { 45 } else { 300 }) -RedirectNoSlash -StepTitle $StepTitle -StepText $txt }
+    try { $tok = Invoke-AsoBrowserSignIn -ClientId $script:AsoIppsClient -Scopes @($script:AsoIppsScope) -Authority $TenantId -LoginHint $LoginHint -Prompt $(if ($Silent -and $LoginHint) { 'none' } else { '' }) -TimeoutSeconds $(if ($Silent) { 45 } else { 300 }) -RedirectNoSlash -UseTab:$InTab -HoldTab:$InTab -StepTitle $StepTitle -StepText $(if ($InTab) { 'Exchange Online and Purview are connected too.' } else { $txt }) }
     catch {
         $why = Get-AsoAadstsShort ([string]$_.Exception.Message -replace '^InteractionRequired:\s*', '')
         if ($Silent) { $st = Get-AsoAuthState; $st["IppsSilentWhy|$($TenantId.ToLowerInvariant())"] = $why; Write-AsoLog "Exchange / Purview was not connected silently for tenant $TenantId ($why)" 'INFO'; return $false }
@@ -517,16 +569,36 @@ function Get-AsoIppsWhyText($Tenant) {
     foreach ($k in @([string]$Tenant.TenantId, [string]$Tenant.Via)) { if ($k -and $st["IppsSilentWhy|$($k.ToLowerInvariant())"]) { $w = [string]$st["IppsSilentWhy|$($k.ToLowerInvariant())"]; break } }
     if ($w) { " Last automatic attempt: $w" } else { '' }
 }
+function Get-AsoTokenFromSibling {
+    <# Redeems the customer's fresh Microsoft 365 sign-in for another resource with the SAME app, without any browser page. Returns a token response (with client_id) or $null - Microsoft refuses it when the app has no consent for that resource. #>
+    param([Parameter(Mandatory)][string]$TenantId, [Parameter(Mandatory)][string]$Scope)
+    $tid = $TenantId.ToLowerInvariant(); $g = (Get-AsoAuthState).Sessions["Graph|$tid"]
+    if (-not $g -or -not $g.RefreshToken -or -not $g.ClientId) { return $null }
+    try {
+        $ProgressPreference = 'SilentlyContinue'
+        $r = Invoke-RestMethod -TimeoutSec 20 -Method Post -Uri "https://login.microsoftonline.com/$tid/oauth2/v2.0/token" -Body @{ client_id = [string]$g.ClientId; grant_type = 'refresh_token'; refresh_token = $g.RefreshToken; scope = "$Scope openid profile offline_access" }
+        if (-not $r.access_token -or -not $r.refresh_token) { return $null }
+        $r | Add-Member -NotePropertyName client_id -NotePropertyValue ([string]$g.ClientId) -Force
+        if (-not $r.id_token) { $r | Add-Member -NotePropertyName id_token -NotePropertyValue '' -Force }
+        Write-AsoLog "Connected $Scope for tenant $tid with the Microsoft 365 sign-in (no browser page needed)" 'DEBUG'
+        $r
+    } catch { $null }
+}
 function Connect-AsoFollowUps {
     <# After a customer (or partner) sign-in: connect Azure and Exchange / Purview silently (no click: the operator has just signed in). Returns a one-line summary; never throws. #>
     param([Parameter(Mandatory)][string]$TenantId, [string]$LoginHint = '', [switch]$Partner)
     $tid = $TenantId.ToLowerInvariant(); $st = Get-AsoAuthState; $miss = @()
+    $inTab = [bool]$script:AsoTab   # the Microsoft 365 step kept its tab: Azure and Exchange / Purview continue in it, then one summary page
+    $lines = @([pscustomobject]@{ Name = 'Microsoft 365 / Entra ID'; Ok = $true; Why = '' })
     if (-not $Partner) {
-        $az = $null; try { $az = Connect-AsoAzure -TenantId $TenantId -LoginHint $LoginHint -Silent -StepTitle 'Step 2 of 3 complete' } catch { $st["AzureSilentWhy|$tid"] = Get-AsoAadstsShort $_.Exception.Message }
+        $az = $null; try { $az = Connect-AsoAzure -TenantId $TenantId -LoginHint $LoginHint -Silent -InTab:$inTab -StepTitle 'Step 2 of 3 complete' } catch { $st["AzureSilentWhy|$tid"] = Get-AsoAadstsShort $_.Exception.Message }
         if (-not $az) { $miss += "Azure ($([string]$st["AzureSilentWhy|$tid"]))" }
+        $lines += [pscustomobject]@{ Name = 'Azure'; Ok = [bool]$az; Why = $(if (-not $az) { "Not connected: $([string]$st["AzureSilentWhy|$tid"]). Use Connect Azure on the Customers page when needed." } else { '' }) }
     }
-    $ip = $false; try { $ip = Connect-AsoIpps -TenantId $TenantId -LoginHint $LoginHint -Silent -StepTitle $(if ($Partner) { 'Exchange and Purview connected for your GDAP customers' } else { 'Step 3 of 3 complete - all done' }) } catch { $st["IppsSilentWhy|$tid"] = Get-AsoAadstsShort $_.Exception.Message }
+    $ip = $false; try { $ip = Connect-AsoIpps -TenantId $TenantId -LoginHint $LoginHint -Silent -InTab:$([bool]$script:AsoTab) -StepTitle $(if ($Partner) { 'Exchange and Purview connected for your GDAP customers' } else { 'Step 3 of 3 complete - all done' }) } catch { $st["IppsSilentWhy|$tid"] = Get-AsoAadstsShort $_.Exception.Message }
     if (-not $ip) { $miss += "Exchange / Purview ($([string]$st["IppsSilentWhy|$tid"]))" }
+    $lines += [pscustomobject]@{ Name = 'Exchange Online and Purview'; Ok = [bool]$ip; Why = $(if (-not $ip) { "Not connected: $([string]$st["IppsSilentWhy|$tid"]). Use Sign in to Purview on the Customers page when needed." } else { '' }) }
+    Close-AsoBrowserTab -Title $(if ($miss.Count) { 'Sign-in complete' } else { 'All done - everything is connected' }) -Lines $lines
     if ($miss.Count) { Write-AsoLog "Sign-in follow-up for tenant ${TenantId}: not connected - $($miss -join '; ')" 'WARN' }
     if ($miss.Count) { 'Not connected: ' + ($miss -join '; ') + '. Use Connect Azure / Sign in to Purview on the Customers page when needed.' } else { '' }
 }
@@ -689,19 +761,21 @@ function Invoke-AsoRefreshToken {
        then the known clients are tried in turn, and the one that works is stored on the session. #>
     param([Parameter(Mandatory)]$Session, [string]$Client, [string]$Authority, [string]$Scope)
     $cands = if ($Session.ClientId) { @([string]$Session.ClientId) } else { Get-AsoRefreshClients $Client }
-    $last = $null
+    $first = $null
     foreach ($cid in $cands) {
         try {
             $r = Invoke-RestMethod -TimeoutSec 30 -Method Post -Uri "https://login.microsoftonline.com/$Authority/oauth2/v2.0/token" -Body @{ client_id = $cid; grant_type = 'refresh_token'; refresh_token = $Session.RefreshToken; scope = $Scope }
             if (-not $Session.ClientId) { $Session.ClientId = $cid; if ($cid -ne $cands[0]) { Write-AsoLog "Sign-in renewed with app $cid (the app that issued it) - remembered for next time" 'INFO' } }
             return $r
         } catch {
-            $last = $_; $d = ''; try { $d = [string]$_.ErrorDetails.Message } catch { }
+            if (-not $first) { $first = $_ }; $d = ''; try { $d = [string]$_.ErrorDetails.Message } catch { }
             # only 'wrong app for this token' errors try the next client; anything else (expired, MFA, Conditional Access...) is the real answer
             if ($Session.ClientId -or $d -notmatch 'AADSTS(65001|70000|700016|7000218|70002|50011|90094|650057)|unauthorized_client|invalid_client') { throw }
         }
     }
-    throw $last
+    # every app refused: the answer of the FIRST app (the configured one, normally the issuer) is the real reason - the later ones only say 'not my token'
+    if ($cands.Count -gt 1) { Write-AsoLog "Sign-in renewal: none of the $($cands.Count) known apps could renew this sign-in (the app may have been removed from the customer) - Re-authenticate is needed" 'WARN' }
+    throw $first
 }
 function Disconnect-AsoAll { $s = Get-AsoAuthState; $s.Sessions.Clear(); $s.Tokens.Clear(); $s.NeedsReauth.Clear(); $s.NeedsConsent.Clear(); Clear-AsoTokenCache; Write-AsoLog 'All sessions cleared (including remembered sign-ins)' }
 

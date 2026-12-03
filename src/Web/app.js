@@ -2664,8 +2664,9 @@ function msgUnread() { return MSG.items.filter(function (m) { return Date.parse(
 function msgBadge() {
   if (!MSG.loaded) { msgLoad(); } var b = $('#msgbadge'); if (!b) { return; } var u = msgUnread(), er = u.filter(function (m) { return m.lvl === 'error'; }).length;
   b.textContent = u.length > 99 ? '99+' : String(u.length); b.classList.toggle('hidden', !u.length); b.classList.toggle('err', er > 0);
-  if (!$('#msgpanel').classList.contains('hidden')) { msgDraw(); }
+  if (!$('#msgpanel').classList.contains('hidden')) { msgRefresh(); }
 }
+function msgRefresh() { if (MSG.drawList) { MSG.drawList(false); } else { msgDraw(); } }
 function msgFromJobs(jobs) {
   (jobs || []).forEach(function (j) {
     if ((j.state === 'running' || j.state === 'queued') || !j.finished) { return; }
@@ -2675,31 +2676,40 @@ function msgFromJobs(jobs) {
 }
 var msgFilter = 'all', msgQuery = '';
 function msgDraw() {
-  var p = $('#msgpanel'); p.textContent = '';
+  var p = $('#msgpanel'); p.textContent = ''; MSG.open = MSG.open || {}; var lastSig = null;
   p.appendChild(el('header', {}, [el('h3', { text: 'Message center' }), btn('Close', 'sm', function () { msgToggle(false); })]));
-  var q = el('input', { type: 'text', placeholder: 'Search...', value: msgQuery }); q.oninput = function () { msgQuery = q.value; drawList(); };
+  var q = el('input', { type: 'text', placeholder: 'Search...', value: msgQuery }); q.oninput = function () { msgQuery = q.value; drawList(true); };
   var tools = el('div', { class: 'msgtools' }, [['all', 'All'], ['error', 'Errors'], ['job', 'Jobs'], ['message', 'Messages']].map(function (f) { var b = btn(f[1], 'sm' + (msgFilter === f[0] ? ' primary' : ''), function () { msgFilter = f[0]; msgDraw(); }); return b; }).concat([q]));
   p.appendChild(tools);
   var list = el('div', { class: 'msglist' }); p.appendChild(list);
   var foot = el('div', { class: 'msgtools' }, [btn('Mark all as read', 'sm', function () { MSG.readAt = Date.now(); msgSave(); msgBadge(); }), btn('Clear history', 'sm', function () { if (confirm('Clear the message history on this PC?')) { MSG.items = []; MSG.seen = {}; msgSave(); msgBadge(); } }), btn('Open full activity log', 'sm', function () { msgToggle(false); location.hash = '#settings'; })]);
   p.appendChild(foot);
-  function drawList() {
-    list.textContent = ''; var t = msgQuery.toLowerCase(), shown = MSG.items.filter(function (m) { if (msgFilter === 'error' && m.lvl !== 'error') { return false; } if ((msgFilter === 'job' || msgFilter === 'message') && m.src !== msgFilter) { return false; } return !t || (m.title + ' ' + m.text).toLowerCase().indexOf(t) >= 0; });
+  function drawList(force) {
+    // Redraws only the list (never the search box), only when its content changed, and keeps the scroll position - a new job message must not throw the reader back to the top.
+    var t = msgQuery.toLowerCase(), shown = MSG.items.filter(function (m) { if (msgFilter === 'error' && m.lvl !== 'error') { return false; } if ((msgFilter === 'job' || msgFilter === 'message') && m.src !== msgFilter) { return false; } return !t || (m.title + ' ' + m.text).toLowerCase().indexOf(t) >= 0; });
+    var sig = msgFilter + '|' + t + '|' + (MSG.shownReadAt || 0) + '|' + shown.slice(0, 200).map(function (m) { return m.k; }).join(',');
+    if (!force && sig === lastSig) { return; }
+    var keep = force ? 0 : list.scrollTop, firstKey = (!force && list.scrollTop > 0) ? (function () { var top = list.getBoundingClientRect().top, kids = list.children; for (var i = 0; i < kids.length; i++) { if (kids[i].getBoundingClientRect().bottom > top) { return { k: kids[i].getAttribute('data-k'), off: kids[i].getBoundingClientRect().top - top }; } } return null; })() : null;
+    lastSig = sig; list.textContent = '';
     if (!shown.length) { list.appendChild(el('p', { class: 'muted', text: MSG.items.length ? 'No messages match.' : 'No messages yet. Actions, errors and job results will appear here.' })); return; }
     shown.slice(0, 200).forEach(function (m) {
-      var it = el('div', { class: 'msgitem' + (m.lvl === 'error' ? ' err' : '') + (Date.parse(m.t) > (MSG.shownReadAt || 0) ? ' unread' : '') });
+      var it = el('div', { class: 'msgitem' + (m.lvl === 'error' ? ' err' : '') + (Date.parse(m.t) > (MSG.shownReadAt || 0) ? ' unread' : '') + (MSG.open[m.k] ? ' open' : '') }); it.setAttribute('data-k', m.k);
       var tx = el('div', { class: 'msgtext', text: m.text });
       it.appendChild(el('div', { class: 'msgmeta' }, [el('b', { text: m.title || (m.lvl === 'error' ? 'Error' : 'Message') }), el('span', { text: new Date(m.t).toLocaleString() }), el('span', { class: 'sp' }), btn('Copy', 'sm', function () { try { navigator.clipboard.writeText((m.title ? m.title + ': ' : '') + m.text); toast('Copied.'); } catch (e) { } })]));
       it.appendChild(tx);
-      if (m.text.length > 160 || m.text.indexOf('\n') >= 0) { var mb = btn('Show more', 'sm', function () { it.classList.toggle('open'); mb.textContent = it.classList.contains('open') ? 'Show less' : 'Show more'; }); it.appendChild(mb); }
+      if (m.text.length > 160 || m.text.indexOf('\n') >= 0) { var mb = btn(MSG.open[m.k] ? 'Show less' : 'Show more', 'sm', function () { it.classList.toggle('open'); var o = it.classList.contains('open'); if (o) { MSG.open[m.k] = 1; } else { delete MSG.open[m.k]; } mb.textContent = o ? 'Show less' : 'Show more'; }); it.appendChild(mb); }
       list.appendChild(it);
     });
+    // Keep the same message at the same place on screen (new messages arrive at the top); fall back to the old pixel offset.
+    if (firstKey && firstKey.k) { var anchor = list.querySelector('[data-k="' + String(firstKey.k).replace(/["\\]/g, '') + '"]'); if (anchor) { list.scrollTop += (anchor.getBoundingClientRect().top - list.getBoundingClientRect().top) - firstKey.off; return; } }
+    list.scrollTop = keep;
   }
-  drawList();
+  MSG.drawList = drawList;
+  drawList(true);
 }
 function msgToggle(open) {
   var p = $('#msgpanel'); var want = open === undefined ? p.classList.contains('hidden') : open;
-  if (want) { MSG.shownReadAt = MSG.readAt; api('GET', 'messages').then(function (r) { msgFromJobs((r && r.jobs) || []); msgDraw(); }); p.classList.remove('hidden'); msgDraw(); MSG.readAt = Date.now(); msgSave(); var b = $('#msgbadge'); if (b) { b.classList.add('hidden'); } }
+  if (want) { MSG.shownReadAt = MSG.readAt; api('GET', 'messages').then(function (r) { msgFromJobs((r && r.jobs) || []); msgRefresh(); }); p.classList.remove('hidden'); msgDraw(); MSG.readAt = Date.now(); msgSave(); var b = $('#msgbadge'); if (b) { b.classList.add('hidden'); } }
   else { p.classList.add('hidden'); }
 }
 msgLoad();

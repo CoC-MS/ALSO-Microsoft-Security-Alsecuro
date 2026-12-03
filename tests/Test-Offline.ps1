@@ -138,7 +138,7 @@ if (-not $lgOk) { Write-Host "  long address check FAILED: opened=$($script:lgOp
 # ---- permissions model: one read-only consent at onboarding, friendly sign-in errors, Azure outcomes ----
 $allRead = @(Get-AsoAllReadScopes); $wr = @($allRead | Where-Object { $_ -like '*ReadWrite*' })
 $aq = Get-AsoAuthorizeScopeString @($allRead | ForEach-Object { "https://graph.microsoft.com/$_" }); $urlLen = ("client_id=14d82eec-204b-4c2f-b7e8-296a70dab67e&response_type=code&response_mode=query&redirect_uri=http%3A%2F%2Flocalhost%3A65000%2F&scope=" + [uri]::EscapeDataString($aq) + "&state=aaaaaaaaaaaaaaaaaaaaaa&code_challenge=" + ('a' * 43) + "&code_challenge_method=S256&prompt=select_account&login_hint=" + ('x' * 60) + "https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize?").Length
-$helpOk = (Get-AsoAuthErrorHelp 'AADSTS90094: admin consent') -match 'ADMINISTRATOR' -and (Get-AsoAuthErrorHelp 'AADSTS700016: Application not found') -match 'enterprise app' -and (Get-AsoAuthErrorHelp 'Sign-in cancelled.') -match 'cancelled' -and -not (Get-AsoAuthErrorHelp 'something odd')
+$helpOk = (Get-AsoAuthErrorHelp 'AADSTS90094: admin consent') -match 'ADMINISTRATOR' -and (Get-AsoAuthErrorHelp 'AADSTS700016: Application not found') -match 'enterprise app' -and (Get-AsoAuthErrorHelp 'AADSTS70000: The provided value for the input parameter grant is not valid') -match 'Re-authenticate' -and (Get-AsoAuthErrorHelp 'Sign-in cancelled.') -match 'cancelled' -and -not (Get-AsoAuthErrorHelp 'something odd')
 $azO = @((Get-AsoAzureOutcome -Count 0).Status, (Get-AsoAzureOutcome -Count 3).Status, (Get-AsoAzureOutcome -Text 'AuthorizationFailed: no').Status, (Get-AsoAzureOutcome -Text 'InteractionRequired').Status, (Get-AsoAzureOutcome -Text 'weird failure').Status) -join ','
 Write-Host ("Permissions: {0} read scopes at onboarding (write scopes in set: {1}), authorize URL ~{2} chars; error help ok={3}; Azure outcomes={4}" -f $allRead.Count, $wr.Count, $urlLen, $helpOk, $azO)
 if ($wr.Count -or $urlLen -gt 1900 -or -not $helpOk -or $azO -ne 'NoSubscriptions,Connected,NoAccess,NotConnected,Error') { Write-Host '  permissions model check FAILED' -ForegroundColor Red; $fail++ }
@@ -739,4 +739,40 @@ $dw3 = Invoke-AsoDriftWatchAssessment -Tenant $dwT; $dwEnd = @(($dw3.Tables | Wh
 $dwOk = (@(($dw0.Tables | Where-Object Id -eq 'drift').Rows).Count -eq 0) -and $dwChg -eq 1 -and $dwAdd -eq 1 -and $dwState -eq [string]$dwP.state -and $dwSkip -eq 1 -and ($dwLeft -join ',') -eq 'Added' -and $dwEnd -eq 0 -and (Get-AsoAssessmentCatalog | Where-Object Id -eq 'DriftWatch')
 Write-Host ("Drift watch: clean={0} changed={1} added={2}; revert state={3} (was {4}), new object skipped={5}; left={6}; {7} end={8}" -f @(($dw0.Tables | Where-Object Id -eq 'drift').Rows).Count, $dwChg, $dwAdd, $dwState, $dwP.state, $dwSkip, ($dwLeft -join ','), $dwMsg, $dwEnd)
 if (-not $dwOk) { Write-Host '  Drift watch FAILED' -ForegroundColor Red; $fail++ }
+# ---- one browser tab for the whole customer sign-in: Microsoft 365 -> Azure (silent, refused) -> Exchange / Purview (silent, ok) -> summary page ----
+$ctJwt = 'e30.' + ([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('{"tid":"c0ffee00-0000-4000-8000-000000000001","preferred_username":"admin@chain.test"}')).TrimEnd('=').Replace('+', '-').Replace('/', '_')) + '.x'
+$ctTid = 'c0ffee00-0000-4000-8000-000000000001'; $script:ctOpened = 0; $script:ctJob = $null; $ctTokCalls = New-Object System.Collections.Generic.List[string]
+$ctSim = {
+    param($u)
+    $h = [Net.Http.HttpClient]::new(); $h.Timeout = [TimeSpan]::FromSeconds(60); $seen = New-Object System.Collections.Generic.List[string]
+    $go = { param($url) $q = [Web.HttpUtility]::ParseQueryString(([uri]$url).Query); $seen.Add("$($q['client_id'])|$($q['prompt'])")
+        $t = if ($q['client_id'] -eq '1950a258-227b-4e31-a9cf-717495945fc2') { "$($q['redirect_uri'])?error=interaction_required&error_description=AADSTS50058+no+session&state=$($q['state'])" } else { "$($q['redirect_uri'])?code=c1&state=$($q['state'])" }
+        @{ base = ([uri]$q['redirect_uri']).GetLeftPart('Authority'); page = $h.GetStringAsync($t).Result } }
+    $r = & $go $u; $final = ''
+    for ($i = 0; $i -lt 200 -and $r.page -match 'aso-next'; $i++) {
+        $j = $h.GetStringAsync("$($r.base)/aso-next").Result | ConvertFrom-Json
+        if ($j.url) { $r = & $go $j.url; continue }
+        if ($j.html) { $final = [string]$j.html; break }
+        Start-Sleep -Milliseconds 300
+    }
+    [pscustomobject]@{ steps = @($seen); final = $final }
+}
+function xdg-open { param($u) $script:ctOpened++; $script:ctJob = Start-ThreadJob -ScriptBlock $ctSim -ArgumentList $u }
+function Invoke-RestMethod { param($Uri, $Method, $Body, $TimeoutSec, $Headers) $ctTokCalls.Add("$($Body.grant_type)|$($Body.client_id)")
+    if ($Body.grant_type -eq 'refresh_token') { $e = [System.Management.Automation.ErrorRecord]::new([Exception]::new('400'), 'x', 'InvalidOperation', $null); $e.ErrorDetails = [System.Management.Automation.ErrorDetails]::new('{"error":"invalid_grant","error_description":"AADSTS65001: not consented"}'); throw $e }
+    [pscustomobject]@{ access_token = 'at'; refresh_token = 'rt'; expires_in = 3600; id_token = $ctJwt; scope = 'User.Read' } }
+$ctErr = ''
+try {
+    $ctTok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Graph') -Scopes @('https://graph.microsoft.com/User.Read') -Authority $ctTid -LoginHint 'admin@chain.test' -HoldTab -TimeoutSeconds 30 -StepTitle 'Step 1 of 3 complete'
+    (Get-AsoAuthState).Sessions["Graph|$ctTid"] = @{ RefreshToken = 'rt'; ClientId = [string]$ctTok.client_id; Account = 'admin@chain.test'; HomeTenantId = $ctTid }
+    $ctHeld = [bool]$script:AsoTab
+    $ctMiss = Connect-AsoFollowUps -TenantId $ctTid -LoginHint 'admin@chain.test'
+} catch { $ctErr = $_.Exception.Message } finally { Close-AsoBrowserTab }
+$ctRes = $null; if ($script:ctJob) { $ctRes = $script:ctJob | Wait-Job -Timeout 60 | Receive-Job; $script:ctJob | Remove-Job -Force }
+Remove-Item Function:\Invoke-RestMethod, Function:\xdg-open
+$ctIpps = (Get-AsoAuthState).Sessions.ContainsKey("Ipps|$ctTid"); $ctArm = (Get-AsoAuthState).Sessions.ContainsKey("Arm|$ctTid")
+$ctOk = -not $ctErr -and $script:ctOpened -eq 1 -and $ctHeld -and @($ctRes.steps).Count -eq 3 -and $ctRes.final -match 'Exchange Online and Purview' -and $ctRes.final -match 'Azure' -and $ctIpps -and -not $ctArm -and $ctMiss -match 'Azure' -and -not $script:AsoTab -and @($ctTokCalls | Where-Object { $_ -like 'refresh_token|*' }).Count -eq 1
+Write-Host ("One-tab sign-in: browser opened {0}x, steps in the tab={1} ({2}), summary page={3}, Exchange/Purview connected={4}, Azure not connected={5}, browserless Azure tried={6} {7}" -f $script:ctOpened, @($ctRes.steps).Count, (@($ctRes.steps) -join ', '), [bool]$ctRes.final, $ctIpps, (-not $ctArm), @($ctTokCalls | Where-Object { $_ -like 'refresh_token|*' }).Count, $ctErr)
+if (-not $ctOk) { Write-Host '  One-tab sign-in FAILED' -ForegroundColor Red; $fail++ }
+(Get-AsoAuthState).Sessions.Remove("Graph|$ctTid"); (Get-AsoAuthState).Sessions.Remove("Ipps|$ctTid")
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }
