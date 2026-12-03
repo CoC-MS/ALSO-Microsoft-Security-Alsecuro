@@ -623,7 +623,7 @@ if ($bjBad.Count) { Write-Host '  background job check FAILED' -ForegroundColor 
 # ---- Missing data must never look good: refused reads give n/a (not 0), a fully refused run keeps the last good result, refused $batch items are reported ----
 $mdT = @(Get-AsoCustomers | Where-Object { $_.Source -eq 'Demo' })[0]; Set-AsoDemoTenant $mdT; $script:AsoCurrentTenantId = $mdT.TenantId
 $mdHandlerOk = { param($m, $u, $b) Invoke-AsoDemoHandler $m $u $b }
-$script:mdPats = @('/reports/authenticationMethods', '/identity/conditionalAccess/policies', 'appRoleAssignments', '/deviceManagement/managedDevices', '/security/alerts_v2')
+$script:mdPats = @('/reports/authenticationMethods', '/authentication/methods', '/identity/conditionalAccess/policies', 'appRoleAssignments', '/deviceManagement/managedDevices', '/security/alerts_v2')
 function script:Test-MdFault([string]$u) { foreach ($p in $script:mdPats) { if ($u -match [regex]::Escape($p)) { return $true } }; $false }
 $mdCaBefore = Get-AsoResult $mdT.TenantId 'ConditionalAccess'
 Set-AsoHttpHandler { param($m, $u, $b)
@@ -1222,4 +1222,60 @@ $v5m1 = [regex]::Match((Get-Content (Join-Path $root 'src/Core/Auth.ps1') -Raw),
 $v5fOk = $v5rx -and $v5m1 -match $v5rx -and $v5m2 -match $v5rx -and $v5m1 -match 'Approve Defender for Endpoint access' -and $v4Ui -match "api\('POST', 'mde/consent'" -and (Get-Content $apiF -Raw) -match "'POST mde/consent' \{ return Api-MdeConsent"
 Write-Host ("Sections 1.1.14: Exchange Online / Defender for Office 365 split (app protection stays in Intune)={0}; GUI tabs={1}; Exchange sign-in hint={2}; Exchange sign-in asked before reading, once={3}; Defender for Endpoint consent (2 steps, consent screen, Ti.ReadWrite, tokens dropped)={4}; button shown for the permission texts={5}" -f $v5aOk, $v5bOk, $v5cOk, $v5dOk, $v5eOk, $v5fOk)
 if (-not ($v5aOk -and $v5bOk -and $v5cOk -and $v5dOk -and $v5eOk -and $v5fOk)) { Write-Host '  sections 1.1.14 check FAILED' -ForegroundColor Red; $fail++ }
+# ---- 1.1.16: report details - permanent roles via groups, admin MFA from roles + live methods, tiles = report KPIs ----
+foreach ($fn in 'Get-AsoEntraRoleRows', 'Get-AsoMethodStrength', 'ConvertTo-AsoMethodNames') { $fa = ([Management.Automation.Language.Parser]::ParseFile("$root/src/Assessments/$(if ($fn -eq 'Get-AsoEntraRoleRows') { '02-Roles.ps1' } else { '03-AuthMethods.ps1' })", [ref]$null, [ref]$null)).Find({ param($x) $x -is [Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq $fn }, $true); . ([scriptblock]::Create(($fa.Extent.Text -replace '^function\s+', 'function global:'))) }
+$rdT = @(Get-AsoCustomers | Where-Object { $_.Source -eq 'Demo' })[0]; Set-AsoDemoTenant $rdT; $script:AsoCurrentTenantId = $rdT.TenantId
+$rdP = { param($id, $n, $g) @{ '@odata.type' = $(if ($g) { '#microsoft.graph.group' } else { '#microsoft.graph.user' }); id = $id; displayName = $n; userPrincipalName = $(if ($g) { $null } else { "$n@test.invalid" }); userType = 'Member'; accountEnabled = $true } }
+$script:rdFix = {
+    param([string]$u)
+    $path = ($u -replace '^https://graph.microsoft.com/(v1.0|beta)', '')
+    switch -Regex ($path) {
+        '^/roleManagement/directory/roleDefinitions' { return @{ value = @(@{ id = 'ga'; displayName = 'Global Administrator'; templateId = '62e90394-69f5-4237-9190-012177145e10'; isPrivileged = $true }, @{ id = 'rd'; displayName = 'Global Reader'; templateId = 'f2ef992c-3afb-46b9-b7cf-a126ee74c451'; isPrivileged = $false }) } }
+        '^/roleManagement/directory/roleAssignments(\?|$)' { return @{ value = @(
+                    @{ principalId = 'uA'; roleDefinitionId = 'ga'; directoryScopeId = '/'; principal = (& $rdP 'uA' 'alice' $false) },
+                    @{ principalId = 'uB'; roleDefinitionId = 'ga'; directoryScopeId = '/'; principal = (& $rdP 'uB' 'bob' $false) },
+                    @{ principalId = 'uR'; roleDefinitionId = 'rd'; directoryScopeId = '/'; principal = (& $rdP 'uR' 'reader' $false) },
+                    @{ principalId = 'g1'; roleDefinitionId = 'ga'; directoryScopeId = '/'; principal = (& $rdP 'g1' 'GA-Group' $true) },
+                    @{ principalId = 'g3'; roleDefinitionId = 'ga'; directoryScopeId = '/'; principal = (& $rdP 'g3' 'GA-Activated-Group' $true) }) } }
+        '^/roleManagement/directory/roleEligibilityScheduleInstances' { return @{ value = @(@{ principalId = 'g2'; roleDefinitionId = 'ga'; directoryScopeId = '/'; principal = (& $rdP 'g2' 'GA-Eligible-Group' $true) }, @{ principalId = 'uE'; roleDefinitionId = 'ga'; directoryScopeId = '/'; principal = (& $rdP 'uE' 'eve' $false) }) } }
+        '^/roleManagement/directory/roleAssignmentScheduleInstances' { return @{ value = @(@{ principalId = 'uA'; roleDefinitionId = 'ga'; directoryScopeId = '/'; assignmentType = 'Assigned' }, @{ principalId = 'uB'; roleDefinitionId = 'ga'; directoryScopeId = '/'; assignmentType = 'Activated'; endDateTime = (Get-Date).AddHours(4).ToString('o') }, @{ principalId = 'g1'; roleDefinitionId = 'ga'; directoryScopeId = '/'; assignmentType = 'Assigned' }, @{ principalId = 'g3'; roleDefinitionId = 'ga'; directoryScopeId = '/'; assignmentType = 'Activated'; endDateTime = (Get-Date).AddHours(2).ToString('o') }) } }
+        '^/groups/g1/transitiveMembers' { if ($path -match 'skiptoken') { return @{ value = @(@{ id = 'u3'; displayName = 'paged'; userPrincipalName = 'paged@test.invalid'; userType = 'Member'; accountEnabled = $true }) } }; return @{ value = @(@{ id = 'u1'; displayName = 'standing'; userPrincipalName = 'standing@test.invalid'; userType = 'Member'; accountEnabled = $true }, @{ id = 'u2'; displayName = 'pimactive'; userPrincipalName = 'pimactive@test.invalid'; userType = 'Member'; accountEnabled = $true }); '@odata.nextLink' = 'https://graph.microsoft.com/v1.0/groups/g1/transitiveMembers?$skiptoken=x' } }
+        '^/groups/g2/transitiveMembers' { return @{ value = @() } }
+        '^/groups/g3/transitiveMembers' { return @{ value = @(@{ id = 'u9'; displayName = 'viaactivatedgroup'; userPrincipalName = 'v@test.invalid'; userType = 'Member'; accountEnabled = $true }) } }
+        'privilegedAccess/group/assignmentScheduleInstances.*g1' { return @{ value = @(@{ principalId = 'u2'; accessId = 'member'; assignmentType = 'activated'; endDateTime = (Get-Date).AddHours(3).ToString('o'); principal = (& $rdP 'u2' 'pimactive' $false) }) } }
+        'privilegedAccess/group/assignmentScheduleInstances.*g2' { return @{ value = @(@{ principalId = 'u4'; accessId = 'member'; assignmentType = 'assigned'; principal = (& $rdP 'u4' 'activeInEligGroup' $false) }) } }
+        'privilegedAccess/group/' { return @{ value = @() } }
+        default { return $null }
+    }
+}
+Set-AsoHttpHandler { param($m, $u, $b)
+    if ($u -match '\$batch') { $resp = @(foreach ($r in @($b.requests)) { $x = & $script:rdFix ([string]$r.url); if ($null -eq $x) { $x = @{ value = @() } }; @{ id = $r.id; status = 200; body = $x } }); return (ConvertTo-DemoObj @{ responses = $resp }) }
+    $x = & $script:rdFix $u; if ($null -ne $x) { return (ConvertTo-DemoObj $x) }
+    Invoke-AsoDemoHandler $m $u $b }
+$rdRes = New-AsoResult -Id 'Roles' -Title 'x' -Tenant $rdT
+$rdEr = Get-AsoEntraRoleRows -Tenant $rdT -Res $rdRes
+Set-AsoHttpHandler { param($m, $u, $b) Invoke-AsoDemoHandler $m $u $b }
+$rdPerm = @($rdEr.Rows | Where-Object Permanent -eq 'Yes' | ForEach-Object Principal | Sort-Object)
+$rdState = { param($n, $via) [string](@($rdEr.Rows | Where-Object { $_.Principal -eq $n -and $_.Via -like "$via*" })[0].State) }
+$rdOk1 = (($rdPerm -join ',') -eq 'alice,paged,standing')   # direct permanent + permanent group members (incl. 2nd page); not: activated bob, PIM-activated member, reader (not privileged), eligible, member of a PIM-activated group
+$rdOk2 = ((& $rdState 'activeInEligGroup' 'PIM group') -like 'Eligible in PIM group*') -and ((& $rdState 'pimactive' 'PIM group') -like 'Active in PIM group*') -and ((& $rdState 'viaactivatedgroup' 'Group') -eq 'Active (PIM-activated) (via group)')
+$rdOk3 = $rdEr.ActiveOk -and @($rdEr.Rows | Where-Object { $_.Principal -eq 'eve' -and $_.State -eq 'Eligible' }).Count -eq 1
+# method strength rules
+$ms = { param([string[]]$m) (Get-AsoMethodStrength $m).Strength }
+$rdOk4 = ((& $ms @()) -eq 'None') -and ((& $ms @('email')) -eq 'No MFA') -and ((& $ms @('temporaryAccessPass')) -eq 'No MFA') -and ((& $ms @('mobilePhone')) -eq 'Weak (SMS/voice only)') -and ((& $ms @('mobilePhone', 'microsoftAuthenticatorPush')) -eq 'Standard MFA') -and ((& $ms @('softwareOneTimePasscode', 'fido2SecurityKey')) -eq 'Phishing-resistant') -and ((& $ms @('platformCredential')) -eq 'Phishing-resistant') -and ((& $ms @('windowsHelloForBusiness')) -eq 'Phishing-resistant') -and ((Get-AsoMethodStrength @('email')).Mfa -eq $false) -and ((Get-AsoMethodStrength @('mobilePhone')).Mfa -eq $true)
+$mn = @(ConvertTo-AsoMethodNames @([pscustomobject]@{ '@odata.type' = '#microsoft.graph.passwordAuthenticationMethod' }, [pscustomobject]@{ '@odata.type' = '#microsoft.graph.fido2AuthenticationMethod' }, [pscustomobject]@{ '@odata.type' = '#microsoft.graph.phoneAuthenticationMethod'; phoneType = 'alternateMobile' }, [pscustomobject]@{ '@odata.type' = '#microsoft.graph.microsoftAuthenticatorAuthenticationMethod' }, [pscustomobject]@{ '@odata.type' = '#microsoft.graph.emailAuthenticationMethod' }))
+$rdOk5 = (($mn -join ',') -eq 'fido2SecurityKey,alternateMobilePhone,microsoftAuthenticatorPush,email')
+# whole demo run: admin set includes eligible + group admins, tiles = report KPIs
+$rdRs = @{}; foreach ($x in @(Invoke-AsoTenantAssessment -Tenant $rdT -Config (Get-AsoConfig) -Assessments @('Roles', 'AuthMethods', 'UsersInventory', 'Guests'))) { $rdRs[$x.Id] = $x }
+$rdAdm = @(($rdRs.AuthMethods.Tables | Where-Object Id -eq 'users').Rows | Where-Object Admin)
+$rdRoleIds = @(@(($rdRs.Roles.Tables | Where-Object Id -eq 'entra').Rows) | Where-Object { $_.Type -in 'User', 'Guest' -and $_.PrincipalId } | ForEach-Object PrincipalId | Select-Object -Unique)
+$rdOk6 = $rdAdm.Count -ge $rdRoleIds.Count -and @($rdAdm | Where-Object { $_.Source -eq 'Live (admin)' }).Count -eq $rdAdm.Count -and @($rdAdm | Where-Object { [string]$_.Roles -match 'eligible' }).Count -ge 1
+foreach ($fn in 'Get-AsoDrillDefs', 'Select-AsoDrillRows') { $fa = ([Management.Automation.Language.Parser]::ParseFile("$root/src/Server/Api.ps1", [ref]$null, [ref]$null)).Find({ param($x) $x -is [Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq $fn }, $true); . ([scriptblock]::Create(($fa.Extent.Text -replace '^function\s+', 'function global:'))) }
+$rdDefs = Get-AsoDrillDefs; $rdKv = { param($r, $k) [string](@($r.Kpis | Where-Object Key -eq $k)[0].Value) }
+$rdPairs = @(@('permPriv', 'Roles', 'permanentPriv'), @('adminNoMfa', 'AuthMethods', 'adminNoMfa'), @('adminNoPhish', 'AuthMethods', 'adminNoPhishRes'), @('usersNoMfa', 'UsersInventory', 'usersNoMfa'), @('guestsPrivileged', 'Guests', 'guestsPrivileged'), @('entraActivePriv', 'Roles', 'entraActivePrivPeople'), @('gaAll', 'Roles', 'gaTotal'))
+$rdMis = @(foreach ($p in $rdPairs) { $c1 = @(Select-AsoDrillRows $rdDefs[$p[0]] $rdRs[$p[1]]).Count; if ("$c1" -ne (& $rdKv $rdRs[$p[1]] $p[2])) { "$($p[0]) box=$c1 report=$(& $rdKv $rdRs[$p[1]] $p[2])" } })
+$rdOk7 = $rdMis.Count -eq 0
+$rdInvPhr = [string](& $rdKv $rdRs.UsersInventory 'adminsNoPhishResistant'); $rdOk8 = $rdInvPhr -eq (& $rdKv $rdRs.AuthMethods 'adminNoPhishRes')
+Write-Host "Report details 1.1.16: permanent = direct + standing group members (paged), not PIM-activated=$rdOk1 [$($rdPerm -join ',')]; effective PIM-group state=$rdOk2; eligible kept=$rdOk3; method strength=$rdOk4; method names=$rdOk5; admins from roles + live methods=$rdOk6; boxes = report KPIs=$rdOk7 $($rdMis -join '; '); inventory = auth methods admins=$rdOk8"
+if (-not ($rdOk1 -and $rdOk2 -and $rdOk3 -and $rdOk4 -and $rdOk5 -and $rdOk6 -and $rdOk7 -and $rdOk8)) { Write-Host '  report details check FAILED' -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

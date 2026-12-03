@@ -37,13 +37,21 @@ function Invoke-AsoUsersInventoryAssessment {
         try { foreach ($r in @(Invoke-AsoGraph -Tenant $Tenant -Uri '/reports/authenticationMethods/userRegistrationDetails?$top=999')) { if ($r.id) { $c.reg[[string]$r.id] = $r } }; $c.regOk = $true }
         catch { if (Test-AsoLicenceError $_.Exception.Message) { $res.Notes.Add('MFA registration details need Entra ID P1: the MFA columns are empty.') } else { throw } }
     }
+    # admin roles: active AND eligible (PIM), direct and via groups / PIM groups (the same reader as the Roles report)
+    $c.live = @{}
     Add-AsoSafe $res 'Admin roles' {
-        $defs = @{}; foreach ($d in @(Invoke-AsoGraph -Tenant $Tenant -Uri '/roleManagement/directory/roleDefinitions?$select=id,displayName,templateId')) { $defs[[string]$d.id] = [string]$d.displayName; if ($d.templateId) { $defs[[string]$d.templateId] = [string]$d.displayName } }
-        foreach ($a in @(Invoke-AsoGraph -Tenant $Tenant -Uri '/roleManagement/directory/roleAssignments?$filter=directoryScopeId eq ''/''')) {
-            $p = [string]$a.principalId; if (-not $p) { continue }
-            $n = $defs[[string]$a.roleDefinitionId]; if (-not $n) { $n = 'Admin role' }
+        $er = Get-AsoEntraRoleRows -Tenant $Tenant -Res $res
+        foreach ($r in @($er.Rows | Where-Object { $_.Type -in 'User', 'Guest' -and $_.PrincipalId })) {
+            $p = [string]$r.PrincipalId; $n = "$($r.Role)$(if ($r.State -like 'Eligible*') { ' (eligible)' })"
             if (-not $c.roles.ContainsKey($p)) { $c.roles[$p] = New-Object System.Collections.Generic.List[string] }
             if (-not $c.roles[$p].Contains($n)) { $c.roles[$p].Add($n) }
+        }
+    }
+    # admins: methods read directly (the registration report can be a day behind) - the same rule as the Authentication methods report
+    if ($c.roles.Count) {
+        Add-AsoSafe $res 'Authentication methods of administrators' {
+            $ids = @($c.roles.Keys); $b = Invoke-AsoGraphBatch -Tenant $Tenant -Requests @($ids | ForEach-Object { @{ id = "a$_"; url = "/users/$_/authentication/methods" } })
+            foreach ($k in $ids) { if ($null -ne $b["a$k"]) { $c.live[$k] = @(ConvertTo-AsoMethodNames @($b["a$k"].value)) } }
         }
     }
     Add-AsoSafe $res 'Mailbox usage' { foreach ($m in @(Get-AsoGraphCsvReport -Tenant $Tenant -Path "/reports/getMailboxUsageDetail(period='D30')")) { if ($m.'Is Deleted' -ne 'True' -and $m.'User Principal Name') { $c.mbx[([string]$m.'User Principal Name').ToLowerInvariant()] = $m } } }
@@ -70,9 +78,11 @@ function Invoke-AsoUsersInventoryAssessment {
         $isGuest = [string]$u.userType -eq 'Guest'
         $lic = @(@($u.assignedLicenses) | Where-Object { $_ -and $_.skuId } | ForEach-Object { Get-AsoSkuName $skuById[[string]$_.skuId] })
         $reg = $c.reg[$id]
-        $methods = if ($reg) { @($reg.methodsRegistered) } else { @() }
-        $mfa = if ($reg) { [bool]$reg.isMfaRegistered } else { $null }
-        $phr = if ($reg) { [bool](@($methods | Where-Object { $_ -match '(?i)fido2|windowsHelloForBusiness|passKey|x509Certificate' }).Count) } else { $null }
+        $methods = if ($c.live.ContainsKey($id)) { @($c.live[$id]) } elseif ($reg) { @($reg.methodsRegistered | Where-Object { $_ }) } else { @() }
+        $known = $c.live.ContainsKey($id) -or [bool]$reg
+        $sv = Get-AsoMethodStrength $methods
+        $mfa = if ($known) { [bool]$sv.Mfa } else { $null }
+        $phr = if ($known) { [bool]$sv.Phish } else { $null }
         $si = $u.signInActivity
         $last = ConvertTo-AsoDay $(if ($si) { $si.lastSignInDateTime })
         $lastNi = ConvertTo-AsoDay $(if ($si) { $si.lastNonInteractiveSignInDateTime })
@@ -86,7 +96,7 @@ function Invoke-AsoUsersInventoryAssessment {
         $flags = @()
         if (-not $isGuest -and $u.accountEnabled -and $mfa -eq $false) { $flags += 'No MFA' }
         if ($roles.Count -and $mfa -eq $false) { $flags += 'Admin without MFA' }
-        if ($roles.Count -and $phr -eq $false -and $mfa) { $flags += 'Admin without phishing-resistant MFA' }
+        if ($roles.Count -and $phr -eq $false) { $flags += 'Admin without phishing-resistant MFA' }
         if (-not $u.accountEnabled -and $lic.Count) { $flags += 'Disabled with licence' }
         if ($inactive) { $flags += 'Inactive' }
         if ($rk) { $flags += "Risk: $($rk.riskLevel)" }
@@ -117,7 +127,7 @@ function Invoke-AsoUsersInventoryAssessment {
     $enabled = @($members | Where-Object Enabled)
     $noMfa = @($enabled | Where-Object { $_.Mfa -eq 'No' -and $_.LicenceCount -gt 0 })
     $adminNoMfa = @($rows | Where-Object { $_.IsAdmin -and $_.Mfa -eq 'No' })
-    $adminNoPhr = @($rows | Where-Object { $_.IsAdmin -and $_.Enabled -and $_.PhishingResistant -eq 'No' })
+    $adminNoPhr = @($rows | Where-Object { $_.IsAdmin -and $_.PhishingResistant -eq 'No' })   # the same rule as the Authentication methods report (disabled admins too)
     $riskHigh = @($c.risky | Where-Object { $_.riskLevel -eq 'high' -or $_.riskState -eq 'confirmedCompromised' })
 
     $res.Kpis.Add((New-AsoKpi 'members' 'Member accounts' $members.Count 'info'))

@@ -30,8 +30,13 @@ function Invoke-AsoGuestsAssessment {
         } catch { if (Test-AsoLicenceError $_.Exception.Message) { $res.Notes.Add('"Invited by" needs the AuditLog.Read.All permission and Entra ID P1; the column is empty.') } else { throw } }
     }
     Add-AsoSafe $res 'Guest roles' {
-        $defs = @{}; foreach ($d in @(Invoke-AsoGraph -Tenant $Tenant -Uri '/roleManagement/directory/roleDefinitions?$select=id,displayName,templateId')) { $defs[[string]$d.id] = [string]$d.displayName; if ($d.templateId) { $defs[[string]$d.templateId] = [string]$d.displayName } }
-        foreach ($a in @(Invoke-AsoGraph -Tenant $Tenant -Uri '/roleManagement/directory/roleAssignments?$filter=directoryScopeId eq ''/''')) { $p = [string]$a.principalId; if ($p) { $n = $defs[[string]$a.roleDefinitionId]; if (-not $n) { $n = 'Admin role' }; if (-not $c.roles.ContainsKey($p)) { $c.roles[$p] = @() }; $c.roles[$p] += $n } }
+        # same role reader as the Roles report: active and eligible (PIM), direct, via groups and via PIM groups
+        $er = Get-AsoEntraRoleRows -Tenant $Tenant -Res $res
+        foreach ($r in @($er.Rows | Where-Object { $_.Type -eq 'Guest' -and $_.PrincipalId })) {
+            $p = [string]$r.PrincipalId; $n = "$($r.Role)$(if ($r.State -like 'Eligible*') { ' (eligible)' })"
+            if (-not $c.roles.ContainsKey($p)) { $c.roles[$p] = @() }
+            if ($n -notin $c.roles[$p]) { $c.roles[$p] += $n }
+        }
     }
     # Memberships: one $batch call per 20 guests; capped so a tenant with tens of thousands of guests stays fast.
     $cap = 1500
