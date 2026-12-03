@@ -997,6 +997,61 @@
     }
    },
    "portal": "Allow user consent for risky applications"
+  },
+  {
+   "id": "TS-REG-CAMPAIGN",
+   "area": "Sign-in methods",
+   "title": "Registration campaign (nudge users to set up Microsoft Authenticator)",
+   "key": "TS-REG-CAMPAIGN",
+   "path": "/policies/authenticationMethodsPolicy",
+   "merge": true,
+   "options": {
+    "recommended": {
+     "label": "Enabled (all users, snooze 1 day)",
+     "body": {
+      "registrationEnforcement": {
+       "authenticationMethodsRegistrationCampaign": {
+        "state": "enabled",
+        "snoozeDurationInDays": 1,
+        "enforceRegistrationAfterAllowedSnoozes": true,
+        "includeTargets": [
+         {
+          "id": "all_users",
+          "targetType": "group",
+          "targetedAuthenticationMethod": "microsoftAuthenticator"
+         }
+        ],
+        "excludeTargets": []
+       }
+      }
+     }
+    },
+    "alternative": {
+     "label": "Microsoft managed",
+     "body": {
+      "registrationEnforcement": {
+       "authenticationMethodsRegistrationCampaign": {
+        "state": "default",
+        "snoozeDurationInDays": 1,
+        "enforceRegistrationAfterAllowedSnoozes": true,
+        "includeTargets": [
+         {
+          "id": "all_users",
+          "targetType": "group",
+          "targetedAuthenticationMethod": "microsoftAuthenticator"
+         }
+        ],
+        "excludeTargets": []
+       }
+      }
+     }
+    }
+   },
+   "other": {
+    "disabled": "Disabled"
+   },
+   "note": "Replaces the campaign's own include / exclude lists with All users; Undo restores the previous lists.",
+   "portal": "Registration campaign"
   }
  ],
  "manual": [
