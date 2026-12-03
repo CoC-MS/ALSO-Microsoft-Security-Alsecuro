@@ -67,6 +67,16 @@
    "note": "Security & Compliance PowerShell session; one sign-in per customer."
   },
   {
+   "feature": "Exchange Online and Defender for Office 365: backup, golden copy, restore (anti-spam, anti-phishing, anti-malware, Safe Links, Safe Attachments, preset policies, mail flow rules, remote domains, connectors, audit log)",
+   "roles": "Exchange Administrator (reading works with Security Reader / Global Reader; Defender for Office 365 policies can also be changed by Security Administrator)",
+   "note": "Uses the same Exchange / Purview sign-in; for GDAP customers one partner sign-in covers all."
+  },
+  {
+   "feature": "Defender for Endpoint: custom indicators (import, backup, golden copy, delete)",
+   "roles": "Security Administrator",
+   "note": "Needs Defender for Endpoint (Plan 1 or 2, or Defender for Business) in the customer and ALSecuro's own apps with the Defender for Endpoint permission (Settings > Register ALSecuro apps)."
+  },
+  {
    "feature": "Delete / Undo of policies",
    "roles": "Same role as the type being deleted (see the rows above)",
    "note": ""

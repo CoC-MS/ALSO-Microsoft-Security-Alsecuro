@@ -223,6 +223,14 @@ function New-AsoNeedWrite($Tenants, [string[]]$Types = @(), [switch]$SessionOnly
     $n = @($Tenants | Where-Object { $_.Source -ne 'Demo' -and ((-not (Test-AsoSignedIn -Tenant $_ -Client GraphWrite)) -or (-not $SessionOnly -and @(Get-AsoMissingScopes -Tenant $_ -Needed $sc -Resource graphwrite).Count)) })
     if ($n.Count) { $miss = @($n | ForEach-Object { Get-AsoMissingScopes -Tenant $_ -Needed $sc -Resource graphwrite } | Select-Object -Unique); @{ ok = $false; needsWrite = $true; tenantIds = @($n | ForEach-Object { $_.TenantId }); names = @($n | ForEach-Object { $_.DisplayName }); scopes = $sc; missing = $miss; error = "Sign in again to allow changes for: $(($n | ForEach-Object { $_.DisplayName }) -join ', ')" } } else { $null }
 }
+function New-AsoNeedWriteFor($Tenants, [string[]]$Types = @(), [switch]$SessionOnly) {
+    # Graph types need the write sign-in; Exchange / Defender for Office 365 types the Exchange (Purview) sign-in; Defender for Endpoint types the Defender API
+    $all = @($Types | Where-Object { $_ }); $g = @($all | Where-Object { $_ -notmatch '^(Exo|Mde)' })
+    if ($g.Count -or -not $all.Count) { $nw = New-AsoNeedWrite $Tenants $g -SessionOnly:$SessionOnly; if ($nw) { return $nw } }
+    if (@($all | Where-Object { $_ -like 'Exo*' }).Count) { $np = New-AsoNeedPurviewSignIn $Tenants; if ($np) { $np.error = "Sign in to Exchange Online / Purview for: $(($np.tenantIds | ForEach-Object { (Get-AsoCustomer $_).DisplayName }) -join ', ')"; return $np } }
+    if (@($all | Where-Object { $_ -like 'Mde*' }).Count -and (Get-Command New-AsoNeedMde -ErrorAction SilentlyContinue)) { $nm = New-AsoNeedMde $Tenants -Write; if ($nm) { return $nm } }
+    $null
+}
 function Test-AsoNeedWrite($Tenants) { @($Tenants | Where-Object { $_.Source -ne 'Demo' -and -not (Test-AsoSignedIn -Tenant $_ -Client GraphWrite) } | ForEach-Object { $_.DisplayName }) }
 function Get-AsoSectionTitle([string]$Id) { $c = Get-AsoAssessmentCatalog | Where-Object Id -eq $Id; if ($c) { [string]$c.Title } elseif ($Id -eq 'PolicyRead') { 'Policy compare' } elseif ($Id -eq 'PimPolicy') { 'PIM role settings' } elseif ($Id -eq 'BackupRead') { 'Configuration backup and golden snapshots' } elseif ($Id -like 'Inv*') { "Reading $($Id.Substring(3)) for the Delete window" } else { $Id } }
 function New-AsoNeedScopes($Tenants, [string[]]$Sections) {
@@ -412,7 +420,7 @@ function Invoke-AsoApi {
         'GET licinfo' { return Api-LicInfo $Query }
         'GET fix/export' { $md = ConvertTo-AsoFixMarkdown @($script:LastFix); Send-AsoBytes $Ctx ([Text.Encoding]::UTF8.GetBytes($md)) 'text/markdown; charset=utf-8' 200 $script:CspApp 'ALSecuro-remediation-plan.md'; return [pscustomobject]@{ __sent = $true } }
         # --- clone / backup ---
-        'GET golden' { return @{ ok = $true; items = @(Get-AsoGoldenSnapshots | ForEach-Object { [pscustomobject]@{ id = [IO.Path]::GetFileName($_.File); name = $_.Name; source = $_.Source; created = $_.Created; resources = $_.Resources } }); types = @(Get-AsoSnapshotTypes 'Portable' | ForEach-Object { [pscustomobject]@{ id = $_.Id; title = $_.Title; group = $(if ($_.Id -ne 'IntuneTenantSettings' -and $_.Id -match '^(Intune|AppProtection|AppConfig|Autopilot|Enrollment(Configuration)?$|NotificationTemplate|PlatformScript|HealthScript|MacScript|DriverUpdate|FeatureUpdate|QualityUpdate|AssignmentFilter|RoleScopeTag|DeviceCategory|TermsAndConditions)') { 'Intune policies' } elseif ($_.Id -eq 'ConditionalAccessPolicy') { 'Conditional Access' } else { 'Tenant-wide settings' }) } }) } }
+        'GET golden' { return @{ ok = $true; items = @(Get-AsoGoldenSnapshots | ForEach-Object { [pscustomobject]@{ id = [IO.Path]::GetFileName($_.File); name = $_.Name; source = $_.Source; created = $_.Created; resources = $_.Resources } }); types = @(Get-AsoSnapshotTypes 'Portable' | ForEach-Object { [pscustomobject]@{ id = $_.Id; title = $_.Title; group = $(if ($_.Id -like 'Exo*') { 'Exchange Online and Defender for Office 365' } elseif ($_.Id -like 'Mde*') { 'Defender for Endpoint' } elseif ($_.Id -ne 'IntuneTenantSettings' -and $_.Id -match '^(Intune|AppProtection|AppConfig|Autopilot|Enrollment(Configuration)?$|NotificationTemplate|PlatformScript|HealthScript|MacScript|DriverUpdate|FeatureUpdate|QualityUpdate|AssignmentFilter|RoleScopeTag|DeviceCategory|TermsAndConditions)') { 'Intune policies' } elseif ($_.Id -eq 'ConditionalAccessPolicy') { 'Conditional Access' } else { 'Tenant-wide settings' }) } }) } }
         'POST golden/create' { return Api-GoldenCreate $Body }
         'POST golden/import' {
             $tmp = Join-Path ([IO.Path]::GetTempPath()) ('aso-import-' + [guid]::NewGuid().ToString('N') + '.json'); [IO.File]::WriteAllText($tmp, [string]$Body.content)
@@ -936,7 +944,7 @@ function Api-HistoryUndo($Body) {
     $sel = @($Body.ids | ForEach-Object { $script:HistIndex[[string]$_] } | Where-Object { $_ -and -not $_.Rp.Undone } | Sort-Object { [string]$_.Rp.CreatedUtc } -Descending); if (-not $sel.Count) { return New-AsoErr 'Select deployments that are still active.' }
     $dry = [bool]$Body.dry; $tenants = @($sel | ForEach-Object { $_.Tenant } | Group-Object TenantId | ForEach-Object { $_.Group[0] })
     if (-not $dry) {
-        $nw = New-AsoNeedWrite $tenants @($sel | ForEach-Object { $_.Rp.Types } | Select-Object -Unique); if ($nw) { return $nw }
+        $nw = New-AsoNeedWriteFor $tenants @($sel | ForEach-Object { $_.Rp.Types } | Select-Object -Unique); if ($nw) { return $nw }
         $cr = ($sel | ForEach-Object { $_.Rp.Created_n } | Measure-Object -Sum).Sum; $up = ($sel | ForEach-Object { $_.Rp.Updated_n } | Measure-Object -Sum).Sum; $dn = [int](($sel | ForEach-Object { $_.Rp.Deleted_n } | Measure-Object -Sum).Sum)
         if (-not (Test-AsoConfirmed $Body 'UNDO')) { return New-AsoNeedConfirm -Typed 'UNDO' "Undo $($sel.Count) deployment(s) for $($tenants.Count) customer(s)? $cr created policy / object(s) will be DELETED from the customer tenant and $up changed one(s) reverted to their previous values.$(if ($dn) { " $dn deleted item(s) are restored where Microsoft allows it (users and Microsoft 365 groups from the recycle bin, policies recreated without assignments)." }) Anything changed or assigned in the meantime on those objects is lost." }
     }
@@ -1384,7 +1392,7 @@ function Api-TenantDelete($Body) {
     $dry = [bool]$Body.dry; $tenants = @($rows | Group-Object TenantId | ForEach-Object { Get-AsoCustomer $_.Name })
     $nUsers = @($rows | Where-Object { $_.Type -in 'User', 'Group' }).Count; $nBg = @($rows | Where-Object { [string]$_.Name -match '^(ALSO-CA-BreakGlass|svr_ea_)' }).Count
     if (-not $dry) {
-        $nw = New-AsoNeedWrite $tenants @($rows | ForEach-Object { [string]$_.Type } | Select-Object -Unique) -SessionOnly:([bool]$Body.writeChecked); if ($nw) { return $nw }
+        $nw = New-AsoNeedWriteFor $tenants @($rows | ForEach-Object { [string]$_.Type } | Select-Object -Unique) -SessionOnly:([bool]$Body.writeChecked); if ($nw) { return $nw }
         if (-not (Test-AsoConfirmed $Body 'DELETE')) { return New-AsoNeedConfirm -Typed 'DELETE' ("DELETE $($rows.Count) item(s) from $($tenants.Count) customer tenant(s)? A copy is saved so Undo can restore them where Microsoft allows it (users and Microsoft 365 groups come back from the recycle bin; policies are recreated without assignments; devices and apps cannot be restored)." + $(if ($nUsers) { " This includes users / groups: members and access are lost for security groups." }) + $(if ($nBg) { " WARNING: this includes break-glass (emergency access) accounts or their group." })) }
     }
     $payload = @($rows | Group-Object TenantId | ForEach-Object { @{ Tenant = (Get-AsoCustomer $_.Name); Rows = @($_.Group) } })
@@ -1617,7 +1625,7 @@ function Api-ApplyRows($Body, [string]$Kind) {
     $groups = @($rows | Group-Object TenantId, Family)
     $tenants = @($rows | Group-Object TenantId | ForEach-Object { Get-AsoCustomer $_.Name })
     if (-not $dry) {
-        $nw = New-AsoNeedWrite $tenants @($rows | ForEach-Object { [string]$_.Type } | Select-Object -Unique) -SessionOnly:([bool]$Body.writeChecked); if ($nw) { return $nw }
+        $nw = New-AsoNeedWriteFor $tenants @($rows | ForEach-Object { [string]$_.Type } | Select-Object -Unique) -SessionOnly:([bool]$Body.writeChecked); if ($nw) { return $nw }
         if (-not $Body.confirmed) {
             # the confirmation only talks about what is really being applied (tenant settings are not CA / Intune policies)
             $ty = @($rows | ForEach-Object { [string]$_.Type } | Select-Object -Unique)
@@ -1626,6 +1634,8 @@ function Api-ApplyRows($Body, [string]$Kind) {
             $parts = @(); if ($setT.Count) { $parts += 'Tenant-wide settings are changed to the values of the source (the previous values are saved).' }
             if ($caT.Count) { $parts += "Conditional Access policies are created $(if ($Kind -eq 'pkg' -and $caState -eq 'disabled') { 'OFF' } else { 'REPORT-ONLY' })." }
             if ($intT.Count) { $parts += 'Intune policies are created unassigned.' }
+            if (@($ty | Where-Object { $_ -like 'Exo*' }).Count) { $parts += 'Exchange Online / Defender for Office 365 policies are created with their recipient rules (all accepted domains where the source rule only named users or groups) or changed to the source values; default policies are only changed, never created.' }
+            if (@($ty | Where-Object { $_ -like 'Mde*' }).Count) { $parts += 'Defender for Endpoint indicators are added or changed.' }
             return New-AsoNeedConfirm ("APPLY $($rows.Count) change(s) to $($tenants.Count) customer(s)? " + ($parts -join ' ') + ' Nothing is deleted, and a restore point is written (you can undo).') }
     }
     $payload = @($groups | ForEach-Object { $first = $_.Group[0]; $doc = if ($Kind -eq 'pkg') { $sets[$first.TenantId].Docs[$first.Family] } else { $sets[$first.TenantId].Snapshot }; @{ Tenant = (Get-AsoCustomer $first.TenantId); Rows = @($_.Group); Doc = $doc } })
@@ -1648,7 +1658,7 @@ function Api-Undo($Body) {
     $rp = @(Get-AsoRestorePoints $t[0] | Where-Object { -not $_.Undone }) | Select-Object -First 1; if (-not $rp) { return New-AsoErr 'No deployment to undo for this customer.' }
     $dry = [bool]$Body.dry
     if (-not $dry) {
-        $nw = New-AsoNeedWrite $t @($rp.Types); if ($nw) { return $nw }
+        $nw = New-AsoNeedWriteFor $t @($rp.Types); if ($nw) { return $nw }
         if (-not (Test-AsoConfirmed $Body 'UNDO')) { return New-AsoNeedConfirm -Typed 'UNDO' "Undo the apply from $($rp.Created)? $($rp.Created_n) created object(s) are DELETED, $($rp.Updated_n) updated one(s) are reverted." }
     }
     [void](Add-AsoWebJob -Name 'Undo apply' -Arguments @{ T = $t[0]; F = $rp.File; Dry = $dry } -Script {

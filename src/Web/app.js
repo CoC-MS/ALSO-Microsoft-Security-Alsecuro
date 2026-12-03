@@ -1940,7 +1940,7 @@ function openGoldenWizard() {
     function build() {
       // grouped like the portals (tenant-wide settings, Conditional Access, Intune), with select all / none per group
       var groups = {}, order = []; W.typeList.forEach(function (t) { var g = t.group || 'Other'; if (!groups[g]) { groups[g] = []; order.push(g); } groups[g].push(t); });
-      var rank = ['Tenant-wide settings', 'Conditional Access', 'Intune policies']; order.sort(function (a, b) { return (rank.indexOf(a) + 9) % 9 - (rank.indexOf(b) + 9) % 9; });
+      var rank = ['Tenant-wide settings', 'Conditional Access', 'Intune policies', 'Exchange Online and Defender for Office 365', 'Defender for Endpoint']; order.sort(function (a, b) { return (rank.indexOf(a) + 9) % 9 - (rank.indexOf(b) + 9) % 9; });
       order.forEach(function (g) {
         var boxes = [], head = el('div', { class: 'toolbar', style: 'flex-basis:100%;width:100%;margin-top:10px' }, [el('b', { text: g + ' ' }), btn('All', 'sm', function () { boxes.forEach(function (c) { c.input.checked = true; c.input.onchange(); }); }), btn('None', 'sm', function () { boxes.forEach(function (c) { c.input.checked = false; c.input.onchange(); }); })]);
         box.appendChild(head);

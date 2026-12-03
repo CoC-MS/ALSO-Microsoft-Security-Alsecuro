@@ -308,4 +308,22 @@ Write-Host ("Clone & Backup: types in backup={0} (missing: {1}), golden excludes
 if ($bkBad.Count) { $bkBad | Select-Object -First 5 | ForEach-Object { Write-Host "   $($_.Type) $($_.Name) $($_.State) $($_.Detail)" } }
 if (@($bkDoc.errors).Count) { @($bkDoc.errors) | Select-Object -First 5 | ForEach-Object { Write-Host "   read error: $_" } }
 if (-not ($typesOk -and -not @($bkDoc.errors).Count -and -not $bkBad.Count -and $renOk -and $stB -eq 'Drifted' -and $shapeOk -and $appOk -and $asOk -and $gpOk)) { Write-Host '  Clone & Backup coverage check FAILED' -ForegroundColor Red; $fail++ }
+# ---- Exchange Online / Defender for Office 365 in Clone & Backup (demo Exchange): golden from one tenant, applied to another, undone ----
+Initialize-AsoDemo; $exSrc = $tenants | Where-Object DisplayName -like 'Northwind*' | Select-Object -First 1; $exDst = $tenants | Where-Object DisplayName -like 'Contoso*' | Select-Object -First 1
+Set-AsoDemoTenant $exSrc; $script:AsoCurrentTenantId = $exSrc.TenantId
+$exIds = @(Get-AsoAllCloneTypes | Where-Object { $_.Id -like 'Exo*' } | ForEach-Object Id)
+$exDoc = Export-AsoTenantSnapshot -Tenant $exSrc -Types $exIds -Mode Portable
+$exRule = @($exDoc.resources | Where-Object { $_.key -eq 'ALSO anti-spam' })[0].properties.rule
+Set-AsoDemoTenant $exDst; $script:AsoCurrentTenantId = $exDst.TenantId
+$exRows = @(Test-AsoTenantAgainstSnapshot -Tenant $exDst -Snapshot $exDoc); $script:AsoDemoWrites = @()
+$exRes = @(Invoke-AsoCloneApply -Tenant $exDst -Rows @($exRows | Where-Object { $_.State -in 'Missing', 'Drifted' }) -Snapshot $exDoc)
+$exW = @($script:AsoDemoWrites)
+$exAfter = @(Test-AsoTenantAgainstSnapshot -Tenant $exDst -Snapshot $exDoc | Where-Object { $_.State -in 'Missing', 'Drifted' })
+$script:AsoDemoWrites = @(); $exUndo = @(Undo-AsoCloneApply -Tenant $exDst -RestorePointFile (@($exRes)[0].RestorePoint)); $exUw = @($script:AsoDemoWrites)
+$exOk = (@($exDoc.resources).Count -ge 12) -and -not @($exDoc.errors).Count -and -not @($exDoc.resources | Where-Object { $_.type -eq 'ALSO.Tenant/ExoDkim' }).Count -and (@($exRule.RecipientDomainIs)[0] -eq '@default') -and
+    ($exW -contains 'New-HostedContentFilterRule ALSO anti-spam') -and -not @($exW | Where-Object { $_ -like 'New-HostedContentFilterPolicy Default*' }).Count -and -not $exAfter.Count -and
+    (@($exRows | Where-Object { $_.Type -eq 'ExoSafeLinksPolicy' })[0].State -eq 'Unsupported') -and ($exUw -contains 'Remove-HostedContentFilterRule ALSO anti-spam') -and ($exUw -contains 'Remove-HostedContentFilterPolicy ALSO anti-spam') -and -not @($exUndo | Where-Object Outcome -eq 'Failed').Count -and
+    (@(Get-AsoWriteScopesFor @('ExoAntiSpamPolicy')).Count -eq 0)
+Write-Host ("Exchange / Defender for Office 365 clone: {0} resources, domain token={1}, created with rule={2}, default never created={3}, in desired state after apply={4}, no MDO licence -> Unsupported={5}, undo removes rule + policy={6}, no Graph write scopes={7}" -f @($exDoc.resources).Count, @($exRule.RecipientDomainIs)[0], ($exW -contains 'New-HostedContentFilterRule ALSO anti-spam'), (-not @($exW | Where-Object { $_ -like 'New-HostedContentFilterPolicy Default*' }).Count), (-not $exAfter.Count), (@($exRows | Where-Object { $_.Type -eq 'ExoSafeLinksPolicy' })[0].State), ($exUw -contains 'Remove-HostedContentFilterPolicy ALSO anti-spam'), (@(Get-AsoWriteScopesFor @('ExoAntiSpamPolicy')).Count -eq 0))
+if (-not $exOk) { $exAfter | ForEach-Object { Write-Host "   still: $($_.State) $($_.Type) $($_.Name) $($_.Detail)" }; Write-Host '  Exchange clone check FAILED' -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

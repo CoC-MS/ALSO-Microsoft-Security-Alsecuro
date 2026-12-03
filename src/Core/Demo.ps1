@@ -299,3 +299,62 @@ function Invoke-AsoDemoHandler {
     if ($out -is [hashtable] -and $out.ContainsKey('value') -and $cx.extra.ContainsKey($bp)) { $out['value'] = @($out['value']) + @($cx.extra[$bp]) }
     ConvertTo-DemoObj $out
 }
+
+# ---------- Exchange Online / Defender for Office 365 (demo): an in-memory Exchange per demo tenant, answering the admin API cmdlets ----------
+function Get-AsoDemoExoStore($Tenant) {
+    if (-not $script:AsoDemoExo) { $script:AsoDemoExo = @{} }
+    $tid = [string]$Tenant.TenantId; if ($script:AsoDemoExo.ContainsKey($tid)) { return $script:AsoDemoExo[$tid] }
+    $q = $script:AsoDemoQuality; $mdo = ($q -ge 0.5)
+    $L = { param($a) $l = New-Object System.Collections.ArrayList; foreach ($x in @($a)) { if ($x) { $o = [ordered]@{}; foreach ($k in $x.Keys) { $o[$k] = $x[$k] }; [void]$l.Add($o) } }; , $l }
+    $st = @{
+        HostedContentFilterPolicy      = & $L @(@{ Name = 'Default'; IsDefault = $true; Guid = (New-DemoGuid "$tid-hcf-def"); BulkThreshold = $(if ($q -ge 0.5) { 6 } else { 7 }); SpamAction = 'MoveToJmf'; HighConfidenceSpamAction = $(if ($q -ge 0.7) { 'Quarantine' } else { 'MoveToJmf' }); PhishSpamAction = 'Quarantine'; HighConfidencePhishAction = 'Quarantine'; SpamZapEnabled = $true; PhishZapEnabled = $true; QuarantineRetentionPeriod = 30; WhenChanged = (New-DemoDate 40) },
+            $(if ($q -ge 0.5) { @{ Name = 'ALSO anti-spam'; IsDefault = $false; Guid = (New-DemoGuid "$tid-hcf-also"); BulkThreshold = 5; SpamAction = 'Quarantine'; HighConfidenceSpamAction = 'Quarantine'; PhishSpamAction = 'Quarantine'; HighConfidencePhishAction = 'Quarantine'; SpamZapEnabled = $true; PhishZapEnabled = $true; QuarantineRetentionPeriod = 30; AllowedSenderDomains = @() } }))
+        HostedContentFilterRule        = & $L @($(if ($q -ge 0.5) { @{ Name = 'ALSO anti-spam'; HostedContentFilterPolicy = 'ALSO anti-spam'; State = 'Enabled'; Priority = 0; RecipientDomainIs = @([string]$Tenant.DefaultDomain) } }))
+        HostedOutboundSpamFilterPolicy = & $L @(@{ Name = 'Default'; IsDefault = $true; Guid = (New-DemoGuid "$tid-out"); AutoForwardingMode = $(if ($q -ge 0.5) { 'Off' } else { 'Automatic' }); RecipientLimitExternalPerHour = 0; RecipientLimitInternalPerHour = 0; RecipientLimitPerDay = 0; ActionWhenThresholdReached = 'BlockUserForToday' })
+        HostedOutboundSpamFilterRule   = & $L @()
+        HostedConnectionFilterPolicy   = & $L @(@{ Name = 'Default'; Identity = 'Default'; IsDefault = $true; Guid = (New-DemoGuid "$tid-conn"); IPAllowList = @(); IPBlockList = @(); EnableSafeList = $false })
+        AntiPhishPolicy                = & $L @(@{ Name = 'Office365 AntiPhish Default'; IsDefault = $true; Guid = (New-DemoGuid "$tid-ap"); Enabled = $true; EnableSpoofIntelligence = $true; EnableFirstContactSafetyTips = ($q -ge 0.5); EnableUnauthenticatedSender = $true; AuthenticationFailAction = 'MoveToJmf'; HonorDmarcPolicy = $true })
+        AntiPhishRule                  = & $L @()
+        MalwareFilterPolicy            = & $L @(@{ Name = 'Default'; IsDefault = $true; Guid = (New-DemoGuid "$tid-mw"); EnableFileFilter = ($q -ge 0.3); FileTypeAction = 'Reject'; ZapEnabled = $true; QuarantineTag = 'AdminOnlyAccessPolicy' })
+        MalwareFilterRule              = & $L @()
+        SafeLinksPolicy                = & $L @($(if ($mdo) { @{ Name = 'ALSO Safe Links'; IsDefault = $false; Guid = (New-DemoGuid "$tid-sl"); EnableSafeLinksForEmail = $true; EnableSafeLinksForTeams = $true; EnableSafeLinksForOffice = $true; TrackClicks = $true; AllowClickThrough = $false; ScanUrls = $true; DeliverMessageAfterScan = $true } }))
+        SafeLinksRule                  = & $L @($(if ($mdo) { @{ Name = 'ALSO Safe Links'; SafeLinksPolicy = 'ALSO Safe Links'; State = 'Enabled'; Priority = 0; RecipientDomainIs = @([string]$Tenant.DefaultDomain) } }))
+        SafeAttachmentPolicy           = & $L @($(if ($mdo) { @{ Name = 'ALSO Safe Attachments'; IsDefault = $false; Guid = (New-DemoGuid "$tid-sa"); Enable = $true; Action = 'Block'; QuarantineTag = 'AdminOnlyAccessPolicy' } }))
+        SafeAttachmentRule             = & $L @($(if ($mdo) { @{ Name = 'ALSO Safe Attachments'; SafeAttachmentPolicy = 'ALSO Safe Attachments'; State = 'Enabled'; Priority = 0; RecipientDomainIs = @([string]$Tenant.DefaultDomain) } }))
+        AtpPolicyForO365               = & $L @(@{ Name = 'Default'; Identity = 'Default'; Guid = (New-DemoGuid "$tid-atp"); EnableATPForSPOTeamsODB = $mdo; EnableSafeDocs = $false; AllowSafeDocsOpen = $false })
+        EOPProtectionPolicyRule        = & $L @(@{ Name = 'Standard Preset Security Policy'; Guid = (New-DemoGuid "$tid-eop"); State = $(if ($q -ge 0.7) { 'Enabled' } else { 'Disabled' }); Priority = 1; RecipientDomainIs = @([string]$Tenant.DefaultDomain) })
+        ATPProtectionPolicyRule        = & $L @()
+        TransportRule                  = & $L @($(if ($q -ge 0.5) { @{ Name = 'Block automatic forwarding to external recipients'; Guid = (New-DemoGuid "$tid-tr1"); State = 'Enabled'; Priority = 0; Mode = 'Enforce'; SentToScope = 'NotInOrganization'; MessageTypeMatches = 'AutoForward'; RejectMessageReasonText = 'External forwarding is not allowed.'; RejectMessageEnhancedStatusCode = '5.7.1' } }))
+        QuarantinePolicy               = & $L @(@{ Name = 'AdminOnlyAccessPolicy'; QuarantinePolicyType = 'QuarantinePolicy'; Guid = (New-DemoGuid "$tid-q1") }, @{ Name = 'DefaultFullAccessPolicy'; QuarantinePolicyType = 'QuarantinePolicy'; Guid = (New-DemoGuid "$tid-q2") }, @{ Name = 'DefaultGlobalTag'; QuarantinePolicyType = 'GlobalQuarantinePolicy'; Guid = (New-DemoGuid "$tid-q3") })
+        RemoteDomain                   = & $L @(@{ Name = 'Default'; DomainName = '*'; IsDefault = $true; Guid = (New-DemoGuid "$tid-rd"); AutoForwardEnabled = ($q -lt 0.5); AutoReplyEnabled = $true; DeliveryReportEnabled = $true; NDREnabled = $true; AllowedOOFType = 'External' })
+        DkimSigningConfig              = & $L @(@{ Name = 'demo.onmicrosoft.com'; Domain = 'demo.onmicrosoft.com'; Guid = (New-DemoGuid "$tid-dk"); Enabled = $true })
+        OrganizationConfig             = & $L @(@{ Name = 'Demo'; Guid = (New-DemoGuid "$tid-org"); AuditDisabled = $false; OAuth2ClientProfileEnabled = $true; MailTipsAllTipsEnabled = $true; MailTipsExternalRecipientsTipsEnabled = ($q -ge 0.5); CustomerLockBoxEnabled = $false })
+        AdminAuditLogConfig            = & $L @(@{ Name = 'Admin Audit Log Settings'; Guid = (New-DemoGuid "$tid-aal"); UnifiedAuditLogIngestionEnabled = ($q -ge 0.4) })
+        OutboundConnector              = & $L @()
+        InboundConnector               = & $L @()
+        AcceptedDomain                 = & $L @(@{ Name = 'demo.onmicrosoft.com'; DomainName = 'demo.onmicrosoft.com' }, @{ Name = [string]$Tenant.DefaultDomain; DomainName = [string]$Tenant.DefaultDomain })
+    }
+    $script:AsoDemoExo[$tid] = $st; $st
+}
+function Invoke-AsoDemoExo {
+    param($Tenant, [string]$Cmdlet, [hashtable]$Params = @{})
+    $verb, $noun = $Cmdlet.Split('-', 2); $st = Get-AsoDemoExoStore $Tenant
+    if (-not $st.ContainsKey($noun)) { throw "The term '$Cmdlet' is not recognized as a name of a cmdlet." }
+    if ($noun -in 'SafeLinksPolicy', 'SafeLinksRule', 'SafeAttachmentPolicy', 'SafeAttachmentRule', 'ATPProtectionPolicyRule' -and $script:AsoDemoQuality -lt 0.5) { throw "The term '$Cmdlet' is not recognized as a name of a cmdlet." }
+    $list = $st[$noun]; $id = [string]$(if ($Params.ContainsKey('Identity')) { $Params['Identity'] } elseif ($Params.ContainsKey('Name')) { $Params['Name'] } else { '' })
+    $find = { @($list | Where-Object { $id -and ([string]$_['Name'] -eq $id -or [string]$_['Identity'] -eq $id -or [string]$_['Guid'] -eq $id) }) | Select-Object -First 1 }
+    if ($verb -ne 'Get') { $script:AsoDemoWrites += "$Cmdlet $id" }
+    switch ($verb) {
+        'Get' { if ($id) { $x = & $find; if (-not $x -and $noun -notin 'OrganizationConfig', 'AdminAuditLogConfig', 'AtpPolicyForO365', 'HostedConnectionFilterPolicy') { throw "The operation couldn't be performed because object '$id' couldn't be found." }; if (-not $x) { $x = @($list)[0] }; return [pscustomobject]$x }; return @($list | ForEach-Object { [pscustomobject]$_ }) }
+        'New' {
+            if (& $find) { throw "An object with the name '$id' already exists." }
+            $o = [ordered]@{ Guid = [guid]::NewGuid().ToString(); IsDefault = $false }
+            foreach ($k in $Params.Keys) { if ($k -eq 'Enabled' -and $noun -like '*Rule') { $o['State'] = $(if ($Params[$k]) { 'Enabled' } else { 'Disabled' }) } else { $o[$k] = $Params[$k] } }
+            [void]$list.Add($o); return [pscustomobject]$o
+        }
+        'Set' { $x = if ($id) { & $find } else { @($list)[0] }; if (-not $x) { throw "The operation couldn't be performed because object '$id' couldn't be found." }; foreach ($k in $Params.Keys) { if ($k -notin 'Identity', 'Confirm') { $x[$k] = $Params[$k] } }; return }
+        'Enable' { $x = & $find; if ($x) { $x['State'] = 'Enabled' }; return }
+        'Disable' { $x = & $find; if ($x) { $x['State'] = 'Disabled' }; return }
+        'Remove' { $x = & $find; if (-not $x) { throw "The operation couldn't be performed because object '$id' couldn't be found." }; $list.Remove($x); return }
+    }
+}

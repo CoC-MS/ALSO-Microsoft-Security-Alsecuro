@@ -51,11 +51,14 @@ function Get-AsoComplianceHost($Tenant, [string]$Token) {
     $h
 }
 
-function Test-AsoExoCmdlet([string]$Cmdlet) { $Cmdlet -in 'Get-AdminAuditLogConfig', 'Set-AdminAuditLogConfig', 'Get-OrganizationConfig' }   # Exchange Online cmdlets (the unified audit log switch lives in Exchange, not in Security & Compliance)
+# Exchange Online cmdlets (the unified audit log switch, mail flow and Defender for Office 365 live in Exchange, not in Security & Compliance)
+$script:AsoExoNouns = 'AdminAuditLogConfig|OrganizationConfig|HostedContentFilter(Policy|Rule)|HostedOutboundSpamFilter(Policy|Rule)|HostedConnectionFilterPolicy|AntiPhish(Policy|Rule)|MalwareFilter(Policy|Rule)|SafeLinks(Policy|Rule)|SafeAttachment(Policy|Rule)|AtpPolicyForO365|EOPProtectionPolicyRule|ATPProtectionPolicyRule|TransportRule|QuarantinePolicy|DkimSigningConfig|RemoteDomain|InboundConnector|OutboundConnector|AcceptedDomain|Mailbox|InboxRule|MailboxStatistics|CASMailbox|MailboxPermission|RecipientPermission|EXOMailbox'
+function Test-AsoExoCmdlet([string]$Cmdlet) { $Cmdlet -match "^(Get|Set|New|Remove|Enable|Disable)-($($script:AsoExoNouns))$" }
 
 function Invoke-AsoComplianceCmd {
     <# Runs ONE cmdlet through the admin API and returns its output objects (all pages). Throws Microsoft's error text. #>
     param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)][string]$Cmdlet, [hashtable]$Params = @{})
+    if ($Tenant.Source -eq 'Demo' -and (Get-Command Invoke-AsoDemoExo -ErrorAction SilentlyContinue)) { return Invoke-AsoDemoExo -Tenant $Tenant -Cmdlet $Cmdlet -Params $Params }
     $tid = ([string]$Tenant.TenantId).ToLowerInvariant()
     $exo = Test-AsoExoCmdlet $Cmdlet
     $tok = Get-AsoIppsToken $Tenant $(if ($exo) { 'exo' } else { 'ipps' })

@@ -67,6 +67,7 @@ function Get-AsoAllCloneTypes {
     if ($script:AsoAllTypesCache -and ((Get-Date) - $script:AsoAllTypesAt).TotalMinutes -lt 5) { return $script:AsoAllTypesCache }
     $all = New-Object System.Collections.Generic.List[object]
     foreach ($t in Get-AsoCloneTypes) { $all.Add($t) }
+    foreach ($t in Get-AsoExoCloneTypes) { $all.Add($t) }   # Exchange Online / Defender for Office 365 (CloneExt.ps1)
     $known = @{}; foreach ($t in $all) { $known[$t.Id] = $true }
     $pt = Read-AsoJson (Join-Path (Get-AsoRoot) 'config/package-types.json')
     foreach ($p in $pt.types.PSObject.Properties) {
@@ -116,7 +117,9 @@ function Set-AsoGpoValues($Tenant, [string]$ConfigId, $Values, [switch]$Replace)
 
 function ConvertTo-AsoSnapshotProps {
     <# One resource as it is stored in a snapshot (and compared): the same function for the snapshot and for the live tenant, so both have exactly the same shape. #>
-    param($Def, $Item, [string]$Mode, [hashtable]$LocNames)
+    param($Def, $Item, [string]$Mode, [hashtable]$LocNames, $Tenant)
+    if ((Test-AsoExtType $Def) -and $Def.Transport -eq 'exo') { return ConvertTo-AsoExoProps -Def $Def -Item $Item -Mode $Mode -Tenant $Tenant }
+    if ((Test-AsoExtType $Def) -and $Def.Transport -eq 'mde') { return ConvertTo-AsoMdeProps -Item $Item -Mode $Mode }
     $notes = @(); $needs = $false
     if ($Def.Id -eq 'ConditionalAccessPolicy' -and $Mode -eq 'Portable') { $t = ConvertTo-AsoPortableCa -Policy $Item -LocationNames $LocNames; return @{ Props = $t.Body; Notes = @($t.Notes); Needs = [bool]$t.NeedsMapping } }
     if ($Def.GroupPolicy) { $props = [ordered]@{ displayName = [string]$Item.displayName; description = [string]$Item.description; definitionValues = @($Item.definitionValues) } }
@@ -241,6 +244,7 @@ function ConvertTo-AsoPortableCa {
 function Get-AsoCloneResources {
     <# Reads one type from a tenant. Returns raw objects (id included). #>
     param($Tenant, $Type, [switch]$NoSettings)
+    if (Test-AsoExtType $Type) { return @(Get-AsoExtResources $Tenant $Type) }   # Exchange / Defender for Endpoint
     $beta = [bool]$Type.Beta
     if ($Type.Id -eq 'PimRoleSettings') {
         # per privileged role: which authentication context (if any) is required on activation
@@ -315,17 +319,23 @@ function Export-AsoTenantSnapshot {
     #>
     param([Parameter(Mandatory)]$Tenant, [string[]]$Types, [ValidateSet('Portable', 'Backup')][string]$Mode = 'Portable', [string]$Name, [scriptblock]$OnProgress)
     # every type that can be read AND written back (built-in tenant settings and policies + the backup-capable package types)
-    $defs = if ($Types) { @(Get-AsoAllCloneTypes | Where-Object { $Types -contains $_.Id -and -not $_.Unsupported -and $_.Backup } | Sort-Object Order) } else { Get-AsoSnapshotTypes $Mode }
+    $defs = if ($Types) { @(Get-AsoAllCloneTypes | Where-Object { $Types -contains $_.Id -and -not $_.Unsupported -and $_.Backup -and ($Mode -ne 'Portable' -or -not $_.NoPortable) } | Sort-Object Order) } else { Get-AsoSnapshotTypes $Mode }
     $res = New-Object System.Collections.Generic.List[object]; $errors = New-Object System.Collections.Generic.List[string]
-    $locNames = @{}
+    $locNames = @{}; $skipped = New-Object System.Collections.Generic.List[string]; $exoNote = $false
     foreach ($d in $defs) {
         if ($OnProgress) { & $OnProgress "Reading $($d.Title)..." }
         try { $items = @(Get-AsoCloneResources -Tenant $Tenant -Type $d) }
-        catch { $sc = Get-AsoStatusCode $_; $errors.Add("$($d.Title): $($_.Exception.Message)"); if ($sc -in 400, 403, 404) { Write-AsoLog "Snapshot: $($d.Title) not readable ($sc)" 'WARN' }; continue }
+        catch {
+            $em = [string]$_.Exception.Message
+            if ((Test-AsoExtType $d) -and (Get-AsoExoNotAvailable $em)) { $skipped.Add("$($d.Title): not part of this tenant's licence"); continue }
+            if ((Test-AsoExtType $d) -and $em -match 'NotSignedIn|no Purview sign-in|partner Purview sign-in') { if (-not $exoNote) { $exoNote = $true; $errors.Add('Exchange Online and Defender for Office 365: not signed in to Exchange / Purview for this customer, so these policies are not in the snapshot. Sign in once (Remediation > Purview or Settings) - for GDAP customers one partner sign-in covers all.') }; continue }
+            if ((Test-AsoExtType $d) -and $d.Transport -eq 'mde' -and $em -match 'MdeNotAvailable') { $skipped.Add("$($d.Title): $($em -replace '^MdeNotAvailable:\s*', '')"); continue }
+            $sc = Get-AsoStatusCode $_; $errors.Add("$($d.Title): $em"); if ($sc -in 400, 403, 404) { Write-AsoLog "Snapshot: $($d.Title) not readable ($sc)" 'WARN' }; continue
+        }
         if ($d.Id -eq 'NamedLocation') { foreach ($l in $items) { $locNames[[string]$l.id] = [string]$l.displayName } }
         foreach ($it in $items) {
             if (-not $it) { continue }
-            $sp = ConvertTo-AsoSnapshotProps -Def $d -Item $it -Mode $Mode -LocNames $locNames
+            $sp = ConvertTo-AsoSnapshotProps -Def $d -Item $it -Mode $Mode -LocNames $locNames -Tenant $Tenant
             $key = if ($d.Kind -eq 'singleton') { $d.Id } else { [string]$it.$($d.Key) }
             $item = [ordered]@{ name = "$($d.Id)/$key"; type = "ALSO.Tenant/$($d.Id)"; key = $key; properties = $sp.Props; needsMapping = [bool]$sp.Needs; notes = @($sp.Notes) }
             if ($Mode -eq 'Backup') { $item.sourceId = [string]$it.$(Get-AsoTypeIdProp $d) }
@@ -336,7 +346,7 @@ function Export-AsoTenantSnapshot {
         schema = $script:AsoCloneSchema; mode = $Mode; name = $(if ($Name) { $Name } else { "$($Tenant.DisplayName) $(Get-Date -Format 'yyyy-MM-dd HH:mm')" })
         source = [pscustomobject]@{ tenantId = $Tenant.TenantId; tenantName = $Tenant.DisplayName; domain = $Tenant.DefaultDomain }
         createdUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); createdBy = [string]$Tenant.SignedInAs
-        types = @($defs | ForEach-Object { $_.Id }); errors = @($errors); resources = $res.ToArray()
+        types = @($defs | ForEach-Object { $_.Id }); errors = @($errors); notIncluded = @($skipped); resources = $res.ToArray()
     }
 }
 
@@ -406,7 +416,15 @@ function Test-AsoTenantAgainstSnapshot {
     foreach ($d in (Get-AsoAllCloneTypes | Where-Object { $typeIds -contains $_.Id -and -not $_.Unsupported } | Sort-Object Order)) {
         if ($OnProgress) { & $OnProgress "Comparing $($d.Title) in $($Tenant.DisplayName)..." }
         try { $cache[$d.Id] = @(Get-AsoCloneResources -Tenant $Tenant -Type $d -NoSettings:($Snapshot.mode -eq 'Package' -and -not $Snapshot.compareContent)) }
-        catch { foreach ($r in @($Snapshot.resources | Where-Object { $_.type -eq "ALSO.Tenant/$($d.Id)" })) { $out.Add([pscustomobject]@{ Tenant = $Tenant.DisplayName; TenantId = $Tenant.TenantId; Type = $d.Id; Name = $r.key; State = 'Unreadable'; Detail = (Get-AsoReadableReadError $_); Diff = @(); Risk = $d.Risk; Resource = $r; CurrentId = '' }) }; continue }
+        catch {
+            $em = [string]$_.Exception.Message
+            $st0 = 'Unreadable'; $det = $null
+            if ((Test-AsoExtType $d) -and (Get-AsoExoNotAvailable $em)) { $st0 = 'Unsupported'; $det = 'Not available in this tenant: its licence does not include this area (for example Defender for Office 365 Plan 1 for Safe Links / Safe Attachments).' }
+            elseif ((Test-AsoExtType $d) -and $em -match 'NotSignedIn|no Purview sign-in|partner Purview sign-in') { $det = 'Not signed in to Exchange / Purview for this customer. Sign in once (for GDAP customers one partner sign-in covers all), then compare again.' }
+            elseif ((Test-AsoExtType $d) -and $em -match 'MdeNotAvailable') { $st0 = 'Unsupported'; $det = ($em -replace '^MdeNotAvailable:\s*', '') }
+            if (-not $det) { $det = Get-AsoReadableReadError $_ }
+            foreach ($r in @($Snapshot.resources | Where-Object { $_.type -eq "ALSO.Tenant/$($d.Id)" })) { $out.Add([pscustomobject]@{ Tenant = $Tenant.DisplayName; TenantId = $Tenant.TenantId; Type = $d.Id; Name = $r.key; State = $st0; Detail = $det; Diff = @(); Risk = $d.Risk; Resource = $r; CurrentId = '' }) }; continue
+        }
         if ($d.Id -eq 'NamedLocation') { foreach ($l in $cache[$d.Id]) { $locNames[[string]$l.id] = [string]$l.displayName } }
     }
     foreach ($r in @($Snapshot.resources)) {
@@ -428,7 +446,7 @@ function Test-AsoTenantAgainstSnapshot {
         $row.CurrentId = [string]$current.$idp
         if ($Snapshot.mode -eq 'Package' -and (-not $Snapshot.compareContent -or $d.Id -in 'Group', 'AuthenticationContext')) { $row.State = 'InDesiredState'; $row.Detail = 'Already in tenant (matched by name)'; $out.Add([pscustomobject]$row); continue }
         # normalise current to the same shape as the snapshot
-        $cur = (ConvertTo-AsoSnapshotProps -Def $d -Item $current -Mode ([string]$Snapshot.mode) -LocNames $locNames).Props
+        $cur = (ConvertTo-AsoSnapshotProps -Def $d -Item $current -Mode ([string]$Snapshot.mode) -LocNames $locNames -Tenant $Tenant).Props
         $want = ConvertTo-AsoFlatMap $r.properties; $have = ConvertTo-AsoFlatMap $cur
         $diff = New-Object System.Collections.Generic.List[object]
         foreach ($k in ($want.Keys | Sort-Object)) {
@@ -516,7 +534,8 @@ function Invoke-AsoCloneApply {
     $rp = [ordered]@{ schema = 'alsecuro.restore-point/1'; tenantId = $Tenant.TenantId; tenantName = $Tenant.DisplayName; createdUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); snapshot = $Snapshot.name; whatIf = [bool]$WhatIf; created = @(); updated = @() }
     $results = New-Object System.Collections.Generic.List[object]
     $targetLoc = @{}
-    try { foreach ($l in @(Invoke-AsoGraph -Tenant $Tenant -Uri '/identity/conditionalAccess/namedLocations')) { $targetLoc[[string]$l.displayName] = [string]$l.id } } catch { }
+    $graphRows = @($Rows | Where-Object { -not (Test-AsoExtType (Get-AsoCloneType ([string]$_.Type))) }).Count
+    if ($graphRows) { try { foreach ($l in @(Invoke-AsoGraph -Tenant $Tenant -Uri '/identity/conditionalAccess/namedLocations')) { $targetLoc[[string]$l.displayName] = [string]$l.id } } catch { } }
     $isPackage = ($Snapshot.mode -eq 'Package')
     if ($Snapshot.mode -eq 'Backup') { $RestoreOriginalState = $true }   # a backup restore puts Conditional Access policies back exactly as they were (on / off / report-only)
     $targetMap = @{ Group = @{}; NamedLocation = @{}; AuthenticationContext = @{} }
@@ -565,6 +584,16 @@ function Invoke-AsoCloneApply {
             }
             if ($OnProgress) { & $OnProgress ("PROGRESS|{0}|{1} {2}/{3}: {4} {5}" -f [int](100 * ($idx - 1) / [math]::Max(1, @($todo).Count)), $(if ($WhatIf) { 'Planning' } else { 'Applying' }), $idx, @($todo).Count, $d.Id, $row.Name) }
             $r = [ordered]@{ Type = $d.Id; Name = $row.Name; Action = ''; Outcome = ''; Detail = ''; Id = [string]$row.CurrentId; TenantId = $Tenant.TenantId }
+            if (Test-AsoExtType $d) {
+                # Exchange Online / Defender for Office 365 / Defender for Endpoint: its own API, same restore point
+                try {
+                    $xb = $row.Resource.properties | ConvertTo-Json -Depth 30 | ConvertFrom-Json -AsHashtable
+                    $x = Invoke-AsoExtApply -Tenant $Tenant -Def $d -Row $row -Props $xb -Mode ([string]$Snapshot.mode) -WhatIf:$WhatIf
+                    $r.Action = $x.Action; $r.Outcome = $x.Outcome; $r.Detail = $x.Detail; if ($x.Id) { $r.Id = $x.Id }
+                    if ($x.Created) { $rp.created += $x.Created }; if ($x.Updated) { $rp.updated += $x.Updated }
+                } catch { $r.Outcome = 'Failed'; $r.Detail = Get-AsoErrText $_; Write-AsoLog "Clone apply $($d.Id)/$($row.Name) failed: $($_.Exception.Message)" 'ERROR' }
+                $results.Add([pscustomobject]$r); continue
+            }
             try {
                 $json = $row.Resource.properties | ConvertTo-Json -Depth 30
                 if ($isPackage -and $d.Id -in 'ConditionalAccessPolicy') {
@@ -736,6 +765,7 @@ function Undo-AsoCloneApply {
         try {
             if (& $isDone $u) { $o.Outcome = 'Skipped'; $o.Detail = 'Already undone earlier.' }
             elseif ($WhatIf) { $o.Outcome = 'WhatIf' } else {
+                if ($u.PSObject.Properties['transport'] -and [string]$u.transport -in 'exo', 'mde') { $o.Outcome = Undo-AsoExtEntry -Tenant $Tenant -Entry $u -Kind updated; & $markDone $u; $out.Add([pscustomobject]$o); continue }
                 $body = $u.prior | ConvertTo-Json -Depth 40 | ConvertFrom-Json -AsHashtable
                 $ut = Get-AsoCloneType ([string]$u.type)
                 if ($ut -and ($ut.GroupPolicy -or $ut.TargetApps -or $ut.Id -eq 'AuthStrength' -or $ut.UpdateStrip)) { Invoke-AsoCloneWrite -Tenant $Tenant -Type $ut -Method $(if ($ut.GroupPolicy) { 'PATCH' } else { [string]$u.method }) -Path ([string]$u.path) -Body $body }
@@ -751,7 +781,8 @@ function Undo-AsoCloneApply {
         $o = [ordered]@{ Action = 'Delete created'; Type = $c.type; Name = $c.name; Outcome = ''; Detail = '' }
         try {
             if (& $isDone $c) { $o.Outcome = 'Skipped'; $o.Detail = 'Already undone earlier.' }
-            elseif ($WhatIf) { $o.Outcome = 'WhatIf'; if ([string]$c.uri -eq '/users') { $o.Detail = Remove-AsoUserFromRestrictedUnits -Tenant $Tenant -UserId ([string]$c.id) -WhatIf } } else {
+            elseif ($WhatIf) { $o.Outcome = 'WhatIf'; if ([string]$c.uri -eq '/users') { $o.Detail = Remove-AsoUserFromRestrictedUnits -Tenant $Tenant -UserId ([string]$c.id) -WhatIf } }
+            elseif ($c.PSObject.Properties['transport'] -and [string]$c.transport -in 'exo', 'mde') { $o.Outcome = Undo-AsoExtEntry -Tenant $Tenant -Entry $c -Kind created; & $markDone $c } else {
                 $pre = ''; if ([string]$c.uri -eq '/users') { $pre = Remove-AsoUserFromRestrictedUnits -Tenant $Tenant -UserId ([string]$c.id) }
                 try { [void](Invoke-AsoGraph -Tenant $Tenant -Method DELETE -Uri "$($c.uri)/$($c.id)" -Write -Beta:([bool]$c.beta)); $o.Outcome = 'Deleted'; if ($pre) { $o.Detail = $pre }; & $markDone $c }
                 catch {

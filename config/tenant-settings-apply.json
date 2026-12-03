@@ -843,7 +843,7 @@
   {
    "title": "Defender for Office 365 preset security policies",
    "area": "Email",
-   "how": "Defender portal > Email and collaboration > Policies and rules > Threat policies > Preset security policies: turn on Standard (or Strict) protection for all recipients."
+   "how": "Defender portal > Email and collaboration > Policies and rules > Threat policies > Preset security policies: turn on Standard (or Strict) protection for all recipients once. After that ALSecuro backs it up and copies its state and recipients with Clone & Backup (golden apply / restore), together with the anti-spam, anti-phishing, anti-malware, Safe Links and Safe Attachments policies."
   },
   {
    "title": "Defender XDR / Defender for Endpoint advanced settings",

@@ -164,6 +164,8 @@ function Get-AsoWriteTypeForPath([string]$Path) {
 function Get-AsoReadScopesFor([string[]]$Sections) { @($script:AsoBaseScopes + ($Sections | ForEach-Object { $script:AsoSectionScopes[$_] }) | Where-Object { $_ -and -not ($script:AsoBadScopes -and $script:AsoBadScopes[$_.ToLowerInvariant()]) } | Select-Object -Unique) }
 function Get-AsoWriteScopesFor([string[]]$Types) {
     $l = @(); $unknown = $false
+    if (@($Types | Where-Object { $_ }).Count -and -not @($Types | Where-Object { $_ -and $_ -notmatch '^(Exo|Mde)' }).Count) { return @() }   # only Exchange / Defender for Endpoint: their own sign-in, no Graph write permission
+    $Types = @($Types | Where-Object { $_ -notmatch '^(Exo|Mde)' })
     foreach ($t in @($Types | Where-Object { $_ })) { $m = $script:AsoWriteScopeByType[[string]$t]; if ($m) { $l += $m } else { $unknown = $true } }
     # a type this table does not know (for example a new package folder): ask for the Intune write set as well, so nothing fails with 403
     if (-not @($Types | Where-Object { $_ }).Count) { return @($script:AsoWriteScopes) }
