@@ -16,6 +16,12 @@ function Invoke-AsoResourceGraph {
         foreach ($x in @($r.data)) { $rows.Add($x) }
         $skip = [string]$r.'$skipToken'
     } while ($skip -and $rows.Count -lt 20000)
+    if ($skip) {
+        # never a silent cut: the result is marked Partial (Add-AsoSafe) and the log says which query stopped early
+        Write-AsoLog "Azure Resource Graph: stopped at $($rows.Count) rows for $($Tenant.DisplayName), more exist" 'WARN'
+        if ($null -eq $script:AsoBatchFailures) { $script:AsoBatchFailures = New-Object System.Collections.Generic.List[string] }
+        [void]$script:AsoBatchFailures.Add("Azure Resource Graph returned more than $($rows.Count) rows - only the first $($rows.Count) were checked")
+    }
     $rows.ToArray()
 }
 

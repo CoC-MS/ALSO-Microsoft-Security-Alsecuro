@@ -115,14 +115,19 @@ function Invoke-AsoTick {
         if (@($script:ActiveJobs | Where-Object { -not $_.Info.quiet }).Count -eq 0) { $script:Progress.value = 0 }
     }
     Start-AsoQueuedJobs
+    if ($script:ConsoleProc -and -not $script:ConsoleProc.HasExited -and $script:ConsoleStartedAt -and ((Get-Date) - $script:ConsoleStartedAt).TotalHours -ge 3) {
+        # one hung background run (Azure baseline) must not hold up every other customer's queued run for ever
+        Write-AsoLog "$($script:ConsoleCurTitle) did not finish within 3 hours - stopped, the next queued run starts" 'ERROR'
+        try { $script:ConsoleProc.Kill($true) } catch { }
+    }
     if ($script:ConsoleProc -and $script:ConsoleProc.HasExited) { $script:ConsoleProc = $null; $script:ConsoleCurTitle = $null; if ($script:ConsoleOnExit) { $cb = $script:ConsoleOnExit; $script:ConsoleOnExit = $null; try { & $cb } catch { Write-AsoLog "Console exit hook: $($_.Exception.Message)" 'WARN' } } }
     if (-not $script:ConsoleProc -and $script:ConsoleQueue.Count -gt 0) {
         $task = $script:ConsoleQueue.Dequeue()
-        try { $script:ConsoleCurTitle = $task.Title; $script:ConsoleProc = & $task.Action; $script:ConsoleOnExit = $task.OnExit; $script:QueueText = "Running: $($task.Title) ($($script:ConsoleQueue.Count) more queued)" }
+        try { $script:ConsoleCurTitle = $task.Title; $script:ConsoleStartedAt = Get-Date; $script:ConsoleProc = & $task.Action; $script:ConsoleOnExit = $task.OnExit; $script:QueueText = "Running: $($task.Title) ($($script:ConsoleQueue.Count) more queued)" }
         catch { $script:QueueText = "Failed to start $($task.Title): $($_.Exception.Message)"; Write-AsoLog "$($task.Title): $($_.Exception.Message)" 'ERROR' }
     } elseif (-not $script:ConsoleProc -and $script:QueueText -like 'Running*') { $script:QueueText = 'Console queue finished. Import the latest reports to see results on the dashboard.' }
     Invoke-AsoScheduler
-    if (((Get-Date) - $script:TokCleanTick).TotalSeconds -ge 60) { $script:TokCleanTick = Get-Date; try { @(Get-ChildItem (Get-AsoSubDir 'tokens') -Filter 'azrun-*.json' -ErrorAction SilentlyContinue) + @(Get-ChildItem (Get-AsoSubDir 'tokens') -Filter 'ipps-*.json' -ErrorAction SilentlyContinue) | Where-Object { $_.LastWriteTime -lt (Get-Date).AddMinutes(-3) } | Remove-Item -Force -ErrorAction SilentlyContinue } catch { } }
+    if (((Get-Date) - $script:TokCleanTick).TotalSeconds -ge 60) { $script:TokCleanTick = Get-Date; try { @(Get-ChildItem (Get-AsoSubDir 'tokens') -Filter 'azrun-*.json' -ErrorAction SilentlyContinue) + @(Get-ChildItem (Get-AsoSubDir 'tokens') -Filter 'ipps-*.json' -ErrorAction SilentlyContinue) | Where-Object { $_.LastWriteTime -lt (Get-Date).AddMinutes(-10) } | Remove-Item -Force -ErrorAction SilentlyContinue } catch { } }
     $cfg = Get-AsoConfig; $iv = [int]$cfg.autoSync.intervalMinutes; if ($iv -lt 5) { $iv = 60 }
     if ($cfg.autoSync.enabled -ne $false -and ((Get-Date) - $script:SyncTick).TotalMinutes -ge $iv -and $script:ActiveJobs.Count -eq 0) { [void](Start-AsoSyncJob $false) }
 }
@@ -1500,7 +1505,8 @@ if (`$w) { 'Preview finished - nothing was changed.' } else { 'Finished - the Az
             $a = $AsoArgs.A
             $t0 = Get-Date
             $p = if ($AsoArgs.K -eq 'rem') { Start-AsoAzureRemediation -Tenant $AsoArgs.T @a } else { Start-AsoAzureRollback -Tenant $AsoArgs.T @a }
-            if ($p) { $p.WaitForExit() }
+            # a hung Azure process never blocks this customer for ever: after 3 hours it is stopped and the run reported as failed
+            if ($p -and -not $p.WaitForExit(3 * 3600 * 1000)) { try { $p.Kill($true) } catch { }; throw 'The Azure process did not finish within 3 hours and was stopped. Check the output, then run it again.' }
             if ($AsoArgs.K -eq 'rb' -and -not $a.WhatIf) { Complete-AsoAzureRollback -Tenant $AsoArgs.T -Snapshot ([string]$p.AsoSnapshot) -Since $t0 }
         } -OnDone $done)
 }
@@ -1577,7 +1583,7 @@ function Api-AzureRollback($Query) {
     $out = @(); foreach ($id in @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' })) {
         $c = Get-AsoCustomer $id; if (-not $c -or -not $script:AzureRemStart.ContainsKey("$id|rb")) { continue }
         if ($c.Source -eq 'Demo') { $out += [pscustomobject]@{ tenantId = $id; name = $c.DisplayName; done = $true; whatIf = [bool]$script:AzureRbWhatIf[$id]; log = 'Demo customer - nothing was changed in Azure.' }; continue }
-        $rbf = Get-AsoAzureRollbackLog $c; $li = Get-AsoPurviewLogInfoFile $rbf; $lg = $li.text; if ($lg.Length -gt 6000) { $lg = '...' + $lg.Substring($lg.Length - 6000) }
+        $rbf = Get-AsoAzureRollbackLog $c; $li = Get-AsoPurviewLogInfoFile $rbf; $lg = $li.text; if ($lg.Length -gt 6000) { $lg = '...' + $lg.Substring($lg.Length - 6000) }; $lg = Add-AsoAzureTokenHint $lg
         # per-resource result of this run (the rollback's own result file), so the window says exactly what was put back and what failed
         $rows = @(); $cnt = @{}; $since = $script:AzureRemStart["$id|rb"]
         $rf = Get-ChildItem (Join-Path (Get-AsoTenantDir $id) 'azure') -Filter 'AzureSecurityRollback*.json' -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $since.AddSeconds(-2) } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
@@ -1589,6 +1595,10 @@ function Api-AzureRollback($Query) {
         $out += [pscustomobject]@{ tenantId = $id; name = $c.DisplayName; done = $fin; whatIf = [bool]$script:AzureRbWhatIf[$id]; failed = ($fin -and -not $rf); message = $(if ($fin -and -not $rf) { 'The rollback ended without a result - see the output.' } else { '' }); waiting = (-not (Test-Path -LiteralPath $rbf)); rows = $rows; counts = $cnt; log = $(if ($lg) { $lg } elseif (-not (Test-Path -LiteralPath $rbf)) { 'Waiting for a free slot - starts automatically.' } else { '' }) }
     }
     @{ ok = $true; tenants = $out }
+}
+function Add-AsoAzureTokenHint([string]$Log) {
+    # the Azure toolkit gets one access token it cannot renew: when Microsoft refused it as expired during a long run, say so plainly at the top
+    if ($Log -match '(?i)ExpiredAuthenticationToken|InvalidAuthenticationToken|token (has |is )?expired|lifetime validation failed') { "NOTE: the Azure sign-in token expired during this run (runs longer than about an hour). Items after that point were not changed - start the run again.`n$Log" } else { $Log }
 }
 function Api-AzureRemediation($Query) {
     # Progress + per-finding result of the unattended Azure remediation / preview (log of the hidden run + the toolkit's review JSON)
@@ -1602,6 +1612,9 @@ function Api-AzureRemediation($Query) {
         } else {
             $lfp = Get-AsoAzureRemediationLog $c; $waiting = -not (Test-Path -LiteralPath $lfp)
             $li = Get-AsoPurviewLogInfoFile $lfp; $done = $li.done; $log = $li.text; if ($log.Length -gt 6000) { $log = '...' + $log.Substring($log.Length - 6000) }
+            # the hidden process ended without its end marker (crash, killed, timed out): finished - never "still running" for an hour
+            if (-not $done -and -not (Test-AsoAzureRunBusy $id) -and ((Get-Date) - $script:AzureRemStart[$id]).TotalSeconds -gt 10) { $done = $true; $log = "The Azure process ended without completing - see the output below.$(if ($log) { "`n$log" })" }
+            $log = Add-AsoAzureTokenHint $log
             $dir = Join-Path (Get-AsoTenantDir $id) 'azure'
             $f = Get-ChildItem $dir -Filter 'AzureSecurityReview*.json' -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $script:AzureRemStart[$id].AddSeconds(-2) } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
             if ($f) { $doc = Read-AsoJson $f.FullName; $rows = @(@($doc.Results) | Where-Object { [string]$_.ControlId -in $plan.controls -and [string]$_.Category -ne 'Unreviewed' } | ForEach-Object { [pscustomobject]@{ control = [string]$_.ControlId; resource = [string]$_.ResourceName; status = [string]$_.NewStatus; action = [string]$_.ActionTaken; details = [string]$_.Details } }) }

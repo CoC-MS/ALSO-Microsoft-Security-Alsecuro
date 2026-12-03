@@ -1055,4 +1055,25 @@ $h1cmp = Get-AsoJobOutcome ([pscustomobject]@{ Failed = $false; Output = @([pscu
 $h1Ok = $h1o.outcome -eq 'partial' -and $h1o.note -match '^1 of 3 customer\(s\) failed: Beta \(2 of 2 check\(s\) failed - HTTP 403' -and $h1o.note -match 'Gamma \(1 of 2' -and $h1all.outcome -eq 'failed' -and $h1good.outcome -eq 'success' -and $h1rows.outcome -eq 'partial' -and $h1rowsF.outcome -eq 'failed' -and $h1cmp.outcome -eq 'partial' -and (Get-AsoJobOutcome ([pscustomobject]@{ Failed = $true; Output = @() })).outcome -eq 'failed'
 Write-Host ("API audit H1: job outcome partial/failed/success detected={0} ('{1}')" -f $h1Ok, $h1o.note)
 if (-not $h1Ok) { Write-Host '  API audit H1 check FAILED' -ForegroundColor Red; $fail++ }
+# ---- API audit H2/H3/M5/M6 (Azure, app side): crashed run ends, expired-token hint, fresh token, Resource Graph cut marked ----
+$azC = Get-AsoCustomer $pvT.TenantId; $azId = [string]$azC.TenantId
+$azLf = Get-AsoAzureRemediationLog $azC; New-Item -ItemType Directory -Path (Split-Path $azLf) -Force | Out-Null
+Set-Content -LiteralPath $azLf -Value "Remediating SEC-01...`nERROR: (ExpiredAuthenticationToken) The access token expiry UTC time is earlier than current UTC time." -Encoding UTF8
+$script:AzureRemStart[$azId] = (Get-Date).AddMinutes(-2); $script:AzureRemPlan[$azId] = @{ controls = @('SEC-01'); whatIf = $false }; $script:AzureRunJob.Remove($azId)
+$azR = @((Api-AzureRemediation @{ tenants = $azId }).tenants)[0]
+$h2Ok = $azR.done -and $azR.failed -and $azR.log -match 'ended without completing' -and $azR.log -match '^NOTE: the Azure sign-in token expired'
+$script:AzureRemStart.Remove($azId); $script:AzureRemPlan.Remove($azId); Remove-Item -LiteralPath $azLf -Force
+$azSt = Get-AsoAuthState; $azKey = "Arm|$($azId.ToLowerInvariant())|arm"; $azSt.Tokens[$azKey] = @{ AccessToken = 'cached-old'; Expires = (Get-Date).AddMinutes(30) }
+$azOrigH = $script:AsoHttpHandler; $script:AsoHttpHandler = $null; $azTokErr = ''; $azTok = $null; try { $azTok = Get-AsoAzureTokens -Tenant $azC } catch { $azTokErr = $_.Exception.Message }; $script:AsoHttpHandler = $azOrigH
+$h3Ok = ($azTokErr -or $azTok.arm) -and [string]$azTok.arm -ne 'cached-old' -and ([string]$azSt.Tokens[$azKey].AccessToken -ne 'cached-old')   # never the cached token: a new one, or a clear 'not signed in'
+$azArmOrig = Get-Item function:Invoke-AsoArmPost; $script:azArgN = 0
+function Invoke-AsoArmPost { param($Tenant, $Uri, $Body) $script:azArgN++; [pscustomobject]@{ data = @(1..1000 | ForEach-Object { [pscustomobject]@{ id = $_ } }); '$skipToken' = 'more' } }
+$script:AsoBatchFailures = New-Object System.Collections.Generic.List[string]
+$azRows = @(Invoke-AsoResourceGraph -Tenant $azC -Subscriptions @('s') -Query 'resources')
+Set-Item function:Invoke-AsoArmPost -Value $azArmOrig.ScriptBlock
+$m5Ok = $azRows.Count -eq 20000 -and $script:azArgN -eq 20 -and (@($script:AsoBatchFailures) -join ' ') -match 'Azure Resource Graph returned more than 20000'
+$script:AsoBatchFailures.Clear()
+$m6Ok = (Get-Content (Join-Path $root 'src/Server/Api.ps1') -Raw) -match "AddMinutes\(-10\) \} \| Remove-Item" -and (Get-Content (Join-Path $root 'src/Server/Api.ps1') -Raw) -match 'WaitForExit\(3 \* 3600 \* 1000\)'
+Write-Host ("API audit Azure: crashed run reported as ended={0}; fresh token for the toolkit={1}; Resource Graph cut marked={2}; token-file sweep 10 min + 3 h run limit={3}" -f $h2Ok, $h3Ok, $m5Ok, $m6Ok)
+if (-not ($h2Ok -and $h3Ok -and $m5Ok -and $m6Ok)) { Write-Host ("  API audit Azure check FAILED: " + ($azR | ConvertTo-Json -Compress -Depth 3) + " tokErr=$azTokErr argN=$($script:azArgN)") -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

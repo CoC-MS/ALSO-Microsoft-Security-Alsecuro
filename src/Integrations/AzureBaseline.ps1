@@ -51,7 +51,9 @@ function Invoke-AsoAzurePrecheck {
 function Get-AsoAzureTokens {
     # Short-lived Azure + Graph access tokens for the Azure audit console (so it needs no second sign-in). -Write uses the Enforce/Delete app.
     param($Tenant, [switch]$Write)
-    $arm = Get-AsoToken -Tenant $Tenant -Resource $(if ($Write) { 'armwrite' } else { 'arm' })     # throws a clear error when there is no Azure sign-in
+    # a NEWLY issued token: the toolkit cannot renew it, so it gets the longest life Microsoft gives (about 60-90 minutes), not a cached one that ends soon
+    $res = if ($Write) { 'armwrite' } else { 'arm' }; Clear-AsoAccessToken $Tenant $res
+    $arm = Get-AsoToken -Tenant $Tenant -Resource $res     # throws a clear error when there is no Azure sign-in
     $graph = ''; try { $graph = Get-AsoToken -Tenant $Tenant -Resource graph } catch { }
     $acct = ''
     try { $c = ConvertFrom-AsoJwt $arm; foreach ($k in 'upn', 'unique_name', 'preferred_username', 'email') { if (-not $acct -and $c.$k) { $acct = [string]$c.$k } } } catch { }
