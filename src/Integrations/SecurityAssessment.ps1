@@ -45,15 +45,34 @@ function New-AsoDemoSecurityReports {
         $ad = Join-Path $dir 'azure'; New-Item -ItemType Directory -Path $ad -Force | Out-Null
         $areas = 'Access & Identity', 'Compute', 'Infrastructure & Networking', 'Logging & Auditing', 'Resilience & Recovery', 'Clusters (AKS)', 'Databases', 'Defender for Cloud'
         $results = New-Object System.Collections.Generic.List[object]; $n = 0
-        foreach ($a in $areas) { foreach ($i in 1..6) { $n++; $bad = $rng.NextDouble() -gt $q; $results.Add([pscustomobject]@{ ControlId = ('{0}-{1:00}' -f $a.Substring(0, 3).ToUpper(), $i); Status = $(if ($bad) { 'NonCompliant' } else { 'Compliant' }); Severity = @('High', 'Medium', 'Low')[$i % 3]; Area = $a; ControlName = "$a control $i"; SubscriptionName = 'Prod'; ResourceName = "res-$n"; CurrentValue = $(if ($bad) { 'not configured' } else { 'configured' }); ExpectedValue = 'configured'; AutoRemediable = ($i % 2 -eq 0); ImpactLevel = @('Safe', 'Moderate', 'HighImpact')[$i % 3]; WaiverStatus = 'None'; RemediationHint = 'Open Remediation / Deployment > Azure remediation.' }) } }
-        $nc = @($results | Where-Object Status -eq 'NonCompliant').Count; $cc = $results.Count - $nc
-        $mdc = @([pscustomobject]@{ SubscriptionId = '00000000-0000-0000-0000-000000000000'; SubscriptionName = 'Prod'; Status = 'Active'; Tier = 'Defender plans enabled (3)'; SecureScore = [pscustomobject]@{ Available = $true; Current = [math]::Round(40 * (0.3 + $q), 1); Max = 40; Percentage = [math]::Round(100 * (0.3 + $q * 0.6), 0) }
+        foreach ($a in $areas) {
+            foreach ($i in 1..6) {
+                $n++; $bad = $rng.NextDouble() -gt $q
+                $cid = switch ($a) {
+                    'Access & Identity' { "IAM-0$i" }
+                    'Compute' { "CMP-0$i" }
+                    'Infrastructure & Networking' { "NET-0$i" }
+                    'Logging & Auditing' { "LOG-0$i" }
+                    'Resilience & Recovery' { "RES-0$i" }
+                    'Clusters (AKS)' { "AKS-0$i" }
+                    'Databases' { "DB-0$i" }
+                    default { "MDC-0$i" }
+                }
+                # Give Key Vault controls N/A on lower-quality demo customer so "No resources to evaluate - N/A" is verifiable offline
+                $isKvNa = ($q -lt 0.45 -and $cid -in 'IAM-04', 'LOG-02', 'RES-01', 'RES-06')
+                $st = if ($isKvNa) { 'NotApplicable' } elseif ($bad) { 'NonCompliant' } else { 'Compliant' }
+                $results.Add([pscustomobject]@{ ControlId = $cid; Status = $st; Severity = @('High', 'Medium', 'Low')[$i % 3]; Area = $a; ControlName = "$a control $i"; SubscriptionName = 'Prod'; ResourceName = $(if ($isKvNa) { '(none)' } else { "res-$n" }); CurrentValue = $(if ($isKvNa) { '0 resources found in scope' } elseif ($bad) { 'not configured' } else { 'configured' }); ExpectedValue = 'configured'; AutoRemediable = ($i % 2 -eq 0); ImpactLevel = @('Safe', 'Moderate', 'HighImpact')[$i % 3]; WaiverStatus = 'None'; RemediationHint = $(if ($isKvNa) { 'No resources to evaluate.' } else { 'Open Remediation / Deployment > Azure remediation.' }) })
+            }
+        }
+        $nc = @($results | Where-Object Status -eq 'NonCompliant').Count; $cc = @($results | Where-Object Status -eq 'Compliant').Count; $na = @($results | Where-Object Status -eq 'NotApplicable').Count; $ev = $cc + $nc
+        $mdcCur = [math]::Round(40 * (0.25 + $q * 0.6), 1); $mdcPct = [math]::Round(100.0 * $mdcCur / 40.0, 1)
+        $mdc = @([pscustomobject]@{ SubscriptionId = '00000000-0000-0000-0000-000000000000'; SubscriptionName = 'Prod'; Status = 'Active'; Tier = 'Defender plans enabled (3)'; SecureScore = [pscustomobject]@{ Available = $true; Current = $mdcCur; Max = 40; Percentage = $mdcPct }
             RecommendationSummary = [pscustomobject]@{ Definitions = 30; Unhealthy = [int](6 + 10 * (1 - $q)); Healthy = 20; NotApplicable = 4; UnhealthyResources = 25; High = [int](2 + 4 * (1 - $q)); Medium = 4; Low = 2 }
             Recommendations = @([pscustomobject]@{ Recommendation = 'Machines should have a vulnerability assessment solution'; Severity = 'High'; UnhealthyResources = 6; HealthyResources = 2 }, [pscustomobject]@{ Recommendation = 'Storage accounts should restrict network access'; Severity = 'Medium'; UnhealthyResources = 4; HealthyResources = 9 })
             AlertSummary = [pscustomobject]@{ Total = 3; Active = [int](1 + 2 * (1 - $q)); High = 1; Medium = 1; Low = 1; Informational = 0 }
             Alerts = @([pscustomobject]@{ Alert = 'Suspicious Azure resource management activity'; Severity = 'High'; Status = 'Active'; TimeGeneratedUtc = (Get-Date).AddDays(-2).ToString('s'); CompromisedEntity = 'sub/Prod' }) })
         $drift = [pscustomobject]@{ SummaryCounts = [pscustomobject]@{ NewNonCompliant = [int](3 * (1 - $q)); Fixed = [int](2 + 3 * $q); Regressed = 0; ExpiredWaiver = 0; NewlyDiscoveredResource = 1; RemovedResource = 0; Unchanged = 20 }; Deltas = @([pscustomobject]@{ DriftState = 'NewNonCompliant'; ControlId = 'NET-04'; Area = 'Infrastructure & Networking'; ResourceName = 'res-7'; PreviousStatus = 'Compliant'; CurrentStatus = 'NonCompliant' }, [pscustomobject]@{ DriftState = 'Fixed'; ControlId = 'LOG-01'; Area = 'Logging & Auditing'; ResourceName = 'res-12'; PreviousStatus = 'NonCompliant'; CurrentStatus = 'Compliant' }) }
-        Save-AsoJson -Object ([pscustomobject]@{ Summary = [pscustomobject]@{ RawComplianceScore = [math]::Round(100.0 * $cc / $results.Count, 0); Compliant = $cc; NonCompliant = $nc; RiskAccepted = 0; FalsePositive = 0; ExpiredWaivers = 0; Errors = 0 }; DefenderForCloud = $mdc; Drift = $drift; Results = $results.ToArray() }) -Path (Join-Path $ad 'AzureSecurityAudit_Demo_20260101-000000.json') -Depth 6
+        Save-AsoJson -Object ([pscustomobject]@{ Summary = [pscustomobject]@{ RawComplianceScore = $(if ($ev) { [math]::Round(100.0 * $cc / $ev, 1) } else { 100.0 }); Evaluated = $ev; Compliant = $cc; NonCompliant = $nc; NotApplicable = $na; RiskAccepted = 0; FalsePositive = 0; ExpiredWaivers = 0; Errors = 0 }; DefenderForCloud = $mdc; Drift = $drift; Results = $results.ToArray() }) -Path (Join-Path $ad 'AzureSecurityAudit_Demo_20260101-000000.json') -Depth 6
         [void](Import-AsoAzureReport -Tenant $Tenant)
     }
 }

@@ -147,6 +147,7 @@ function Complete-AsoAzureRollback {
 }
 
 function Get-AsoAzSevRank([string]$s) { switch ($s) { 'Critical' { 0 } 'High' { 1 } 'Medium' { 2 } 'Low' { 3 } default { 4 } } }
+function Get-AsoAzStatusRank([string]$s) { switch ($s) { 'NonCompliant' { 0 } 'RemediationVerificationFailed' { 1 } 'Failed' { 2 } 'ManualActionRequired' { 3 } 'Error' { 4 } 'Manual' { 5 } 'RiskAccepted' { 6 } 'FalsePositive' { 7 } 'Compliant' { 8 } 'RemediatedVerified' { 9 } 'RemediatedPendingVerification' { 10 } 'NotApplicable' { 11 } default { 12 } } }
 function Import-AsoAzureReport {
     param([Parameter(Mandatory)]$Tenant)
     $dir = Join-Path (Get-AsoTenantDir $Tenant.TenantId) 'azure'
@@ -155,12 +156,18 @@ function Import-AsoAzureReport {
     $file = $audit   # always the AUDIT: a remediation review (possibly only a preview) never replaces the measured state - a real remediation is followed by a new audit
     if (-not $file) { return $null }
     $doc = Read-AsoJson $file.FullName; $sum = $doc.Summary
-    $res = New-AsoResult -Id 'AzureBaseline' -Title 'Azure security baseline (47 controls)' -Tenant $Tenant
+    $res = New-AsoResult -Id 'AzureBaseline' -Title 'ALSO Azure security baseline (47 controls)' -Tenant $Tenant
     $res.GeneratedUtc = $file.LastWriteTimeUtc.ToString('yyyy-MM-ddTHH:mm:ssZ')
-    $raw = $sum.RawComplianceScore
-    $res.Kpis.Add((New-AsoKpi 'score' 'Raw compliance score' $raw $(if ($raw -ge 80) { 'ok' } elseif ($raw -ge 50) { 'warn' } else { 'bad' }) '%'))
+    $res | Add-Member -NotePropertyName ImportVersion -NotePropertyValue 2 -Force
+    $res | Add-Member -NotePropertyName SourceAuditFile -NotePropertyValue $file.Name -Force
+    $hasEvalProp = $sum -and $sum.PSObject.Properties['Evaluated']
+    $evalCount = if ($hasEvalProp) { [int]$sum.Evaluated } else { [int]$sum.Compliant + [int]$sum.NonCompliant + [int]$sum.RiskAccepted + [int]$sum.FalsePositive }
+    $raw = if ($hasEvalProp -and [int]$sum.Evaluated -eq 0) { $null } elseif ($null -ne $sum.RawComplianceScore) { [math]::Round([double]$sum.RawComplianceScore, 1) } else { $null }
+    $res.Kpis.Add((New-AsoKpi 'score' 'Raw technical score' $raw $(if ($null -eq $raw) { 'info' } elseif ($raw -ge 80) { 'ok' } elseif ($raw -ge 50) { 'warn' } else { 'bad' }) '%'))
+    $res.Kpis.Add((New-AsoKpi 'evaluated' 'Evaluated checks' $evalCount 'info'))
     $res.Kpis.Add((New-AsoKpi 'compliantCount' 'Compliant checks' $sum.Compliant 'info'))
     $res.Kpis.Add((New-AsoKpi 'nonCompliant' 'Non-compliant findings' $sum.NonCompliant $(if ($sum.NonCompliant) { 'bad' } else { 'ok' })))
+    $res.Kpis.Add((New-AsoKpi 'notApplicable' 'Not applicable (no resources)' ([int]$sum.NotApplicable) 'info'))
     $res.Kpis.Add((New-AsoKpi 'riskAccepted' 'Risk accepted / false positive' ([int]$sum.RiskAccepted + [int]$sum.FalsePositive) 'info'))
     $res.Kpis.Add((New-AsoKpi 'expiredWaivers' 'Expired waivers' $sum.ExpiredWaivers $(if ($sum.ExpiredWaivers) { 'warn' } else { 'ok' })))
     $res.Kpis.Add((New-AsoKpi 'errors' 'Check errors' $sum.Errors $(if ($sum.Errors) { 'warn' } else { 'ok' })))
@@ -169,22 +176,57 @@ function Import-AsoAzureReport {
         $hi = @($grp.Group | Where-Object Severity -eq 'High').Count
         $res.Findings.Add((New-AsoFinding -Severity $(if ($hi) { 'High' } else { 'Medium' }) -Title "Azure: $($grp.Name)" -Detail ((@($grp.Group | Select-Object -ExpandProperty ControlId -Unique | Select-Object -First 8)) -join ', ') -Count $grp.Count -Recommendation 'Use Remediate (interactive) in the Azure tab.'))
     }
-    # ---- Defender for Cloud insights (secure score, recommendations, alerts) ----
-    $mdc = @($doc.DefenderForCloud | Where-Object { $_ -and [string]$_.Status -eq 'Active' })
+    # ---- Defender for Cloud insights (real MDC secure score, recommendations, alerts) ----
+    $mdcAll = @($doc.DefenderForCloud | Where-Object { $_ })
+    $mdc = @($mdcAll | Where-Object { [string]$_.Status -eq 'Active' })
+    $res.Kpis.Add((New-AsoKpi 'mdcActive' 'Subscriptions with Defender for Cloud' $mdc.Count 'info'))
     if ($mdc.Count) {
-        $pcts = @($mdc | Where-Object { $_.SecureScore -and $_.SecureScore.Available } | ForEach-Object { [double]$_.SecureScore.Percentage })
-        $avg = if ($pcts.Count) { [int][math]::Round(($pcts | Measure-Object -Average).Average, 0) } else { $null }
-        $recU = 0; $recH = 0; $alA = 0; $alH = 0; foreach ($m in $mdc) { $recU += [int]$m.RecommendationSummary.Unhealthy; $recH += [int]$m.RecommendationSummary.High; $alA += [int]$m.AlertSummary.Active; $alH += [int]$m.AlertSummary.High }
+        $scoredSubs = @($mdc | Where-Object { $_.SecureScore -and $_.SecureScore.Available })
+        $avg = $null
+        if ($scoredSubs.Count -eq 1 -and $null -ne $scoredSubs[0].SecureScore.Percentage) {
+            $avg = [math]::Round([double]$scoredSubs[0].SecureScore.Percentage, 1)
+        } elseif ($scoredSubs.Count -gt 0) {
+            $sumCur = 0.0; $sumMax = 0.0
+            foreach ($s in $scoredSubs) {
+                if ($null -ne $s.SecureScore.Max -and [double]$s.SecureScore.Max -gt 0) {
+                    $sumCur += [double]$s.SecureScore.Current; $sumMax += [double]$s.SecureScore.Max
+                }
+            }
+            if ($sumMax -gt 0) { $avg = [math]::Round(100.0 * $sumCur / $sumMax, 1) }
+            else {
+                $pcts = @($scoredSubs | Where-Object { $null -ne $_.SecureScore.Percentage } | ForEach-Object { [double]$_.SecureScore.Percentage })
+                if ($pcts.Count) { $avg = [math]::Round(($pcts | Measure-Object -Average).Average, 1) }
+            }
+        }
+        $recU = 0; $recH = 0; $alA = 0; $alH = 0
+        foreach ($m in $mdc) {
+            if ($m.RecommendationSummary) { $recU += [int]$m.RecommendationSummary.Unhealthy; $recH += [int]$m.RecommendationSummary.High }
+            if ($m.AlertSummary) { $alA += [int]$m.AlertSummary.Active; $alH += [int]$m.AlertSummary.High }
+        }
         $res.Kpis.Add((New-AsoKpi 'mdcSecureScore' 'Defender for Cloud secure score' $avg $(if ($null -eq $avg) { 'info' } elseif ($avg -ge 70) { 'ok' } elseif ($avg -ge 50) { 'warn' } else { 'bad' }) '%'))
         $res.Kpis.Add((New-AsoKpi 'mdcRecommendations' 'Open Defender recommendations' $recU $(if ($recU) { 'warn' } else { 'ok' })))
         $res.Kpis.Add((New-AsoKpi 'mdcHighRecs' 'High-severity recommendations' $recH $(if ($recH) { 'bad' } else { 'ok' })))
         $res.Kpis.Add((New-AsoKpi 'mdcAlerts' 'Active Defender for Cloud alerts' $alA $(if ($alA) { 'bad' } else { 'ok' })))
+        $srows = New-Object System.Collections.Generic.List[object]
+        foreach ($m in $mdcAll) {
+            $ss = $m.SecureScore
+            $srows.Add([pscustomobject]@{
+                Subscription = $(if ($m.SubscriptionName) { [string]$m.SubscriptionName } else { [string]$m.SubscriptionId })
+                Status       = [string]$m.Status
+                Current      = $(if ($ss -and $ss.Available) { [double]$ss.Current } else { $null })
+                Max          = $(if ($ss -and $ss.Available) { [double]$ss.Max } else { $null })
+                Percent      = $(if ($ss -and $ss.Available -and $null -ne $ss.Percentage) { [math]::Round([double]$ss.Percentage, 1) } else { $null })
+            })
+        }
+        if ($srows.Count) { $res.Tables.Add((New-AsoTable 'mdcscores' 'Defender for Cloud Secure Score per subscription' @((New-AsoCol Subscription 'Subscription'), (New-AsoCol Status 'Status' badge), (New-AsoCol Current 'Score' number), (New-AsoCol Max 'Max' number), (New-AsoCol Percent 'Percent' number)) $srows.ToArray())) }
         $rrows = New-Object System.Collections.Generic.List[object]
         foreach ($m in $mdc) { foreach ($r in @($m.Recommendations)) { $rrows.Add([pscustomobject]@{ Subscription = [string]$m.SubscriptionName; Recommendation = [string]$r.Recommendation; Severity = [string]$r.Severity; Unhealthy = [int]$r.UnhealthyResources; Healthy = [int]$r.HealthyResources }) } }
-        $res.Tables.Add((New-AsoTable 'mdcrecs' 'Defender for Cloud recommendations' @((New-AsoCol Subscription 'Subscription'), (New-AsoCol Recommendation 'Recommendation'), (New-AsoCol Severity 'Severity' badge), (New-AsoCol Unhealthy 'Unhealthy resources'), (New-AsoCol Healthy 'Healthy resources')) @($rrows | Sort-Object @{e = { Get-AsoAzSevRank $_.Severity } }, @{e = { -$_.Unhealthy } } | Select-Object -First 300)))
+        $res.Tables.Add((New-AsoTable 'mdcrecs' 'Defender for Cloud recommendations' @((New-AsoCol Subscription 'Subscription'), (New-AsoCol Recommendation 'Recommendation'), (New-AsoCol Severity 'Severity' badge), (New-AsoCol Unhealthy 'Unhealthy resources' number), (New-AsoCol Healthy 'Healthy resources' number)) @($rrows | Sort-Object @{e = { Get-AsoAzSevRank $_.Severity } }, @{e = { -$_.Unhealthy } } | Select-Object -First 500)))
         $arows = New-Object System.Collections.Generic.List[object]
         foreach ($m in $mdc) { foreach ($x in @($m.Alerts | Where-Object { $_ })) { $arows.Add([pscustomobject]@{ Subscription = [string]$m.SubscriptionName; Alert = [string]$x.Alert; Severity = [string]$x.Severity; Status = [string]$x.Status; Time = [string]$x.TimeGeneratedUtc; Entity = [string]$x.CompromisedEntity }) } }
-        if ($arows.Count) { $res.Tables.Add((New-AsoTable 'mdcalerts' 'Defender for Cloud alerts' @((New-AsoCol Subscription 'Subscription'), (New-AsoCol Alert 'Alert'), (New-AsoCol Severity 'Severity' badge), (New-AsoCol Status 'Status' badge), (New-AsoCol Time 'Time'), (New-AsoCol Entity 'Entity')) @($arows | Select-Object -First 200))) }
+        $alHighActive = @($arows | Where-Object { $_.Severity -in 'High', 'Critical' -and $_.Status -notin 'Dismissed', 'Resolved' }).Count
+        $res.Kpis.Add((New-AsoKpi 'mdcHighAlerts' 'High-severity Defender for Cloud alerts' $alHighActive $(if ($alHighActive) { 'bad' } else { 'ok' })))
+        if ($arows.Count) { $res.Tables.Add((New-AsoTable 'mdcalerts' 'Defender for Cloud alerts' @((New-AsoCol Subscription 'Subscription'), (New-AsoCol Alert 'Alert'), (New-AsoCol Severity 'Severity' badge), (New-AsoCol Status 'Status' badge), (New-AsoCol Time 'Time'), (New-AsoCol Entity 'Entity')) @($arows | Sort-Object @{e = { Get-AsoAzSevRank $_.Severity } }, @{e = { $_.Time }; Descending = $true } | Select-Object -First 300))) }
     }
     # ---- drift since the previous audit ----
     $dr = $doc.Drift
@@ -194,6 +236,36 @@ function Import-AsoAzureReport {
         $dl = @($dr.Deltas | Where-Object { $_ -and [string]$_.DriftState -notin 'Unchanged', 'Baseline' })
         if ($dl.Count) { $res.Tables.Add((New-AsoTable 'drift' 'Changes since the last audit' @((New-AsoCol DriftState 'Change' badge), (New-AsoCol ControlId 'Control'), (New-AsoCol Area 'Area'), (New-AsoCol ResourceName 'Resource'), (New-AsoCol PreviousStatus 'Before'), (New-AsoCol CurrentStatus 'Now')) @($dl | Select-Object DriftState, ControlId, Area, ResourceName, PreviousStatus, CurrentStatus | Select-Object -First 300))) }
     }
+    # ---- per-sub-category evaluation counts (so areas with 0 evaluated resources show N/A) and all individual checks ----
+    $evalStatuses = @('Compliant', 'NonCompliant', 'RiskAccepted', 'FalsePositive', 'RemediatedVerified', 'RemediatedPendingVerification', 'RemediationVerificationFailed', 'ManualActionRequired', 'Failed')
+    $subMap = [ordered]@{}
+    $azCatCfg = @((Get-AsoCategoryConfig).categories | Where-Object { $_.id -eq 'Azure' })[0]
+    if ($azCatCfg) { foreach ($sb in @($azCatCfg.subs)) { $subMap[[string]$sb.id] = @{ Evaluated = 0; Compliant = 0; NonCompliant = 0; HighNonCompliant = 0; NotApplicable = 0; Total = 0 } } }
+    $allRows = New-Object System.Collections.Generic.List[object]
+    foreach ($item in @($doc.Results)) {
+        if (-not $item) { continue }
+        $cx = Get-AsoCategory 'AzureBaseline' -Area ([string]$item.Area) -Control ([string]$item.ControlId)
+        $sid = if ($cx -and $cx.Sub) { [string]$cx.Sub } else { 'Other' }
+        if (-not $subMap.Contains($sid)) { $subMap[$sid] = @{ Evaluated = 0; Compliant = 0; NonCompliant = 0; HighNonCompliant = 0; NotApplicable = 0; Total = 0 } }
+        $st = [string]$item.Status
+        $subMap[$sid].Total++
+        if ($st -in $evalStatuses) { $subMap[$sid].Evaluated++ }
+        if ($st -eq 'Compliant') { $subMap[$sid].Compliant++ }
+        elseif ($st -eq 'NonCompliant') {
+            $subMap[$sid].NonCompliant++
+            if ([string]$item.Severity -in 'High', 'Critical') { $subMap[$sid].HighNonCompliant++ }
+        } elseif ($st -eq 'NotApplicable') { $subMap[$sid].NotApplicable++ }
+        $allRows.Add([pscustomobject]@{
+            Sub = $sid; ControlId = [string]$item.ControlId; Status = $st; Severity = [string]$item.Severity
+            Area = [string]$item.Area; ControlName = [string]$item.ControlName; SubscriptionName = [string]$item.SubscriptionName
+            ResourceName = [string]$item.ResourceName; CurrentValue = [string]$item.CurrentValue; ExpectedValue = [string]$item.ExpectedValue
+            RemediationHint = [string]$item.RemediationHint
+        })
+    }
+    $subStatRows = @($subMap.Keys | ForEach-Object { $v = $subMap[$_]; [pscustomobject]@{ Sub = $_; Evaluated = $v.Evaluated; Compliant = $v.Compliant; NonCompliant = $v.NonCompliant; HighNonCompliant = $v.HighNonCompliant; NotApplicable = $v.NotApplicable; Total = $v.Total } })
+    $res.Tables.Add((New-AsoTable 'substats' 'Azure baseline coverage per area' @((New-AsoCol Sub 'Area'), (New-AsoCol Evaluated 'Evaluated' number), (New-AsoCol Compliant 'Compliant' number), (New-AsoCol NonCompliant 'Non-compliant' number), (New-AsoCol HighNonCompliant 'High' number), (New-AsoCol NotApplicable 'Not applicable' number), (New-AsoCol Total 'Total' number)) $subStatRows))
+    $res.Tables.Add((New-AsoTable 'allchecks' 'ALSO Azure baseline checks (all evaluated and N/A)' @((New-AsoCol ControlId 'Control'), (New-AsoCol Status 'Status' badge), (New-AsoCol Severity 'Severity' badge), (New-AsoCol Area 'Area'), (New-AsoCol ControlName 'Check'), (New-AsoCol SubscriptionName 'Subscription'), (New-AsoCol ResourceName 'Resource'), (New-AsoCol CurrentValue 'Current'), (New-AsoCol ExpectedValue 'Expected'), (New-AsoCol RemediationHint 'Hint')) `
+            @($allRows | Sort-Object @{e = { Get-AsoAzStatusRank $_.Status } }, @{e = { Get-AsoAzSevRank $_.Severity } }, ControlId | Select-Object -First 5000)))
     # ---- one row per failing control (what remediation works on) ----
     $byc = New-Object System.Collections.Generic.List[object]
     foreach ($g in ($nc | Group-Object ControlId)) { $f0 = $g.Group[0]; $byc.Add([pscustomobject]@{ ControlId = [string]$g.Name; ControlName = [string]$f0.ControlName; Area = [string]$f0.Area; Severity = [string]$f0.Severity; Resources = $g.Count; AutoRemediable = [string]$f0.AutoRemediable; Impact = [string]$f0.ImpactLevel; Hint = [string]$f0.RemediationHint }) }
