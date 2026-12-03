@@ -234,12 +234,14 @@ function ConvertTo-AsoScopeNames([string]$Scope) {
     @($Scope -split ' ' | ForEach-Object { $_ -replace '^https://graph\.microsoft\.com/', '' } | Where-Object { $_ -and $_ -notin 'openid', 'profile', 'offline_access', 'email', '.default' })
 }
 function Get-AsoRefreshLocks { $s = Get-AsoAuthState; if (-not $s.ContainsKey('RefreshLocks') -or $null -eq $s.RefreshLocks) { $s.RefreshLocks = [hashtable]::Synchronized(@{}) }; $s.RefreshLocks }
-function Use-AsoRefreshLock([string]$Key, [scriptblock]$Script) {
-    <# Runs $Script while holding the per-key renewal lock (shared by every job through the auth state); returns its output. #>
-    $locks = Get-AsoRefreshLocks; $lk = $locks[$Key]
-    if (-not $lk) { [System.Threading.Monitor]::Enter($locks.SyncRoot); try { $lk = $locks[$Key]; if (-not $lk) { $lk = New-Object object; $locks[$Key] = $lk } } finally { [System.Threading.Monitor]::Exit($locks.SyncRoot) } }
-    $taken = $false
-    try { [System.Threading.Monitor]::Enter($lk, [ref]$taken); & $Script } finally { if ($taken) { [System.Threading.Monitor]::Exit($lk) } }
+function Use-AsoRefreshLock([string]$RefreshLockName, [scriptblock]$RefreshLockScript) {
+    <# Runs the script block while holding the per-key renewal lock (shared by every job through the auth state); returns its output.
+       Parameter and variable names are unusual on purpose: the script block sees this function's variables, so a '$Key' here hid the caller's '$key'
+       (PowerShell names are case-insensitive) and every Purview renewal looked for the wrong sign-in. #>
+    $refLocks = Get-AsoRefreshLocks; $refLk = $refLocks[$RefreshLockName]
+    if (-not $refLk) { [System.Threading.Monitor]::Enter($refLocks.SyncRoot); try { $refLk = $refLocks[$RefreshLockName]; if (-not $refLk) { $refLk = New-Object object; $refLocks[$RefreshLockName] = $refLk } } finally { [System.Threading.Monitor]::Exit($refLocks.SyncRoot) } }
+    $refTaken = $false
+    try { [System.Threading.Monitor]::Enter($refLk, [ref]$refTaken); & $RefreshLockScript } finally { if ($refTaken) { [System.Threading.Monitor]::Exit($refLk) } }
 }
 function Get-AsoBlocked { $s = Get-AsoAuthState; if (-not $s.ContainsKey('Blocked') -or $null -eq $s.Blocked) { $s.Blocked = [hashtable]::Synchronized(@{}) }; $s.Blocked }
 function Test-AsoTenantBlocked($Tenant, [int]$Minutes = 30) {
@@ -301,6 +303,12 @@ function Close-AsoBrowserTab {
     } catch { }
     finally { try { $t.Listener.Stop(); $t.Listener.Close() } catch { } }
 }
+function Get-AsoSignInWait {
+    <# The interactive sign-in currently waiting for the browser (url of its local start page, step, since), or $null. Read by GET state. #>
+    $w = (Get-AsoAuthState).SignInWait; if (-not $w) { return $null }
+    if (((Get-Date) - [datetime]$w.since).TotalSeconds -gt ([int]$w.timeoutSec + 30)) { return $null }   # a crashed job never leaves a stale link behind
+    [pscustomobject]@{ url = [string]$w.url; step = [string]$w.step; since = [string]$w.since }
+}
 function Invoke-AsoBrowserSignIn {
     <#
       Opens the system browser, waits for the loopback redirect, redeems the code.
@@ -348,6 +356,8 @@ function Invoke-AsoBrowserSignIn {
         $listener.Start()
     }
     $keep = $false
+    # an interactive step tells the GUI where its page is: if the tab did not open, was closed or is hidden, the operator opens it again instead of waiting for the time-out
+    if (-not $held -and $Prompt -ne 'none') { $AsoCancelState.SignInWait = @{ url = "$($listenPrefix)aso-start"; step = $StepTitle; since = (Get-Date).ToUniversalTime().ToString('o'); timeoutSec = $TimeoutSeconds } }
     try {
         if (-not $held) { if ($env:OS -like '*Windows*' -or $IsWindows) { Start-Process $openUrl } elseif ($IsMacOS) { & open $openUrl } else { & xdg-open $openUrl } }
         else { Write-AsoLog "Sign-in step '$StepTitle' continues in the same browser tab" 'DEBUG' }
@@ -414,6 +424,7 @@ function Invoke-AsoBrowserSignIn {
         if ($resp['state'] -ne $state) { throw 'Sign-in response state mismatch (possible tampering).' }
     }
     finally {
+        if ($AsoCancelState.SignInWait -and $AsoCancelState.SignInWait.url -eq "$($listenPrefix)aso-start") { $AsoCancelState.SignInWait = $null }
         if ($keep) { $script:AsoTab = @{ Listener = $listener; Port = $port; Since = Get-Date } }
         else { try { $listener.Stop(); $listener.Close() } catch { } }
     }
@@ -849,6 +860,9 @@ function Get-AsoToken {
         [System.Threading.Monitor]::Enter($lk, [ref]$lockTaken)
         $c = $state.Tokens[$cacheKey]
         if ($c -and $c.Expires -gt (Get-Date)) { return $c.AccessToken }
+        # Microsoft already refused THIS refresh token (expired, revoked, consent removed): callers waiting on the lock, and every later read,
+        # get the answer at once instead of sending the dead token again (a new sign-in replaces the session and so clears this)
+        if ($sess.DeadToken -and $sess.DeadToken -eq $sess.RefreshToken) { throw "NeedsReauth: the sign-in for '$($Tenant.DisplayName)' has expired or was revoked. Use Re-authenticate." }
         $ProgressPreference = 'SilentlyContinue'
         try {
             $r = Invoke-AsoRefreshToken -Session $sess -Client $client -Authority $authority -Scope "$scope offline_access"
@@ -893,6 +907,7 @@ function Get-AsoToken {
                 # several reads ask at the same time (alerts, dashboard, permission check): the reason is logged once, not once per read
                 $first = $false; [System.Threading.Monitor]::Enter($state.NeedsReauth.SyncRoot); try { $first = $state.NeedsReauth[$sessKey] -ne $why; $state.NeedsReauth[$sessKey] = $why } finally { [System.Threading.Monitor]::Exit($state.NeedsReauth.SyncRoot) }
                 if ($first) { Write-AsoLog "Sign-in for '$($Tenant.DisplayName)' needs to be renewed ($sessKey): $why" 'WARN' }
+                if (-not $fromGraph -and $sess.RefreshToken) { $sess.DeadToken = $sess.RefreshToken }
                 throw "NeedsReauth: the sign-in for '$($Tenant.DisplayName)' has expired or was revoked. Use Re-authenticate."
             }
             throw

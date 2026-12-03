@@ -139,6 +139,10 @@ $script:TokCleanTick = [datetime]::MinValue; $script:AutoAssessed = @{}; $script
 function Get-AsoLiveTenants { @(Get-AsoCustomers | Where-Object { $_.Source -ne 'Demo' -and (Get-AsoSessionState $_) -eq 'signed-in' -and -not (Test-AsoTenantBlocked $_) }) }
 function Test-AsoJobRunning([string]$Name) { @($script:ActiveJobs | Where-Object { $_.Name -eq $Name }).Count -gt 0 }
 
+function Test-AsoAutoAssessWait {
+    # a new customer's first assessment waits for running assessments AND for a sign-in still in progress (Azure, Exchange and Purview connect after the customer is saved)
+    [bool]@($script:ActiveJobs | Where-Object { $_.Name -like 'Assessment*' -or $_.Name -match '^(Customer sign-in|Re-authenticate|Partner sign-in)' }).Count
+}
 function Invoke-AsoScheduler {
     $cfg = Get-AsoConfig; $now = Get-Date; $r = $cfg.refresh
     # 1) Defender alerts: incremental pull every N seconds (default 90). Only changed alerts are fetched, so this is cheap.
@@ -177,7 +181,8 @@ function Invoke-AsoScheduler {
         }
     }
     # 2b) New customers: assess them as soon as they are signed in (read-only, no deep scan). Once per customer per run; a few at a time.
-    if (($now - $script:NewCustTick).TotalSeconds -ge 8 -and -not @($script:ActiveJobs | Where-Object { $_.Name -like 'Assessment*' }).Count) {
+    # ...but only once the sign-in has finished: the customer is saved at step 1 of 3, and assessing then ran Azure, Exchange and Purview before their sign-ins existed
+    if (($now - $script:NewCustTick).TotalSeconds -ge 8 -and -not (Test-AsoAutoAssessWait)) {
         $script:NewCustTick = $now
         $cand = @(Get-AsoCustomers | Where-Object { -not $script:AutoAssessed.ContainsKey($_.TenantId) } | Where-Object { if (Test-Path -LiteralPath (Join-Path (Join-Path (Get-AsoSubDir 'tenants') ([string]$_.TenantId).ToLowerInvariant()) 'TenantSettings.json')) { $script:AutoAssessed[$_.TenantId] = $true; $false } else { $_.Source -eq 'Demo' -or (Get-AsoSessionState $_) -eq 'signed-in' } } | Select-Object -First 5)
         if ($cand.Count) {
@@ -614,6 +619,7 @@ function Get-AsoApiState {
         ok = $true; customers = @(Get-AsoCustomerRows); refreshHours = $(try { $rc = (Get-AsoConfig).refresh; if ($rc -and $rc.assessmentHours) { [double]$rc.assessmentHours } else { 6 } } catch { 6 })
         jobs = (@($script:ActiveJobs | Where-Object { -not $_.Info.quiet } | ForEach-Object { $_.Info }) + $script:JobHistory.ToArray())
         progress = $script:Progress; queue = $script:QueueText; sync = $script:SyncText
+        signin = (Get-AsoSignInWait)   # a sign-in waiting in the browser: the job tray offers to open its page again
         assessments = @(Get-AsoAssessmentCatalog | ForEach-Object { [pscustomobject]@{ id = $_.Id; title = $_.Title } })
         busy = (@($script:ActiveJobs | Where-Object { -not ($_.Info -and $_.Info.quiet) }).Count -gt 0)
         version = (Get-AsoLocalVersion); update = $(if ($script:UpdateInfo -and $script:UpdateInfo.available) { $script:UpdateInfo } else { $null })

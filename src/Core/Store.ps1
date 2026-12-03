@@ -24,12 +24,35 @@ function Get-AsoCustomersFromDisk([string]$f) {
     # an empty list is written as '[]' (older versions wrote an empty file): that is "no customers", NOT a damaged file - the backup must not bring removed customers back
     $txt = $null; try { $txt = [IO.File]::ReadAllText($f) } catch { }
     if ($null -ne $txt -and ($txt.Trim() -eq '' -or $txt.Trim() -eq '[]')) { return @() }
-    $raw = Read-AsoJson $f
-    if ($null -eq $raw) { $raw = Read-AsoJson ($f -replace '\.json$', '.backup.json'); if ($null -ne $raw) { Write-AsoLog 'customers.json could not be read - the last good copy (customers.backup.json) is used' 'WARN' } }
+    $raw = $null; $why = ''
+    if ($null -ne $txt) { try { $raw = $txt | ConvertFrom-Json -ErrorAction Stop } catch { $why = $_.Exception.Message } }
+    else { $raw = Read-AsoJson $f; if ($null -eq $raw) { $why = 'locked' } }   # another program (antivirus, backup, sync) held the file: Read-AsoJson retries
+    if ($null -eq $raw) {
+        $bf = $f -replace '\.json$', '.backup.json'; $raw = Read-AsoJson $bf
+        if ($null -ne $raw) {
+            if ($null -ne $txt -and $why) { Repair-AsoCustomerFile -Path $f -Backup $bf -Damaged $txt -Why $why }
+            elseif (-not $script:AsoCustWarnAt -or ((Get-Date) - $script:AsoCustWarnAt).TotalMinutes -ge 10) { $script:AsoCustWarnAt = Get-Date; Write-AsoLog 'customers.json could not be opened (locked by another program?) - the last good copy (customers.backup.json) is used for now' 'WARN' }
+        }
+    }
     if ($null -eq $raw) { return @() }
     @($raw) | Where-Object { $_ -and $_.TenantId }
 }
 
+function Repair-AsoCustomerFile([string]$Path, [string]$Backup, [string]$Damaged, [string]$Why) {
+    # customers.json can be read but is not valid JSON: put the last good copy back ONCE (it used to be re-read and warned about on every request, for good).
+    # The damaged file is kept next to it, so nothing is lost and the cause can be looked at. Only when the file is still the same damaged text (under the store lock).
+    try {
+        Invoke-AsoNamedLock 'store-customers' {
+            $now = $null; try { $now = [IO.File]::ReadAllText($Path) } catch { }
+            if ($now -ne $Damaged) { return }   # someone saved the list in the meantime
+            $keep = $Path -replace '\.json$', ".damaged-$((Get-Date).ToUniversalTime().ToString('yyyyMMdd-HHmmss')).json"
+            [IO.File]::WriteAllText($keep, $Damaged, (New-Object Text.UTF8Encoding($false)))
+            Save-AsoJson -Object ([IO.File]::ReadAllText($Backup)) -Path $Path -Raw
+            $script:AsoCustCache = $null
+            Write-AsoLog "customers.json was damaged ($(if ($Why.Length -gt 160) { $Why.Substring(0, 160) } else { $Why })) - restored from the last good copy (customers.backup.json); the damaged file was kept as $(Split-Path $keep -Leaf)" 'WARN'
+        } -LockTimeoutMs 3000
+    } catch { Write-AsoLog "customers.json is damaged and could not be restored yet: $($_.Exception.Message)" 'WARN' }
+}
 function Save-AsoCustomers([object[]]$Customers) {
     $script:AsoCustCache = $null
     $f = Get-AsoCustomerFile

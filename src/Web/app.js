@@ -114,6 +114,11 @@ function consentNotice(text, bad) {
   S.lastConsentMsg = bad ? text : ''; toast(text, !!bad);
   if (S.activeWz && S.activeWz.alive && S.activeWz.alive()) { S.activeWz.setStatus(text, bad ? 'warn' : ''); }
 }
+// The Microsoft sign-in page did not open, was closed, or is behind other windows: open it again (ALSecuro's local start page forwards to Microsoft; the same sign-in, no new request)
+function signinAgainBtn(si) {
+  var b = btn('Open the sign-in page again', 'sm', function () { var w = window.open(si.url, '_blank', 'noopener'); if (!w) { toast('The browser blocked the new tab - copy this address into the browser: ' + si.url, true); } });
+  b.title = 'Use this when no Microsoft sign-in page is open, or it was closed. ' + (si.step || ''); return b;
+}
 function waitConsentJobs(prefix, t0) {
   // waits for the browser sign-in job(s) and returns what really happened: { errors: [...] }
   return new Promise(function (resolve) {
@@ -122,7 +127,7 @@ function waitConsentJobs(prefix, t0) {
       freshState().then(function (st) {
         netOk(net); var js = (st.jobs || []).filter(function (j) { return j.name.indexOf(prefix) === 0 && Date.parse(j.started) >= t0 - 3000; });
         var run = js.filter(function (j) { return (j.state === 'running' || j.state === 'queued'); }).length; if (run) { seen = true; }
-        if (S.activeWz && S.activeWz.alive && S.activeWz.alive() && run) { S.activeWz.setStatus('Waiting for you in the browser window: sign in and accept the permissions there. (Cancel stops waiting.)  ' + Math.round((Date.now() - start) / 1000) + ' s', 'busy'); }
+        if (S.activeWz && S.activeWz.alive && S.activeWz.alive() && run) { S.activeWz.setStatus('Waiting for you in the browser window: sign in and accept the permissions there. No Microsoft page open? Use \'Open the sign-in page again\' in the job list at the bottom. (Cancel stops waiting.)  ' + Math.round((Date.now() - start) / 1000) + ' s', 'busy'); }
         if ((!run && (seen || Date.now() - start > 8000)) || Date.now() - start > 600000) { resolve({ errors: js.filter(function (j) { return j.state === 'failed' && j.error; }).map(function (j) { return j.error; }), timedOut: !!run }); }
         else { setTimeout(wait, 1500); }
       }).catch(function () { netRetry(net, wait, function () { resolve({ errors: [LOST_TEXT + ' The sign-in result is unknown - check the customer before you try again.'], timedOut: true }); return false; }); });
@@ -315,10 +320,10 @@ function updateChrome() {
   $('#progressfill').style.width = running.length ? (pr.value > 0 ? pr.value : 35) + '%' : '0';
   var tray = $('#jobtray');
   var queuedN = running.filter(function (j) { return j.state === 'queued'; }).length; running = running.filter(function (j) { return j.state === 'running'; });
-  var traySig = JSON.stringify([queuedN, running.map(function (j) { return j.id + j.name; }), pr.text || '', s.queue || '']);
+  var traySig = JSON.stringify([queuedN, running.map(function (j) { return j.id + j.name; }), pr.text || '', s.queue || '', s.signin ? s.signin.url : '']);
   if (S.traySig !== traySig) { S.traySig = traySig; tray.textContent = '';   // redrawn only when something changed: a click on "Cancel sign-in" is never lost to a redraw
   if (queuedN) { tray.appendChild(el('div', { class: 'job' }, [el('b', { text: queuedN + ' job' + (queuedN === 1 ? '' : 's') + ' waiting' }), el('span', { class: 'muted', text: 'At most a few run at the same time so the PC and Microsoft are not overloaded - the rest start automatically.' })])); }
-  running.forEach(function (j) { var kids = [el('b', {}, [el('span', { class: 'spin' }), document.createTextNode(j.name)]), el('span', { class: 'muted', text: pr.text || 'working...' })]; if (/sign-in|Enable changes|More permissions|Re-authenticate|Grant access/i.test(j.name)) { kids.push(btn('Cancel sign-in', 'sm', function () { api('POST', 'signin/cancel', {}); toast('Sign-in cancelled.'); })); } tray.appendChild(el('div', { class: 'job' }, kids)); });
+  running.forEach(function (j) { var isSign = /sign-in|Enable changes|More permissions|Re-authenticate|Grant access/i.test(j.name); var kids = [el('b', {}, [el('span', { class: 'spin' }), document.createTextNode(j.name)]), el('span', { class: 'muted', text: isSign && s.signin ? 'Waiting for you to sign in in the browser window (' + (s.signin.step || 'sign-in') + ').' : (pr.text || 'working...') })]; if (isSign) { if (s.signin && s.signin.url) { kids.push(signinAgainBtn(s.signin)); } kids.push(btn('Cancel sign-in', 'sm', function () { api('POST', 'signin/cancel', {}); toast('Sign-in cancelled.'); })); } tray.appendChild(el('div', { class: 'job' }, kids)); });
   if (s.queue && /^(Running|Queued)/.test(s.queue)) { tray.appendChild(el('div', { class: 'job' }, [el('b', { text: 'Console queue' }), el('span', { class: 'muted', text: s.queue })])); } }
   try { msgFromJobs(s.jobs); msgBadge(); } catch (e) { }
   var al = S.cache.alertsHigh; $$nav('alerts', al ? 'Alerts (' + al + ')' : 'Alerts');

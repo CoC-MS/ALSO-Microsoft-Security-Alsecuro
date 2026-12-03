@@ -1039,7 +1039,7 @@ $h5sb = { Use-AsoRefreshLock 'Ipps|Ipps|h5test' { $s = Get-AsoAuthState; if (-no
 $h5j = @(1, 2 | ForEach-Object { Start-AsoJob -Name "h5-$_" -Script $h5sb })
 $h5t0 = Get-Date; while (@($h5j | Where-Object { -not $_.Handle.IsCompleted }).Count -and ((Get-Date) - $h5t0).TotalSeconds -lt 120) { [Threading.Thread]::Sleep(200) }
 $h5Err = @($h5j | ForEach-Object { (Get-AsoJobState $_).Error } | Where-Object { $_ })
-$h5Ok = [int]$h5s['H5N'] -eq 1 -and -not $h5Err.Count -and (Get-Content (Join-Path $root 'src/Core/Auth.ps1') -Raw) -match 'Use-AsoRefreshLock "Ipps\|\$key"'
+$h5Ok = [int]$h5s['H5N'] -eq 1 -and -not $h5Err.Count -and (Get-Content (Join-Path $root 'src/Core/Auth.ps1') -Raw) -match 'Use-AsoRefreshLock "Ipps\|\$key"' -and (Get-Content (Join-Path $root 'src/Core/Auth.ps1') -Raw) -notmatch 'function Use-AsoRefreshLock\(\[string\]\$Key'
 Write-Host ("API audit H5: renewals under one lock={0} (renewals done={1}{2})" -f $h5Ok, [int]$h5s['H5N'], $(if ($h5Err.Count) { '; errors: ' + ($h5Err -join ' | ') }))
 if (-not $h5Ok) { Write-Host '  API audit H5 check FAILED' -ForegroundColor Red; $fail++ }
 # ---- API audit H1: a job where customers failed is never plain success ----
@@ -1085,4 +1085,60 @@ $script:ApplyStops.Remove('901'); $script:ApplyStops.Remove('902')
 $h6Ok = $h6one -and $h6all -and (Get-Content (Join-Path $root 'src/Server/Api.ps1') -Raw) -notmatch '\$script:ApplyStop\.stop = \$false'
 Write-Host ("API audit H6: stop targets its own run={0}; stop without id stops all={1}" -f $h6one, $h6all)
 if (-not $h6Ok) { Write-Host '  API audit H6 check FAILED' -ForegroundColor Red; $fail++ }
+# ---- Sign-in fix: a Purview token is renewed from the customer's own Purview sign-in (the lock must not hide the session key) ----
+foreach ($ipFn in 'Get-AsoIppsToken', 'Get-AsoIppsSessionKey', 'Use-AsoRefreshLock') { $ipAst = ([Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'src/Core/Auth.ps1'), [ref]$null, [ref]$null)).Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $ipFn }, $true); . ([scriptblock]::Create($ipAst.Extent.Text)) }   # earlier sections stub these out
+$ipT = [pscustomobject]@{ TenantId = '7c0ffee0-0000-4000-8000-00000000abcd'; DisplayName = 'Ipps Renew Test'; Source = 'Direct'; Via = '' }; $ipSt = Get-AsoAuthState; $ipTid = $ipT.TenantId
+$ipSt.Sessions["Ipps|$ipTid"] = @{ RefreshToken = 'rt-ipps-1'; ClientId = 'fb78d390-0c51-40cd-8e17-fdbfab77341b'; Account = 'admin@test'; HomeTenantId = $ipTid }; $ipSt.Tokens.Remove("Ipps|$ipTid|ipps")
+$script:ipBody = $null; function Invoke-RestMethod { param($TimeoutSec, $Method, $Uri, $Body) $script:ipBody = $Body; [pscustomobject]@{ access_token = 'at-ipps-new'; refresh_token = 'rt-ipps-2'; expires_in = 3600 } }
+$ipTok = Get-AsoIppsToken $ipT
+$ipOk1 = $ipTok -and $ipTok.AccessToken -eq 'at-ipps-new' -and $script:ipBody.refresh_token -eq 'rt-ipps-1' -and $ipSt.Sessions["Ipps|$ipTid"].RefreshToken -eq 'rt-ipps-2'
+# an expired Purview sign-in is forgotten under ITS key (not a lock name)
+$ipSt.Tokens.Remove("Ipps|$ipTid|ipps")
+function Invoke-RestMethod { param($TimeoutSec, $Method, $Uri, $Body) $e = [Microsoft.PowerShell.Commands.HttpResponseException]::new('400', [Net.Http.HttpResponseMessage]::new([Net.HttpStatusCode]400)); $r = [Management.Automation.ErrorRecord]::new($e, 'x', 'InvalidOperation', $null); $r.ErrorDetails = [Management.Automation.ErrorDetails]::new('{"error":"invalid_grant","error_description":"AADSTS700082: The refresh token has expired"}'); throw $r }
+$ipTok2 = Get-AsoIppsToken $ipT
+$ipOk2 = -not $ipTok2 -and -not $ipSt.Sessions.ContainsKey("Ipps|$ipTid")
+Remove-Item function:Invoke-RestMethod; $ipSt.Tokens.Remove("Ipps|$ipTid|ipps"); $ipSt.Sessions.Remove("Ipps|$ipTid")
+Write-Host ("Sign-in fix: Purview token renewed from the session={0}; expired Purview sign-in forgotten={1}" -f $ipOk1, $ipOk2)
+if (-not ($ipOk1 -and $ipOk2)) { Write-Host '  Purview renewal check FAILED' -ForegroundColor Red; $fail++ }
+# ---- Sign-in fix: a new customer's first assessment waits until its sign-in chain (Azure, Exchange, Purview) has finished ----
+$aaSaved = @($script:ActiveJobs); $script:ActiveJobs.Clear()
+$aaIdle = Test-AsoAutoAssessWait
+[void]$script:ActiveJobs.Add([pscustomobject]@{ Name = 'Customer sign-in (browser)' }); $aaSign = Test-AsoAutoAssessWait; $script:ActiveJobs.Clear()
+[void]$script:ActiveJobs.Add([pscustomobject]@{ Name = 'Re-authenticate Contoso' }); $aaRe = Test-AsoAutoAssessWait; $script:ActiveJobs.Clear()
+[void]$script:ActiveJobs.Add([pscustomobject]@{ Name = 'Alerts (auto)' }); $aaOther = Test-AsoAutoAssessWait; $script:ActiveJobs.Clear()
+foreach ($x in $aaSaved) { [void]$script:ActiveJobs.Add($x) }
+$aaOk = -not $aaIdle -and $aaSign -and $aaRe -and -not $aaOther
+Write-Host ("Sign-in fix: first assessment waits for a running sign-in={0}" -f $aaOk)
+if (-not $aaOk) { Write-Host '  auto-assessment wait check FAILED' -ForegroundColor Red; $fail++ }
+# ---- Sign-in fix: a damaged customers.json is restored from the last good copy once (not warned about on every request) ----
+$cjF = Get-AsoCustomerFile; $cjB = $cjF -replace '\.json$', '.backup.json'; $cjOrig = [IO.File]::ReadAllText($cjF); $cjOrigB = if (Test-Path $cjB) { [IO.File]::ReadAllText($cjB) } else { $null }
+$cjList = '[{"TenantId":"11111111-aaaa-4aaa-8aaa-000000000001","DisplayName":"Backup Customer"}]'
+[IO.File]::WriteAllText($cjB, $cjList); [IO.File]::WriteAllText($cjF, '[{"TenantId":"11111111-aaaa-4aaa-8aaa-0000000000'); $script:AsoCustCache = $null
+$cj1 = @(Get-AsoCustomers)
+$cjFixed = [IO.File]::ReadAllText($cjF) -match 'Backup Customer'; $cjKept = @(Get-ChildItem (Split-Path $cjF) -Filter 'customers.damaged-*.json')
+$cj2 = @(Get-AsoCustomers)
+$cjOk = $cj1.Count -eq 1 -and $cj1[0].DisplayName -eq 'Backup Customer' -and $cjFixed -and $cjKept.Count -eq 1 -and [IO.File]::ReadAllText($cjKept[0].FullName) -match '0000000000$' -and $cj2.Count -eq 1
+# an empty list is still "no customers" (the backup must not bring removed customers back)
+[IO.File]::WriteAllText($cjF, '[]'); $script:AsoCustCache = $null; $cjEmpty = @(Get-AsoCustomers).Count -eq 0
+$cjKept | Remove-Item -Force; [IO.File]::WriteAllText($cjF, $cjOrig); if ($null -ne $cjOrigB) { [IO.File]::WriteAllText($cjB, $cjOrigB) } else { Remove-Item $cjB -Force }; $script:AsoCustCache = $null
+Write-Host ("Sign-in fix: damaged customers.json restored once from the backup={0}; empty list stays empty={1}" -f $cjOk, $cjEmpty)
+if (-not ($cjOk -and $cjEmpty)) { Write-Host '  customers.json repair check FAILED' -ForegroundColor Red; $fail++ }
+# ---- Sign-in fix: a refresh token Microsoft refused is not sent again (once per sign-in, one log line); a new sign-in works again ----
+foreach ($dtFn in 'Get-AsoToken', 'Invoke-AsoRefreshToken') { $dtAst = ([Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'src/Core/Auth.ps1'), [ref]$null, [ref]$null)).Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $dtFn }, $true); . ([scriptblock]::Create($dtAst.Extent.Text)) }
+$dtT = [pscustomobject]@{ TenantId = '7c0ffee0-0000-4000-8000-0000000dead1'; DisplayName = 'Dead Token Test'; Source = 'Direct'; Via = '' }; $dtSt = Get-AsoAuthState; $dtK = "Graph|$($dtT.TenantId)"
+$dtSt.Sessions[$dtK] = @{ RefreshToken = 'rt-dead'; ClientId = 'cid'; Account = 'a'; HomeTenantId = $dtT.TenantId }; $dtSt.Tokens.Remove("$dtK|graph"); $dtSt.NeedsReauth.Remove($dtK)
+$dtH = $script:AsoHttpHandler; $script:AsoHttpHandler = $null; $script:dtN = 0
+function Invoke-RestMethod { param($TimeoutSec, $Method, $Uri, $Body) $script:dtN++; if ($Body.refresh_token -eq 'rt-dead') { $e = [Exception]::new('bad'); $er = [Management.Automation.ErrorRecord]::new($e, 'x', 'NotSpecified', $null); $er.ErrorDetails = [Management.Automation.ErrorDetails]::new('{"error":"invalid_grant","error_description":"AADSTS70000: Provided grant is invalid or malformed."}'); throw $er }; [pscustomobject]@{ access_token = 'at-new'; refresh_token = 'rt-new2'; expires_in = 3600 } }
+$dtE = @(); foreach ($i in 1..3) { try { [void](Get-AsoToken -Tenant $dtT -Resource graph) } catch { $dtE += [string]$_.Exception.Message } }
+$dtOnce = $script:dtN -eq 1 -and $dtE.Count -eq 3 -and @($dtE | Where-Object { $_ -match '^NeedsReauth' }).Count -eq 3
+$dtSt.Sessions[$dtK] = @{ RefreshToken = 'rt-fresh'; ClientId = 'cid'; Account = 'a'; HomeTenantId = $dtT.TenantId }   # what a new sign-in does
+$dtTok = $null; try { $dtTok = Get-AsoToken -Tenant $dtT -Resource graph } catch { }
+$dtAgain = $dtTok -eq 'at-new' -and $script:dtN -eq 2
+Remove-Item function:Invoke-RestMethod; $script:AsoHttpHandler = $dtH; $dtSt.Sessions.Remove($dtK); $dtSt.Tokens.Remove("$dtK|graph"); $dtSt.NeedsReauth.Remove($dtK)
+# the GUI learns where a waiting sign-in page is (and never after its time-out)
+$dtSt.SignInWait = @{ url = 'http://localhost:51234/aso-start'; step = 'Sign-in complete'; since = (Get-Date).ToUniversalTime().ToString('o'); timeoutSec = 300 }; $dtW1 = Get-AsoSignInWait
+$dtSt.SignInWait = @{ url = 'http://localhost:51234/aso-start'; step = 'x'; since = (Get-Date).AddMinutes(-20).ToUniversalTime().ToString('o'); timeoutSec = 300 }; $dtW2 = Get-AsoSignInWait; $dtSt.SignInWait = $null
+$dtWait = $dtW1.url -eq 'http://localhost:51234/aso-start' -and $null -eq $dtW2 -and (Get-AsoApiState).PSObject -ne $null
+Write-Host ("Sign-in fix: refused refresh token sent once (calls={0})={1}; new sign-in renews={2}; waiting sign-in page shown to the GUI={3}" -f $script:dtN, $dtOnce, $dtAgain, $dtWait)
+if (-not ($dtOnce -and $dtAgain -and $dtWait)) { Write-Host '  dead token / sign-in wait check FAILED' -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }
