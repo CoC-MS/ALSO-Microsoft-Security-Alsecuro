@@ -208,3 +208,26 @@ select{min-height:32px}
 @media (max-width:600px){.ditems{grid-template-columns:1fr}}
 .tstable{table-layout:fixed}.tstable td{max-width:none;vertical-align:top}.tstable select{width:100%;max-width:100%;text-overflow:ellipsis}
 .tsnote{font-size:12px;line-height:1.4;margin-top:3px}
+
+/* customer status filters + GDAP onboarding panel */
+.chipbar{display:flex;flex-wrap:wrap;gap:8px;margin:4px 0 12px}
+.fchip{display:inline-flex;align-items:center;gap:8px;border:1px solid var(--line);background:var(--panel);color:var(--text);border-radius:999px;padding:5px 8px 5px 14px;font:inherit;font-size:13px;font-weight:600;cursor:pointer}
+.fchip b{min-width:26px;text-align:center;border-radius:999px;padding:1px 8px;background:var(--panel2);font-size:12px}
+.fchip:hover{border-color:var(--accent)}.fchip.on{border-color:var(--accent);background:var(--soft);color:var(--accent)}
+.fchip.fc-conn b,.fchip.fc-crit b{background:var(--badbg);color:var(--bad)}.fchip.fc-attn b{background:var(--warnbg);color:var(--warn)}.fchip.fc-ok b{background:var(--okbg);color:var(--ok)}
+.fchip:focus-visible,.gdapstat:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+td .small{font-size:12px;line-height:1.35;margin-top:3px;max-width:260px}
+.gdapcard{padding:16px 20px}.gdaphead{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px}.gdaphead h2{margin:0}.gdaphead .btn{margin:0}
+.gdapgrid{display:flex;flex-wrap:wrap;gap:8px}
+.gdapstat{display:inline-flex;align-items:center;gap:8px;border:1px solid var(--line);background:var(--panel);color:var(--text);border-radius:12px;padding:6px 12px;font:inherit;font-size:13px;cursor:pointer}
+.gdapstat:hover,.gdapstat.on{border-color:var(--accent);background:var(--soft)}
+.gdapdet{margin-top:10px}.gdapdet summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:13px}.gdapsteps{margin:8px 0 0;padding-left:4px;list-style:none}.gdapsteps li{margin:4px 0;font-size:13px}
+
+/* dashboard: needs-attention strip */
+.opsh{margin:6px 0 8px}
+.opsstrip{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin-bottom:14px}
+.opscard{background:var(--panel);border:1px solid var(--line);border-left:5px solid var(--line);border-radius:14px;padding:12px 14px;cursor:pointer;box-shadow:var(--shadow)}
+.opscard:hover{border-color:var(--accent)}.opscard:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.opscard.bad{border-left-color:var(--bad)}.opscard.warn{border-left-color:var(--warn)}.opscard.ok{border-left-color:var(--ok)}.opscard.info{border-left-color:var(--accent)}
+.opsv{font-size:26px;font-weight:700;line-height:1.1}.opscard.bad .opsv{color:var(--bad)}.opscard.na .opsv{color:var(--muted)}
+.opsl{font-weight:600;margin-top:2px}.opss{color:var(--muted);font-size:12px;line-height:1.35;margin-top:3px}

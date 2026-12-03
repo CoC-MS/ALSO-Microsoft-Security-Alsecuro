@@ -617,7 +617,100 @@ function sessionCell(td, r) {
 }
 function ageText(v) { if (v === null || v === undefined || v === '') { return 'never'; } if (v < 2) { return 'just now'; } if (v < 60) { return v + ' min ago'; } if (v < 1440) { return Math.round(v / 60) + ' h ago'; } return Math.round(v / 1440) + ' d ago'; }
 function hot(n, cls) { return function (td, r) { var v = r[n]; if (v === null || v === undefined || v === '') { td.textContent = '-'; return; } td.appendChild(el('span', { class: (v > 0 ? cls : 'zero'), text: String(v) })); }; }
-var CUSTCOLS = [{ k: 'name', l: 'Customer' }, { k: 'domain', l: 'Domain' }, { k: 'source', l: 'Source' }, { k: 'session', l: 'Sign-in', render: sessionCell }, { k: 'plan', l: 'Licence plan' }, { k: 'azureStatus', l: 'Azure', render: azureCell }, { k: 'lastAssessed', l: 'Last assessed', render: lastAssessedCell }, { k: 'score', l: 'Findings score (100 = no findings)', t: 'score' }, { k: 'critical', l: 'Critical', num: true }, { k: 'high', l: 'High', num: true }, { k: 'tenantId', l: 'Report', render: reportCell }];
+/* ---------- customer status: derived ONLY from data the console really has (never guessed) ---------- */
+var CSTAT = { conn: { l: 'Connection issue', c: 'badge b-bad', r: 0 }, crit: { l: 'Critical', c: 'badge b-bad', r: 1 }, attn: { l: 'Attention required', c: 'badge b-warn', r: 2 }, none: { l: 'Not assessed', c: 'badge', r: 3 }, ok: { l: 'Healthy', c: 'badge b-ok', r: 4 } };
+var CSTAT_ORDER = ['conn', 'crit', 'attn', 'none', 'ok'];
+var GDAP_WAIT = ['approvalPending', 'created', 'approved', 'activating'], GDAP_ENDED = ['expired', 'terminated', 'terminationRequested', 'terminating', 'none'];
+function custStatus(c) {
+  var hrs = (S.state && S.state.refreshHours) || 4, conn = [], at = [];
+  if (c.session && c.session !== 'Signed in' && c.session !== 'Demo') { conn.push(c.session); }
+  if (c.gdapText && c.action !== 'gdap') { conn.push('GDAP ' + (c.gdapStatus === 'none' ? 'relationship missing' : c.gdapStatus)); }
+  if (c.blocked) { conn.push('Sign-in refused by the customer'); }
+  if (conn.length) { return { key: 'conn', why: conn }; }
+  if (c.missingPerms) { at.push('Missing app permissions'); }
+  if (c.gdapMissingRoles) { at.push('Missing GDAP roles'); }
+  if (c.gdapDaysLeft !== null && c.gdapDaysLeft !== undefined && c.gdapDaysLeft <= 30) { at.push('GDAP ends in ' + Math.max(0, c.gdapDaysLeft) + ' d'); }
+  if (c.refreshError) { at.push('Last refresh failed'); }
+  if (c.lastAssessed && c.ageMinutes !== null && c.ageMinutes !== undefined && c.ageMinutes > hrs * 2 * 60) { at.push('Data ' + Math.round(c.ageMinutes / 60) + ' h old'); }
+  if (!c.lastAssessed) { return { key: 'none', why: ['Never assessed'].concat(at) }; }
+  if (Number(c.critical) > 0) { return { key: 'crit', why: [c.critical + ' critical finding(s)'].concat(Number(c.high) > 0 ? [c.high + ' high'] : []).concat(at) }; }
+  if (Number(c.high) > 0) { at.unshift(c.high + ' high finding(s)'); }
+  if (at.length) { return { key: 'attn', why: at }; }
+  return { key: 'ok', why: ['Connected, assessed, no critical or high findings'] };
+}
+function withStatus(rows) { return rows.map(function (c) { var s = custStatus(c); return Object.assign({}, c, { statusKey: s.key, statusRank: CSTAT[s.key].r, statusWhy: s.why.join('; ') }); }); }
+function statusCell(td, r) { var d = CSTAT[r.statusKey] || CSTAT.none; td.appendChild(el('span', { class: d.c, text: d.l, title: r.statusWhy || '' })); if (r.statusWhy && r.statusKey !== 'ok') { td.appendChild(el('div', { class: 'muted small', text: r.statusWhy })); } }
+/* GDAP onboarding buckets (Customers page panel and filters) */
+var GDAP_BUCKETS = [
+  ['gdap:ok', 'Connected', 'b-ok', function (c) { return c.session === 'Signed in' && !c.gdapText && !c.blocked; }],
+  ['gdap:wait', 'Awaiting approval / activation', 'b-warn', function (c) { return GDAP_WAIT.indexOf(c.gdapStatus) >= 0; }],
+  ['gdap:ended', 'Expired, terminated or missing', 'b-bad', function (c) { return GDAP_ENDED.indexOf(c.gdapStatus) >= 0; }],
+  ['gdap:roles', 'Missing GDAP roles', 'b-warn', function (c) { return !!c.gdapMissingRoles; }],
+  ['gdap:refused', 'Sign-in refused by customer', 'b-warn', function (c) { return !!c.blocked; }],
+  ['gdap:partner', 'Partner sign-in needed', 'b-bad', function (c) { return c.session === 'Partner sign-in needed' || c.session === 'Partner re-auth needed'; }]];
+function isGdapRow(c) { return c.source === 'GDAP' || !!c.gdapStatus; }
+function isStaleRow(c) { var hrs = (S.state && S.state.refreshHours) || 4; return c.statusKey !== 'conn' && (!c.lastAssessed || !!c.refreshError || (c.ageMinutes !== null && c.ageMinutes !== undefined && c.ageMinutes > hrs * 2 * 60)); }
+function custFilterFn(f) {
+  if (!f) { return function () { return true; }; }
+  if (f === 'stale') { return isStaleRow; }
+  if (CSTAT[f]) { return function (c) { return c.statusKey === f; }; }
+  var b = GDAP_BUCKETS.filter(function (x) { return x[0] === f; })[0]; if (b) { return function (c) { return isGdapRow(c) && b[3](c); }; }
+  return function () { return true; };
+}
+function custFilterLabel(f) { if (CSTAT[f]) { return CSTAT[f].l; } if (f === 'stale') { return 'Not assessed or outdated'; } var b = GDAP_BUCKETS.filter(function (x) { return x[0] === f; })[0]; return b ? 'GDAP: ' + b[1] : 'All'; }
+/* Dashboard 'Needs attention' strip: operational health from the real customer rows, job history and alert counter */
+function drawOpsStrip() {
+  var box = view.dops; if (!box) { return; }
+  var all = withStatus(customerRows()), jobs = (S.state && S.state.jobs) || [], since = Date.now() - 864e5;
+  var failed = jobs.filter(function (j) { var t = Date.parse(j.finished || j.started || ''); return j.state === 'failed' && (isNaN(t) || t >= since); });
+  var al = S.cache.alertsHigh, cnt = function (k) { return all.filter(function (c) { return c.statusKey === k; }).length; };
+  var sig = JSON.stringify([all.map(function (c) { return [c.tenantId, c.statusKey, isStaleRow(c)]; }), failed.length, al]); if (view.dopsSig === sig) { return; } view.dopsSig = sig;
+  box.textContent = '';
+  if (!all.length) { box.appendChild(note('No customers yet - add customers on the Customers page (GDAP partner sign-in or a direct sign-in), or load the demo customers.')); return; }
+  var stale = all.filter(isStaleRow).length;
+  function card(label, val, sev, sub, go) {
+    var n = el('div', { class: 'opscard ' + sev, role: 'button', tabindex: '0', title: sub }, [el('div', { class: 'opsv', text: String(val) }), el('div', { class: 'opsl', text: label }), el('div', { class: 'opss', text: sub })]);
+    n.onclick = go; n.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } }; box.appendChild(n);
+  }
+  var nc = cnt('conn'), ncr = cnt('crit'), nok = cnt('ok');
+  card('Connection issues', nc, nc ? 'bad' : 'ok', nc ? 'Sign-in, GDAP or approval needed - their data cannot refresh' : 'Every customer is connected', function () { setCustFilter('conn'); });
+  card('Customers with critical findings', ncr, ncr ? 'bad' : 'ok', ncr ? 'Open the list, then the report of each customer' : 'No critical findings in the assessed customers', function () { setCustFilter('crit'); });
+  card('Not assessed or outdated', stale, stale ? 'warn' : 'ok', stale ? 'Never assessed, last refresh failed, or data older than ' + (2 * ((S.state && S.state.refreshHours) || 4)) + ' h' : 'All data is current', function () { setCustFilter('stale'); });
+  card('High and critical alerts', al === null || al === undefined ? 'n/a' : al, al === null || al === undefined ? 'na' : (al ? 'bad' : 'ok'), al === null || al === undefined ? 'Not available yet - alerts are read from signed-in customers' : (al ? 'Open Defender alerts across customers' : 'No open high or critical alerts'), function () { location.hash = '#alerts'; });
+  card('Failed operations (24 h)', failed.length, failed.length ? 'warn' : 'ok', failed.length ? failed.slice(0, 3).map(function (j) { return j.name; }).join(', ') + (failed.length > 3 ? '...' : '') : 'Nothing failed since this console started', function () { location.hash = '#settings'; });
+  card('Healthy customers', nok + ' / ' + all.length, nok === all.length ? 'ok' : 'info', 'Connected, assessed, no critical or high findings', function () { setCustFilter('ok'); });
+}
+function setCustFilter(f) { saveUi({ custFilter: f || '' }); S.cache.custSig = null; if (S.page !== 'customers') { location.hash = '#customers'; } else { refreshPage(); } }
+function drawCustChips(all, cf) {
+  var box = view.custChips; if (!box) { return; } box.textContent = '';
+  if (!all.length) { return; }
+  var cnt = {}; all.forEach(function (c) { cnt[c.statusKey] = (cnt[c.statusKey] || 0) + 1; });
+  function chip(key, label, n, cls) { var b = el('button', { type: 'button', class: 'fchip' + (cf === key ? ' on' : '') + (cls ? ' ' + cls : ''), 'aria-pressed': cf === key ? 'true' : 'false', onclick: function () { setCustFilter(cf === key ? '' : key); } }, [el('span', { text: label }), el('b', { text: String(n) })]); box.appendChild(b); }
+  chip('', 'All customers', all.length, '');
+  CSTAT_ORDER.forEach(function (k) { chip(k, CSTAT[k].l, cnt[k] || 0, 'fc-' + k); });
+  if (cf && !CSTAT[cf]) { chip(cf, custFilterLabel(cf), all.filter(custFilterFn(cf)).length, 'fc-gdap'); }
+}
+function drawGdapPanel(all, cf) {
+  var box = view.gdapBox; if (!box) { return; } box.textContent = '';
+  var g = all.filter(isGdapRow); if (!g.length) { return; }
+  var card = el('div', { class: 'card gdapcard' });
+  var ok = g.filter(GDAP_BUCKETS[0][3]).length;
+  card.appendChild(el('div', { class: 'gdaphead' }, [el('h2', { text: 'GDAP onboarding' }), el('span', { class: 'muted', text: ok + ' of ' + g.length + ' GDAP customer(s) fully connected' }), el('span', { class: 'spacer' }), btn('Partner sign-in again', 'sm primary', function () { act('partner'); })]));
+  var grid = el('div', { class: 'gdapgrid' });
+  GDAP_BUCKETS.forEach(function (b) {
+    var n = g.filter(b[3]).length; if (!n && b[0] !== 'gdap:ok') { return; }
+    grid.appendChild(el('button', { type: 'button', class: 'gdapstat' + (cf === b[0] ? ' on' : ''), title: 'Show only these customers', onclick: function () { setCustFilter(cf === b[0] ? '' : b[0]); } }, [el('b', { class: 'badge ' + b[2], text: String(n) }), el('span', { text: b[1] })]));
+  });
+  card.appendChild(grid);
+  var steps = el('ol', { class: 'gdapsteps' });
+  [['Relationship', 'In Partner Center (Customers > Admin relationships) create a GDAP relationship with at least Global Reader and Security Reader, and have a Global Administrator of the customer approve it.'],
+   ['Partner sign-in', 'Press Partner sign-in: ALSecuro imports every customer and reads each relationship (active, awaiting approval, expired) and its roles.'],
+   ['Approve the app', 'For a customer showing Needs approval, press Grant access once. After that the customer is assessed automatically.']].forEach(function (x, i) { steps.appendChild(el('li', {}, [el('b', { text: (i + 1) + '. ' + x[0] + ': ' }), document.createTextNode(x[1])])); });
+  var det = el('details', { class: 'gdapdet' }, [el('summary', { text: 'How GDAP onboarding works' }), steps]);
+  card.appendChild(det);
+  box.appendChild(card);
+}
+var CUSTCOLS = [{ k: 'name', l: 'Customer' }, { k: 'statusRank', l: 'Status', render: statusCell }, { k: 'domain', l: 'Domain' }, { k: 'source', l: 'Source' }, { k: 'session', l: 'Sign-in', render: sessionCell }, { k: 'plan', l: 'Licence plan' }, { k: 'azureStatus', l: 'Azure', render: azureCell }, { k: 'lastAssessed', l: 'Last assessed', render: lastAssessedCell }, { k: 'score', l: 'Findings score (100 = no findings)', t: 'score' }, { k: 'critical', l: 'Critical', num: true }, { k: 'high', l: 'High', num: true }, { k: 'tenantId', l: 'Report', render: reportCell }];
 var DASHCOLS = [{ k: 'name', l: 'Customer' }, { k: 'secureScore', go: function (r) { openReport(r.tenantId, 'SecureScore'); }, l: 'Secure Score %', num: true, render: function (td, r) { var v = r.secureScore; if (v === null || v === undefined) { td.textContent = '-'; return; } td.appendChild(el('span', { class: 'score ' + (v >= 70 ? 'ok' : v >= 50 ? 'warn' : 'bad'), text: String(Math.round(v)) })); } }, { k: 'score', go: function (r) { openReport(r.tenantId); }, l: 'Findings score (100 = no findings)', t: 'score' }, { k: 'critical', go: function (r) { dashDetail(r.name, 'f:Critical', r.tenantId); }, l: 'Critical', num: true, render: hot('critical', 'hotc') }, { k: 'high', go: function (r) { dashDetail(r.name, 'f:High', r.tenantId); }, l: 'High', num: true, render: hot('high', 'hoth') }, { k: 'alertsHigh', go: function (r) { location.hash = '#alerts'; }, l: 'High alerts', num: true, render: hot('alertsHigh', 'hotc') }, { k: 'vulnCritical', go: function (r) { dashDetail(r.name, 'drill:vulnCritical', r.tenantId); }, l: 'Critical CVEs', num: true, render: hot('vulnCritical', 'hotc') }, { k: 'vulnHigh', go: function (r) { dashDetail(r.name, 'drill:vulnHigh', r.tenantId); }, l: 'High CVEs', num: true, render: hot('vulnHigh', 'hoth') }, { k: 'globalAdmins', go: function (r) { dashDetail(r.name, 'drill:globalAdmins', r.tenantId); }, l: 'Global admins (active)', num: true, render: hot('globalAdmins', 'hoth') }, { k: 'gaEligible', go: function (r) { dashDetail(r.name, 'drill:gaEligible', r.tenantId); }, l: 'Global admins (eligible, PIM)', num: true }, { k: 'adminNoPhish', go: function (r) { dashDetail(r.name, 'drill:adminNoPhish', r.tenantId); }, l: 'Admins w/o phishing-resistant MFA', num: true, render: hot('adminNoPhish', 'hotc') }, { k: 'permPriv', go: function (r) { dashDetail(r.name, 'drill:permPriv', r.tenantId); }, l: 'Permanent privileged roles', num: true, render: hot('permPriv', 'hoth') }, { k: 'criticalApps', go: function (r) { dashDetail(r.name, 'drill:criticalApps', r.tenantId); }, l: 'Apps with critical permissions', num: true, render: hot('criticalApps', 'hotc') }, { k: 'appsOwners', go: function (r) { openReport(r.tenantId, 'EnterpriseApps'); }, l: 'Apps with owners', num: true }, { k: 'drift', go: function (r) { dashDetail(r.name, 'drill:tsDrift', r.tenantId); }, l: 'Tenant settings off baseline', num: true }, { k: 'tsHigh', go: function (r) { dashDetail(r.name, 'drill:tsHigh', r.tenantId); }, l: 'High-risk settings', num: true, render: hot('tsHigh', 'hotc') }, { k: 'mfaPct', go: function (r) { openReport(r.tenantId, 'AuthMethods'); }, l: 'MFA %', num: true }, { k: 'azure', go: function (r) { dashDetail(r.name, 'drill:azureFindings', r.tenantId); }, l: 'Azure' }, { k: 'ageMinutes', l: 'Updated', f: function (v) { return ageText(v); } }, { k: 'plan', l: 'Licence plan' }, { k: 'tenantId', l: 'Report', render: reportCell }];
 
 /* ---------- Alerts: Defender-style filters ---------- */
@@ -1223,7 +1316,10 @@ var pageBuilders = {
   customers: function (m) {
     m.appendChild(heading('CUSTOMERS', 'Customers', 'Select the customers the other pages work on. Sign-ins are remembered encrypted on this PC (read-only) - see Security info for exactly where.'));
     m.appendChild(el('div', { class: 'toolbar' }, [btn('+ Sign in to a customer', 'primary', function () { act('signin'); }), btn('Partner sign-in (GDAP import)', '', function () { act('partner'); }), btn('Connect Azure for GDAP customers', '', function () { modal('Azure for GDAP customers', 'One Azure sign-in with your PARTNER account reaches the Azure of every GDAP customer: Azure plan (CSP) subscriptions through GDAP / Admin Agents and subscriptions where your partner group has an Azure role. ALSecuro then checks every GDAP customer and shows in the Azure column who has Azure. Nothing is changed.', { ok: 'Sign in and check', cancel: 'Cancel' }).then(function (ok) { if (ok) { act('partner/azure'); } }); }), btn('Assess selected', '', function () { var s = needSel(); if (s.length) { act('assess', { tenantIds: s, skipSignedOut: true }); } }), btn('Assess all', '', function () { act('assess', { all: true, skipSignedOut: true }); }), btn('Load demo customers', '', function () { act('demo'); }), btn('Remove selected', 'danger', function () { var s = needSel(); if (s.length) { act('remove', { tenantIds: s }); } }), btn('Sign out everywhere', '', function () { act('signout'); })]));
-    view.tbl = makeTable({ key: 'tenantId', select: 'multi', columns: CUSTCOLS, empty: 'No customers yet. Sign in to a customer, import your GDAP customers, or load the demo customers.', onChange: function (ids) { S.selected = {}; ids.forEach(function (i) { S.selected[i] = true; }); persistSelected(); updateChrome(); } });
+    view.gdapBox = el('div'); m.appendChild(view.gdapBox);
+    view.custChips = el('div', { class: 'chipbar', role: 'toolbar', 'aria-label': 'Filter customers by status' }); m.appendChild(view.custChips);
+    // a filter hides rows: customers selected but hidden by the filter stay selected (only the visible ones change)
+    view.tbl = makeTable({ key: 'tenantId', select: 'multi', columns: CUSTCOLS, empty: 'No customers yet. Sign in to a customer, import your GDAP customers, or load the demo customers.', onChange: function (ids) { var vis = {}; (view.custVisible || []).forEach(function (c) { vis[c.tenantId] = true; }); var keep = Object.keys(S.selected || {}).filter(function (i) { return !vis[i]; }); S.selected = {}; keep.concat(ids).forEach(function (i) { S.selected[i] = true; }); persistSelected(); updateChrome(); } });
     m.appendChild(view.tbl.el);
     view.custwarn = el('div'); m.appendChild(view.custwarn);
     m.appendChild(note('Direct customers that need a new sign-in show a Re-authenticate button. GDAP customers never need one - they use your partner sign-in.'));
@@ -1231,6 +1327,7 @@ var pageBuilders = {
   dashboard: function (m) {
     var head = el('div', { class: 'dashhead' }, [heading('OVERVIEW', 'Security posture across your customers', null), el('div', { class: 'toolbar' }, [btn('Refresh now', 'primary', function () { act('assess', { all: true, skipSignedOut: true, limitToGranted: true }).then(function (r) { if (r && r.ok !== false && !r.message) { toast('Refreshing all signed-in customers in the background - nothing opens, the dashboard updates by itself.'); } }); }), btn('Printable report', '', function () { var w = null; try { w = window.open('about:blank', '_blank'); } catch (e) { w = null; } toast('Building the printable report in the background...'); api('POST', 'dashboard', {}).then(awaitAsync).then(function (r) { if (r && r.ok !== false && r.url) { if (w) { w.location = r.url; } else { location.href = r.url; } } else { try { w.close(); } catch (e) { } toast((r && r.error) || 'The printable report could not be built.', true); } }); }), btn('Reports folder', '', function () { api('POST', 'openfolder', { what: 'reports' }).then(handle); })])]);
     m.appendChild(head);
+    m.appendChild(el('h2', { class: 'opsh', text: 'Needs attention' })); view.dops = el('div', { class: 'opsstrip' }); m.appendChild(view.dops); view.dopsSig = null; drawOpsStrip();
     view.dstamp = el('p', { class: 'muted', text: 'Loading...' }); m.appendChild(view.dstamp);
     view.dtiles = el('div', { class: 'tiles wide eq' }); m.appendChild(view.dtiles);
     view.DF = dashState(); view.dfilter = el('div', { class: 'afbar card' }); m.appendChild(view.dfilter); view.dcustom = el('div', { class: 'card dcpanel', style: 'display:none' }); m.appendChild(view.dcustom);
@@ -1371,8 +1468,9 @@ var pageRefresh = {
     t.textContent = rows.length ? rows.length + ' customer' + (rows.length === 1 ? '' : 's') + ' - ' + assessed.length + ' assessed - ' + crit + ' critical finding' + (crit === 1 ? '' : 's') : 'No customers yet - onboard your first customer above.';
   },
   reports: function () { if (view.rep && S.cache.repSig !== JSON.stringify(customerRows())) { S.cache.repSig = JSON.stringify(customerRows()); applyRepFilter(); drawRepFilter(); } },
-  customers: function () { var rows = customerRows(), sig = JSON.stringify(rows) + '|' + selIds().join(','); var wsig = JSON.stringify(rows.map(function (c) { return [c.name, !!c.action, c.missingPerms || null]; })); if (view.custwarn && view.custwarnSig !== wsig) { view.custwarnSig = wsig; var ra = rows.filter(function (c) { return c.action; }); view.custwarn.textContent = ''; if (ra.length) { view.custwarn.appendChild(note(ra.length + ' customer(s) need a sign-in before their data can refresh: ' + ra.map(function (c) { return c.name; }).join(', ') + '. Use the Re-authenticate button in the table.', 'warn')); } var rp = rows.filter(function (c) { return c.missingPerms; }); if (rp.length) { var pn = note(rp.length + ' customer(s) miss permissions that this ALSecuro version uses (' + rp.map(function (c) { return c.name; }).join(', ') + '). Until they are approved these reports are not refreshed: ' + Object.keys(rp.reduce(function (m, c) { (c.missingPerms.sections || []).forEach(function (x) { m[x] = 1; }); return m; }, {})).join(', ') + '. ', 'warn'); pn.appendChild(btn('Update permissions (' + rp.length + ')', 'sm primary', function () { act('perms/update', { tenantIds: rp.map(function (c) { return c.tenantId; }) }); })); view.custwarn.appendChild(pn); } } if (view.tbl && S.cache.custSig !== sig) { S.cache.custSig = sig; S.cache.custInit = true; view.tbl.set(rows); view.tbl.setSelected(selIds().filter(function (i) { return rows.some(function (c) { return c.tenantId === i; }); })); } },
+  customers: function () { var rows = customerRows(), sig = JSON.stringify(rows) + '|' + selIds().join(','); var wsig = JSON.stringify(rows.map(function (c) { return [c.name, !!c.action, c.missingPerms || null]; })); if (view.custwarn && view.custwarnSig !== wsig) { view.custwarnSig = wsig; var ra = rows.filter(function (c) { return c.action; }); view.custwarn.textContent = ''; if (ra.length) { view.custwarn.appendChild(note(ra.length + ' customer(s) need a sign-in before their data can refresh: ' + ra.map(function (c) { return c.name; }).join(', ') + '. Use the Re-authenticate button in the table.', 'warn')); } var rp = rows.filter(function (c) { return c.missingPerms; }); if (rp.length) { var pn = note(rp.length + ' customer(s) miss permissions that this ALSecuro version uses (' + rp.map(function (c) { return c.name; }).join(', ') + '). Until they are approved these reports are not refreshed: ' + Object.keys(rp.reduce(function (m, c) { (c.missingPerms.sections || []).forEach(function (x) { m[x] = 1; }); return m; }, {})).join(', ') + '. ', 'warn'); pn.appendChild(btn('Update permissions (' + rp.length + ')', 'sm primary', function () { act('perms/update', { tenantIds: rp.map(function (c) { return c.tenantId; }) }); })); view.custwarn.appendChild(pn); } } var cf = S.ui.custFilter || ''; sig += '|' + cf + '|' + ((S.state && S.state.refreshHours) || ''); if (view.tbl && S.cache.custSig !== sig) { S.cache.custSig = sig; S.cache.custInit = true; var all = withStatus(rows); drawCustChips(all, cf); drawGdapPanel(all, cf); var vis = all.filter(custFilterFn(cf)); view.custVisible = vis; view.tbl.set(vis); view.tbl.setSelected(selIds().filter(function (i) { return vis.some(function (c) { return c.tenantId === i; }); })); } },
   dashboard: function () {
+    drawOpsStrip();
     api('GET', 'dashboard').then(function (r) {
       if (r && r.ok === false && view.dstamp) { view.dstamp.textContent = 'The dashboard could not be loaded: ' + (r.error || 'unknown error'); return; }
       if (!view.dtiles || !r) { return; }
