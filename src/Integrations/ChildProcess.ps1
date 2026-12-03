@@ -33,7 +33,7 @@ function Start-AsoConsole {
     <# Opens a new console window running a command, keeps it open at the end so the operator can read the result. #>
     param([Parameter(Mandatory)][string]$Title, [Parameter(Mandatory)][string]$Command, [string]$WorkingDirectory, [hashtable]$Environment, [version]$MinPwsh = [version]'7.0')
     $pwsh = Get-AsoPwsh -MinVersion $MinPwsh
-    $wrapped = "`$Host.UI.RawUI.WindowTitle = '$($Title -replace "'", "''")'; try { $Command } catch { Write-Host `$_.Exception.Message -ForegroundColor Red }; Write-Host ''; Read-Host 'Finished - press Enter to close this window'"
+    $wrapped = "`$Host.UI.RawUI.WindowTitle = '$(ConvertTo-AsoPsQuotedContent $Title)'; try { $Command } catch { Write-Host `$_.Exception.Message -ForegroundColor Red }; Write-Host ''; Read-Host 'Finished - press Enter to close this window'"
     $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($wrapped))
     $p = @{ FilePath = $pwsh; ArgumentList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $enc); PassThru = $true }
     if ($WorkingDirectory) { $p.WorkingDirectory = $WorkingDirectory }
@@ -58,6 +58,11 @@ function Start-AsoHiddenRun {
     Start-Process @p
 }
 
+function ConvertTo-AsoPsQuotedContent([string]$s) {
+    # the CONTENT of a single-quoted PowerShell string (for templates that already have the quotes around a placeholder):
+    # doubles ' and the typographic quotes U+2018..U+201B, which PowerShell also treats as string ends
+    [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($s)
+}
 function ConvertTo-AsoPsLiteral([string]$s) {
     # PowerShell also ends a single-quoted string at the typographic quotes U+2018..U+201B: double every one of them
     # (same rule as [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent), so a value can never break out

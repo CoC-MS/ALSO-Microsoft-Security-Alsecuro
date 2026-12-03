@@ -417,9 +417,19 @@ function Invoke-AsoExtApply {
         }
         $o.Action = "New-$($Def.Noun)"
         if ($WhatIf) { $o.Outcome = 'WhatIf'; $o.Detail = "Would create$(if ($Def.RuleNoun) { ' (with its rule)' })"; return $o }
-        $sk = @(Set-AsoExoObject -Tenant $Tenant -Def $Def -Name $name -Props $Props -Create)
-        $o.Outcome = 'Created'; $o.Detail = "Created$(if ($Def.Rules -eq 'many') { ' with ' + @($Props['rules']).Count + ' rule(s)' } elseif ($Def.RuleNoun) { ' with its rule' })$(if ($sk.Count) { '. Not available in this tenant (left out): ' + ($sk -join ', ') })"
         $cn = if ($Def.Special -eq 'label' -and $Props['_name']) { [string]$Props['_name'] } else { $name }   # a label is created under its own name; the row key is its path
+        try { $sk = @(Set-AsoExoObject -Tenant $Tenant -Def $Def -Name $name -Props $Props -Create) }
+        catch {
+            # Purview: New-<policy> went through but a later step (its rules, a setting) failed - the object exists now: put it in the restore point so Undo can remove it
+            if (-not $Def.Pv) { throw }
+            $err = Get-AsoErrText $_; $there = $false
+            try { $there = [bool]@(Invoke-AsoComplianceCmd -Tenant $Tenant -Cmdlet "Get-$($Def.Noun)" -Params @{ Identity = $cn }).Count } catch { $there = $false }
+            if (-not $there) { throw }
+            $o.Outcome = 'Failed'; $o.Detail = "Only partly created: $err The $($Def.Noun) itself was created and is recorded in the restore point - Undo removes it, or apply again to finish it."
+            $o.Created = [ordered]@{ transport = 'exo'; type = $Def.Id; name = $cn; id = $cn; uri = "exo:$($Def.Noun)" }
+            return $o
+        }
+        $o.Outcome = 'Created'; $o.Detail = "Created$(if ($Def.Rules -eq 'many') { ' with ' + @($Props['rules']).Count + ' rule(s)' } elseif ($Def.RuleNoun) { ' with its rule' })$(if ($sk.Count) { '. Not available in this tenant (left out): ' + ($sk -join ', ') })"
         $o.Created = [ordered]@{ transport = 'exo'; type = $Def.Id; name = $cn; id = $cn; uri = "exo:$($Def.Noun)" }
         if ($Def.RuleNoun -and $Def.Rules -ne 'many' -and $Props.Contains('rule') -and $Props['rule']) { $o.Created['rule'] = $(if ($Props['rule']['Name']) { [string]$Props['rule']['Name'] } else { $name }) }   # Undo removes the rule by ITS name (it can differ from the policy's)
         return $o

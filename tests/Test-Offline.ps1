@@ -961,4 +961,46 @@ $uxSumOk = $uxSum -match '1 connected' -and $uxSum -match '1 awaiting' -and $uxS
 Write-Host ("UX API: backups integrity field={0}; partner summary='{1}'" -f $uxBkOk, $uxSum)
 if (-not ($uxBkOk -and $uxSumOk)) { Write-Host '  UX API check FAILED' -ForegroundColor Red; $fail++ }
 foreach ($x in $biCopy, $biBad, $biOld, $bi1.File) { Remove-Item -LiteralPath $x, (Get-AsoBackupHashFile $x) -Force -ErrorAction SilentlyContinue }
+# ---- API audit 1.1.11 (C1-C4): injection-safe templates, Purview write retries, removal safety copy, partly created Purview objects ----
+$apEvil = [pscustomobject]@{ TenantId = $pvT.TenantId; DisplayName = "Evil$([char]0x2019); Write-Host PWNED; $([char]0x2018)x"; Source = 'Direct'; DefaultDomain = 'evil.onmicrosoft.com' }
+$apC = New-AsoPurviewNativeDeployCommand -Tenant $apEvil -WhatIf $true; $apE = $null; $apAst = [Management.Automation.Language.Parser]::ParseInput($apC.Body, [ref]$null, [ref]$apE)
+$apPwn = @($apAst.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Write-Host' -and $n.Extent.Text -match 'PWNED' }, $true)).Count
+$apLit = [Management.Automation.Language.Parser]::ParseInput("'" + (ConvertTo-AsoPsQuotedContent $apEvil.DisplayName) + "'", [ref]$null, [ref]$null).EndBlock.Statements[0].PipelineElements[0].Expression.Value -eq $apEvil.DisplayName
+$c1Ok = $apE.Count -eq 0 -and $apPwn -eq 0 -and $apLit
+# C2: mocked admin API
+$apSave = @{}; foreach ($f in 'Get-AsoIppsToken', 'Get-AsoComplianceHost', 'Get-AsoInitialDomain', 'Start-Sleep') { $apSave[$f] = (Get-Item "function:$f" -ErrorAction SilentlyContinue) }
+function Get-AsoIppsToken { [pscustomobject]@{ AccessToken = 'tok' } }; function Get-AsoComplianceHost { 'eur.ps.compliance.protection.outlook.com' }; function Get-AsoInitialDomain { 'x.onmicrosoft.com' }; function Start-Sleep { }
+$script:apCalls = New-Object System.Collections.Generic.List[string]; $script:apPlan = @{}
+function Invoke-RestMethod {
+    param($Method, $Uri, $Headers, $Body, $ContentType, $TimeoutSec, $ErrorAction)
+    $n = ([Text.Encoding]::UTF8.GetString($Body) | ConvertFrom-Json).CmdletInput.CmdletName; $script:apCalls.Add($n)
+    $q = $script:apPlan[$n]; if ($q -and $q.Count) { $st = $q[0]; $script:apPlan[$n] = @($q | Select-Object -Skip 1); if ($st -gt 0) { throw [Microsoft.PowerShell.Commands.HttpResponseException]::new("Response status code $st", [Net.Http.HttpResponseMessage]::new([Net.HttpStatusCode]$st)) } }
+    [pscustomobject]@{ value = @([pscustomobject]@{ Name = 'L1' }) }
+}
+$apT = [pscustomobject]@{ TenantId = '99999999-aaaa-4aaa-8aaa-00000000000c'; DisplayName = 'CC Test'; Source = 'Direct' }
+$script:apCalls.Clear(); $script:apPlan = @{ 'New-Label' = @(502) }; $a1 = @(Invoke-AsoComplianceCmd -Tenant $apT -Cmdlet 'New-Label' -Params @{ Name = 'L1' }); $c2a = ($script:apCalls -join ',') -eq 'New-Label,Get-Label' -and $a1[0].Name -eq 'L1'
+$script:apCalls.Clear(); $script:apPlan = @{ 'New-Label' = @(429) }; [void](Invoke-AsoComplianceCmd -Tenant $apT -Cmdlet 'New-Label' -Params @{ Name = 'L1' }); $c2b = ($script:apCalls -join ',') -eq 'New-Label,New-Label'
+$script:apCalls.Clear(); $script:apPlan = @{ 'Get-Label' = @(502) }; [void](Invoke-AsoComplianceCmd -Tenant $apT -Cmdlet 'Get-Label' -Params @{ Identity = 'L1' }); $c2c = ($script:apCalls -join ',') -eq 'Get-Label,Get-Label'
+$script:apCalls.Clear(); $script:apPlan = @{ 'Set-Label' = @(502) }; $c2dErr = ''; try { [void](Invoke-AsoComplianceCmd -Tenant $apT -Cmdlet 'Set-Label' -Params @{ Identity = 'L1' }) } catch { $c2dErr = $_.Exception.Message }; $c2d = ($script:apCalls -join ',') -eq 'Set-Label' -and $c2dErr -match 'may still have been carried out'
+$script:apCalls.Clear(); $script:apPlan = @{ 'New-Label' = @(502); 'Get-Label' = @(404) }; $c2eErr = ''; try { [void](Invoke-AsoComplianceCmd -Tenant $apT -Cmdlet 'New-Label' -Params @{ Name = 'L1' }) } catch { $c2eErr = $_.Exception.Message }; $c2e = ($script:apCalls -join ',') -eq 'New-Label,Get-Label' -and $c2eErr -match 'HTTP 502'
+Remove-Item function:Invoke-RestMethod
+foreach ($f in @($apSave.Keys)) { Remove-Item "function:$f" -ErrorAction SilentlyContinue; if ($apSave[$f]) { Set-Item "function:$f" -Value $apSave[$f].ScriptBlock } }
+$c2Ok = $c2a -and $c2b -and $c2c -and $c2d -and $c2e
+# C3 + C4 (deploy): safety copy before every removal; retention rule its own step; failed labels never put into the policy
+$apR = New-AsoPurviewRemoveCommand -Tenant $pvT -InFile 'a.json' -ResultFile 'b.json' -BackupFile 'c.json' -WhatIf $false
+$apRE = $null; [void][Management.Automation.Language.Parser]::ParseInput($apR.Body, [ref]$null, [ref]$apRE)
+$apRemoves = [regex]::Matches($apR.Body, '(?<!Save-Backup; )Remove-(DlpCompliancePolicy|AutoSensitivityLabelRule|AutoSensitivityLabelPolicy|ComplianceTag|InsiderRiskPolicy|SupervisoryReviewRule|SupervisoryReviewPolicyV2|LabelPolicy|Label|RetentionCompliancePolicy) -Identity').Count
+$c3Ok = $apRE.Count -eq 0 -and $apRemoves -eq 0 -and ([regex]::Matches($apR.Body, 'Save-Backup; Remove-').Count -ge 10)
+$apD = New-AsoPurviewNativeDeployCommand -Tenant $pvT -Options @{ applyRetention = $true } -WhatIf $false
+$c4a = $apD.Body -match "Step 'Retention rule'" -and $apD.Body -match "if \(\`$ok -or \(Has 'Get-Label'"
+# C4 (clone): New-DlpCompliancePolicy worked, a rule failed -> Failed, but recorded for Undo
+$apSave2 = @{}; foreach ($f in 'Set-AsoExoObject', 'Invoke-AsoComplianceCmd') { $apSave2[$f] = Get-Item "function:$f" }
+function Set-AsoExoObject { throw 'New-DlpComplianceRule failed: bad parameter' }; function Invoke-AsoComplianceCmd { [pscustomobject]@{ Name = 'P1' } }
+$apX = Invoke-AsoExtApply -Tenant $apT -Def (Get-AsoCloneType 'PvDlpPolicy') -Row ([pscustomobject]@{ State = 'Missing'; Name = 'P1'; CurrentId = '' }) -Props @{ Name = 'P1' }
+function Invoke-AsoComplianceCmd { throw 'not found' }
+$apX2Err = ''; try { [void](Invoke-AsoExtApply -Tenant $apT -Def (Get-AsoCloneType 'PvDlpPolicy') -Row ([pscustomobject]@{ State = 'Missing'; Name = 'P1'; CurrentId = '' }) -Props @{ Name = 'P1' }) } catch { $apX2Err = $_.Exception.Message }
+foreach ($f in @($apSave2.Keys)) { Set-Item "function:$f" -Value $apSave2[$f].ScriptBlock }
+$c4b = $apX.Outcome -eq 'Failed' -and $apX.Created.name -eq 'P1' -and $apX.Detail -match 'Undo removes it' -and $apX2Err -match 'bad parameter'
+Write-Host ("API audit C1-C4: display-name injection blocked={0}; Purview write retries (New 5xx->checked, New 429->retried, Get 5xx->retried, Set 5xx->not re-sent, New 5xx not there->failed)={1}/{2}/{3}/{4}/{5}; removal copy before every remove={6}; deploy rule/label steps={7}; partly created policy recorded={8}" -f $c1Ok, $c2a, $c2b, $c2c, $c2d, $c2e, $c3Ok, $c4a, $c4b)
+if (-not ($c1Ok -and $c2Ok -and $c3Ok -and $c4a -and $c4b)) { Write-Host '  API audit C1-C4 check FAILED' -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

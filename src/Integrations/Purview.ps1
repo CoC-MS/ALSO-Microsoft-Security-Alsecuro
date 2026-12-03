@@ -143,7 +143,7 @@ if ($o.labels) {
             $p = @{ Name = $ln.n; DisplayName = $ln.d; Tooltip = $ln.t; Comment = $tag; ContentType = 'File, Email' }
             if ($ln.mark) { $p.ApplyContentMarkingFooterEnabled = $true; $p.ApplyContentMarkingFooterText = $ln.mark; $p.ApplyContentMarkingFooterFontSize = 10; $p.ApplyContentMarkingFooterAlignment = 'Center' }
             New-Label @p }
-        $made += $ln.n
+        if ($ok -or (Has 'Get-Label' $ln.n)) { $made += $ln.n }   # a label that could not be created is never put into the label policy
     }
     $defId = ''; if (-not $whatIf) { try { $defId = [string](Get-Label -Identity 'BP-ALSO-General' -ErrorAction Stop).Guid } catch { } }
     [void](Step 'Label policy' 'ALSO label policy' { Has 'Get-LabelPolicy' 'BP-ALSO-Label-Policy' } {
@@ -167,9 +167,13 @@ if ($o.dlp) {
     } elseif (-not $sits.Count) { Add-Res 'DLP rule' 'Financial and national ID data' 'Skipped' 'none of the sensitive information types were found in this tenant' }
 }
 if ($o.retention) {
-    [void](Step 'Retention policy' 'Mail 7 years' { Has 'Get-RetentionCompliancePolicy' 'BP-ALSO-Retention-Mail-7y' } {
-        New-RetentionCompliancePolicy -Name 'BP-ALSO-Retention-Mail-7y' -ExchangeLocation All -Enabled $true -Comment $tag
-        New-RetentionComplianceRule -Name 'BP-ALSO-Retention-Mail-7y-Rule' -Policy 'BP-ALSO-Retention-Mail-7y' -RetentionDuration 2555 -RetentionComplianceAction Keep -ExpirationDateOption CreationAgeInDays })
+    # policy and rule are separate steps: a policy whose rule failed is reported as such, and the next run adds the missing rule
+    $rpCreated = Step 'Retention policy' 'Mail 7 years' { Has 'Get-RetentionCompliancePolicy' 'BP-ALSO-Retention-Mail-7y' } {
+        New-RetentionCompliancePolicy -Name 'BP-ALSO-Retention-Mail-7y' -ExchangeLocation All -Enabled $true -Comment $tag }
+    if ($rpCreated -or $whatIf -or (Has 'Get-RetentionCompliancePolicy' 'BP-ALSO-Retention-Mail-7y')) {
+        [void](Step 'Retention rule' 'Mail 7 years - keep' { Has 'Get-RetentionComplianceRule' 'BP-ALSO-Retention-Mail-7y-Rule' } {
+            New-RetentionComplianceRule -Name 'BP-ALSO-Retention-Mail-7y-Rule' -Policy 'BP-ALSO-Retention-Mail-7y' -RetentionDuration 2555 -RetentionComplianceAction Keep -ExpirationDateOption CreationAgeInDays })
+    }
 }
 # report
 $enc = { param($t) [System.Net.WebUtility]::HtmlEncode([string]$t) }
@@ -178,7 +182,7 @@ $html = '<!doctype html><meta charset="utf-8"><title>Purview ' + $(if ($whatIf) 
 Set-Content -LiteralPath '__REPORT__' -Value $html -Encoding UTF8
 Write-Host ('Done in {3} s: {0} created / changed, {1} already there, {2} failed.' -f @($res | Where-Object { $_.Outcome -in 'Created', 'Changed', 'Would create', 'Would change' }).Count, @($res | Where-Object Outcome -eq 'Exists').Count, @($res | Where-Object Outcome -eq 'Failed').Count, [int]((Get-Date) - $runStart).TotalSeconds) -ForegroundColor Green
 '@
-    $body = $body.Replace('__WHATIF__', $(if ($WhatIf) { '$true' } else { '$false' })).Replace('__OPTS__', $opt).Replace('__TAG__', $script:AsoPurviewTag).Replace('__REPORT__', ($report -replace "'", "''")).Replace('__TENANT__', ([string]$Tenant.DisplayName -replace '[<>&"'']', ''))
+    $body = $body.Replace('__WHATIF__', $(if ($WhatIf) { '$true' } else { '$false' })).Replace('__OPTS__', $opt).Replace('__TAG__', $script:AsoPurviewTag).Replace('__REPORT__', (ConvertTo-AsoPsQuotedContent $report)).Replace('__TENANT__', (ConvertTo-AsoPsQuotedContent ([string]$Tenant.DisplayName -replace '[<>&"'']', '')))   # display names come from the customer tenant: never let one end the string
     $body = (($body -split "`r?`n") -join "`n")
     [pscustomobject]@{ Title = "ALSecuro - Purview $(if ($WhatIf) { 'preview' } else { 'deployment' }) - $($Tenant.DisplayName)"; Body = $body; Report = $report; Log = (Get-AsoPurviewLogFile 'run' $Tenant.TenantId); Kind = 'deploy'; Tenant = $Tenant }
 }
@@ -229,7 +233,7 @@ Save-Out
 Remove-Item -LiteralPath '__OUT__.progress' -Force -ErrorAction SilentlyContinue
 Write-Host ("Found {0} object(s). ALSecuro reads this list now." -f $items.Count) -ForegroundColor Green
 '@
-    $body = $body.Replace('__ALL__', $(if ($All) { '$true' } else { '$false' })).Replace('__TOTAL__', $(if ($All) { '9' } else { '5' })).Replace('__TAG__', $script:AsoPurviewTag).Replace('__OUT__', ($OutFile -replace "'", "''"))
+    $body = $body.Replace('__ALL__', $(if ($All) { '$true' } else { '$false' })).Replace('__TOTAL__', $(if ($All) { '9' } else { '5' })).Replace('__TAG__', $script:AsoPurviewTag).Replace('__OUT__', (ConvertTo-AsoPsQuotedContent $OutFile))
     $body = (($body -split "`r?`n") -join "`n")
     $conn = Get-AsoPurviewSessionConnect $Tenant $upn
     [pscustomobject]@{ Title = "ALSecuro - Purview: read $(if ($All) { 'everything that exists' } else { 'what ALSO deployed' }) - $($Tenant.DisplayName)"; Body = $body.Replace('# __CONNECT__', ''); Command = (@($pre.Lines) + $body.Replace('# __CONNECT__', $conn)) -join "`n"; WorkingDirectory = $root; Log = (Get-AsoPurviewLogFile 'list' $Tenant.TenantId); Kind = 'list'; Tenant = $Tenant }
@@ -256,6 +260,8 @@ $selPol = @($todo | Where-Object { $_.kind -eq 'Label policy' } | ForEach-Object
 $removedLp = @(); $removedRp = @(); $waitedLp = $false; $waitedRp = $false
 $order = @{ 'DLP policy' = 1; 'DSPM for AI policy' = 1; 'Auto-labeling policy' = 2; 'Label policy' = 3; 'Sensitivity label' = 4; 'Retention policy' = 5; 'Retention label' = 6; 'Insider Risk policy' = 7; 'Communication compliance policy' = 8 }
 $results = New-Object System.Collections.Generic.List[object]; $backup = New-Object System.Collections.Generic.List[object]
+# the JSON copy is written BEFORE every removal (not only at the end): a run that stops part-way still has the copy of everything it removed
+function Save-Backup { if ($backup.Count) { ConvertTo-Json -InputObject $backup.ToArray() -Depth 6 | Set-Content -LiteralPath '__BACKUP__' -Encoding UTF8 } }
 foreach ($t in @($todo | Sort-Object { $order[$_.kind] }, { if ($_.parent) { 0 } else { 1 } })) {
     $r = [ordered]@{ Type = $t.kind; Name = $t.name; Outcome = ''; Detail = '' }
     try {
@@ -269,15 +275,15 @@ foreach ($t in @($todo | Sort-Object { $order[$_.kind] }, { if ($_.parent) { 0 }
         if ($whatIf) { $r.Outcome = 'WhatIf'; $r.Detail = 'Would remove' }
         else {
             switch ($t.kind) {
-                'DSPM for AI policy' { $backup.Add((Get-DlpCompliancePolicy -Identity $t.identity | Select-Object *)); Get-DlpComplianceRule -Policy $t.identity -ErrorAction SilentlyContinue | ForEach-Object { $backup.Add($_) }; Remove-DlpCompliancePolicy -Identity $t.identity -Confirm:$false }
-                'Auto-labeling policy' { $backup.Add((Get-AutoSensitivityLabelPolicy -Identity $t.identity | Select-Object *)); Get-AutoSensitivityLabelRule -Policy $t.identity -ErrorAction SilentlyContinue | ForEach-Object { $backup.Add($_); Remove-AutoSensitivityLabelRule -Identity $_.Identity -Confirm:$false -ErrorAction SilentlyContinue }; Remove-AutoSensitivityLabelPolicy -Identity $t.identity -Confirm:$false }
-                'Retention label' { $backup.Add((Get-ComplianceTag -Identity $t.identity | Select-Object *)); Remove-ComplianceTag -Identity $t.identity -Confirm:$false }
-                'Insider Risk policy' { $backup.Add((Get-InsiderRiskPolicy -Identity $t.identity | Select-Object *)); Remove-InsiderRiskPolicy -Identity $t.identity -Confirm:$false }
-                'Communication compliance policy' { $backup.Add((Get-SupervisoryReviewPolicyV2 -Identity $t.identity | Select-Object *)); Get-SupervisoryReviewRule -Policy $t.identity -ErrorAction SilentlyContinue | ForEach-Object { $backup.Add($_); Remove-SupervisoryReviewRule -Identity $_.Identity -Confirm:$false -ErrorAction SilentlyContinue }; Remove-SupervisoryReviewPolicyV2 -Identity $t.identity -Confirm:$false }
-                'DLP policy' { $backup.Add((Get-DlpCompliancePolicy -Identity $t.identity | Select-Object *)); Get-DlpComplianceRule -Policy $t.identity -ErrorAction SilentlyContinue | ForEach-Object { $backup.Add($_) }; Remove-DlpCompliancePolicy -Identity $t.identity -Confirm:$false }
-                'Label policy' { $backup.Add((Get-LabelPolicy -Identity $t.identity | Select-Object *)); Remove-LabelPolicy -Identity $t.identity -Confirm:$false; $removedLp += [string]$t.identity }
-                'Sensitivity label' { $backup.Add((Get-Label -Identity $t.identity | Select-Object *)); Remove-Label -Identity $t.identity -Confirm:$false }
-                'Retention policy' { $backup.Add((Get-RetentionCompliancePolicy -Identity $t.identity | Select-Object *)); Remove-RetentionCompliancePolicy -Identity $t.identity -ForceDeletion -Confirm:$false; $removedRp += [string]$t.identity }
+                'DSPM for AI policy' { $backup.Add((Get-DlpCompliancePolicy -Identity $t.identity | Select-Object *)); Get-DlpComplianceRule -Policy $t.identity -ErrorAction SilentlyContinue | ForEach-Object { $backup.Add($_) }; Save-Backup; Remove-DlpCompliancePolicy -Identity $t.identity -Confirm:$false }
+                'Auto-labeling policy' { $backup.Add((Get-AutoSensitivityLabelPolicy -Identity $t.identity | Select-Object *)); Get-AutoSensitivityLabelRule -Policy $t.identity -ErrorAction SilentlyContinue | ForEach-Object { $backup.Add($_); Save-Backup; Remove-AutoSensitivityLabelRule -Identity $_.Identity -Confirm:$false -ErrorAction SilentlyContinue }; Save-Backup; Remove-AutoSensitivityLabelPolicy -Identity $t.identity -Confirm:$false }
+                'Retention label' { $backup.Add((Get-ComplianceTag -Identity $t.identity | Select-Object *)); Save-Backup; Remove-ComplianceTag -Identity $t.identity -Confirm:$false }
+                'Insider Risk policy' { $backup.Add((Get-InsiderRiskPolicy -Identity $t.identity | Select-Object *)); Save-Backup; Remove-InsiderRiskPolicy -Identity $t.identity -Confirm:$false }
+                'Communication compliance policy' { $backup.Add((Get-SupervisoryReviewPolicyV2 -Identity $t.identity | Select-Object *)); Get-SupervisoryReviewRule -Policy $t.identity -ErrorAction SilentlyContinue | ForEach-Object { $backup.Add($_); Save-Backup; Remove-SupervisoryReviewRule -Identity $_.Identity -Confirm:$false -ErrorAction SilentlyContinue }; Save-Backup; Remove-SupervisoryReviewPolicyV2 -Identity $t.identity -Confirm:$false }
+                'DLP policy' { $backup.Add((Get-DlpCompliancePolicy -Identity $t.identity | Select-Object *)); Get-DlpComplianceRule -Policy $t.identity -ErrorAction SilentlyContinue | ForEach-Object { $backup.Add($_) }; Save-Backup; Remove-DlpCompliancePolicy -Identity $t.identity -Confirm:$false }
+                'Label policy' { $backup.Add((Get-LabelPolicy -Identity $t.identity | Select-Object *)); Save-Backup; Remove-LabelPolicy -Identity $t.identity -Confirm:$false; $removedLp += [string]$t.identity }
+                'Sensitivity label' { $backup.Add((Get-Label -Identity $t.identity | Select-Object *)); Save-Backup; Remove-Label -Identity $t.identity -Confirm:$false }
+                'Retention policy' { $backup.Add((Get-RetentionCompliancePolicy -Identity $t.identity | Select-Object *)); Save-Backup; Remove-RetentionCompliancePolicy -Identity $t.identity -ForceDeletion -Confirm:$false; $removedRp += [string]$t.identity }
             }
             $r.Outcome = 'Deleted'; $r.Detail = 'Removed (a JSON copy is saved to __BACKUP__)'
         }
@@ -290,7 +296,7 @@ ConvertTo-Json -InputObject $results.ToArray() -Depth 4 | Set-Content -LiteralPa
 Write-Host 'Done - ALSecuro reads the result now. Note: labels that are still published or in use cannot be removed until their policy is gone.' -ForegroundColor Green
 '@
     $conn = Get-AsoPurviewSessionConnect $Tenant $upn
-    $body = $body.Replace('__WHATIF__', $(if ($WhatIf) { '$true' } else { '$false' })).Replace('__IN__', ($InFile -replace "'", "''")).Replace('__RES__', ($ResultFile -replace "'", "''")).Replace('__BACKUP__', ($BackupFile -replace "'", "''"))
+    $body = $body.Replace('__WHATIF__', $(if ($WhatIf) { '$true' } else { '$false' })).Replace('__IN__', (ConvertTo-AsoPsQuotedContent $InFile)).Replace('__RES__', (ConvertTo-AsoPsQuotedContent $ResultFile)).Replace('__BACKUP__', (ConvertTo-AsoPsQuotedContent $BackupFile))
     [pscustomobject]@{ Title = "ALSecuro - Purview $(if ($WhatIf) { 'removal preview' } else { 'removal' }) - $($Tenant.DisplayName)"; Body = $body.Replace('# __CONNECT__', ''); Command = (@($pre.Lines) + $body.Replace('# __CONNECT__', $conn)) -join "`n"; WorkingDirectory = $root; Log = (Get-AsoPurviewLogFile 'remove' $Tenant.TenantId); Kind = 'remove'; Tenant = $Tenant }
 }
 

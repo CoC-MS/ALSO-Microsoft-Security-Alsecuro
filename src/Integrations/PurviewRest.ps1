@@ -55,6 +55,16 @@ function Get-AsoComplianceHost($Tenant, [string]$Token) {
 $script:AsoExoNouns = 'AdminAuditLogConfig|OrganizationConfig|HostedContentFilter(Policy|Rule)|HostedOutboundSpamFilter(Policy|Rule)|HostedConnectionFilterPolicy|AntiPhish(Policy|Rule)|MalwareFilter(Policy|Rule)|SafeLinks(Policy|Rule)|SafeAttachment(Policy|Rule)|AtpPolicyForO365|EOPProtectionPolicyRule|ATPProtectionPolicyRule|TransportRule|QuarantinePolicy|DkimSigningConfig|RemoteDomain|InboundConnector|OutboundConnector|AcceptedDomain|Mailbox|InboxRule|MailboxStatistics|CASMailbox|MailboxPermission|RecipientPermission|EXOMailbox'
 function Test-AsoExoCmdlet([string]$Cmdlet) { $Cmdlet -match "^(Get|Set|New|Remove|Enable|Disable)-($($script:AsoExoNouns))$" }
 
+function Test-AsoCcReadCmdlet([string]$Cmdlet) { $Cmdlet -match '^(Get|Test|Search|Export|Read)-' }
+function Find-AsoCcCreated {
+    <# After a server error on New-X -Name N: returns the object when Get-X -Identity N finds it (the create went through), else $null. Other verbs: $null. #>
+    param($Tenant, [string]$Cmdlet, [hashtable]$Params)
+    if ($Cmdlet -notmatch '^New-(.+)$') { return $null }
+    $name = ''; foreach ($k in 'Name', 'Identity', 'DisplayName') { if ($Params -and $Params.ContainsKey($k) -and $Params[$k]) { $name = [string]$Params[$k]; break } }
+    if (-not $name) { return $null }
+    try { $o = @(Invoke-AsoComplianceCmd -Tenant $Tenant -Cmdlet "Get-$($Matches[1])" -Params @{ Identity = $name }); if ($o.Count) { return $o[0] } } catch { }
+    $null
+}
 function Invoke-AsoComplianceCmd {
     <# Runs ONE cmdlet through the admin API and returns its output objects (all pages). Throws Microsoft's error text. #>
     param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)][string]$Cmdlet, [hashtable]$Params = @{})
@@ -75,6 +85,8 @@ function Invoke-AsoComplianceCmd {
     $h = @{ Authorization = "Bearer $($tok.AccessToken)"; Prefer = 'odata.maxpagesize=1000'; 'X-AnchorMailbox' = $anchor }
     $uri = "$base/adminapi/beta/$tid/InvokeCommand"
     $ProgressPreference = 'SilentlyContinue'
+    # reads may be retried freely; a create / change / delete is only re-sent when Microsoft says it did NOT process it (429 = throttled, 401 = token refused)
+    $isRead = Test-AsoCcReadCmdlet $Cmdlet; $reauth = $false
     while ($uri) {
         $r = $null; $try = 0
         while ($true) {
@@ -88,9 +100,20 @@ function Invoke-AsoComplianceCmd {
                 $et = [string](Get-AsoCcErrText $_)
                 $hard = $st -in 429, 502, 503, 504 -or ($st -eq 500 -and $et -match 'time(d)? ?out|temporar|try again|throttl|busy|unavailable')
                 $soft = $st -eq 500 -and $et -match '^\s*$|internal server error|An error has occurred'
+                if (-not $isRead) { $hard = $st -eq 429; $soft = $false }
+                if ($st -eq 401 -and -not $reauth) {
+                    $reauth = $true; (Get-AsoAuthState).Tokens.Remove("Ipps|$tid|$(if ($exo) { 'exo' } else { 'ipps' })")
+                    $tok = Get-AsoIppsToken $Tenant $(if ($exo) { 'exo' } else { 'ipps' }); if ($tok) { $h.Authorization = "Bearer $($tok.AccessToken)"; continue }
+                }
                 if ($hard -and $try -le 4) { $ra = 0; try { $ra = [int]$_.Exception.Response.Headers.RetryAfter.Delta.TotalSeconds } catch { }; Start-Sleep -Seconds ([math]::Min(30, [math]::Max($ra, 2 * $try))); continue }
                 if ($soft -and $try -le 1) { Start-Sleep -Seconds 2; continue }
                 if ($st -eq 401) { (Get-AsoAuthState).Tokens.Remove("Ipps|$tid|$(if ($exo) { 'exo' } else { 'ipps' })") }
+                if (-not $isRead -and ($st -eq 0 -or $st -ge 500)) {
+                    # the request may have been carried out before the error: a New-* is checked by name, so a created object is reported (and recorded for Undo), never re-created
+                    $found = Find-AsoCcCreated -Tenant $Tenant -Cmdlet $Cmdlet -Params $Params
+                    if ($found) { Write-AsoLog "$Cmdlet answered HTTP $st for $($Tenant.DisplayName), but the object exists - treated as created." 'WARN'; return $found }
+                    throw ("$Cmdlet failed (HTTP $st): " + (Get-AsoCcErrText $_) + ' The change may still have been carried out - check before running it again.')
+                }
                 throw ("$Cmdlet failed: " + (Get-AsoCcErrText $_))
             }
         }
