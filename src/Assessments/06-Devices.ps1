@@ -13,7 +13,7 @@ function Invoke-AsoDevicesAssessment {
     $now = (Get-Date).ToUniversalTime()
     Add-AsoSafe $res 'Intune managed devices' {
         try { $ctx.intune = @(Invoke-AsoGraph -Tenant $Tenant -Uri '/deviceManagement/managedDevices?$select=id,deviceName,operatingSystem,osVersion,complianceState,lastSyncDateTime,userPrincipalName,isEncrypted,managedDeviceOwnerType,enrolledDateTime,jailBroken,model,manufacturer,serialNumber,azureADDeviceId,managementAgent&$top=1000') }
-        catch { if ((Get-AsoStatusCode $_) -in 400, 403, 404) { $ctx.intuneOk = $false; $res.Notes.Add('Intune devices not available (no Intune licence / permission).') } else { throw } }
+        catch { $ctx.intuneOk = $false; if ((Get-AsoStatusCode $_) -in 400, 403, 404 -and -not (Test-AsoRoleError $_.Exception.Message)) { $res.Notes.Add('Intune devices not available (no Intune licence / permission).') } else { throw } }
     }
     Add-AsoSafe $res 'Entra devices' { $ctx.entra = @(Invoke-AsoGraph -Tenant $Tenant -Uri '/devices?$select=id,deviceId,displayName,operatingSystem,operatingSystemVersion,trustType,isCompliant,isManaged,accountEnabled,approximateLastSignInDateTime,registrationDateTime,profileType,managementType&$top=999') }
 
@@ -70,6 +70,7 @@ function Invoke-AsoDevicesAssessment {
     $res.Kpis.Add((New-AsoKpi 'inactiveIntune' "Inactive managed devices (>= $($t.inactiveDeviceDays)d)" $inact.Count $(if ($inact.Count) { 'warn' } else { 'ok' })))
     $res.Kpis.Add((New-AsoKpi 'staleEntra' 'Stale Entra devices' $stale.Count $(if ($stale.Count) { 'warn' } else { 'ok' })))
     $res.Kpis.Add((New-AsoKpi 'unmanagedEntra' 'Entra-registered, not in Intune' $unm.Count $(if ($unm.Count) { 'warn' } else { 'ok' })))
+    if (-not $ctx.intuneOk) { Set-AsoKpisUnknown $res @('intuneDevices', 'compliancePct', 'nonCompliant', 'inactiveIntune', 'unmanagedEntra') }
     if ($jb.Count) { $res.Findings.Add((New-AsoFinding -Severity Critical -Title 'Jailbroken / rooted devices enrolled' -Count $jb.Count -Recommendation 'Block via compliance policy and retire the device.')) }
     if ($nonc.Count) { $res.Findings.Add((New-AsoFinding -Severity High -Title 'Non-compliant devices' -Count $nonc.Count -Recommendation 'Investigate failing settings; enforce compliance in Conditional Access.')) }
     if ($inact.Count) { $res.Findings.Add((New-AsoFinding -Severity Medium -Title 'Managed devices not synced recently' -Count $inact.Count -Recommendation 'Retire or wipe lost/unused devices; enable auto-cleanup rule.')) }
@@ -84,5 +85,6 @@ function Invoke-AsoDevicesAssessment {
                 (New-AsoCol Device 'Device'), (New-AsoCol Flags 'Flags' badge), (New-AsoCol OS 'OS'), (New-AsoCol OSVersion 'OS version'), (New-AsoCol TrustType 'Join type'), (New-AsoCol Managed 'Managed'), (New-AsoCol Compliant 'Compliant'),
                 (New-AsoCol LastSignIn 'Last sign-in' date), (New-AsoCol DaysInactive 'Days inactive' number), (New-AsoCol Registered 'Registered' date), (New-AsoCol Enabled 'Enabled')
             ) @($eRows | Sort-Object @{e = { -not $_.Flags } }, Device)))
+    if (-not $ctx.intuneOk) { foreach ($tb in @($res.Tables | Where-Object { $_.Id -eq 'intune' })) { [void]$res.Tables.Remove($tb) } }
     $res
 }

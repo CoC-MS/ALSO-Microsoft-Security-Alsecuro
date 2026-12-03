@@ -112,5 +112,11 @@
     "enforceAppId": "",
     "tenantId": "",
     "appsVersion": 0
+  },
+  "update": {
+    "_comment": "Where ALSecuro looks for new versions (the VERSION file of this repository and branch). Change repo when the repository moves to another organisation. enabled=false switches the check off.",
+    "repo": "vladjoh/alsecuro",
+    "branch": "main",
+    "enabled": true
   }
 }

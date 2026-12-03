@@ -244,12 +244,37 @@ function buildNav() {
   var nav = $('#nav'); nav.textContent = '';
   PAGES.forEach(function (p) { var a = el('a', { href: '#' + p[0], 'data-p': p[0], title: p[1] }); a.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true">' + (NAVICON[p[0]] || '') + '</svg>'; a.appendChild(el('span', { text: p[1] })); nav.appendChild(a); });
 }
+function startAppUpdate(up) {
+  // one click: the app downloads + checks the new version, restarts itself and opens a new tab (data and sign-ins stay)
+  if (up && up.canInstall) { modal('Update ALSecuro', up.canInstall, { ok: 'OK' }); return; }
+  modal('Update ALSecuro', 'Install ALSecuro ' + (up ? up.latest : '') + ' now? The app downloads the new version, checks it, keeps a backup of the current version and restarts by itself (about half a minute). Your customers, reports and sign-ins stay.', { ok: 'Update now' }).then(function (ok) {
+    if (!ok) { return; }
+    act('update', {}).then(function (r) {
+      if (!r || r.ok === false) { return; }
+      var ov = el('div', { class: 'modal' }), box = el('div', { class: 'modalbox' }), msg = el('p', { text: 'Downloading and checking the new version...' }); box.appendChild(el('h3', { text: 'Updating ALSecuro' })); box.appendChild(el('p', {}, [el('span', { class: 'spin' })])); box.appendChild(msg); ov.appendChild(box); document.body.appendChild(ov);
+      var t0 = Date.now();
+      (function poll() {
+        api('GET', 'update/status').then(function (st) {
+          if (st && st.restarting) { msg.textContent = st.restarting; return; }
+          if (st && st.error && !st.running) { ov.remove(); modal('Update not installed', st.error, { ok: 'OK' }); return; }
+          if (Date.now() - t0 < 600000) { setTimeout(poll, 1500); }
+        }, function () { msg.textContent = 'ALSecuro is restarting - the new version opens in a new browser tab. You can close this tab.'; });
+      })();
+    });
+  });
+}
 function updateChrome() {
   var s = S.state; if (!s) { return; }
   var n = selIds().length; $('#selchip').textContent = n + ' customer' + (n === 1 ? '' : 's') + ' selected'; Array.prototype.forEach.call(document.querySelectorAll('.selbar-n'), function (x) { x.textContent = n + ' selected'; });
   $('#syncstatus').textContent = s.sync;
   var bn = $('#banner'); var pu = s.policyUpdates || [];
-  if (pu.length) { bn.classList.remove('hidden'); bn.textContent = ''; bn.appendChild(el('span', { text: 'Updated policies are available on GitHub: ' + pu.join(', ') + '. ' })); bn.appendChild(btn('Update now', 'sm primary', function () { act('sync', { force: true }); })); } else { bn.classList.add('hidden'); }
+  var up = s.update, upKey = up ? up.latest : '';
+  if (bn.getAttribute('data-k') !== (pu.join(',') + '|' + upKey + '|' + (S.upHide || ''))) {
+    bn.setAttribute('data-k', pu.join(',') + '|' + upKey + '|' + (S.upHide || '')); bn.textContent = '';
+    if (up && S.upHide !== upKey) { var ub = el('div', { class: 'upbar' }, [el('b', { text: 'ALSecuro ' + up.latest + ' is available' }), el('span', { text: ' (you have ' + up.current + ')' + (up.notes ? ' - ' + up.notes : '') + '. ' })]); ub.appendChild(btn('Update now', 'sm primary', function () { startAppUpdate(up); })); ub.appendChild(btn('Later', 'sm', function () { S.upHide = upKey; updateChrome(); })); bn.appendChild(ub); }
+    if (pu.length) { var pb = el('div', {}, [el('span', { text: 'Updated policies are available on GitHub: ' + pu.join(', ') + '. ' })]); pb.appendChild(btn('Update now', 'sm primary', function () { act('sync', { force: true }); })); bn.appendChild(pb); }
+    bn.classList.toggle('hidden', !bn.childNodes.length);
+  }
   var pr = s.progress || {}; var running = (s.jobs || []).filter(function (j) { return (j.state === 'running' || j.state === 'queued'); });
   $('#progressfill').style.width = running.length ? (pr.value > 0 ? pr.value : 35) + '%' : '0';
   var tray = $('#jobtray'); tray.textContent = '';
@@ -797,7 +822,7 @@ function renderAzureDashboard(sec, cat, r, rows, tids, TL, L, D, sum) {
     // optional Azure tiles enabled via Customize dashboard boxes
     dashOrdered(TL.filter(function (t) { return !t.pinned && !t.hidden && t.cat === 'Azure' && t.sub === '*' && ['azureFindings', 'mdcRecs', 'mdcAlerts'].indexOf(t.key) < 0; }), 'Azure|*', L).forEach(function (t) {
       var n = sum(t.field);
-      mainGrid.appendChild(clickTileMulti(t.label, n, n ? t.sev : 'ok', t.drill || 'cat:Azure|', tids, 'cat:Azure|', t));
+      mainGrid.appendChild(clickTileMulti(t.label, nv(n), ncls(n, t.sev), t.drill || 'cat:Azure|', tids, 'cat:Azure|', t));
     });
   }
 
@@ -856,7 +881,7 @@ function renderAzureDashboard(sec, cat, r, rows, tids, TL, L, D, sum) {
           var iamGrid = el('div', { class: 'tiles wide' });
           iamTiles.forEach(function (t) {
             var n = sum(t.field);
-            iamGrid.appendChild(clickTileMulti(t.label, n, n ? t.sev : 'ok', t.drill || 'cat:Azure|Access', tids, 'cat:Azure|Access', t));
+            iamGrid.appendChild(clickTileMulti(t.label, nv(n), ncls(n, t.sev), t.drill || 'cat:Azure|Access', tids, 'cat:Azure|Access', t));
           });
           iamBlk.appendChild(iamGrid);
           panel.appendChild(iamBlk);
@@ -1052,7 +1077,8 @@ function drawDashboardInner() {
   dashFilterBar(r, D, rerender);
   var rows = (r.customers || []).filter(function (c) { return !D.customers.length || D.customers.indexOf(c.tenantId) >= 0; });
   var tids = D.customers.length ? D.customers : null;
-  function sum(f) { var n = 0, any = false; rows.forEach(function (c) { var v = Number(c[f]); if (!isNaN(v) && c[f] !== null && c[f] !== undefined && c[f] !== '') { n += v; any = true; } }); return any ? n : 0; }
+  function sum(f) { var n = 0, any = false; rows.forEach(function (c) { var v = Number(c[f]); if (!isNaN(v) && c[f] !== null && c[f] !== undefined && c[f] !== '') { n += v; any = true; } }); return any ? n : null; }   // null = no customer could report this (not licensed / not readable): shown as n/a, never a green 0
+  function nv(n) { return n === null ? 'n/a' : n; } function ncls(n, sev) { return n === null ? 'na' : (n ? sev : 'ok'); }
   var avgs = rows.filter(function (c) { return c.secureScore !== null && c.secureScore !== undefined; }); var avg = avgs.length ? Math.round(10 * avgs.reduce(function (a, c) { return a + Number(c.secureScore); }, 0) / avgs.length) / 10 : null;
   var L = dashLayout(), TL = dashTiles(r, L);
   (function () {   // a layout with (almost) every box pinned is broken, not a choice: the sections below would be empty. Pins are cleared once; hidden boxes and order are kept.
@@ -1061,8 +1087,8 @@ function drawDashboardInner() {
   })();
   if (!L.seen) { L.seen = TL.map(function (t) { return t.key; }); saveUi({ dashLayout: L }); TL.forEach(function (t) { t.isNew = false; }); }
   function mean(f) { var a = rows.map(function (c) { return c[f]; }).filter(function (v) { return v !== null && v !== undefined && v !== '' && !isNaN(Number(v)); }); return a.length ? Math.round(10 * a.reduce(function (s, v) { return s + Number(v); }, 0) / a.length) / 10 : null; }
-  function tval(t) { if (t.field === '@customers') { return rows.length; } if (t.field === '@secureScoreAvg') { return avg === null ? 'n/a' : avg + '%'; } if (t.agg === 'avg') { var m = mean(t.field); return m === null ? 'n/a' : m + '%'; } return sum(t.field); }
-  function tsev(t, v) { if (t.sev === 'first') { return 'first'; } if (t.sev === 'auto') { var a = t.agg === 'avg' ? mean(t.field) : avg; return a === null ? '' : (a >= 70 ? 'ok' : a >= 50 ? 'warn' : 'bad'); } return v ? t.sev : 'ok'; }
+  function tval(t) { if (t.field === '@customers') { return rows.length; } if (t.field === '@secureScoreAvg') { return avg === null ? 'n/a' : avg + '%'; } if (t.agg === 'avg') { var m = mean(t.field); return m === null ? 'n/a' : m + '%'; } return nv(sum(t.field)); }
+  function tsev(t, v) { if (t.sev === 'first') { return 'first'; } if (t.sev === 'auto') { var a = t.agg === 'avg' ? mean(t.field) : avg; return a === null ? '' : (a >= 70 ? 'ok' : a >= 50 ? 'warn' : 'bad'); } return v === 'n/a' ? 'na' : (v ? t.sev : 'ok'); }
   function newBadge(node, t) { if (t.isNew) { node.appendChild(el('span', { class: 'badge newb', text: 'New' })); } return node; }
   view.dtiles.textContent = '';
   dashOrdered(TL.filter(function (t) { return t.pinned && !t.hidden; }), 'pinned', L).forEach(function (t) {
@@ -1092,10 +1118,10 @@ function drawDashboardInner() {
     (cat.subs || []).forEach(function (sub) {
       if (D.sub && D.sub !== sub.id) { return; }
       var blk = el('div', { class: 'catblk' }); blk.appendChild(el('h3', { text: sub.title })); var grid = el('div', { class: 'tiles wide' });
-      dashOrdered(tiles.filter(function (t) { return !t.pinned && !t.hidden && t.cat === cat.id && t.sub === sub.id; }), cat.id + '|' + sub.id, L).forEach(function (t) { var n = sum(t.field); grid.appendChild(newBadge(clickTileMulti(t.label, n, n ? t.sev : 'ok', t.drill || ('cat:' + t.cat + '|' + (t.sub || '')), tids, 'cat:' + t.cat + '|' + (t.sub || ''), t), t)); });
+      dashOrdered(tiles.filter(function (t) { return !t.pinned && !t.hidden && t.cat === cat.id && t.sub === sub.id; }), cat.id + '|' + sub.id, L).forEach(function (t) { var n = sum(t.field); grid.appendChild(newBadge(clickTileMulti(t.label, nv(n), ncls(n, t.sev), t.drill || ('cat:' + t.cat + '|' + (t.sub || '')), tids, 'cat:' + t.cat + '|' + (t.sub || ''), t), t)); });
       if (grid.childNodes.length) { blk.appendChild(grid); sec.appendChild(blk); shownAny = true; }
     });
-    if (!D.sub) { var all = dashOrdered(tiles.filter(function (t) { return !t.pinned && !t.hidden && t.cat === cat.id && t.sub === '*'; }), cat.id + '|*', L); if (all.length) { var g2 = el('div', { class: 'tiles wide' }); all.forEach(function (t) { var n = sum(t.field); g2.appendChild(newBadge(clickTileMulti(t.label, n, n ? t.sev : 'ok', t.drill || ('cat:' + t.cat + '|' + (t.sub || '')), tids, 'cat:' + t.cat + '|', t), t)); }); var b2 = el('div', { class: 'catblk' }, [el('h3', { text: cat.title + ' - findings and alerts' }), g2]); sec.insertBefore(b2, sec.childNodes[1] || null); shownAny = true; } }
+    if (!D.sub) { var all = dashOrdered(tiles.filter(function (t) { return !t.pinned && !t.hidden && t.cat === cat.id && t.sub === '*'; }), cat.id + '|*', L); if (all.length) { var g2 = el('div', { class: 'tiles wide' }); all.forEach(function (t) { var n = sum(t.field); g2.appendChild(newBadge(clickTileMulti(t.label, nv(n), ncls(n, t.sev), t.drill || ('cat:' + t.cat + '|' + (t.sub || '')), tids, 'cat:' + t.cat + '|', t), t)); }); var b2 = el('div', { class: 'catblk' }, [el('h3', { text: cat.title + ' - findings and alerts' }), g2]); sec.insertBefore(b2, sec.childNodes[1] || null); shownAny = true; } }
     if (!shownAny && !D.sub) {
       var catT = tiles.filter(function (t) { return t.cat === cat.id; }), nPin = catT.filter(function (t) { return t.pinned && !t.hidden; }).length;
       sec.appendChild(note(nPin && nPin === catT.filter(function (t) { return !t.hidden; }).length ? 'All boxes of ' + cat.title + ' are pinned to the top row. Customize dashboard boxes moves them back here (unpin).' : 'No boxes are shown for ' + cat.title + ': they are all hidden. Customize dashboard boxes > Reset to default shows them again.', 'warn')); shownAny = true;
@@ -1197,7 +1223,7 @@ var pageBuilders = {
   reports: function (m) {
     m.appendChild(heading('REPORTS', 'Customer reports', 'The full report per customer: every assessment with its findings and detailed tables (admins, apps and permissions, MFA, devices, Conditional Access, alerts, tenant settings). Reports are rebuilt from the latest results every time you open one.'));
     view.RF = repState(); view.rfBar = el('div', { class: 'afbar card' }); m.appendChild(view.rfBar); view.repCats = []; drawRepFilter(); api('GET', 'categories').then(function (r) { view.repCats = r.categories || []; drawRepFilter(); });
-    view.rep = makeTable({ key: 'tenantId', select: 'single', max: 260, columns: [{ k: 'name', l: 'Customer' }, { k: 'score', l: 'Score', t: 'score', go: function (r) { showReport(r.tenantId); } }, { k: 'critical', l: 'Critical', num: true, go: function (r) { openReport(r.tenantId); } }, { k: 'high', l: 'High', num: true, go: function (r) { openReport(r.tenantId); } }, { k: 'lastAssessed', l: 'Last assessed', render: lastAssessedCell }, { k: 'tenantId', l: 'Report', render: reportCell }], empty: 'No customers yet.', onChange: function (ids) { if (ids.length) { showReport(ids[0]); } } });
+    view.rep = makeTable({ key: 'tenantId', select: 'single', max: 260, columns: [{ k: 'name', l: 'Customer' }, { k: 'score', l: 'Score', t: 'score', go: function (r) { openReport(r.tenantId); } }, { k: 'critical', l: 'Critical', num: true, go: function (r) { openReport(r.tenantId); } }, { k: 'high', l: 'High', num: true, go: function (r) { openReport(r.tenantId); } }, { k: 'lastAssessed', l: 'Last assessed', render: lastAssessedCell }, { k: 'tenantId', l: 'Report', render: reportCell }], empty: 'No customers yet.', onChange: function (ids) { if (ids.length) { openReport(ids[0]); } } });   // reports always open in their own browser tab
     m.appendChild(view.rep.el);
     view.repbar = el('div', { class: 'toolbar' }); m.appendChild(view.repbar);
     view.repframe = el('iframe', { class: 'iframe tall', title: 'Customer report' }); view.repbox = el('div', { class: 'card flush', style: 'display:none' }, [view.repframe]); m.appendChild(view.repbox);
@@ -1340,7 +1366,15 @@ var pageRefresh = {
     api('GET', 'sources').then(function (r) { if (view.src) { view.src.set(r.sources || []); view.sinfo.textContent = '  ' + r.text; } });
     api('GET', 'settings').then(function (r) {
       if (!view.set) { return; } view.set.textContent = '';
-      var ap = r.apps || {}; view.set.appendChild(el('div', { class: 'kv' }, [el('b', { text: 'Data folder' }), el('span', { text: r.dataDir }), el('b', { text: 'PowerShell' }), el('span', { text: r.pwsh })]));
+      var ap = r.apps || {}; view.set.appendChild(el('div', { class: 'kv' }, [el('b', { text: 'Version' }), el('span', { text: 'ALSecuro ' + (r.version || '') }), el('b', { text: 'Data folder' }), el('span', { text: r.dataDir }), el('b', { text: 'PowerShell' }), el('span', { text: r.pwsh })]));
+      var upInfo = el('span', { class: 'muted' }), upBtn = btn('Check for updates', '', function () {
+        upBtn.disabled = true; upInfo.textContent = ' Checking...';
+        api('GET', 'update?force=1').then(function (u) { upBtn.disabled = false; var i = (u && u.info) || {}; upInfo.textContent = '';
+          if (i.available) { upInfo.appendChild(document.createTextNode(' ALSecuro ' + i.latest + ' is available' + (i.notes ? ' - ' + i.notes : '') + '. ')); upInfo.appendChild(btn('Update now', 'sm primary', function () { startAppUpdate(i); })); }
+          else { upInfo.textContent = ' ' + (i.error || ('You have the newest version (' + i.current + ').')); }
+          if (S.state) { S.state.update = i.available ? i : null; updateChrome(); } });
+      });
+      view.set.appendChild(el('div', { class: 'toolbar' }, [upBtn, upInfo]));
       view.set.appendChild(el('div', { class: 'toolbar' }, [btn('Edit thresholds and refresh intervals (config\\app.json)', '', function () { api('POST', 'openconfig', {}); }), btn('Quit ALSecuro', 'danger', function () { modal('Quit ALSecuro', 'Stop the local server and close the tool? Running jobs will be cancelled.', { ok: 'Quit' }).then(function (ok) { if (ok) { api('POST', 'quit', {}).then(function () { document.body.textContent = 'ALSecuro has stopped. You can close this tab.'; }); } }); })]));
     });
     api('GET', 'log?pos=0').then(function (r) { var b = $('#logbox'); if (b) { b.textContent = r.text; b.scrollTop = b.scrollHeight; S.logPos = r.pos; } });
@@ -1568,7 +1602,8 @@ function openDeployWizard(opts) {
         sh.setStatus('');
         if (!r || r.ok === false) { sh.setStatus((r && r.error) || 'Cancelled.', r && r.error ? 'warn' : ''); return; }
         W.pvMsg = r.message; W.pvReports = r.reports || []; W.pvWhat = what;
-        if (what) { pv.textContent = ''; pv.appendChild(note(r.message, 'ok')); pv.appendChild(purviewRunBox(chosen(), true)); }
+        var runT = (r.reports || []).map(function (x) { return x.tenantId; }).filter(Boolean); W.pvRunT = runT;
+        if (what) { pv.textContent = ''; pv.appendChild(note(r.message, runT.length ? 'ok' : 'warn')); if (runT.length) { pv.appendChild(purviewRunBox(runT, true)); } }
         else { go('result'); }
       });
     }
@@ -1577,7 +1612,7 @@ function openDeployWizard(opts) {
   }
   function dPurviewResult() {
     sh.body.appendChild(el('h4', { text: 'Purview deployment' })); sh.body.appendChild(note(W.pvMsg || 'Started.', 'ok'));
-    sh.body.appendChild(purviewRunBox(chosen(), false));
+    if ((W.pvRunT || []).length) { sh.body.appendChild(purviewRunBox(W.pvRunT, false)); }
     sh.body.appendChild(el('p', { class: 'muted', text: 'To remove what was deployed: Undo / Delete > Delete > Purview.' }));
     var pvClose = sh.nav(null, function () { sh.close(); }, 'Close', false, 'Close'); sh.foot.firstChild.style.display = 'none'; sh.setStatus(''); addContinue(pvClose);
   }
@@ -1602,7 +1637,7 @@ function openDeployWizard(opts) {
     var t0 = Date.now();
     (function poll() {
       if (!sh.alive() || !document.body.contains(box)) { return; }
-      api('GET', 'azure/remediation?tenants=' + encodeURIComponent(chosen().join(','))).then(function (r) {
+      api('GET', 'azure/remediation?tenants=' + encodeURIComponent((W.azRunT || chosen()).join(','))).then(function (r) {
         var ts = (r && r.tenants) || []; azResultsView(box, ts, whatIf); W.azRes = ts;
         var all = ts.length && ts.every(function (x) { return x.done; });
         if (all) { sh.setStatus(''); if (onDone) { onDone(ts); } } else if (Date.now() - t0 < 3600000) { sh.setStatus('Azure ' + (whatIf ? 'preview' : 'remediation') + ' is running in the background (' + Math.round((Date.now() - t0) / 1000) + ' s)...', 'busy'); setTimeout(poll, 2500); }
@@ -1706,7 +1741,7 @@ function openDeployWizard(opts) {
       sh.setStatus(whatIf ? 'Starting the preview...' : 'Starting the remediation...', 'busy');
       var byT = {}; rows.forEach(function (r) { if (ctl.indexOf(r.controlId) >= 0) { (byT[r.tenantId] = byT[r.tenantId] || []).push(r.controlId); } }); act('azure', { tenantIds: Object.keys(byT), what: 'Remediate', whatIf: whatIf, controls: ctl, controlsByTenant: byT, inputs: { email: W.azEmail }, inputsByTenant: W.azIn }).then(function (r) {
         if (!r || r.ok === false) { sh.setStatus((r && r.error) || 'Cancelled.', r && r.error ? 'warn' : ''); return; }
-        W.azMsg = r.message; W.azWhatIf = whatIf; azPoll(res, whatIf, function () { if (!whatIf) { go('result'); } });
+        W.azMsg = r.message; W.azWhatIf = whatIf; W.azRunT = r.tenantIds || null; azPoll(res, whatIf, function () { if (!whatIf) { go('result'); } });
       });
     }
     var nb = sh.nav(function () { go('what'); }, function () { run(false); }, 'Apply changes');
@@ -2085,7 +2120,7 @@ function openUndoWizard(opts) {
         })();
       });
     }
-    nb = sh.nav(null, function () { W.sel = tb.selected(); W.pvSel = pvTb ? pvTb.selected() : []; W.preview = null; go('preview'); }, 'Next: preview', true);
+    nb = sh.nav(null, function () { W.sel = tb.selected(); W.pvSel = pvTb ? pvTb.selected() : []; var pvT = {}; (W.pvRows || []).forEach(function (x) { if (W.pvSel.indexOf(x.id) >= 0) { pvT[x.tenantId] = 1; } }); if (Object.keys(pvT).length > 1) { toast('Purview objects are removed for one customer at a time (this cannot be undone). Tick the Purview items of one customer.', true); return; } W.preview = null; go('preview'); }, 'Next: preview', true);
     drawTabs(); show(); drawPvTable();
     api('GET', 'history').then(function (r) { if (!sh.alive()) { return; } var rows = r.rows || []; W.rows = rows; tb.set(rows); if (opts.last) { var seen = {}, pre = [], only = selIds(); rows.forEach(function (x) { if (x.status === 'Active' && !seen[x.tenantId] && (!only.length || only.indexOf(x.tenantId) >= 0)) { seen[x.tenantId] = 1; pre.push(x.id); } }); if (pre.length) { tb.setSelected(pre); upd(); drawTabs(); } } });
   }
@@ -2188,7 +2223,7 @@ function openDeleteWizard() {
     sh.body.appendChild(el('h4', { text: 'Choose what to delete or change' })); if (!W.pvWarmed) { W.pvWarmed = true; api('POST', 'purview/warm', { tenantIds: chosen() }); }
     sh.body.appendChild(el('p', { class: 'muted', text: 'Each tab lists what is really in the tenant - ALSO templates or not. A tab is read when you open it.' }));
     var tabs = el('div', { class: 'ptabs' }), area = el('div'); sh.body.appendChild(tabs); sh.body.appendChild(area);
-    var nb = sh.nav(function () { go('customers'); }, function () { go('preview'); }, 'Next: preview', true);
+    var nb = sh.nav(function () { go('customers'); }, function () { var pvT = {}; splitSel().purview.forEach(function (x) { pvT[x.tenantId] = 1; }); if (Object.keys(pvT).length > 1) { toast('Purview objects are deleted for one customer at a time (this cannot be undone). Tick the Purview items of one customer.', true); return; } go('preview'); }, 'Next: preview', true);
     function counter() { return (W.rows[W.cur] || []).length; }
     function updNext() { var n = totalSel(); nb.textContent = n ? 'Next: preview (' + n + ' selected)' : 'Next: preview'; nb.disabled = !n; }
     function drawTabs() { tabs.textContent = ''; SECTIONS.forEach(function (x) { var n = W.selBy[x[0]] ? W.selBy[x[0]].length : 0; var b = el('button', { class: 'ptab' + (W.cur === x[0] ? ' on' : ''), type: 'button', text: x[1] + (W.loaded[x[0]] === 'done' && x[0] !== 'Settings' ? ' (' + (W.rows[x[0]] || []).length + ')' : '') + (n ? '  ✓' + n : '') }); b.onclick = function () { W.cur = x[0]; drawTabs(); drawArea(); }; tabs.appendChild(b); }); }

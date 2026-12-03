@@ -64,6 +64,7 @@ function Invoke-AsoGraph {
     $items.ToArray()
 }
 
+$script:AsoBatchFailures = New-Object System.Collections.Generic.List[string]
 function Invoke-AsoGraphBatch {
     <# Requests: array of @{ id; url } (relative, e.g. '/servicePrincipals/{id}/owners'). Returns hashtable id -> body (or $null on error). #>
     param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)][object[]]$Requests, [switch]$Beta, [switch]$Eventual)
@@ -87,6 +88,12 @@ function Invoke-AsoGraphBatch {
                 continue
             }
             $b = if ([int]$rr.status -ge 200 -and [int]$rr.status -lt 300) { $rr.body } else { $null }
+            if (-not $b -and [int]$rr.status -notin 404, 410) {
+                # a refused item (403 role, 401...) must not silently become "nothing there": Add-AsoSafe turns these into a note and a Partial status
+                $em = ''; try { $em = [string]$rr.body.error.message } catch { }
+                if ($null -eq $script:AsoBatchFailures) { $script:AsoBatchFailures = New-Object System.Collections.Generic.List[string] }
+                [void]$script:AsoBatchFailures.Add("HTTP $($rr.status)$(if ($em) { ': ' + $em })")
+            }
             if ($b -and $b.PSObject.Properties['@odata.nextLink'] -and $b.'@odata.nextLink' -and $b.PSObject.Properties['value']) {
                 # more than one page (e.g. a group with more than 100 members): follow the remaining pages
                 try { $more = @(Invoke-AsoGraph -Tenant $Tenant -Uri ([string]$b.'@odata.nextLink')); $b = [pscustomobject]@{ value = @(@($b.value) + $more) } } catch { }

@@ -7,7 +7,8 @@ function Invoke-AsoSitesGroupsAssessment {
     $ctx = @{ sites = @(); gAct = @(); groups = @() }
     $now = (Get-Date).ToUniversalTime()
 
-    Add-AsoSafe $res 'SharePoint site usage' { $ctx.sites = @(Get-AsoGraphCsvReport -Tenant $Tenant -Path "/reports/getSharePointSiteUsageDetail(period='D180')") }
+    $ctx.sitesOk = $false
+    Add-AsoSafe $res 'SharePoint site usage' { $ctx.sites = @(Get-AsoGraphCsvReport -Tenant $Tenant -Path "/reports/getSharePointSiteUsageDetail(period='D180')"); $ctx.sitesOk = $true }
     Add-AsoSafe $res 'Group activity report' { $ctx.gAct = @(Get-AsoGraphCsvReport -Tenant $Tenant -Path "/reports/getOffice365GroupsActivityDetail(period='D180')") }
     Add-AsoSafe $res 'Groups' { $ctx.groups = @(Invoke-AsoGraph -Tenant $Tenant -Uri '/groups?$select=id,displayName,groupTypes,mail,mailNickname,mailEnabled,securityEnabled,visibility,createdDateTime,renewedDateTime,resourceProvisioningOptions,membershipRule,onPremisesSyncEnabled&$top=999') }
     # Owners: $expand=owners is capped at 20 objects by Graph, so read them with $batch (20 groups per call, all owners of each group).
@@ -19,6 +20,7 @@ function Invoke-AsoSitesGroupsAssessment {
             foreach ($g in $need) { $b = $ob[[string]$g.id]; $g | Add-Member -NotePropertyName owners -NotePropertyValue @($b.value) -Force; if ($null -eq $b) { $g | Add-Member -NotePropertyName ownersUnknown -NotePropertyValue $true -Force } }
         }
     }
+    foreach ($g in @($ctx.groups)) { if ($g -and -not $g.PSObject.Properties['owners'] -and (@($g.groupTypes) -contains 'Unified' -or ($g.securityEnabled -and -not $g.onPremisesSyncEnabled))) { $g | Add-Member -NotePropertyName ownersUnknown -NotePropertyValue $true -Force } }   # owners could not be read: never counted as "no owner"
 
     # --- sites ---
     $byAlias = @{}; foreach ($g in $ctx.groups) { if ($g.mailNickname -and (@($g.groupTypes) -contains 'Unified')) { $byAlias[([string]$g.mailNickname).ToLowerInvariant()] = $g } }
@@ -83,7 +85,7 @@ function Invoke-AsoSitesGroupsAssessment {
         $ext = if ($a -and $a.'External Member Count') { [int]$a.'External Member Count' } else { 0 }
         $empty = ($isUnified -and $null -ne $members -and $members -eq 0)
         $flags = @()
-        if ($owners.Count -eq 0) { $flags += 'No owner' } elseif ($enabledOwners.Count -eq 0) { $flags += 'Only disabled owners' } elseif ($owners.Count -eq 1) { $flags += 'Single owner' }
+        if ($g.ownersUnknown) { $flags += 'Owners not readable' } elseif ($owners.Count -eq 0) { $flags += 'No owner' } elseif ($enabledOwners.Count -eq 0) { $flags += 'Only disabled owners' } elseif ($owners.Count -eq 1) { $flags += 'Single owner' }
         if ($guestOnly) { $flags += 'Guest-only owners' }
         if ($inactive) { $flags += 'Inactive' }
         if ($empty) { $flags += 'Empty' }
@@ -92,7 +94,7 @@ function Invoke-AsoSitesGroupsAssessment {
                 Name = [string]$g.displayName; Type = $type; Visibility = [string]$g.visibility; Owners = (@($owners | ForEach-Object { if ($_.userPrincipalName) { $_.userPrincipalName } else { $_.displayName } }) -join '; '); OwnerCount = $owners.Count
                 Members = $members; ExternalMembers = $ext; LastActivity = if ($last) { $last.ToString('yyyy-MM-dd') } else { '' }; DaysInactive = $days
                 Created = if ($created) { $created.ToString('yyyy-MM-dd') } else { '' }; Dynamic = [bool]$g.membershipRule; Synced = [bool]$g.onPremisesSyncEnabled; Mail = [string]$g.mail
-                NoOwner = ($owners.Count -eq 0); Inactive = $inactive; Empty = $empty; Flags = ($flags -join ', ')
+                NoOwner = ($owners.Count -eq 0 -and -not $g.ownersUnknown); Inactive = $inactive; Empty = $empty; Flags = ($flags -join ', ')
             })
     }
     $gNoOwner = @($gRows | Where-Object { $_.NoOwner -and -not $_.Synced -and $_.Type -in 'Team', 'Microsoft 365', 'Security' })
@@ -110,6 +112,7 @@ function Invoke-AsoSitesGroupsAssessment {
     $res.Kpis.Add((New-AsoKpi 'groups' 'Groups and teams' $gRows.Count 'info'))
     $res.Kpis.Add((New-AsoKpi 'groupsNoOwner' 'Groups without owner' $gNoOwner.Count $(if ($gNoOwner.Count) { 'warn' } else { 'ok' })))
     $res.Kpis.Add((New-AsoKpi 'm365NoOwner' 'M365 groups / Teams without owner' $m365NoOwner.Count $(if ($m365NoOwner.Count) { 'bad' } else { 'ok' })))
+    if (-not $ctx.sitesOk) { Set-AsoKpisUnknown $res @('sitesInactiveNoOwner', 'inactiveSites', 'sitesNoOwner') }
     $res.Kpis.Add((New-AsoKpi 'inactiveGroups' 'Inactive M365 groups' $gInactive.Count $(if ($gInactive.Count) { 'warn' } else { 'ok' })))
     $res.Kpis.Add((New-AsoKpi 'emptyGroups' 'Empty M365 groups' $gEmpty.Count $(if ($gEmpty.Count) { 'warn' } else { 'ok' })))
     if ($m365NoOwner.Count) { $res.Findings.Add((New-AsoFinding -Severity High -Title 'Microsoft 365 groups / Teams without owners' -Count $m365NoOwner.Count -Recommendation 'Assign owners (ownerless groups cannot be governed, expire or be access-reviewed).')) }

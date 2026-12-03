@@ -12,7 +12,7 @@ $script:AsoSkuNames = @{
     O365_w_o_Teams_Bundle_M3 = 'Microsoft 365 E3 (no Teams)'; Microsoft_365_E5_No_Teams = 'Microsoft 365 E5 (no Teams)'; Microsoft_365_Copilot = 'Microsoft 365 Copilot'; RIGHTSMANAGEMENT = 'Azure Information Protection P1'
 }
 function Get-AsoSkuName([string]$Part) { if ($script:AsoSkuNames.ContainsKey($Part)) { $script:AsoSkuNames[$Part] } elseif ($Part) { $Part -replace '_', ' ' } else { 'Unknown licence' } }
-function Test-AsoLicenceError([string]$Msg) { $Msg -match 'HTTP 40[13]|Forbidden|premium licen|not licensed|Entra ID P|AAD Premium|tenant .*license|Authorization_RequestDenied' }
+function Test-AsoLicenceError([string]$Msg) { -not (Test-AsoRoleError $Msg) -and $Msg -match 'HTTP 40[13]|Forbidden|premium licen|not licensed|Entra ID P|AAD Premium|tenant .*license|Authorization_RequestDenied' }
 function ConvertTo-AsoDay($v) { if (-not $v) { return $null }; try { ([datetime]$v).ToUniversalTime() } catch { $null } }
 
 function Invoke-AsoUsersInventoryAssessment {
@@ -32,8 +32,9 @@ function Invoke-AsoUsersInventoryAssessment {
         }
     }
     Add-AsoSafe $res 'Licences' { $c.skus = @((Invoke-AsoGraph -Tenant $Tenant -Uri '/subscribedSkus') | Where-Object { $_ }) }
+    $c.regOk = $false
     Add-AsoSafe $res 'MFA registration' {
-        try { foreach ($r in @(Invoke-AsoGraph -Tenant $Tenant -Uri '/reports/authenticationMethods/userRegistrationDetails?$top=999')) { if ($r.id) { $c.reg[[string]$r.id] = $r } } }
+        try { foreach ($r in @(Invoke-AsoGraph -Tenant $Tenant -Uri '/reports/authenticationMethods/userRegistrationDetails?$top=999')) { if ($r.id) { $c.reg[[string]$r.id] = $r } }; $c.regOk = $true }
         catch { if (Test-AsoLicenceError $_.Exception.Message) { $res.Notes.Add('MFA registration details need Entra ID P1: the MFA columns are empty.') } else { throw } }
     }
     Add-AsoSafe $res 'Admin roles' {
@@ -122,8 +123,8 @@ function Invoke-AsoUsersInventoryAssessment {
     $res.Kpis.Add((New-AsoKpi 'members' 'Member accounts' $members.Count 'info'))
     $res.Kpis.Add((New-AsoKpi 'enabledMembers' 'Enabled member accounts' $enabled.Count 'info'))
     $res.Kpis.Add((New-AsoKpi 'licensedUsers' 'Licensed users' @($rows | Where-Object { $_.LicenceCount -gt 0 }).Count 'info'))
-    $res.Kpis.Add((New-AsoKpi 'usersNoMfa' 'Licensed users without MFA' $noMfa.Count $(if ($noMfa.Count) { 'bad' } else { 'ok' })))
-    $res.Kpis.Add((New-AsoKpi 'adminsNoPhishResistant' 'Admins without phishing-resistant MFA' $adminNoPhr.Count $(if ($adminNoPhr.Count) { 'warn' } else { 'ok' })))
+    $res.Kpis.Add((New-AsoKpi 'usersNoMfa' 'Licensed users without MFA' $(if ($c.regOk) { $noMfa.Count } else { $null }) $(if (-not $c.regOk) { 'info' } elseif ($noMfa.Count) { 'bad' } else { 'ok' })))
+    $res.Kpis.Add((New-AsoKpi 'adminsNoPhishResistant' 'Admins without phishing-resistant MFA' $(if ($c.regOk) { $adminNoPhr.Count } else { $null }) $(if (-not $c.regOk) { 'info' } elseif ($adminNoPhr.Count) { 'warn' } else { 'ok' })))
     $res.Kpis.Add((New-AsoKpi 'disabledLicensed' 'Disabled users still licensed' $wasteDisabled.Count $(if ($wasteDisabled.Count) { 'warn' } else { 'ok' })))
     $res.Kpis.Add((New-AsoKpi 'unusedLicences' 'Purchased licences not assigned' $paidFree $(if ($paidFree -gt 0) { 'warn' } else { 'ok' })))
     if (-not $c.riskNote) {

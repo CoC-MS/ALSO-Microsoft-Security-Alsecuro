@@ -508,4 +508,40 @@ foreach ($x in $bjAsts) {
 }
 Write-Host ("Background jobs: server-only functions called from job scripts={0}" -f ($bjBad -join ', '))
 if ($bjBad.Count) { Write-Host '  background job check FAILED' -ForegroundColor Red; $fail++ }
+# ---- Missing data must never look good: refused reads give n/a (not 0), a fully refused run keeps the last good result, refused $batch items are reported ----
+$mdT = @(Get-AsoCustomers | Where-Object { $_.Source -eq 'Demo' })[0]; Set-AsoDemoTenant $mdT; $script:AsoCurrentTenantId = $mdT.TenantId
+$mdHandlerOk = { param($m, $u, $b) Invoke-AsoDemoHandler $m $u $b }
+$script:mdPats = @('/reports/authenticationMethods', '/identity/conditionalAccess/policies', 'appRoleAssignments', '/deviceManagement/managedDevices', '/security/alerts_v2')
+function script:Test-MdFault([string]$u) { foreach ($p in $script:mdPats) { if ($u -match [regex]::Escape($p)) { return $true } }; $false }
+$mdCaBefore = Get-AsoResult $mdT.TenantId 'ConditionalAccess'
+Set-AsoHttpHandler { param($m, $u, $b)
+    if ($u -match '\$batch') { $resp = @(foreach ($r in @($b.requests)) { if (Test-MdFault ([string]$r.url)) { @{ id = $r.id; status = 403; body = @{ error = @{ code = 'Forbidden'; message = 'Authentication_RequestFromUnsupportedUserRole' } } } } else { @{ id = $r.id; status = 200; body = (Invoke-AsoDemoHandler 'GET' ('https://graph.microsoft.com/v1.0' + $r.url) $null) } } }); return (ConvertTo-DemoObj @{ responses = $resp }) }
+    if (Test-MdFault $u) { $e = New-Object System.Exception("HTTP 403 $m $(($u -split '\?')[0]) {`"error`":{`"code`":`"Forbidden`",`"message`":`"Authentication_RequestFromUnsupportedUserRole`"}}"); $e.Data['StatusCode'] = 403; throw $e }
+    Invoke-AsoDemoHandler $m $u $b }
+$mdRs = @(Invoke-AsoTenantAssessment -Tenant $mdT -Config (Get-AsoConfig) -Assessments @('AuthMethods', 'ConditionalAccess', 'EnterpriseApps', 'Devices', 'SecurityAlerts'))
+Set-AsoHttpHandler $mdHandlerOk
+$mdK = @{}; foreach ($r in $mdRs) { foreach ($k in $r.Kpis) { $mdK["$($r.Id).$($k.Key)"] = $k.Value } }
+$mdNa = ($null -eq $mdK['AuthMethods.adminNoMfa']) -and ($null -eq $mdK['Devices.nonCompliant']) -and ($null -eq $mdK['Devices.unmanagedEntra']) -and ($null -eq $mdK['SecurityAlerts.openHighCritical'])
+$mdCaAfter = Get-AsoResult $mdT.TenantId 'ConditionalAccess'
+$mdKept = $mdCaBefore -and ([string]$mdCaAfter.GeneratedUtc -eq [string]$mdCaBefore.GeneratedUtc) -and $mdCaAfter.LastRefreshError
+$mdEa = @($mdRs | Where-Object Id -eq 'EnterpriseApps')[0]; $mdBatch = ($mdEa.Status -eq 'Partial') -and ((@($mdEa.Notes) -join ' ') -match "could not be read \(HTTP 403")
+[void](Invoke-AsoTenantAssessment -Tenant $mdT -Config (Get-AsoConfig) -Assessments @('AuthMethods', 'ConditionalAccess', 'EnterpriseApps', 'Devices', 'SecurityAlerts'))   # good data back for the checks that follow / the next run
+$mdAllR = New-AsoResult -Id 'X' -Title 'X' -Tenant $mdT; Add-AsoSafe $mdAllR 'A' { throw 'HTTP 403 Forbidden' }; Add-AsoSafe $mdAllR 'B' { throw 'HTTP 401' }
+$mdAllFailed = ($mdAllR._Sections.failed -eq 2 -and $mdAllR._Sections.ok -eq 0)
+Write-Host ("Missing data: refused reads -> n/a={0}; CA kept last good result={1}; refused batch items noted={2}; all sections failed detected={3}" -f $mdNa, [bool]$mdKept, $mdBatch, $mdAllFailed)
+if (-not ($mdNa -and $mdKept -and $mdBatch -and $mdAllFailed)) { Write-Host '  missing-data check FAILED' -ForegroundColor Red; Write-Host ($mdK.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ' '; $fail++ }
+# ---- In-app update: package validation, config merge, version compare, helper script ----
+$upPkg = Test-AsoUpdatePackage -Dir $root
+$upTmp = Join-Path ([IO.Path]::GetTempPath()) ('aso-up-' + [guid]::NewGuid().ToString('N')); New-Item -ItemType Directory -Path (Join-Path $upTmp 'src/Core') -Force | Out-Null
+Set-Content -LiteralPath (Join-Path $upTmp 'src/Core/Common.ps1') -Value 'function x {'
+$upBad = Test-AsoUpdatePackage -Dir $upTmp; Remove-Item -LiteralPath $upTmp -Recurse -Force
+$upOld = '{"thresholds":{"inactiveUserDays":45},"entraApps":{"assessmentAppId":"abc"},"policySources":[{"id":"mine"}],"custom":1}' | ConvertFrom-Json
+$upNew = '{"thresholds":{"inactiveUserDays":90,"newKey":5},"entraApps":{"assessmentAppId":""},"policySources":[{"id":"also"}],"update":{"repo":"x/y"}}' | ConvertFrom-Json
+$upM = Merge-AsoAppConfig -Old $upOld -New $upNew
+$upMergeOk = $upM.thresholds.inactiveUserDays -eq 45 -and $upM.thresholds.newKey -eq 5 -and $upM.entraApps.assessmentAppId -eq 'abc' -and @($upM.policySources).Count -eq 2 -and $upM.custom -eq 1 -and $upM.update.repo -eq 'x/y'
+$upVerOk = (ConvertTo-AsoVersion '1.10.0') -gt (ConvertTo-AsoVersion '1.9.3') -and (ConvertTo-AsoVersion 'garbage') -eq [version]'0.0'
+$upHe = $null; [void][Management.Automation.Language.Parser]::ParseInput((Get-AsoUpdateHelperScript), [ref]$null, [ref]$upHe)
+$upOk = ($upPkg -eq '') -and ($upBad -match 'incomplete|does not parse') -and $upMergeOk -and $upVerOk -and -not @($upHe).Count
+Write-Host ("Update: package ok={0}; broken package refused={1}; config merge={2}; version compare={3}; helper parses={4}" -f ($upPkg -eq ''), [bool]($upBad), $upMergeOk, $upVerOk, (-not @($upHe).Count))
+if (-not $upOk) { Write-Host "  update check FAILED: pkg='$upPkg' bad='$upBad'" -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

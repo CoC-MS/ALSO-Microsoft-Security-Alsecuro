@@ -102,7 +102,7 @@ body{font-family:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,Rob
 .brandbar{display:none}
 header.top{background:var(--topbar);border-bottom:0;color:#fff;padding:0 16px;height:48px;gap:12px;flex-wrap:nowrap;top:0}
 header.top .brand{color:#fff;align-items:baseline;gap:8px}header.top .wm{color:#fff}header.top .brand .by{color:#c8c6c4}
-header.top .pill{border-color:#8a8886;color:#d2d0ce;border-radius:2px;align-self:center}
+header.top .pill{border-color:#8a8886;color:#d2d0ce;border-radius:2px;align-self:baseline;padding:2px 9px;letter-spacing:.3px;margin-left:4px}
 header.top .chip{background:transparent;border:1px solid #605e5c;color:#fff;border-radius:2px;padding:4px 12px;font-weight:400}header.top .chip:hover{background:#3b3a39}
 header.top .iconbtn{background:transparent;border:0;color:#fff;border-radius:2px;width:40px;height:40px}header.top .iconbtn:hover{background:#3b3a39;color:#fff}
 #progressline{position:sticky;top:48px;z-index:30}#progressfill{background:var(--accent)}
@@ -170,3 +170,7 @@ header.top .wm .wA{color:#4fd18b}header.top .wm .wL{color:#a98bff}header.top .wm
 .pvopt-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:2px 0 4px}.pvopt-d{font-size:13px;line-height:1.45}.pvopt-n{font-size:12px;margin-top:6px}
 .pvlic{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px}.pvlic-o{display:flex;gap:10px;align-items:flex-start;padding:10px 14px;border:1px solid var(--line);border-radius:6px;cursor:pointer}.pvlic-o input{margin-top:3px}
 .pvrun .azcard{margin:10px 0 0;padding:10px 14px}.pvacts{display:flex;flex-direction:column;gap:6px;margin-top:8px}.pvacts a{font-size:13px}
+
+.tile.na .v{color:var(--muted)}.tile.na{--rc:var(--muted)}
+/* in-app update banner */
+.upbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 14px;background:color-mix(in srgb,var(--accent) 12%,var(--bg));border-bottom:1px solid color-mix(in srgb,var(--accent) 40%,transparent);font-size:13px}.upbar b{font-weight:600}.upbar .spacer{flex:1}

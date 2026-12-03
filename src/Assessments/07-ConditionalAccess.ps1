@@ -25,7 +25,12 @@ function Invoke-AsoConditionalAccessAssessment {
     $privTemplates = @($base.privilegedRoleTemplateIds)
     $ctx = @{ policies = @(); locations = @() }
     $now = (Get-Date).ToUniversalTime()
-    Add-AsoSafe $res 'Policies' { $ctx.policies = @(Invoke-AsoGraph -Tenant $Tenant -Uri '/identity/conditionalAccess/policies') }
+    $ctx.polOk = $false
+    Add-AsoSafe $res 'Policies' { $ctx.policies = @(Invoke-AsoGraph -Tenant $Tenant -Uri '/identity/conditionalAccess/policies'); $ctx.polOk = $true }
+    if (-not $ctx.polOk) {
+        # without the policies every gap and every "removed" policy would be false (and the empty snapshot would turn the next run into "all added"): keep the last good result
+        $res.Status = 'Failed'; return $res
+    }
     Add-AsoSafe $res 'Named locations' { $ctx.locations = @(Invoke-AsoGraph -Tenant $Tenant -Uri '/identity/conditionalAccess/namedLocations') }
     $policies = @($ctx.policies)
     $trusted = @{}; foreach ($l in $ctx.locations) { if ($l.isTrusted) { $trusted[[string]$l.id] = [string]$l.displayName } }

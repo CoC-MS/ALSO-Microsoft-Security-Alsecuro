@@ -4,7 +4,8 @@ function Invoke-AsoAuthMethodsAssessment {
     param([Parameter(Mandatory)]$Tenant, $Config)
     $res = New-AsoResult -Id 'AuthMethods' -Title 'Authentication methods in use' -Tenant $Tenant
     $ctx = @{ reg = @(); policy = $null }
-    Add-AsoSafe $res 'User registration details' { $ctx.reg = @(Invoke-AsoGraph -Tenant $Tenant -Uri '/reports/authenticationMethods/userRegistrationDetails?$top=999') }
+    $ctx.regOk = $false
+    Add-AsoSafe $res 'User registration details' { $ctx.reg = @(Invoke-AsoGraph -Tenant $Tenant -Uri '/reports/authenticationMethods/userRegistrationDetails?$top=999'); $ctx.regOk = $true }
     Add-AsoSafe $res 'Authentication methods policy' { $ctx.policy = Invoke-AsoGraph -Tenant $Tenant -Uri '/policies/authenticationMethodsPolicy' }
     $reg = @($ctx.reg)
 
@@ -52,6 +53,7 @@ function Invoke-AsoAuthMethodsAssessment {
     $res.Kpis.Add((New-AsoKpi 'weakOnly' 'Users with only SMS/voice/email' $weakOnly.Count $(if ($weakOnly.Count) { 'warn' } else { 'ok' })))
     $res.Kpis.Add((New-AsoKpi 'phishResPct' 'Phishing-resistant registered' (& $pct $phishUsers.Count) 'info' '%'))
     $res.Kpis.Add((New-AsoKpi 'passwordlessPct' 'Passwordless capable' (& $pct $pwless.Count) 'info' '%'))
+    if (-not $ctx.regOk) { Set-AsoKpisUnknown $res @('users', 'mfaPct', 'noMfa', 'adminNoMfa', 'adminNoPhishRes', 'weakOnly', 'phishResPct', 'passwordlessPct') }
 
     if ($adminNoMfa.Count) { $res.Findings.Add((New-AsoFinding -Severity Critical -Title 'Administrators without MFA registered' -Detail ((@($adminNoMfa | Select-Object -First 8 -ExpandProperty Upn)) -join ', ') -Count $adminNoMfa.Count -Recommendation 'Register MFA immediately and enforce via Conditional Access.')) }
     if ($noMfa.Count) { $res.Findings.Add((New-AsoFinding -Severity High -Title 'Users without MFA registered' -Count $noMfa.Count -Recommendation 'Run a registration campaign; require MFA registration through Conditional Access.')) }
@@ -73,5 +75,6 @@ function Invoke-AsoAuthMethodsAssessment {
                 (New-AsoCol PasswordlessCapable 'Passwordless capable'), (New-AsoCol SsprRegistered 'SSPR registered'), (New-AsoCol DefaultMethod 'Default MFA method'), (New-AsoCol Methods 'Registered methods'), (New-AsoCol MethodCount 'Count' number), (New-AsoCol LastUpdated 'Updated' date)
             ) @($userRows | Sort-Object @{e = { -not $_.Admin } }, MfaRegistered, User)))
     $res.Tables.Add((New-AsoTable 'policy' 'Tenant authentication methods policy' @((New-AsoCol Method 'Method'), (New-AsoCol State 'State' badge), (New-AsoCol Targets 'Included targets'), (New-AsoCol ExcludedGroups 'Excluded targets' number)) $polRows.ToArray()))
+    if (-not $ctx.regOk) { foreach ($tb in @($res.Tables | Where-Object { $_.Id -in 'users', 'methods' })) { [void]$res.Tables.Remove($tb) } }   # unread = no table, so the boxes show n/a
     $res
 }

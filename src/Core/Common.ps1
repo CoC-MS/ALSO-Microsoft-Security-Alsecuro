@@ -131,10 +131,25 @@ function Test-AsoRoleError([string]$Text) {
     # Microsoft's answers when the signed-in user has no directory / Intune / security role that allows reading (the app permission itself is fine)
     [string]$Text -match 'Authentication_RequestFromUnsupportedUserRole|One of the following roles is required|does not have valid roles|user does not have (a |the )?(valid |required )?role|S2SUnauthorized'
 }
+function Set-AsoKpisUnknown($Result, [string[]]$Keys) {
+    # the data behind these KPIs could not be read: show n/a instead of a reassuring 0
+    foreach ($k in $Result.Kpis) { if ([string]$k.Key -in $Keys) { $k.Value = $null; $k.Severity = 'info' } }
+}
 function Add-AsoSafe {
     # Run one assessment section; a failing section must not kill the whole assessment.
     param($Result, [string]$Section, [scriptblock]$Body)
-    try { & $Body }
+    if (-not $Result.PSObject.Properties['_Sections']) { $Result | Add-Member -NotePropertyName _Sections -NotePropertyValue @{ ok = 0; failed = 0 } -Force }
+    $bf0 = 0; if ($script:AsoBatchFailures) { $bf0 = $script:AsoBatchFailures.Count }
+    try {
+        & $Body; $Result._Sections.ok++
+        if ($script:AsoBatchFailures -and $script:AsoBatchFailures.Count -gt $bf0) {
+            $fl = @($script:AsoBatchFailures | Select-Object -Skip $bf0); $script:AsoBatchFailures.RemoveRange($bf0, $fl.Count)
+            $first = $fl[0]; $roleHit = @($fl | Where-Object { Test-AsoRoleError $_ }).Count
+            $Result.Notes.Add("Section '$Section': $($fl.Count) item(s) could not be read ($first)$(if ($roleHit) { ' - the signed-in account is missing an admin / reader role' }). The numbers in this section may be too low.")
+            Write-AsoLog "Section '$Section' for $($Result.TenantName): $($fl.Count) batch item(s) refused ($first)" 'WARN'
+            if ($Result.Status -eq 'Completed') { $Result.Status = 'Partial' }
+        }
+    }
     catch {
         $msg = $_.Exception.Message
         if (Test-AsoRoleError $msg) {
@@ -148,6 +163,7 @@ function Add-AsoSafe {
             $Result.Notes.Add("Section '$Section' could not be completed: $msg")
         }
         if ($Result.Status -eq 'Completed') { $Result.Status = 'Partial' }
+        $Result._Sections.failed++
     }
 }
 

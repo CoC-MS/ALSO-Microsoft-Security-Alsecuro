@@ -71,6 +71,7 @@ function Format-AsoOutcomeSummary($Rows, [string]$Prefix) {
 
 function Invoke-AsoTick {
     $m = $null
+    if ($script:UpdateStopAt -and (Get-Date) -ge $script:UpdateStopAt) { Write-AsoLog 'Stopping for the update - the new version starts by itself'; $script:Web.Running = $false; return }   # the update helper waits for this process to end
     while ($script:JobQueue.Messages.TryDequeue([ref]$m)) {
         if ($m -like 'PROGRESS|*') { $p = $m.Split('|'); $script:Progress.value = [double]$p[1]; $script:Progress.text = $p[2] } else { $script:Progress.text = $m }
     }
@@ -120,6 +121,11 @@ function Invoke-AsoScheduler {
                     while ($script:NewAlerts.Count -gt 50) { $script:NewAlerts.RemoveAt(0) }
                     $script:AlertsText = 'Alerts checked ' + (Get-Date).ToString('HH:mm:ss'); '' })
         }
+    }
+    # 1b) Update check: at start and every 6 hours, in the background (never blocks the UI)
+    if ((-not $script:UpdateTick -or ($now - $script:UpdateTick).TotalHours -ge 6) -and -not (Test-AsoJobRunning 'Update check')) {
+        $script:UpdateTick = $now
+        [void](Add-AsoWebJob -Quiet -Name 'Update check' -Script { Get-AsoUpdateInfo -Force } -OnDone { param($s) $i = @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['current'] }) | Select-Object -Last 1; if ($i) { $script:UpdateInfo = $i }; '' })
     }
     # 2) Sign-in health: silently refresh tokens so tenants that need a new sign-in are flagged (Re-authenticate button) before the MSP needs them.
     $sm = if ($r.signInCheckMinutes) { [int]$r.signInCheckMinutes } else { 60 }
@@ -188,7 +194,8 @@ function Get-AsoCustomerRows {
             $results = @(Get-AsoAllResultIds | ForEach-Object { Get-AsoResult $c.TenantId $_ } | Where-Object { $_ })
             $f = @($results | ForEach-Object { $_.Findings } | Where-Object { $_ })
             $r365 = @($results | Where-Object { $_.Id -notin 'AzureBaseline', 'SecurityAssessment' }); $f365 = @($r365 | ForEach-Object { $_.Findings } | Where-Object { $_ })
-            $last = ($results | ForEach-Object { [datetime]$_.GeneratedUtc } | Sort-Object -Descending | Select-Object -First 1)
+            $ageR = @($results | Where-Object { $_.Id -notin 'SecurityAlerts', 'SecurityAssessment', 'AzureBaseline' }); if (-not $ageR.Count) { $ageR = $results }   # the 90-second alert poll must not make the other reports look fresh (it would block their scheduled refresh)
+            $last = ($ageR | ForEach-Object { [datetime]$_.GeneratedUtc } | Sort-Object -Descending | Select-Object -First 1)
             $lic = $results | Where-Object { $_.Id -eq 'Licensing' } | Select-Object -First 1
             $secR = $results | Where-Object { $_.Id -eq 'SecurityAssessment' } | Select-Object -First 1
             $tsR = $results | Where-Object { $_.Id -eq 'TenantSettings' } | Select-Object -First 1
@@ -269,6 +276,17 @@ function Invoke-AsoApi {
         'GET state' { return Get-AsoApiState }
         'GET ping' { return @{ ok = $true } }
         'POST quit' { $script:Web.Running = $false; return @{ ok = $true } }
+        'GET update' {
+            if ([string]$Query['force'] -eq '1') { $script:UpdateInfo = Get-AsoUpdateInfo -Force } elseif (-not $script:UpdateInfo) { $script:UpdateInfo = Get-AsoUpdateInfo }
+            return @{ ok = $true; info = $script:UpdateInfo } }
+        'POST update' {
+            $busy = @($script:ActiveJobs | Where-Object { -not ($_.Info -and $_.Info.quiet) -and $_.Name -ne 'Install update' })
+            if ($busy.Count -and -not $Body.confirmed) { return New-AsoNeedConfirm "$($busy.Count) job(s) are still running ($(($busy | Select-Object -First 3 | ForEach-Object { $_.Name }) -join ', ')). The update restarts ALSecuro and stops them. Update anyway?" }
+            if (Test-AsoJobRunning 'Install update') { return New-AsoErr 'The update is already being installed.' }
+            [void](Add-AsoWebJob -Name 'Install update' -Script { Start-AsoUpdate } -OnDone { param($s) $r = @($s.Output | Where-Object { $_ -is [hashtable] }) | Select-Object -Last 1
+                    if ($r -and $r.ok) { $script:UpdateRestarting = [string]$r.message; $script:UpdateStopAt = (Get-Date).AddSeconds(3); $r.message } elseif ($r) { $script:UpdateError = [string]$r.error; [string]$r.error } else { 'The update did not finish.' } })
+            return @{ ok = $true; message = 'Downloading and checking the new version...' } }
+        'GET update/status' { return @{ ok = $true; restarting = [string]$script:UpdateRestarting; error = [string]$script:UpdateError; running = [bool](Test-AsoJobRunning 'Install update') } }
         'GET purview/log' { return Api-PurviewLog $Query }
         'GET azure/plan' { $ids = @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' }); return @{ ok = $true; rows = @(Get-AsoAzurePlanRows $ids); tenants = @(Get-AsoAzurePlanTenants $ids) } }
         'GET azure/targets' { return Api-AzureTargets $Query }
@@ -326,7 +344,7 @@ function Invoke-AsoApi {
                 } -OnDone ([scriptblock]::Create("param(`$s) Invoke-AsoAfterSignIn @('$($c.TenantId)'); `$m = @(`$s.Output | Where-Object { `$_ -is [string] }) | Select-Object -Last 1; if (`$m) { `$m } else { 'Signed in again.' }")))
             return @{ ok = $true; message = 'A browser window opens for the sign-in.' }
         }
-        'GET settings' { return @{ ok = $true; apps = (Get-AsoAppStatus); dataDir = (Get-AsoDataDir); version = '1.0'; pwsh = $PSVersionTable.PSVersion.ToString(); config = (Get-AsoConfig).thresholds } }
+        'GET settings' { return @{ ok = $true; apps = (Get-AsoAppStatus); dataDir = (Get-AsoDataDir); version = (Get-AsoLocalVersion); pwsh = $PSVersionTable.PSVersion.ToString(); config = (Get-AsoConfig).thresholds } }
         'POST openfolder' {
             $p = switch ([string]$Body.what) { 'data' { Get-AsoDataDir } 'reports' { Get-AsoSubDir 'reports' } 'golden' { Get-AsoGoldenDir } default { $null } }
             if (-not $p) { return New-AsoErr 'Unknown folder.' }; Start-Process $p; return @{ ok = $true }
@@ -515,6 +533,7 @@ function Get-AsoApiState {
         progress = $script:Progress; queue = $script:QueueText; sync = $script:SyncText
         assessments = @(Get-AsoAssessmentCatalog | ForEach-Object { [pscustomobject]@{ id = $_.Id; title = $_.Title } })
         busy = (@($script:ActiveJobs | Where-Object { -not ($_.Info -and $_.Info.quiet) }).Count -gt 0)
+        version = (Get-AsoLocalVersion); update = $(if ($script:UpdateInfo -and $script:UpdateInfo.available) { $script:UpdateInfo } else { $null })
         policyUpdates = @($script:PolicyUpdates); alertSeq = $script:AlertSeq; newAlerts = @($script:NewAlerts.ToArray() | Select-Object -Last 5); alertsText = $script:AlertsText
     }
 }
@@ -725,7 +744,7 @@ function Api-Dashboard {
                 secureScore = $ssk['percent']; vulnCritical = $vk['critical']; vulnHigh = $vk['high']; vulnExploit = $vk['exploitable']; drift = $ts['drift']; tsHigh = $ts['highDrift']; azureNc = $az['nonCompliant']; azureHigh = $azHigh; mdcRecs = $az['mdcRecommendations']; mdcHighRecs = $az['mdcHighRecs']; mdcAlerts = $az['mdcAlerts']; mdcHighAlerts = $az['mdcHighAlerts']; azureDriftNew = $az['driftNew']; mfaPct = $am['mfaPct']; globalAdmins = $ro['gaActive']; gaEligible = $ro['gaEligible']; permPriv = $ro['permanentPriv']; guestPriv = $ro['guestPriv']; adminNoMfa = $am['adminNoMfa']; adminNoPhish = $am['adminNoPhishRes']; criticalApps = $ea['riskCritical']; dangerousApps = $ea['dangerousAppPerms']; expiredCreds = $ea['expiredCreds']; caGaps = $ca['gaps']; nonCompliant = $dv['nonCompliant']; inactiveDevices = $dv['inactiveIntune']; unencWindows = $dv['unencryptedWindows']; unencMacOS = $dv['unencryptedmacOS']; unencAndroid = $dv['unencryptedAndroid']; unencIos = $dv['unencryptediOS']; unencTotal = $dv['unencryptedAll']; notUpdated = $dv['notUpdated']
                 inactiveSites = $sg['inactiveSites']; m365NoOwner = $sg['m365NoOwner']; azureStandingOwner = $ro['azureStandingOwner']; azureEligible = $ro['azureEligible']; entraActivePriv = $rp['entraActivePriv']; entraEligiblePriv = $rp['entraEligiblePriv']; azureActivePriv = $rp['azureActivePriv']; azureEligiblePriv = $rp['azureEligiblePriv']; gaAll = $rp['gaAll']; azureOwnerUaa = $rp['azureOwnerUaa']; driftIdentity = $dsub.Identity; driftDevices = $dsub.Devices; driftApps = $dsub.Apps; driftData = $dsub.Data; azSubs = $azsubs; azure = $azure; plan = $r.plan; lastAssessed = $r.lastAssessed; ageMinutes = $r.ageMinutes; stale = ($null -ne $r.ageMinutes -and $r.ageMinutes -gt ($ah * 90)) })
         $mo = $matrix[$matrix.Count - 1]
-        foreach ($ct in $cntTiles) { $dd = $defsAll[[string]$ct.drill]; $rr = $res[[string]$dd.R]; if ($rr) { $mo | Add-Member -NotePropertyName ([string]$ct.field) -NotePropertyValue (@(Select-AsoDrillRows $dd $rr).Count) -Force } }   # every box shows exactly the number of rows its report lists
+        foreach ($ct in $cntTiles) { $dd = $defsAll[[string]$ct.drill]; $rr = $res[[string]$dd.R]; if ($rr) { $hasT = [string]$rr.Status -ne 'Unavailable' -and (@($rr.Tables | Where-Object { $_.Id -eq $dd.T -or ($dd.T -eq 'allchecks' -and $_.Id -eq 'findings') }).Count -gt 0); $mo | Add-Member -NotePropertyName ([string]$ct.field) -NotePropertyValue $(if ($hasT) { @(Select-AsoDrillRows $dd $rr).Count } else { $null }) -Force } }   # no table (not licensed / not readable) = n/a, never a reassuring 0   # every box shows exactly the number of rows its report lists
         foreach ($id in (Get-AsoAllResultIds)) {
             $x = Get-AsoResult $r.tenantId $id; if (-not $x -or $id -eq 'SecurityAssessment') { continue }
             # custom Azure script: one entry per failing control so each lands in the right sub-category (the result's own findings are grouped per coarse area)
@@ -1241,6 +1260,10 @@ function Test-AsoAzureRunReady($Tenant, [string]$Kind, [bool]$WhatIf) {
     if ($Kind -eq 'rb' -and -not (Get-ChildItem $out -Filter 'RemediationSnapshot_*.json' -ErrorAction SilentlyContinue)) { return 'There is nothing to roll back: no Azure remediation snapshot was found for this customer.' }
     ''
 }
+function Test-AsoAzureRunBusy([string]$TenantId) {
+    $n = [string]$script:AzureRunJob[$TenantId]; [bool]($n -and (Test-AsoJobRunning $n))
+}
+$script:AzureRunJob = @{}
 function Start-AsoAzureRunJob($Tenant, [string]$Kind, [hashtable]$RunArgs) {
     # Azure remediation / rollback per customer as a normal background job: at most a few run at the same time (job queue), the token is taken when the run really starts,
     # and after a real change the Azure baseline is audited again so the findings, the dashboard and this list show the new state.
@@ -1248,6 +1271,7 @@ function Start-AsoAzureRunJob($Tenant, [string]$Kind, [hashtable]$RunArgs) {
     if (Test-Path -LiteralPath $lf) { Remove-Item -LiteralPath $lf -Force -ErrorAction SilentlyContinue }   # never show the previous run while this one waits in line
     $w = [bool]$RunArgs.WhatIf; $tid = [string]$Tenant.TenantId
     $name = "Azure $(if ($Kind -eq 'rem') { 'remediation' } else { 'rollback' })$(if ($w) { ' preview' }) - $($Tenant.DisplayName)"
+    $script:AzureRunJob[$tid] = $name
     $done = [scriptblock]::Create(@"
 param(`$s)
 `$k = '$Kind'; `$tid = '$tid'; `$w = `$$w
@@ -1277,6 +1301,12 @@ function Api-Azure($Body) {
         if (-not $whatIf -and -not $risky.Count -and -not $Body.confirmed) { return New-AsoNeedConfirm "Apply $($ctlSel.Count) Azure control(s) to: $(($t | ForEach-Object { $_.DisplayName }) -join ', ')? The previous values are saved in a rollback snapshot, so Undo / Delete > Undo Azure remediation can put them back (controls marked irreversible cannot be rolled back)." }
     }
     if ($what -in 'Remediate', 'Rollback' -and -not $whatIf) { $nw = @($t | Where-Object { $_.Source -ne 'Demo' -and -not (Test-AsoSignedIn -Tenant $_ -Client ArmWrite) }); if ($nw.Count) { return @{ ok = $false; needsAzureWrite = $true; tenantIds = @($nw | ForEach-Object { $_.TenantId }); error = "Sign in for Azure changes: $(($nw | ForEach-Object { $_.DisplayName }) -join ', ')" } } }
+    if ($what -in 'Remediate', 'Rollback') {
+        # one Azure remediation / rollback (preview or real) per customer at a time: the run log, the review file and the rollback snapshot are per customer
+        $busy = @($t | Where-Object { Test-AsoAzureRunBusy ([string]$_.TenantId) })
+        if ($busy.Count) { return New-AsoErr "An Azure remediation or rollback is still running for: $(($busy | ForEach-Object { $_.DisplayName }) -join ', '). Wait until it has finished (Jobs), then start the next one." }
+    }
+    if ($what -eq 'Remediate') { foreach ($c0 in $t) { $script:AzureRemStart.Remove([string]$c0.TenantId); $script:AzureRemPlan.Remove([string]$c0.TenantId) } }   # a customer without ticked fixes in THIS run never shows the previous run
     $azErrs = @()
     foreach ($c in $t) {
         $tt = $c; $s = $subs; $w = $whatIf
@@ -1299,7 +1329,7 @@ function Api-Azure($Body) {
         if ($subs.Count) { [void](Set-AsoCustomer -TenantId $c.TenantId -AzureSubscriptionIds $subs) }
     }
     if ($azErrs.Count -and $azErrs.Count -ge $t.Count) { return New-AsoErr ($azErrs -join ' | ') }
-    @{ ok = $true; errors = $azErrs; message = $(if ($azErrs.Count) { 'Not started for: ' + ($azErrs -join ' | ') + '. ' } else { '' }) + $(if ($what -eq 'Remediate') { "Azure remediation $(if ($whatIf) { 'preview' } else { 'run' }) started in the background for $($t.Count) customer(s)." } elseif ($what -eq 'Rollback') { "Azure rollback $(if ($whatIf) { 'preview' } else { 'run' }) started in the background." } else { "$($t.Count) console(s) queued." }) }
+    @{ ok = $true; errors = $azErrs; tenantIds = @($t | ForEach-Object { [string]$_.TenantId } | Where-Object { $(if ($what -eq 'Rollback') { $script:AzureRemStart.ContainsKey("$_|rb") } else { $script:AzureRemStart.ContainsKey($_) }) }); message = $(if ($azErrs.Count) { 'Not started for: ' + ($azErrs -join ' | ') + '. ' } else { '' }) + $(if ($what -eq 'Remediate') { "Azure remediation $(if ($whatIf) { 'preview' } else { 'run' }) started in the background for $($t.Count) customer(s)." } elseif ($what -eq 'Rollback') { "Azure rollback $(if ($whatIf) { 'preview' } else { 'run' }) started in the background." } else { "$($t.Count) console(s) queued." }) }
 }
 
 function Invoke-AsoAfterSignIn([string[]]$TenantIds) {
@@ -1621,7 +1651,7 @@ function Start-AsoPurviewWorker($Tenant) {
     $tid = [string]$Tenant.TenantId; $dir = Get-AsoPurviewJobDir $tid
     if (-not (Test-AsoPurviewWorkerAlive $tid)) {
         $wlog = Get-AsoPurviewLogFile 'worker' $tid; if (Test-Path -LiteralPath $wlog) { Remove-Item -LiteralPath $wlog -Force -ErrorAction SilentlyContinue }
-        foreach ($old in @(Get-ChildItem -LiteralPath $dir -ErrorAction SilentlyContinue | Where-Object { -not ($_.Name -like 'job-*.ps1' -and $_.LastWriteTime -gt (Get-Date).AddMinutes(-10)) })) { Remove-Item -LiteralPath $old.FullName -Force -ErrorAction SilentlyContinue }   # queued jobs survive a worker restart
+        foreach ($old in @(Get-ChildItem -LiteralPath $dir -ErrorAction SilentlyContinue | Where-Object { -not ($_.Name -like 'job-*-list.ps1' -and $_.LastWriteTime -gt (Get-Date).AddMinutes(-10)) })) { Remove-Item -LiteralPath $old.FullName -Force -ErrorAction SilentlyContinue }   # only recent list jobs survive a worker restart; a removal / deployment that waited for a sign-in never runs later by surprise
         # ALSecuro's own sign-in token when there is one (silent renewal); otherwise the module's Microsoft sign-in
         $tf = ''; try { $it = Get-AsoIppsToken $Tenant; if ($it) { $tf = Join-Path (Get-AsoSubDir 'tokens') ('ipps-' + [guid]::NewGuid().ToString('N') + '.json'); [IO.File]::WriteAllText($tf, (@{ t = $it.AccessToken; exp = $it.Expires.ToString('o'); org = $(if ($Tenant.DefaultDomain) { [string]$Tenant.DefaultDomain } else { [string]$Tenant.TenantId }) } | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding($false))) } } catch { $tf = '' }
         try { $w = New-AsoPurviewWorkerCommand -Tenant $Tenant -TokenFile $tf } catch { if ($tf) { Remove-Item -LiteralPath $tf -Force -ErrorAction SilentlyContinue }; throw }
@@ -1645,6 +1675,15 @@ function Send-AsoPurviewJob($Cmd) {
         [IO.File]::WriteAllText($Cmd.Log, "Connecting to Security & Compliance...`r`n", (New-Object Text.UTF8Encoding($false))); if (-not $script:PurviewRestLogs) { $script:PurviewRestLogs = @{} }; $script:PurviewRestLogs[$Cmd.Log] = $true
         [void](Add-AsoWebJob -Name ($Cmd.Title -replace '^ALSecuro - ', '') -Arguments @{ T = $Cmd.Tenant; B = [string]$Cmd.Body; L = $Cmd.Log } -Script { Invoke-AsoPurviewRestBody -Tenant $AsoArgs.T -Body $AsoArgs.B -Log $AsoArgs.L } -OnDone ([scriptblock]::Create("param(`$s) if (`$s.Failed) { try { [IO.File]::AppendAllText($(ConvertTo-AsoPsLiteral $Cmd.Log), ('ERROR: ' + `$s.Error + [Environment]::NewLine + '##DONE##' + [Environment]::NewLine)) } catch { } }; ''")))
         Write-AsoLog "Purview job started (admin API): $($Cmd.Title)"
+        return
+    }
+    if ($Cmd.Tenant.Via) {
+        # GDAP: the PowerShell module path would sign in with the partner account and could land in the PARTNER tenant - never used for GDAP customers
+        $base = Join-Path (Get-AsoPurviewDir) ((([IO.Path]::GetFileNameWithoutExtension([string]$Cmd.Log)) -replace '-\d{15,}$', '') + '.txt'); $Cmd.Log = New-AsoPurviewJobLog $base
+        $why = if ($script:AsoIppsLastError) { [string]$script:AsoIppsLastError } else { 'there is no partner Exchange / Purview sign-in.' }
+        [IO.File]::WriteAllText($Cmd.Log, "ERROR: Purview cannot be reached for this GDAP customer through the partner sign-in: $why`r`nCheck that the GDAP relationship includes Compliance Administrator (and Exchange Administrator for the audit log), then use Partner sign-in again. Nothing was changed.`r`n##DONE##`r`n", (New-Object Text.UTF8Encoding($false)))
+        if (-not $script:PurviewRestLogs) { $script:PurviewRestLogs = @{} }; $script:PurviewRestLogs[$Cmd.Log] = $true
+        Write-AsoLog "Purview job for GDAP customer '$($Cmd.Tenant.DisplayName)' not started: no partner admin API access ($why)" 'WARN'
         return
     }
     Start-AsoPurviewWorker $Cmd.Tenant
@@ -1756,25 +1795,30 @@ function Api-PurviewRemove($Body) {
     $what = [bool]$Body.whatIf
     $word = if ($Body.undo) { 'UNDO' } else { 'DELETE' }
     if (-not $what -and -not (Test-AsoConfirmed $Body $word)) { return New-AsoNeedConfirm -Typed $word "Remove $($sel.Count) Purview object(s) (DLP policies, label policies, labels, retention policies) from the customer tenant? A JSON copy is saved, but Undo cannot recreate Purview objects. Labels that are still in use cannot be removed." }
+    $groups = @($sel | Group-Object { $_.tenantId })
+    if ($groups.Count -gt 1) { return New-AsoErr 'Purview objects are removed for ONE customer at a time (removal cannot be undone). Select the items of one customer.' }
+    $rc = Get-AsoCustomer $groups[0].Name
+    if ($rc -and $rc.Source -ne 'Demo') { $li = Get-AsoPurviewLogInfo 'remove' $rc.TenantId; $st0 = $script:PurviewStart[$rc.TenantId + '|res']; if ($li.exists -and -not $li.done -and $st0 -and ((Get-Date) - $st0).TotalMinutes -lt 30) { return New-AsoErr "A Purview removal for $($rc.DisplayName) is still running - wait until it has finished." } }
     $queued = 0; $names = @()
-    foreach ($g in @($sel | Group-Object { $_.tenantId })) {
+    foreach ($g in $groups) {
         $c = Get-AsoCustomer $g.Name; $script:PurviewStart[$c.TenantId + '|res'] = Get-Date
         if ($c.Source -eq 'Demo') { continue }
         try {
-            $dir = Get-AsoPurviewDir; $in = Join-Path $dir "delete-$($c.TenantId).json"; $res = Join-Path $dir "result-$($c.TenantId).json"; if (Test-Path $res) { Remove-Item $res -Force }
+            $dir = Get-AsoPurviewDir; $tick = (Get-Date).Ticks; $in = Join-Path $dir "delete-$($c.TenantId)-$tick.json"; $res = Join-Path $dir "result-$($c.TenantId)-$tick.json"   # own files per run: a later preview can never change what a queued removal deletes
+            if (-not $script:PurviewResFile) { $script:PurviewResFile = @{} }; $script:PurviewResFile[[string]$c.TenantId] = $res
             Save-AsoJson -Object @($g.Group | ForEach-Object { @{ kind = $_.kind; name = $_.name; identity = $_.identity } }) -Path $in -Depth 4
             $bk = Join-Path (Get-AsoBackupDir $c) ("purview-deleted-{0}.json" -f (Get-Date).ToString('yyyyMMdd-HHmmss'))
             Add-AsoPurviewConsole (New-AsoPurviewRemoveCommand -Tenant $c -InFile $in -ResultFile $res -BackupFile $bk -WhatIf $what); $queued++; $names += $c.DisplayName
         } catch { return New-AsoErr $_.Exception.Message }
     }
-    @{ ok = $true; queued = $queued; message = $(if ($queued) { "The Purview removal$(if ($what) { ' preview' }) runs in the background. A Microsoft sign-in window may open - sign in there. The result appears here by itself." } else { '' }) }
+    @{ ok = $true; queued = $queued; message = $(if ($queued) { "The Purview removal$(if ($what) { ' preview' }) for $($names -join ', ') runs in the background. The result appears here by itself." } else { '' }) }
 }
 function Api-PurviewResult($Query) {
     $ids = @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' }); $rows = New-Object System.Collections.Generic.List[object]; $pending = @()
     foreach ($id in $ids) {
         $c = Get-AsoCustomer $id; if (-not $c) { continue }; $k = $id + '|res'; if (-not $script:PurviewStart.ContainsKey($k)) { continue }
         if ($c.Source -eq 'Demo') { foreach ($x in @($script:PurviewIndex.Values | Where-Object { $_.tenantId -eq $id })) { $rows.Add([pscustomobject]@{ tenant = $c.DisplayName; type = 'Purview'; name = $x.name; outcome = 'Deleted'; detail = 'Demo' }) }; continue }
-        $r = Read-AsoPurviewJson (Join-Path (Get-AsoPurviewDir) "result-$id.json") $script:PurviewStart[$k]
+        $r = Read-AsoPurviewJson $(if ($script:PurviewResFile -and $script:PurviewResFile[$id]) { $script:PurviewResFile[$id] } else { Join-Path (Get-AsoPurviewDir) "result-$id.json" }) $script:PurviewStart[$k]
         if ($null -eq $r) { $li = Get-AsoPurviewLogInfo 'remove' $id; if ($li.done) { $rows.Add([pscustomobject]@{ tenant = $c.DisplayName; type = 'Purview'; name = 'Purview removal'; outcome = 'Failed'; detail = $(if ($li.text) { $li.text.Substring([math]::Max(0, $li.text.Length - 1500)) } else { 'The run ended without a result.' }) }) } else { $pending += $c.DisplayName }; continue }
         foreach ($x in @($r | Where-Object { $_ })) { $rows.Add([pscustomobject]@{ tenant = $c.DisplayName; type = [string]$x.Type; name = [string]$x.Name; outcome = [string]$x.Outcome; detail = [string]$x.Detail }) }
     }

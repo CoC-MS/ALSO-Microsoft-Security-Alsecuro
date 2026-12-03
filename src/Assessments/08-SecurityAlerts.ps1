@@ -67,9 +67,18 @@ function Invoke-AsoSecurityAlertsAssessment {
     $t = $Config.thresholds; $days = if ($t.alertLookbackDays) { [int]$t.alertLookbackDays } else { 30 }
     $notes = @(); $alerts = @(); $inc = @()
     $since = (Get-Date).ToUniversalTime().AddDays(-$days).ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $alertsOk = $true; $roleErr = $false
     try { $alerts = @(Invoke-AsoGraph -Tenant $Tenant -Uri "/security/alerts_v2?`$filter=createdDateTime ge $since&`$top=500" -MaxItems 2000) }
-    catch { if ((Get-AsoStatusCode $_) -in 401, 403) { $notes += 'Alerts not available: needs Microsoft Defender XDR / Microsoft 365 E5-class licensing and the SecurityAlert.Read.All permission (re-authenticate to consent).' } else { throw } }
+    catch {
+        if ((Get-AsoStatusCode $_) -in 401, 403) { $alertsOk = $false; $roleErr = Test-AsoRoleError $_.Exception.Message
+            $notes += $(if ($roleErr) { 'Alerts could not be read: the signed-in account has no active Security Reader / Global Reader role (for example an expired PIM activation).' } else { 'Alerts not available: needs Microsoft Defender XDR / Microsoft 365 E5-class licensing and the SecurityAlert.Read.All permission (re-authenticate to consent).' }) }
+        else { throw } }
     try { $inc = @(Invoke-AsoGraph -Tenant $Tenant -Uri "/security/incidents?`$filter=createdDateTime ge $since&`$top=50" -MaxItems 500) } catch { if ((Get-AsoStatusCode $_) -notin 401, 403) { throw } }
+    if (-not $alertsOk) {
+        # never "0 open alerts" when nothing could be read; the alert history file is left as it is
+        $r = New-AsoAlertsResult -Tenant $Tenant -Alerts @() -Incidents @() -Days $days -Notes $notes
+        $r.Status = $(if ($roleErr) { 'Failed' } else { 'Unavailable' }); Set-AsoKpisUnknown $r @('open', 'openHighCritical', 'new24h', 'unassigned', 'oldestOpenHours', 'incidentsActive'); return $r
+    }
     Save-AsoJson -Object @($alerts | ForEach-Object { ConvertTo-AsoAlertRaw $_ }) -Path (Get-AsoAlertsRawPath $Tenant) -Depth 4
     New-AsoAlertsResult -Tenant $Tenant -Alerts @($alerts | ForEach-Object { ConvertTo-AsoAlertRaw $_ }) -Incidents $inc -Days $days -Notes $notes
 }

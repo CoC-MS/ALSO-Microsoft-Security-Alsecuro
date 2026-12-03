@@ -76,6 +76,11 @@ function Get-AsoTenantDir([string]$TenantId) {
 function Save-AsoResult($Result) {
     $dir = Get-AsoTenantDir $Result.TenantId
     $name = ConvertTo-AsoSlug $Result.Id
+    $secs = $null; if ($Result.PSObject.Properties['_Sections']) { $secs = $Result._Sections; $Result.PSObject.Properties.Remove('_Sections') }
+    if ($secs -and [int]$secs.failed -gt 0 -and [int]$secs.ok -eq 0 -and [string]$Result.Status -ne 'Failed') {
+        # nothing could be read (sign-in blocked, expired PIM role, missing GDAP role...): an all-zero result must never replace the last good data
+        $Result.Status = 'Failed'
+    }
     if ([string]$Result.Status -eq 'Failed') {
         # never replace good data with an empty failed run: keep the last good result and only record why the latest refresh failed
         $prev = Read-AsoJson (Join-Path $dir "$name.json")
