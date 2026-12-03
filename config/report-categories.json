@@ -581,7 +581,7 @@
     },
     {
       "key": "azureFindings",
-      "label": "Azure custom baseline findings",
+      "label": "ALSO Azure baseline findings",
       "field": "azureNc",
       "sev": "warn",
       "cat": "Azure",
