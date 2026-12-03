@@ -1635,7 +1635,7 @@ function openDeployWizard(opts) {
   var cur = 'customers';
   function chosen() { return Object.keys(W.cust).filter(function (k) { return W.cust[k]; }); }
   function go(n) { cur = n; draw(); }
-  function prev(n) { if (n === 'what' && opts.lock && W.addonStarted) { return function () { opts.lock = false; W.mode = 'manual'; W.pending = null; W.addonStarted = false; go('what'); }; } var f = flow(), i = f.indexOf(n); var t = f[Math.max(0, i - 1)]; if (t === 'check') { t = f[Math.max(0, i - 2)]; } /* 'check' re-runs the comparison and jumps forward again, so Back skips it */ return function () { if (sh.busy && t !== 'check') { sh.busy = false; } go(t); }; }
+  function prev(n) { if (n === 'what' && opts.lock && W.addonStarted) { return function () { opts.lock = false; W.mode = W.baseMode || 'manual'; W.pending = null; W.addonStarted = false; go('what'); }; } var f = flow(), i = f.indexOf(n); var t = f[Math.max(0, i - 1)]; if (t === 'check') { t = f[Math.max(0, i - 2)]; } /* 'check' re-runs the comparison and jumps forward again, so Back skips it */ return function () { if (sh.busy && t !== 'check') { sh.busy = false; } go(t); }; }
   function nextOf(n) { var f = flow(); return f[Math.min(f.length - 1, f.indexOf(n) + 1)]; }
   function draw() {
     var f = flow(); sh.steps = f.map(function (k) { return [k, LABEL[k]]; }); sh.idx = Math.max(0, f.indexOf(cur)); sh.drawHead(); sh.body.textContent = '';
@@ -1845,7 +1845,7 @@ function openDeployWizard(opts) {
     var azClose = sh.nav(null, function () { sh.close(); }, 'Close', false, 'Close'); sh.foot.firstChild.style.display = 'none'; sh.setStatus(''); addContinue(azClose);
   }
   function dCustomers() { wzCustomerStep(sh, W, function () { W.preview = null; W.result = null; go('what'); }); }
-  function addonList() { var l = [], a = W.addon || {}; if (W.mode === 'auto') { return l; } if (a.bg) { l.push('breakglass'); } if (a.ts) { l.push('settings'); } if (a.pv) { l.push('purview'); } if (a.mi) { l.push('indicators'); } if (a.az) { l.push('azure'); } return l; }
+  function addonList() { var l = [], a = W.addon || {}; if (a.bg) { l.push('breakglass'); } if (a.ts) { l.push('settings'); } if (a.pv) { l.push('purview'); } if (a.mi) { l.push('indicators'); } if (a.az) { l.push('azure'); } return l; }
   var ADDON_LABEL = { breakglass: 'Break-glass accounts', settings: 'Tenant-wide settings', purview: 'Purview', indicators: 'Defender for Endpoint indicators', azure: 'Azure remediation' };
   function addContinue(anchor) {
     if (!(W.pending && W.pending.length)) { return; }
@@ -1856,12 +1856,12 @@ function openDeployWizard(opts) {
     W.addon = W.addon || { bg: false, ts: false, pv: false, mi: false, az: false };
     var box = el('div', { class: 'solgroup' }); box.appendChild(el('h3', { text: 'Tenant and platform' })); var grid = el('div', { class: 'solgrid' });
     [['bg', 'Break-glass accounts', 'Two emergency Global Administrator accounts and the group every ALSO Conditional Access policy excludes. Works for every tenant.'], ['ts', 'Tenant-wide settings', 'Guest access, consent, passkeys and more - you choose the settings in the next window.'], ['pv', 'Purview', 'Audit log, sensitivity labels and label policy, DLP and optional retention - in the background, one Microsoft sign-in.'], ['mi', 'Defender for Endpoint indicators', 'Import custom indicators (IP addresses, URLs / domains, file hashes, certificates) from a file in the Defender portal import format into one or many customers. Needs Defender for Endpoint.'], ['az', 'Azure remediation', 'Fixes Azure baseline findings in the customer\'s subscriptions. Changes Azure resources; a preview comes first.']].filter(function (x) { return x[0] !== 'az' || W.mode === 'manual'; }).forEach(function (x) {
-      var cb = el('input', { type: 'checkbox' }); cb.checked = !!W.addon[x[0]] && (x[0] !== 'az' || W.mode === 'manual'); cb.onchange = function () { W.addon[x[0]] = cb.checked; if (x[0] === 'pv' && cb.checked) { api('POST', 'purview/warm', { tenantIds: chosen() }); } };
+      var cb = el('input', { type: 'checkbox' }); cb.checked = !!W.addon[x[0]]; cb.onchange = function () { W.addon[x[0]] = cb.checked; if (x[0] === 'pv' && cb.checked) { api('POST', 'purview/warm', { tenantIds: chosen() }); } };
       grid.appendChild(el('div', { class: 'solcard' }, [el('label', { class: 'solhead' }, [cb, osIcon({ bg: 'key', ts: 'settings', pv: 'shield', mi: 'shield', az: 'azure' }[x[0]]), el('b', { text: x[1] })]), el('span', { class: 'muted soldesc', text: x[2] })]));
     });
     box.appendChild(grid); return box;
   }
-  function startAddons(list) { W.addonStarted = true; W.pending = list.slice(); var n = W.pending.shift(); W.mode = n; opts.lock = true; W.rows = []; W.sel = []; W.preview = null; W.result = null; go('what'); }
+  function startAddons(list) { W.baseMode = W.baseMode || W.mode; W.addonStarted = true; W.pending = list.slice(); var n = W.pending.shift(); W.mode = n; opts.lock = true; W.rows = []; W.sel = []; W.preview = null; W.result = null; go('what'); }
   function manualFams() { var f = []; Object.keys(view.solSel || {}).forEach(function (k) { if (view.solSel[k] && view.solSel[k].on) { f.push(k); } }); return f; }
   function mdeWhat() {
     // Defender for Endpoint custom indicators: one file (Defender portal import CSV, JSON or a plain list) for all chosen customers
@@ -1895,13 +1895,14 @@ function openDeployWizard(opts) {
     var isImport = opts.mode === 'import';
     if (W.mode !== 'azure') { sh.body.appendChild(el('h4', { text: isImport ? 'Choose the folder with the JSON files' : 'What should be deployed?' })); }
     if (!isImport && !opts.lock) {
-      var modes = [['auto', 'Automatic - by licence', 'Picks the matching ALSO tier for every solution from each customer’s licences.'], ['manual', 'Choose solutions', 'Pick exactly what is needed, for example only Windows or only Conditional Access - plus, if you like, break-glass accounts and tenant-wide settings.']];
+      var modes = [['auto', 'Automatic - by licence', 'Picks the matching ALSO tier for every solution from each customer’s licences - plus, if you like, break-glass accounts, tenant-wide settings, Purview, Defender indicators and Azure.'], ['manual', 'Choose solutions', 'Pick exactly what is needed, for example only Windows or only Conditional Access - plus, if you like, break-glass accounts and tenant-wide settings.']];
       var cards = el('div', { class: 'wzmodes' });
       modes.forEach(function (m) { cards.appendChild(el('div', { class: 'wzmode' + (W.mode === m[0] ? ' on' : ''), onclick: function () { W.mode = m[0]; draw(); } }, [el('b', { text: m[1] }), el('span', { class: 'muted', text: m[2] })])); });
       sh.body.appendChild(cards);
     }
     var needContent = W.mode === 'auto' || W.mode === 'manual' || W.mode === 'import';
     var cc = check(W.mode === 'import' ? 'Also compare policy content (recommended for imports)' : 'Also compare policy content (find settings that differ, not only missing policies)', W.content === undefined ? W.mode === 'import' : W.content); cc.input.onchange = function () { W.content = cc.input.checked; };
+    if (W.mode === 'auto') { sh.body.appendChild(platformBoxes()); }   // automatic deployment offers the same tenant / platform items as "Choose solutions"; they run after the packages
     if (W.mode === 'manual') {
       sh.body.appendChild(platformBoxes()); sh.body.appendChild(cc.el);
       var menu = el('div', { class: 'solmenu' }); sh.body.appendChild(menu); view.solSel = view.solSel || S.ui.sol || {};
@@ -1976,7 +1977,7 @@ function openDeployWizard(opts) {
       W.preview = null; W.result = null;   // a preview of an earlier choice must never be shown for this one
       var pend = (W.mode === 'auto' || W.mode === 'manual') ? addonList() : null;
       if (W.mode === 'manual' && !manualFams().length) { if (pend && pend.length) { startAddons(pend); return; } toast('Tick at least one solution or an item under "Also include".', true); return; }
-      if (pend) { W.pending = pend; }
+      if (pend) { W.pending = pend; W.baseMode = W.mode; }
       if (W.mode === 'import' && !S.importId) { toast('Choose a folder first.', true); return; }
       if (W.mode === 'indicators' && !(W.mdeParse && W.mdeParse.valid)) { toast('Choose an indicator file with at least one valid indicator first.', true); return; }
       if (W.mode === 'settings') { W.setIds = W.tset.selected(); var pb = pimBody(); if (!W.setIds.length && !(pb && Object.keys(pb.choices).length)) { toast('Tick at least one setting.', true); return; } }
