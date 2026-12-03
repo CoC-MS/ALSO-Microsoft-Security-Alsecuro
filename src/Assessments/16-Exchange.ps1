@@ -42,9 +42,12 @@ function Invoke-AsoExchangeAssessment {
         }
         if (@($c.mbx | Where-Object { [string]$_.RecipientTypeDetails -eq 'UserMailbox' }).Count -gt $ruleCap) { $res.Notes.Add("Inbox rules were checked for the first $ruleCap user mailboxes (mailbox forwarding is checked for all).") }
     }
-    foreach ($n in 'TransportRule', 'InboundConnector', 'OutboundConnector', 'RemoteDomain', 'HostedContentFilterPolicy', 'HostedOutboundSpamFilterPolicy', 'AntiPhishPolicy', 'MalwareFilterPolicy', 'EOPProtectionPolicyRule', 'DkimSigningConfig', 'OrganizationConfig', 'AdminAuditLogConfig', 'SafeLinksPolicy', 'SafeLinksRule', 'SafeAttachmentPolicy', 'SafeAttachmentRule', 'AtpPolicyForO365', 'ATPProtectionPolicyRule') { $c.st[$n] = @() }   # a failed section leaves an empty list, never $null
+    foreach ($n in 'TransportRule', 'InboundConnector', 'OutboundConnector', 'RemoteDomain', 'HostedContentFilterPolicy', 'HostedOutboundSpamFilterPolicy', 'AntiPhishPolicy', 'MalwareFilterPolicy', 'EOPProtectionPolicyRule', 'DkimSigningConfig', 'OrganizationConfig', 'AdminAuditLogConfig', 'TransportConfig', 'ExternalInOutlook', 'OwaMailboxPolicy', 'SafeLinksPolicy', 'SafeLinksRule', 'SafeAttachmentPolicy', 'SafeAttachmentRule', 'AtpPolicyForO365', 'ATPProtectionPolicyRule') { $c.st[$n] = @() }   # a failed section leaves an empty list, never $null
     foreach ($n in 'TransportRule', 'InboundConnector', 'OutboundConnector', 'RemoteDomain', 'HostedContentFilterPolicy', 'HostedOutboundSpamFilterPolicy', 'AntiPhishPolicy', 'MalwareFilterPolicy', 'EOPProtectionPolicyRule', 'DkimSigningConfig', 'OrganizationConfig', 'AdminAuditLogConfig') {
         $nn = $n; Add-AsoSafe $res $nn { $c.st[$nn] = & $x "Get-$nn" }
+    }
+    foreach ($n in 'TransportConfig', 'ExternalInOutlook', 'OwaMailboxPolicy') {   # organisation settings ALSecuro can change (Tenant-wide settings); an older tenant without one of these cmdlets just shows no row
+        try { $c.st[$n] = & $x "Get-$n" } catch { if ([string]$_.Exception.Message -match 'NotSignedIn') { throw } }
     }
     foreach ($n in 'SafeLinksPolicy', 'SafeLinksRule', 'SafeAttachmentPolicy', 'SafeAttachmentRule', 'AtpPolicyForO365', 'ATPProtectionPolicyRule') {
         try { $c.st[$n] = & $x "Get-$n" } catch { if ([string]$_.Exception.Message -match 'not recognized|is not recognized|CommandNotFound|not available|licen') { $c.noMdo = $true } else { $res.Notes.Add("Section '$n' could not be completed: $($_.Exception.Message)"); if ($res.Status -eq 'Completed') { $res.Status = 'Partial' } } }
@@ -88,7 +91,7 @@ function Invoke-AsoExchangeAssessment {
 
     # --- Defender for Office 365 / EOP state vs recommendation ---
     $mdo = New-Object System.Collections.Generic.List[object]
-    $chk = { param($Area, $Setting, $Current, $Rec, [bool]$Ok, [string]$Status = '') $mdo.Add([pscustomobject]@{ Area = $Area; Setting = $Setting; Current = [string]$Current; Recommended = $Rec; Status = $(if ($Status) { $Status } elseif ($Ok) { 'OK' } else { 'Gap' }) }) }
+    $chk = { param($Area, $Setting, $Current, $Rec, [bool]$Ok, [string]$Status = '', [string]$Key = '') $mdo.Add([pscustomobject]@{ Area = $Area; Setting = $Setting; Current = [string]$Current; Recommended = $Rec; Status = $(if ($Status) { $Status } elseif ($Ok) { 'OK' } else { 'Gap' }); Key = $Key }) }   # Key = the Tenant-wide settings entry that fixes this row automatically
     $def = { param($List) $l = @($List); $d = @($l | Where-Object { $_.IsDefault }) | Select-Object -First 1; if ($d) { $d } else { $l | Select-Object -First 1 } }
     $hcf = & $def $c.st.HostedContentFilterPolicy
     if ($hcf) {
@@ -123,12 +126,18 @@ function Invoke-AsoExchangeAssessment {
     }
     $org = @($c.st.OrganizationConfig)[0]
     if ($org) {
-        & $chk 'Organisation' 'Mailbox auditing (organisation)' $(if ($org.AuditDisabled) { 'Off' } else { 'On' }) 'On' (-not $org.AuditDisabled)
-        & $chk 'Organisation' 'Modern authentication' $org.OAuth2ClientProfileEnabled 'On' ([bool]$org.OAuth2ClientProfileEnabled)
-        & $chk 'Organisation' 'External recipient MailTip' $org.MailTipsExternalRecipientsTipsEnabled 'On' ([bool]$org.MailTipsExternalRecipientsTipsEnabled)
+        & $chk 'Organisation' 'Mailbox auditing (organisation)' $(if ($org.AuditDisabled) { 'Off' } else { 'On' }) 'On' (-not $org.AuditDisabled) '' 'TS-EXO-AUDIT'
+        & $chk 'Organisation' 'Modern authentication' $(if ($org.OAuth2ClientProfileEnabled) { 'On' } else { 'Off' }) 'On' ([bool]$org.OAuth2ClientProfileEnabled) '' 'TS-EXO-MODERNAUTH'
+        & $chk 'Organisation' 'External recipient MailTip' $(if ($org.MailTipsExternalRecipientsTipsEnabled) { 'On' } else { 'Off' }) 'On' ([bool]$org.MailTipsExternalRecipientsTipsEnabled) '' 'TS-EXO-MAILTIP'
     }
     $aal = @($c.st.AdminAuditLogConfig)[0]
-    if ($aal) { & $chk 'Organisation' 'Unified audit log' $(if ($aal.UnifiedAuditLogIngestionEnabled) { 'On' } else { 'Off' }) 'On' ([bool]$aal.UnifiedAuditLogIngestionEnabled) }
+    if ($aal) { & $chk 'Organisation' 'Unified audit log' $(if ($aal.UnifiedAuditLogIngestionEnabled) { 'On' } else { 'Off' }) 'On' ([bool]$aal.UnifiedAuditLogIngestionEnabled) '' 'TS-PV-AUDITLOG' }
+    $tc = @($c.st.TransportConfig)[0]
+    if ($tc -and $null -ne $tc.SmtpClientAuthenticationDisabled) { & $chk 'Organisation' 'SMTP AUTH (basic authentication for sending mail)' $(if ($tc.SmtpClientAuthenticationDisabled) { 'Off' } else { 'On' }) 'Off' ([bool]$tc.SmtpClientAuthenticationDisabled) '' 'TS-EXO-SMTPAUTH' }
+    $eio = @($c.st.ExternalInOutlook)[0]
+    if ($eio -and $null -ne $eio.Enabled) { & $chk 'Organisation' '"External" tag on e-mail from outside' $(if ($eio.Enabled) { 'On' } else { 'Off' }) 'On' ([bool]$eio.Enabled) '' 'TS-EXO-EXTTAG' }
+    $owa = @(@($c.st.OwaMailboxPolicy) | Where-Object { $_.IsDefault -or [string]$_.Name -eq 'OwaMailboxPolicy-Default' })[0]
+    if ($owa -and $null -ne $owa.AdditionalStorageProvidersAvailable) { & $chk 'Organisation' 'Outlook on the web: third-party file storage (Dropbox, Google Drive...)' $(if ($owa.AdditionalStorageProvidersAvailable) { 'Allowed' } else { 'Blocked' }) 'Blocked' (-not $owa.AdditionalStorageProvidersAvailable) '' 'TS-EXO-OWASTORAGE' }
     $rdDef = @($c.st.RemoteDomain | Where-Object { [string]$_.DomainName -eq '*' })[0]
     if ($rdDef) { & $chk 'Mail flow' 'Automatic forwarding (default remote domain)' $(if ($rdDef.AutoForwardEnabled) { 'Allowed' } else { 'Blocked' }) 'Blocked' (-not $rdDef.AutoForwardEnabled) }
 

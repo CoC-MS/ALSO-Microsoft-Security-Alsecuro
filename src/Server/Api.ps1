@@ -972,7 +972,9 @@ function Api-PkgImport($Body) {
 
 function Api-TSettings($Query) {
     $ids = @(([string]$Query['tenants']) -split ',' | Where-Object { $_ })
-    $res = @{}; foreach ($id in $ids) { $r = Get-AsoResult $id 'TenantSettings'; if ($r) { $t = @($r.Tables | Where-Object { $_.Id -eq 'settings' })[0]; foreach ($row in @($t.Rows)) { if (-not $row.Key) { continue }; if (-not $res.ContainsKey([string]$row.Key)) { $res[$row.Key] = @() }; $res[$row.Key] += [pscustomobject]@{ tenantId = $id; status = [string]$row.Status; current = [string]$row.Current } } } }
+    $res = @{}; foreach ($id in $ids) { $r = Get-AsoResult $id 'TenantSettings'; if ($r) { $t = @($r.Tables | Where-Object { $_.Id -eq 'settings' })[0]; foreach ($row in @($t.Rows)) { if (-not $row.Key) { continue }; if (-not $res.ContainsKey([string]$row.Key)) { $res[$row.Key] = @() }; $res[$row.Key] += [pscustomobject]@{ tenantId = $id; status = [string]$row.Status; current = [string]$row.Current } } }
+        # Exchange Online / Purview organisation settings come from the Exchange report (OK / Gap rows with a Key)
+        $rx = Get-AsoResult $id 'Exchange'; if ($rx) { $t = @($rx.Tables | Where-Object { $_.Id -eq 'mdo' })[0]; foreach ($row in @($t.Rows)) { if (-not $row.Key) { continue }; if (-not $res.ContainsKey([string]$row.Key)) { $res[$row.Key] = @() }; $res[$row.Key] += [pscustomobject]@{ tenantId = $id; status = $(switch ([string]$row.Status) { 'OK' { 'Compliant' } 'Gap' { 'Drift' } default { [string]$row.Status } }); current = [string]$row.Current } } } }
     $rows = foreach ($s in Get-AsoTSettingRegistry) {
         $st = @($res[[string]$s.key]); $ok = @($st | Where-Object status -eq 'Compliant').Count; $drift = @($st | Where-Object status -eq 'Drift').Count
         $cur = @($st | ForEach-Object { $_.current } | Where-Object { $_ } | Select-Object -Unique) -join ' / '
@@ -1029,7 +1031,7 @@ function Api-TSettingsApply($Body) {
     $pim = $null; if ($Body.pim -and $Body.pim.choices) { $pc = @{}; $chs = $Body.pim.choices; $keys = if ($chs -is [System.Collections.IDictionary]) { @($chs.Keys) } else { @($chs.PSObject.Properties.Name) }; foreach ($kk in $keys) { $vv = [string]$chs.$kk; if ($kk -match '^[0-9a-fA-F\-]{36}$' -and $vv -match '^c\d{1,2}$') { $pc[[string]$kk] = $vv } }; $known = @(Get-AsoPimRoles | ForEach-Object { $_.name }); $pr = @(@($Body.pim.roles) | Where-Object { $_ -in $known }); if ($pc.Count -and $pr.Count) { $pim = @{ choices = $pc; roles = $pr } } }
     if (-not $choices.Count -and -not $pim) { return New-AsoErr 'Tick at least one setting.' }
     $dry = [bool]$Body.dry
-    if (-not $dry) { $wt = @(Get-AsoTSettingRegistry | Where-Object { $choices.ContainsKey([string]$_.id) } | ForEach-Object { Get-AsoWriteTypeForPath ([string]$_.path) }); if ($pim) { $wt += 'PimPolicy' }; $nw = New-AsoNeedWrite $t $wt; if ($nw) { return $nw }
+    if (-not $dry) { $wt = @(Get-AsoTSettingRegistry | Where-Object { $choices.ContainsKey([string]$_.id) } | ForEach-Object { if ($_.exo) { [string]$_.exo } else { Get-AsoWriteTypeForPath ([string]$_.path) } }); if ($pim) { $wt += 'PimPolicy' }; $nw = New-AsoNeedWriteFor $t $wt; if ($nw) { return $nw }
         if (-not $Body.confirmed) { return New-AsoNeedConfirm "Change $($choices.Count + $(if ($pim) { 1 } else { 0 })) tenant-wide setting(s) in $($t.Count) customer(s)? The previous values are saved so you can undo." } }
     [void](Add-AsoWebJob -Name $(if ($dry) { 'Tenant settings preview' } else { 'Apply tenant settings' }) -Arguments @{ Tenants = @($t); Choices = $choices; Dry = $dry; Pim = $pim } -Script {
             $reg = Get-AsoTSettingRegistry
@@ -1039,11 +1041,23 @@ function Api-TSettingsApply($Body) {
                 $cache = @{}
                 foreach ($s in $reg) {
                     if (-not $AsoArgs.Choices.ContainsKey([string]$s.id)) { continue }
-                    $o = [ordered]@{ Type = 'TenantSetting'; Name = "$(if ($s.portal) { $s.portal } else { $s.title }): $($s.options.($AsoArgs.Choices[[string]$s.id]).label)"; Action = "$(if ($s.method -eq 'PUT') { 'PUT' } else { 'PATCH' }) $(([string]$s.path).Replace('{tenantId}', [string]$t.TenantId))"; Outcome = ''; Detail = ''; Tenant = $t.DisplayName; TenantId = $t.TenantId; Id = '' }
+                    $o = [ordered]@{ Type = 'TenantSetting'; Name = "$(if ($s.portal) { $s.portal } else { $s.title }): $($s.options.($AsoArgs.Choices[[string]$s.id]).label)"; Action = $(if ($s.exo) { "Set-$((Get-AsoCloneType ([string]$s.exo)).Noun) $(@($s.options.($AsoArgs.Choices[[string]$s.id]).body.PSObject.Properties | ForEach-Object { "-$($_.Name) `$$($_.Value)" }) -join ' ')" } else { "$(if ($s.method -eq 'PUT') { 'PUT' } else { 'PATCH' }) $(([string]$s.path).Replace('{tenantId}', [string]$t.TenantId))" }); Outcome = ''; Detail = ''; Tenant = $t.DisplayName; TenantId = $t.TenantId; Id = '' }
                     try {
                         $body = $s.options.($AsoArgs.Choices[[string]$s.id]).body | ConvertTo-Json -Depth 10 | ConvertFrom-Json -AsHashtable
                         if ($AsoArgs.Dry) { $o.Outcome = 'WhatIf'; $o.Detail = 'Would change' }
                         else {
+                            if ($s.exo) {
+                                # Exchange Online / Purview organisation setting (Exchange admin API, Exchange / Purview sign-in); undo goes through the same Exchange restore-point entry as Clone & Backup
+                                $def = Get-AsoCloneType ([string]$s.exo); if (-not $def) { throw "Unknown Exchange setting type $($s.exo)." }
+                                $ck = "exo:$($def.Id)"; if (-not $cache.ContainsKey($ck)) { $cache[$ck] = @(Get-AsoExoObjects $t $def)[0] }
+                                $cur = $cache[$ck]; if (-not $cur) { throw 'This setting is not available in this tenant (no Exchange Online organisation, or the licence does not include it).' }
+                                $prior = [ordered]@{}; $diff = $false
+                                foreach ($k in $body.Keys) { $prior[$k] = $cur.$k; if ([string]$cur.$k -ne [string]$body[$k]) { $diff = $true } }
+                                if (-not $diff) { $o.Outcome = 'AlreadyPresent'; $o.Detail = 'Already set'; [pscustomobject]$o; continue }
+                                $rp.updated += [ordered]@{ transport = 'exo'; type = $def.Id; name = $o.Name; id = ''; method = 'SET'; path = "exo:$($def.Noun)"; prior = $prior }
+                                $sk = @(Set-AsoExoObject -Tenant $t -Def $def -Name $def.Id -Props $body); $cache.Remove($ck)
+                                $o.Outcome = $(if ($sk.Count -and $sk.Count -ge $body.Count) { 'Skipped' } else { 'Updated' }); $o.Detail = $(if ($sk.Count) { "Not offered for this tenant: $($sk -join ', ')" } else { 'Changed' }); [pscustomobject]$o; continue
+                            }
                             $spath = ([string]$s.path).Replace('{tenantId}', [string]$t.TenantId)
                             if ($s.itemMatch) { $it = @(Invoke-AsoGraph -Tenant $t -Uri $s.path -Beta:([bool]$s.beta)) | Where-Object { [string]$_.displayName -like [string]$s.itemMatch } | Select-Object -First 1; if (-not $it) { throw 'This policy does not exist in the tenant (agent lifecycle policies are not available for this customer yet).' }; $spath = "$($s.path)/$($it.id)" }
                             if (-not $cache.ContainsKey($spath)) { $cache[$spath] = Invoke-AsoGraph -Tenant $t -Uri $spath -Beta:([bool]$s.beta) }

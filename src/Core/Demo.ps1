@@ -363,6 +363,9 @@ function Get-AsoDemoExoStore($Tenant) {
         DkimSigningConfig              = & $L @(@{ Name = 'demo.onmicrosoft.com'; Domain = 'demo.onmicrosoft.com'; Guid = (New-DemoGuid "$tid-dk"); Enabled = $true }, $(if ($q -ge 0.7) { @{ Name = [string]$Tenant.DefaultDomain; Domain = [string]$Tenant.DefaultDomain; Guid = (New-DemoGuid "$tid-dk2"); Enabled = $true; Selector1CNAME = "selector1-$(([string]$Tenant.DefaultDomain) -replace '\.', '-')._domainkey.demo.onmicrosoft.com" } }))
         OrganizationConfig             = & $L @(@{ Name = 'Demo'; Guid = (New-DemoGuid "$tid-org"); AuditDisabled = $false; OAuth2ClientProfileEnabled = $true; MailTipsAllTipsEnabled = $true; MailTipsExternalRecipientsTipsEnabled = ($q -ge 0.5); CustomerLockBoxEnabled = $false })
         AdminAuditLogConfig            = & $L @(@{ Name = 'Admin Audit Log Settings'; Guid = (New-DemoGuid "$tid-aal"); UnifiedAuditLogIngestionEnabled = ($q -ge 0.4) })
+        TransportConfig                = & $L @(@{ Name = 'Transport Settings'; Guid = (New-DemoGuid "$tid-tc"); SmtpClientAuthenticationDisabled = ($q -ge 0.7) })
+        ExternalInOutlook              = & $L @(@{ Name = 'ExternalInOutlook'; Identity = 'ExternalInOutlook'; Guid = (New-DemoGuid "$tid-eio"); Enabled = ($q -ge 0.5); AllowList = @() })
+        OwaMailboxPolicy               = & $L @(@{ Name = 'OwaMailboxPolicy-Default'; Identity = 'OwaMailboxPolicy-Default'; IsDefault = $true; Guid = (New-DemoGuid "$tid-owa"); AdditionalStorageProvidersAvailable = ($q -lt 0.9) })
         OutboundConnector              = & $L @()
         InboundConnector               = & $L @()
         AcceptedDomain                 = & $L @(@{ Name = 'demo.onmicrosoft.com'; DomainName = 'demo.onmicrosoft.com' }, @{ Name = [string]$Tenant.DefaultDomain; DomainName = [string]$Tenant.DefaultDomain })
@@ -401,7 +404,7 @@ function Invoke-AsoDemoExo {
     $find = { @($list | Where-Object { $id -and ([string]$_['Name'] -eq $id -or [string]$_['Identity'] -eq $id -or [string]$_['Guid'] -eq $id) }) | Select-Object -First 1 }
     if ($verb -ne 'Get') { $script:AsoDemoWrites += "$Cmdlet $id" }
     switch ($verb) {
-        'Get' { if ($id) { $x = & $find; if (-not $x -and $noun -notin 'OrganizationConfig', 'AdminAuditLogConfig', 'AtpPolicyForO365', 'HostedConnectionFilterPolicy') { throw "The operation couldn't be performed because object '$id' couldn't be found." }; if (-not $x) { $x = @($list)[0] }; return [pscustomobject]$x }; return @($list | ForEach-Object { [pscustomobject]$_ }) }
+        'Get' { if ($id) { $x = & $find; if (-not $x -and $noun -notin 'OrganizationConfig', 'AdminAuditLogConfig', 'AtpPolicyForO365', 'HostedConnectionFilterPolicy', 'TransportConfig', 'ExternalInOutlook') { throw "The operation couldn't be performed because object '$id' couldn't be found." }; if (-not $x) { $x = @($list)[0] }; return [pscustomobject]$x }; return @($list | ForEach-Object { [pscustomobject]$_ }) }
         'New' {
             if (& $find) { throw "An object with the name '$id' already exists." }
             $o = [ordered]@{ Guid = [guid]::NewGuid().ToString(); IsDefault = $false }

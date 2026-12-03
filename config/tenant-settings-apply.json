@@ -1052,6 +1052,168 @@
    },
    "note": "Replaces the campaign's own include / exclude lists with All users; Undo restores the previous lists.",
    "portal": "Registration campaign"
+  },
+  {
+   "id": "TS-EXO-SMTPAUTH",
+   "area": "Exchange Online",
+   "title": "SMTP AUTH for the organisation",
+   "key": "TS-EXO-SMTPAUTH",
+   "path": "exo:TransportConfig",
+   "exo": "ExoTransportConfig",
+   "options": {
+    "recommended": {
+     "label": "Off",
+     "body": {
+      "SmtpClientAuthenticationDisabled": true
+     }
+    },
+    "alternative": {
+     "label": "On",
+     "body": {
+      "SmtpClientAuthenticationDisabled": false
+     }
+    }
+   },
+   "portal": "Turn off SMTP AUTH protocol for your organization (Exchange admin center > Settings > Mail flow)"
+  },
+  {
+   "id": "TS-EXO-EXTTAG",
+   "area": "Exchange Online",
+   "title": "External tag in Outlook",
+   "key": "TS-EXO-EXTTAG",
+   "path": "exo:ExternalInOutlook",
+   "exo": "ExoExternalInOutlook",
+   "options": {
+    "recommended": {
+     "label": "On",
+     "body": {
+      "Enabled": true
+     }
+    },
+    "alternative": {
+     "label": "Off",
+     "body": {
+      "Enabled": false
+     }
+    }
+   },
+   "portal": "Identify external e-mail in Outlook (\"External\" tag)"
+  },
+  {
+   "id": "TS-EXO-AUDIT",
+   "area": "Exchange Online",
+   "title": "Mailbox auditing for the organisation",
+   "key": "TS-EXO-AUDIT",
+   "path": "exo:OrganizationConfig",
+   "exo": "ExoOrganization",
+   "options": {
+    "recommended": {
+     "label": "On",
+     "body": {
+      "AuditDisabled": false
+     }
+    },
+    "alternative": {
+     "label": "Off (not recommended)",
+     "body": {
+      "AuditDisabled": true
+     }
+    }
+   },
+   "portal": "Mailbox auditing on by default (organisation)"
+  },
+  {
+   "id": "TS-EXO-MODERNAUTH",
+   "area": "Exchange Online",
+   "title": "Modern authentication for Outlook",
+   "key": "TS-EXO-MODERNAUTH",
+   "path": "exo:OrganizationConfig",
+   "exo": "ExoOrganization",
+   "options": {
+    "recommended": {
+     "label": "On",
+     "body": {
+      "OAuth2ClientProfileEnabled": true
+     }
+    },
+    "alternative": {
+     "label": "Off (not recommended)",
+     "body": {
+      "OAuth2ClientProfileEnabled": false
+     }
+    }
+   },
+   "portal": "Modern authentication for Exchange Online (Outlook)"
+  },
+  {
+   "id": "TS-EXO-MAILTIP",
+   "area": "Exchange Online",
+   "title": "External recipient MailTip",
+   "key": "TS-EXO-MAILTIP",
+   "path": "exo:OrganizationConfig",
+   "exo": "ExoOrganization",
+   "options": {
+    "recommended": {
+     "label": "On",
+     "body": {
+      "MailTipsAllTipsEnabled": true,
+      "MailTipsExternalRecipientsTipsEnabled": true
+     }
+    },
+    "alternative": {
+     "label": "Off",
+     "body": {
+      "MailTipsExternalRecipientsTipsEnabled": false
+     }
+    }
+   },
+   "portal": "MailTips: warn when sending to external recipients"
+  },
+  {
+   "id": "TS-EXO-OWASTORAGE",
+   "area": "Exchange Online",
+   "title": "Third-party file storage in Outlook on the web",
+   "key": "TS-EXO-OWASTORAGE",
+   "path": "exo:OwaMailboxPolicy",
+   "exo": "ExoOwaDefault",
+   "options": {
+    "recommended": {
+     "label": "Blocked",
+     "body": {
+      "AdditionalStorageProvidersAvailable": false
+     }
+    },
+    "alternative": {
+     "label": "Allowed",
+     "body": {
+      "AdditionalStorageProvidersAvailable": true
+     }
+    }
+   },
+   "portal": "Outlook on the web: allow third-party storage providers (Dropbox, Google Drive...)"
+  },
+  {
+   "id": "TS-PV-AUDITLOG",
+   "area": "Purview",
+   "title": "Unified audit log",
+   "key": "TS-PV-AUDITLOG",
+   "path": "exo:AdminAuditLogConfig",
+   "exo": "ExoAuditLog",
+   "options": {
+    "recommended": {
+     "label": "On",
+     "body": {
+      "UnifiedAuditLogIngestionEnabled": true
+     }
+    },
+    "alternative": {
+     "label": "Off (not recommended)",
+     "body": {
+      "UnifiedAuditLogIngestionEnabled": false
+     }
+    }
+   },
+   "portal": "Microsoft Purview: record user and admin activity (unified audit log)"
   }
  ],
  "manual": [

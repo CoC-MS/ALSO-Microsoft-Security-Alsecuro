@@ -77,6 +77,16 @@ function Get-AsoFindingFix {
         return New-AsoFix 'manual' 'Not automated in ALSecuro yet - fix in the Azure portal:' '' $tid $(if ($steps.Count) { $steps } else { @($rec) + @($cfg.AzGeneric.steps) }) $azLinks
     }
 
+    if ($rid -eq 'Exchange' -and $key -eq 'mdoGaps') {
+        # organisation settings (auditing, modern authentication, SMTP AUTH, External tag...) are Tenant-wide settings; the policy gaps are fixed with the Standard preset or the ALSO Exchange baseline
+        $gaps = @(@($Result.Tables | Where-Object { $_.Id -eq 'mdo' })[0].Rows | Where-Object { [string]$_.Status -eq 'Gap' })
+        $auto = @($gaps | Where-Object { $_.Key -and $cfg.Ts.ContainsKey([string]$_.Key) }); $other = @($gaps | Where-Object { -not ($_.Key -and $cfg.Ts.ContainsKey([string]$_.Key)) })
+        if ($auto.Count) {
+            $txt = "Automatic in ALSecuro (Tenant-wide settings): $((@($auto | ForEach-Object { [string]$_.Setting })) -join '; ')."
+            if (-not $other.Count) { return New-AsoFix 'auto' $txt 'settings' $tid @() @($portal | Select-Object -First 1) }
+            return New-AsoFix 'partial' "$txt The other gaps:" 'settings' $tid (@($other | Select-Object -First 12 | ForEach-Object { "$($_.Area): $($_.Setting) (now: $($_.Current); recommended: $($_.Recommended))" }) + @($(if ($rec) { $rec }))) $portal
+        }
+    }
     # findings without a key that a tenant-wide setting fixes (for example "SMS sign-in method enabled")
     $tm = @($cfg.Titles | Where-Object { [string]$_.area -eq $rid -and ([string]$Finding.Title).IndexOf([string]$_.match, [StringComparison]::OrdinalIgnoreCase) -ge 0 })[0]
     $tmFix = if ($tm) { New-AsoFix 'auto' ([string]$tm.text) ([string]$tm.auto) $tid @() @($portal | Select-Object -First 1) } else { $null }
@@ -96,17 +106,18 @@ function Get-AsoFindingFix {
 }
 
 function Add-AsoReportFixes {
-    <# A copy of the result for a report: every finding carries .Fix, and the Azure / tenant-settings tables get a "Fix in ALSecuro" column. The stored result is not changed. #>
+    <# A copy of the result for a report: every finding carries .Fix, and the Azure / tenant-settings / Exchange protection tables get a "Fix in ALSecuro" column. The stored result is not changed. #>
     param([Parameter(Mandatory)]$Result)
     $cfg = Get-AsoFixConfig
-    $fs = @(foreach ($f in @($Result.Findings)) { $c = $f | Select-Object *; if ([string]$f.Severity -ne 'Info') { try { $c | Add-Member -NotePropertyName Fix -NotePropertyValue (Get-AsoFindingFix -Result $Result -Finding $f) -Force } catch { } }; $c })
-    $tbls = @(foreach ($t in @($Result.Tables)) {
+    $fs = @(foreach ($f in $Result.Findings) { $c = $f | Select-Object *; if ([string]$f.Severity -ne 'Info') { try { $c | Add-Member -NotePropertyName Fix -NotePropertyValue (Get-AsoFindingFix -Result $Result -Finding $f) -Force } catch { } }; $c })
+    $tbls = @(foreach ($t in $Result.Tables) {
             $col = $null; $val = $null
             if ($Result.Id -eq 'AzureBaseline' -and $t.Id -in 'bycontrol', 'findings', 'allchecks') { $col = 'AsoFix'; $val = { param($r) if ([string]$r.Status -in 'Compliant', 'NotApplicable') { '' } elseif ($cfg.Az.ContainsKey([string]$r.ControlId)) { 'Automatic (Azure remediation)' } else { 'Manual (Azure portal)' } } }
             elseif ($Result.Id -eq 'AzureBaseline' -and $t.Id -eq 'mdcrecs') { $col = 'AsoFix'; $val = { param($r) 'Manual (Defender for Cloud)' } }
             elseif ($Result.Id -eq 'TenantSettings' -and $t.Id -eq 'settings') { $col = 'AsoFix'; $val = { param($r) if ([string]$r.Status -ne 'Drift') { '' } elseif ($cfg.Ts.ContainsKey([string]$r.Key) -or ($cfg.Man[[string]$r.Key] -and $cfg.Man[[string]$r.Key].auto)) { 'Automatic (ALSecuro)' } else { 'Manual (portal)' } } }
+            elseif ($Result.Id -eq 'Exchange' -and $t.Id -eq 'mdo') { $col = 'AsoFix'; $val = { param($r) if ([string]$r.Status -ne 'Gap') { '' } elseif ($r.Key -and $cfg.Ts.ContainsKey([string]$r.Key)) { 'Automatic (ALSecuro)' } else { 'Preset policy / ALSO baseline' } } }
             if (-not $col) { $t; continue }
-            $rows = @(foreach ($r in @($t.Rows)) { $x = $r | Select-Object *; $x | Add-Member -NotePropertyName $col -NotePropertyValue (& $val $r) -Force; $x })
+            $rows = @(foreach ($r in $t.Rows) { $x = $r | Select-Object *; $x | Add-Member -NotePropertyName $col -NotePropertyValue (& $val $r) -Force; $x })
             $cols = @($t.Columns) + @([pscustomobject]@{ key = $col; label = 'Fix in ALSecuro'; type = 'text' })
             $n = $t | Select-Object *; $n.Rows = $rows; $n.Columns = $cols; $n
         })

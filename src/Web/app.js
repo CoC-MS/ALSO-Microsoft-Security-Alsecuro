@@ -339,6 +339,7 @@ function openFromHash(p, q) {
   if (p !== 'packages' || !a.fix) { return; }
   if (a.fix === 'settings') { openDeployWizard({ mode: 'settings', lock: true, tenantIds: tid, title: 'Tenant-wide settings' }); }
   else if (a.fix === 'azure') { openDeployWizard({ mode: 'azure', lock: true, tenantIds: tid, title: 'Azure remediation' }); }
+  else if (a.fix === 'breakglass') { openDeployWizard({ mode: 'breakglass', lock: true, tenantIds: tid, title: 'Break-glass accounts' }); }
   else if (a.fix === 'guided') { openDeployWizard({ tenantIds: tid }); }
 }
 function refreshPage() { var f = pageRefresh[S.page]; if (f) { try { f(); } catch (e) { console.error(e); } } }

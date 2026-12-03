@@ -670,4 +670,21 @@ $fxReg = @(Get-AsoTSettingRegistry | ForEach-Object { [string]$_.key }); $fxNew 
 $fxUrl = (ConvertTo-AsoTenantPortalUrl 'https://portal.azure.com/#view/X' 'abc') -eq 'https://portal.azure.com/#@abc/view/X' -and (ConvertTo-AsoTenantPortalUrl 'https://security.microsoft.com/x?a=1' 'abc') -eq 'https://security.microsoft.com/x?a=1&tid=abc'
 Write-Host ("Report fixes: tenant settings automatic={0}, manual with steps={1}, tenant links={2}, table column={3}, stored result untouched={4}, Azure partly automatic={5}, new automatic settings={6}, portal urls={7}" -f $fxAuto, $fxMan.Count, $fxLinks, $fxCol, $fxStored, $fxAzOk, $fxNew, $fxUrl)
 if (-not ($fxAuto -ge 5 -and $fxLinks -and $fxCol -and $fxStored -and $fxAzOk -and $fxNew -and $fxUrl)) { Write-Host '  report fixes FAILED' -ForegroundColor Red; $fail++ }
+# ---- Exchange Online / Purview organisation settings in Tenant-wide settings: registry -> clone type, write + undo, report rows ----
+$exReg = @(Get-AsoTSettingRegistry | Where-Object { $_.exo })
+$exTypesOk = -not @($exReg | Where-Object { $d = Get-AsoCloneType ([string]$_.exo); -not $d -or @(@($_.options.recommended.body.PSObject.Properties.Name) + @($_.options.alternative.body.PSObject.Properties.Name) | Where-Object { $_ -notin @($d.Keep) }).Count }).Count
+$exLow = @(Get-AsoDemoTenants | Sort-Object Quality)[0].Id; $exC = @(Get-AsoCustomers | Where-Object { $_.TenantId -eq $exLow })[0];   # the weakest demo customer has Exchange gaps
+ Set-AsoDemoTenant $exC; $script:AsoCurrentTenantId = $exC.TenantId
+$exDef = Get-AsoCloneType 'ExoTransportConfig'; $exBefore = [bool]@(Get-AsoExoObjects $exC $exDef)[0].SmtpClientAuthenticationDisabled
+[void](Set-AsoExoObject -Tenant $exC -Def $exDef -Name 'ExoTransportConfig' -Props @{ SmtpClientAuthenticationDisabled = (-not $exBefore) })
+$exAfter = [bool]@(Get-AsoExoObjects $exC $exDef)[0].SmtpClientAuthenticationDisabled
+$exUndo = Undo-AsoExtEntry -Tenant $exC -Entry ([pscustomobject]@{ transport = 'exo'; type = 'ExoTransportConfig'; name = 'SMTP AUTH'; prior = [pscustomobject]@{ SmtpClientAuthenticationDisabled = $exBefore } }) -Kind updated
+$exBack = [bool]@(Get-AsoExoObjects $exC $exDef)[0].SmtpClientAuthenticationDisabled
+$exRes = Invoke-AsoExchangeAssessment -Tenant $exC -Config (Get-AsoConfig)
+$exRows = @(@($exRes.Tables | Where-Object { $_.Id -eq 'mdo' })[0].Rows | Where-Object { $_.Key })
+$exRep = Add-AsoReportFixes -Result $exRes; $exCol = @(@($exRep.Tables | Where-Object { $_.Id -eq 'mdo' })[0].Rows | Where-Object { $_.AsoFix -eq 'Automatic (ALSecuro)' }).Count
+$exFind = @($exRep.Findings | Where-Object { $_.Key -eq 'mdoGaps' })[0]
+$exOk = $exTypesOk -and $exReg.Count -ge 7 -and ($exAfter -ne $exBefore) -and ($exUndo -eq 'Reverted') -and ($exBack -eq $exBefore) -and $exRows.Count -ge 6 -and $exCol -ge 1 -and $exFind -and ([string]$exFind.Fix.Mode -in 'auto', 'partial')
+Write-Host ("Exchange tenant settings: registry={0} types ok={1}; write {2}->{3}, undo={4} back={5}; keyed report rows={6}, automatic column={7}, finding fix={8}" -f $exReg.Count, $exTypesOk, $exBefore, $exAfter, $exUndo, $exBack, $exRows.Count, $exCol, $(if ($exFind) { $exFind.Fix.Mode }))
+if (-not $exOk) { Write-Host '  Exchange tenant settings FAILED' -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }
