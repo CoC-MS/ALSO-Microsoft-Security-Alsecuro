@@ -15,8 +15,14 @@ $script:AsoMdeAppId = 'fc780465-2017-40d4-a0c5-307022471b92'   # WindowsDefender
 
 
 function Get-AsoAppScopesFor([string]$Key) {
-    if ($Key -eq 'Assessment') { return @($script:AsoGraphScopes + $script:AsoPartnerScopes | Select-Object -Unique) }
-    @($script:AsoWriteScopes | Select-Object -Unique)
+    # the SAME lists the sign-ins use (Auth.ps1): a scope added there lands in the app registration, its manifest and every customer's consent automatically
+    if ($Key -eq 'Assessment') { return @(@(Get-AsoAllReadScopes -IncludeRefused) + $script:AsoGraphScopes + $script:AsoPartnerScopes | Select-Object -Unique) }
+    @(Get-AsoAllWriteScopes)
+}
+function Get-AsoAppScopeSignature {
+    # changes whenever a permission is added or removed in a newer ALSecuro version -> "Update apps" is offered (no version number to remember)
+    $txt = ((@(Get-AsoAppScopesFor 'Assessment') | Sort-Object) -join ' ') + '|' + ((@(Get-AsoAppScopesFor 'Enforce') | Sort-Object) -join ' ') + '|mde|arm|nativeclient'
+    $sha = [Security.Cryptography.SHA256]::Create(); try { -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($txt))[0..7] | ForEach-Object { $_.ToString('x2') }) } finally { $sha.Dispose() }
 }
 
 function Test-AsoOwnAppsEnabled { $e = (Get-AsoConfig).entraApps; [bool]($e -and $e.enabled -eq $true) }   # own Entra apps are OFF by default: ALSecuro signs in with the Microsoft Graph Command Line Tools client
@@ -51,7 +57,7 @@ function Get-AsoAppStatus {
     $a = Get-AsoAppId 'Assessment'; $e = Get-AsoAppId 'Enforce'; $local = [bool]([string](Get-AsoLocalSetting 'assessmentAppId' ''))
     $v = Get-AsoAppsVer
     [pscustomobject]@{ Registered = [bool]($a -and $e); AssessmentAppId = $a; EnforceAppId = $e; AssessmentName = $script:AsoAppDefs[0].Name; EnforceName = $script:AsoAppDefs[1].Name; Source = $(if ($local) { 'local' } else { 'shipped' })
-        Version = $v; NeedsUpdate = [bool](($a -and $e) -and $local -and $v -lt $script:AsoAppsVersion)
+        Version = $v; NeedsUpdate = [bool](($a -and $e) -and $local -and ($v -lt $script:AsoAppsVersion -or [string](Get-AsoLocalSetting 'appsScopeSig' '') -ne (Get-AsoAppScopeSignature)))
         Tenant = $(if ($local) { [string](Get-AsoLocalSetting 'appsTenantId' '') } else { [string](Get-AsoConfig).entraApps.tenantId }); RegisteredUtc = [string](Get-AsoLocalSetting 'appsRegisteredUtc' ''); Fallback = (-not ($a -and $e)) }
 }
 
@@ -70,7 +76,7 @@ function New-AsoAppRegistrations {
         foreach ($n in (Get-AsoAppScopesFor $def.Key)) { if ($idByName.ContainsKey($n)) { $access += @{ id = $idByName[$n]; type = 'Scope' } } else { $missing += $n } }
         if ($missing.Count) { $notes.Add("$($def.Name): not available as delegated Graph permission, skipped: $($missing -join ', ')") }
         $body = @{ displayName = $def.Name; signInAudience = 'AzureADMultipleOrgs'; isFallbackPublicClient = $true; notes = $def.Note; tags = @('ALSecuro')
-            publicClient = @{ redirectUris = @('http://localhost') }; requiredResourceAccess = @(@{ resourceAppId = $script:AsoGraphAppId; resourceAccess = $access }) }
+            publicClient = @{ redirectUris = @('http://localhost', 'https://login.microsoftonline.com/common/oauth2/nativeclient') }; requiredResourceAccess = @(@{ resourceAppId = $script:AsoGraphAppId; resourceAccess = $access }) }
         if ($true) { $body.requiredResourceAccess += @{ resourceAppId = $script:AsoArmAppId; resourceAccess = @(@{ id = $script:AsoArmScopeId; type = 'Scope' }) } }
         $mdePick = @($(if ($def.Key -eq 'Enforce') { 'Ti.ReadWrite.All', 'Ti.ReadWrite' } else { 'Ti.Read.All', 'Ti.ReadWrite' }) | Where-Object { $mdeScopes.ContainsKey($_) }) | Select-Object -First 1
         if ($mdePick) { $body.requiredResourceAccess += @{ resourceAppId = $script:AsoMdeAppId; resourceAccess = @(@{ id = $mdeScopes[$mdePick]; type = 'Scope' }) } }
@@ -95,6 +101,7 @@ function New-AsoAppRegistrations {
 function Register-AsoApps {
     # Operator signs in once with an admin account of their OWN (partner) tenant; the two apps are created there.
     $scopes = @('https://graph.microsoft.com/Application.ReadWrite.All')
+    $oldA = Get-AsoAppId 'Assessment'; $oldE = Get-AsoAppId 'Enforce'
     $tok = Invoke-AsoBrowserSignIn -ClientId $script:AsoClients.Graph -Scopes $scopes -Authority 'organizations'
     $id = ConvertFrom-AsoJwt $tok.id_token
     Send-AsoMessage 'Registering the ALSecuro apps in Microsoft Entra...'
@@ -102,7 +109,9 @@ function Register-AsoApps {
     if (-not $script:AsoHttpHandler) { Send-AsoMessage 'Waiting for Microsoft Entra to publish the new apps (about 30 seconds)...'; Start-Sleep -Seconds 30 }
     Set-AsoLocalSetting 'assessmentAppId' $r.AssessmentAppId; Set-AsoLocalSetting 'enforceAppId' $r.EnforceAppId; Set-AsoLocalSetting 'appsTenantId' ([string]$id.tid); Set-AsoLocalSetting 'appsVersion' $script:AsoAppsVersion; Set-AsoLocalSetting 'appsRegisteredUtc' ((Get-Date).ToUniversalTime().ToString('o'))
     Save-AsoAppConfig -AssessmentAppId $r.AssessmentAppId -EnforceAppId $r.EnforceAppId -TenantId ([string]$id.tid) -Version $script:AsoAppsVersion
-    Disconnect-AsoAll   # earlier sign-ins belong to the old client id
+    Set-AsoLocalSetting 'appsScopeSig' (Get-AsoAppScopeSignature)
+    # only a NEW app id makes the earlier sign-ins useless; updating the permissions of the same apps keeps every customer signed in (new permissions are then approved per customer with Update permissions)
+    if ($oldA -ne $r.AssessmentAppId -or $oldE -ne $r.EnforceAppId) { Disconnect-AsoAll } else { Write-AsoLog 'ALSecuro apps updated in place - existing sign-ins are kept' }
     Write-AsoLog "ALSecuro apps registered in tenant $($id.tid): $($r.AssessmentAppId), $($r.EnforceAppId). $($r.Notes -join ' | ')"
     $r
 }
@@ -111,19 +120,20 @@ function Reset-AsoApps { Set-AsoLocalSetting 'assessmentAppId' ''; Set-AsoLocalS
 
 function Get-AsoConsentLinks([string]$TenantId) {
     $st = Get-AsoAppStatus; if (-not $st.Registered) { return @() }
-    @(@{ Name = $st.AssessmentName; Url = "https://login.microsoftonline.com/$TenantId/adminconsent?client_id=$($st.AssessmentAppId)&redirect_uri=$([uri]::EscapeDataString('http://localhost'))" },
-      @{ Name = $st.EnforceName; Url = "https://login.microsoftonline.com/$TenantId/adminconsent?client_id=$($st.EnforceAppId)&redirect_uri=$([uri]::EscapeDataString('http://localhost'))" })
+    # v2 admin consent for everything the app is registered with (.default); afterwards Microsoft shows its own confirmation (the redirect target is not needed)
+    $mk = { param($cid) "https://login.microsoftonline.com/$TenantId/v2.0/adminconsent?client_id=$cid&scope=$([uri]::EscapeDataString('https://graph.microsoft.com/.default'))&redirect_uri=$([uri]::EscapeDataString('https://login.microsoftonline.com/common/oauth2/nativeclient'))" }
+    @(@{ Name = $st.AssessmentName; Url = (& $mk $st.AssessmentAppId) }, @{ Name = $st.EnforceName; Url = (& $mk $st.EnforceAppId) })
 }
 
 function Get-AsoAppManifest {
     # Paste-ready app manifest properties (with the real Microsoft Graph permission IDs) so the apps can be created by hand in the Entra admin center - no Microsoft tool sign-in needed.
     param([ValidateSet('Assessment', 'Enforce')][string]$Key)
     $m = Read-AsoJson (Join-Path (Get-AsoRoot) 'config/graph-permissions.json')
-    $names = if ($Key -eq 'Assessment') { @($m.assessment) } else { @($m.enforce) }
+    $names = @(Get-AsoAppScopesFor $Key)
     $graph = @(); $skipped = @()
     foreach ($n in $names) { $id = [string]$m.graph.$n; if ($id) { $graph += [ordered]@{ id = $id; type = 'Scope' } } else { $skipped += $n } }
     $o = [ordered]@{
-        signInAudience = 'AzureADMultipleOrgs'; isFallbackPublicClient = $true; publicClient = [ordered]@{ redirectUris = @('http://localhost') }
+        signInAudience = 'AzureADMultipleOrgs'; isFallbackPublicClient = $true; publicClient = [ordered]@{ redirectUris = @('http://localhost', 'https://login.microsoftonline.com/common/oauth2/nativeclient') }
         requiredResourceAccess = @([ordered]@{ resourceAppId = $script:AsoGraphAppId; resourceAccess = $graph }, [ordered]@{ resourceAppId = [string]$m.arm.resourceAppId; resourceAccess = @([ordered]@{ id = [string]$m.arm.scopeId; type = 'Scope' }) })
     }
     [pscustomobject]@{ Name = ($script:AsoAppDefs | Where-Object { $_.Key -eq $Key }).Name; Json = ($o | ConvertTo-Json -Depth 8); Permissions = $names.Count + 1; Skipped = $skipped }

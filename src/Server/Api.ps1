@@ -133,8 +133,14 @@ function Invoke-AsoScheduler {
         $script:SessionCheckTick = $now; $t = @(Get-AsoCustomers | Where-Object { $_.Source -ne 'Demo' -and (Get-AsoSessionState $_) -in 'signed-in', 'reauth', 'partner-reauth' })
         if ($t.Count) {
             [void](Add-AsoWebJob -Quiet -Name 'Sign-in check' -Arguments @{ Tenants = @($t) } -Script {
-                    foreach ($t in @($AsoArgs.Tenants)) { try { [void](Get-AsoToken -Tenant $t -Resource graph) } catch { } }
-                } -OnDone { param($s) Save-AsoTokenCache; '' })
+                    $all = @(Get-AsoAllReadScopes)
+                    foreach ($t in @($AsoArgs.Tenants)) {
+                        try { [void](Get-AsoToken -Tenant $t -Resource graph) } catch { continue }
+                        # permissions added in a newer ALSecuro version (or never approved) are found here, so no report silently stays old
+                        $m = @(); try { $m = @(Get-AsoMissingScopes -Tenant $t -Needed $all) } catch { }
+                        [pscustomobject]@{ PermCheck = $true; TenantId = [string]$t.TenantId; Missing = @($m) }
+                    }
+                } -OnDone { param($s) Save-AsoTokenCache; foreach ($x in @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['PermCheck'] })) { Set-AsoMissingPerms $x.TenantId @($x.Missing) }; '' })
         }
     }
     # 2b) New customers: assess them as soon as they are signed in (read-only, no deep scan). Once per customer per run; a few at a time.
@@ -186,6 +192,15 @@ function Get-AsoTenantSig([string]$TenantId) {
     $d = Join-Path (Get-AsoSubDir 'tenants') $TenantId.ToLowerInvariant()
     try { $i = [IO.DirectoryInfo]::new($d); if (-not $i.Exists) { return '0' }; [string]$i.LastWriteTimeUtc.Ticks } catch { '0' }
 }
+$script:MissingPerms = @{}
+function Set-AsoMissingPerms([string]$TenantId, [string[]]$Missing) {
+    $k = $TenantId.ToLowerInvariant(); $Missing = @($Missing | Where-Object { $_ })
+    if (-not $Missing.Count) { $script:MissingPerms.Remove($k); return }
+    $low = @($Missing | ForEach-Object { $_.ToLowerInvariant() })
+    $secs = @($script:AsoSectionScopes.Keys | Where-Object { @($script:AsoSectionScopes[$_] | Where-Object { $_.ToLowerInvariant() -in $low }).Count } | ForEach-Object { Get-AsoSectionTitle $_ } | Select-Object -Unique)
+    $script:MissingPerms[$k] = [pscustomobject]@{ scopes = $Missing; sections = $secs }
+    Write-AsoLog "Customer $TenantId is missing $($Missing.Count) permission(s): $($Missing -join ', ') - affected: $($secs -join ', ')" 'WARN'
+}
 function Get-AsoCustomerRows {
     # Polled every few seconds by the app: the expensive part (reading every result file) is cached per customer and only rebuilt when that customer's results changed.
     foreach ($c in Get-AsoCustomers) {
@@ -218,7 +233,8 @@ function Get-AsoCustomerRows {
             m365Score = $h.m365Score; m365Critical = $h.m365Critical; m365High = $h.m365High
             azureStatus = $(if ($demo) { $(if ($null -eq $c.AzureSubCount) { '' } elseif ([int]$c.AzureSubCount -gt 0) { 'Connected' } else { 'NoSubscriptions' }) } else { [string]$c.AzureStatus }); azureMessage = $(if ($demo) { $(if ($null -eq $c.AzureSubCount) { '' } else { (Get-AsoAzureOutcome -Count ([int]$c.AzureSubCount)).Message }) } else { [string]$c.AzureMessage }); readScopes = $(if ($demo) { 0 } else { @((Get-AsoAuthState).Sessions["Graph|$(([string]$c.TenantId).ToLowerInvariant())"].Scopes).Count })
             plan = $h.plan; refreshError = $h.refreshError
-            reauthReason = $(if ($ss -eq 'reauth') { [string](Get-AsoAuthState).NeedsReauth["Graph|$(([string]$c.TenantId).ToLowerInvariant())"] } else { '' })
+            missingPerms = $(if ($script:MissingPerms[([string]$c.TenantId).ToLowerInvariant()]) { $script:MissingPerms[([string]$c.TenantId).ToLowerInvariant()] } else { $null })
+            reauthReason = $(if ($ss -eq 'reauth') { [string](Get-AsoAuthState).NeedsReauth["Graph|$(([string]$c.TenantId).ToLowerInvariant())"] } elseif ($ss -eq 'partner-reauth' -and $c.Via) { [string](Get-AsoAuthState).NeedsReauth["Graph|$(([string]$c.Via).ToLowerInvariant())"] } else { '' })
         }
     }
 }
@@ -318,6 +334,21 @@ function Invoke-AsoApi {
             return @{ ok = $true; base = (@($script:AsoBaseScopes) -join ', '); onboarding = @(Get-AsoAllReadScopes).Count; read = $read; write = $write; gdap = @($g.rows); gdapNote = [string]$g._comment } }
         'POST security/remember' { Set-AsoLocalSetting 'rememberSignIns' ([bool]$Body.enabled); if ($Body.enabled) { Save-AsoTokenCache } else { Clear-AsoTokenCache }; return @{ ok = $true; message = $(if ($Body.enabled) { 'Sign-ins are remembered (encrypted for your Windows account).' } else { 'Sign-ins are no longer remembered; the stored file was deleted.' }) } }
         'POST security/forget' { if (-not (Test-AsoConfirmed $Body 'DELETE')) { return New-AsoNeedConfirm -Typed 'DELETE' 'Sign out of every customer and delete the remembered sign-ins? You will need to sign in again.' }; Disconnect-AsoAll; return @{ ok = $true; message = 'All sign-ins removed.' } }
+        'POST perms/update' {
+            # ONE action for every customer that misses permissions (new ALSecuro version, older consent): asks exactly for what is missing, per customer
+            $t = @(Get-AsoTenantsFromBody $Body | Where-Object { $_.Source -ne 'Demo' -and $script:MissingPerms[([string]$_.TenantId).ToLowerInvariant()] })
+            if (-not $t.Count) { $t = @(Get-AsoCustomers | Where-Object { $_.Source -ne 'Demo' -and $script:MissingPerms[([string]$_.TenantId).ToLowerInvariant()] }) }
+            if (-not $t.Count) { return @{ ok = $true; message = 'Every customer already has all permissions.' } }
+            if (-not $Body.confirmed) { return New-AsoNeedConfirm "Update the permissions of $($t.Count) customer(s): $(($t | ForEach-Object { $_.DisplayName }) -join ', ')? A Microsoft approval page opens for each customer, one after another (GDAP: approve as partner admin; direct: sign in as an admin of the customer). Only read permissions are added." }
+            foreach ($c in $t) {
+                [void](Add-AsoWebJob -Name "Update permissions $($c.DisplayName)" -Arguments @{ T = $c; S = @(Get-AsoAllReadScopes) } -Script {
+                        if ($AsoArgs.T.Via) { Grant-AsoConsent -Tenant $AsoArgs.T -Kind Graph -Scopes $AsoArgs.S } else { Grant-AsoConsent -Tenant $AsoArgs.T -Kind Graph }
+                        $m = @(); try { $m = @(Get-AsoMissingScopes -Tenant $AsoArgs.T -Needed $AsoArgs.S) } catch { }
+                        [pscustomobject]@{ PermCheck = $true; TenantId = [string]$AsoArgs.T.TenantId; Missing = @($m) }
+                    } -OnDone { param($s) $x = @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['PermCheck'] }) | Select-Object -Last 1; if ($x) { Set-AsoMissingPerms $x.TenantId @($x.Missing); if (-not @($x.Missing).Count) { $c0 = Get-AsoCustomer $x.TenantId; if ($c0) { try { [void](Api-Assess @{ tenantIds = @($x.TenantId); skipSignedOut = $true; limitToGranted = $true }) } catch { } }; return 'All permissions approved - the reports are read again.' } else { return "Still missing: $(@($x.Missing) -join ', ')" } }; '' })
+            }
+            return @{ ok = $true; message = "Updating the permissions of $($t.Count) customer(s) - approve each Microsoft page that opens." }
+        }
         'POST extend' {
             $t = @(Get-AsoTenantsFromBody $Body | Where-Object { $_.Source -ne 'Demo' }); if (-not $t.Count) { return @{ ok = $true } }
             $sc = @($Body.scopes | Where-Object { $_ -match '^[A-Za-z0-9\.]+$' }); if (-not $sc.Count) { return New-AsoErr 'No permissions given.' }
@@ -577,6 +608,7 @@ function Api-Assess($Body) {
         foreach ($t in $targets) {
             if ($t.Source -eq 'Demo') { $idsBy[$t.TenantId] = @($ids); $keepT += $t; continue }
             $ok = @($ids | Where-Object { @(Get-AsoMissingScopes -Tenant $t -Needed (Get-AsoReadScopesFor @($_))).Count -eq 0 })
+            if ($ok.Count -lt $ids.Count) { try { Set-AsoMissingPerms ([string]$t.TenantId) @(Get-AsoMissingScopes -Tenant $t -Needed (Get-AsoReadScopesFor @($ids | Where-Object { $_ -notin $ok }))) } catch { } }   # shown on the Customers page with "Update permissions"
             if ($ok.Count) { $idsBy[$t.TenantId] = $ok; $keepT += $t }
         }
         $targets = @($keepT); if (-not $targets.Count) { return @{ ok = $true } }

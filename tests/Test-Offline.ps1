@@ -124,8 +124,17 @@ $dup = @(@($sstr -split ' ') | Group-Object { $_.ToLowerInvariant() } | Where-Ob
 $readTwin = @(@($sstr -split ' ') | Where-Object { $n = $_; $n -like '*.Read.*' -and @($sstr -split ' ' | Where-Object { $_ -ieq ($n -replace '\.Read\.', '.ReadWrite.') }).Count }).Count
 Write-Host ("Authorize scopes (worst case: every write type + every read section): {0} scopes, encoded length {1}" -f (@($sstr -split ' ').Count), $encLen)
 if ($encLen -gt 1500 -or $sstr -match 'https://graph\.microsoft\.com/' -or $dup -or $readTwin) { Write-Host '  authorize scope string too long or not normalised' -ForegroundColor Red; $fail++ }
-$guard = $false; try { $huge = 1..120 | ForEach-Object { "Some.Made.Up$_" }; $null = Invoke-AsoBrowserSignIn -ClientId 'x' -Scopes $huge -TimeoutSeconds 1 } catch { $guard = ($_.Exception.Message -match 'Too many permissions') }
+$guard = $false; try { $huge = 1..1500 | ForEach-Object { "Some.Made.Up$_" }; $null = Invoke-AsoBrowserSignIn -ClientId 'x' -Scopes $huge -TimeoutSeconds 1 } catch { $guard = ($_.Exception.Message -match 'Too many permissions') }
 if (-not $guard) { Write-Host '  oversize guard did not trigger' -ForegroundColor Red; $fail++ }
+# a long sign-in address (many permissions) opens a short local address that forwards to Microsoft (never cut off by Windows)
+$script:lgOpened = ''; $script:lgResp = $null
+function xdg-open { param($u) $script:lgOpened = $u; $hh = New-Object Net.Http.HttpClientHandler; $hh.AllowAutoRedirect = $false; $hh.UseProxy = $false; $script:lgResp = (New-Object Net.Http.HttpClient($hh)).GetAsync($u) }
+try { $null = Invoke-AsoBrowserSignIn -ClientId 'x' -Scopes (1..150 | ForEach-Object { "Some.Made.Up$_" }) -TimeoutSeconds 3 } catch { }
+$lgLoc = ''; try { $rr = $script:lgResp.GetAwaiter().GetResult(); $lgLoc = [string]$rr.Headers.Location } catch { }
+Remove-Item function:xdg-open
+$lgOk = ($script:lgOpened -like 'http://localhost:*/aso-start') -and ($lgLoc -like 'https://login.microsoftonline.com/*/oauth2/v2.0/authorize?*Some.Made.Up150*')
+Write-Host ("Long sign-in address: opened via local forward={0}" -f $lgOk)
+if (-not $lgOk) { Write-Host "  long address check FAILED: opened=$($script:lgOpened) location=$($lgLoc.Substring(0, [math]::Min(120, $lgLoc.Length)))" -ForegroundColor Red; $fail++ }
 # ---- permissions model: one read-only consent at onboarding, friendly sign-in errors, Azure outcomes ----
 $allRead = @(Get-AsoAllReadScopes); $wr = @($allRead | Where-Object { $_ -like '*ReadWrite*' })
 $aq = Get-AsoAuthorizeScopeString @($allRead | ForEach-Object { "https://graph.microsoft.com/$_" }); $urlLen = ("client_id=14d82eec-204b-4c2f-b7e8-296a70dab67e&response_type=code&response_mode=query&redirect_uri=http%3A%2F%2Flocalhost%3A65000%2F&scope=" + [uri]::EscapeDataString($aq) + "&state=aaaaaaaaaaaaaaaaaaaaaa&code_challenge=" + ('a' * 43) + "&code_challenge_method=S256&prompt=select_account&login_hint=" + ('x' * 60) + "https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize?").Length
@@ -530,6 +539,54 @@ $mdAllR = New-AsoResult -Id 'X' -Title 'X' -Tenant $mdT; Add-AsoSafe $mdAllR 'A'
 $mdAllFailed = ($mdAllR._Sections.failed -eq 2 -and $mdAllR._Sections.ok -eq 0)
 Write-Host ("Missing data: refused reads -> n/a={0}; CA kept last good result={1}; refused batch items noted={2}; all sections failed detected={3}" -f $mdNa, [bool]$mdKept, $mdBatch, $mdAllFailed)
 if (-not ($mdNa -and $mdKept -and $mdBatch -and $mdAllFailed)) { Write-Host '  missing-data check FAILED' -ForegroundColor Red; Write-Host ($mdK.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ' '; $fail++ }
+# ---- Sign-in / consent: GDAP never gets stuck, partner expiry is flagged once, every permission comes from ONE list ----
+$auH = $script:AsoHttpHandler; Set-AsoHttpHandler $null
+$auSt = Get-AsoAuthState; $auP = 'aaaaaaaa-0000-0000-0000-00000000000p'; $auC = 'cccccccc-0000-0000-0000-00000000000c'
+$auT = [pscustomobject]@{ TenantId = $auC; DisplayName = 'Gdap Test'; Source = 'GDAP'; Via = $auP; SignedInAs = 'adm@partner.example' }
+$auJwt = 'e30.' + ([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('{"preferred_username":"adm@partner.example","tid":"' + $auP + '"}')).TrimEnd('=').Replace('+', '-').Replace('/', '_')) + '.s'
+$auOrigBs = ${function:Invoke-AsoBrowserSignIn}
+function Invoke-AsoBrowserSignIn { param($ClientId, $Scopes, $Authority, $LoginHint, $Prompt, $TimeoutSeconds, $StepTitle, $StepText) [pscustomobject]@{ id_token = $auJwt; access_token = 'at'; refresh_token = 'rt-cust'; expires_in = 3600 } }
+$auSt.Sessions["Graph|$auP"] = @{ RefreshToken = 'rt-partner'; Account = 'adm@partner.example'; HomeTenantId = $auP }
+$auSt.Sessions["Graph|$auC"] = @{ RefreshToken = 'rt-old'; Account = 'x'; HomeTenantId = $auP }; $auSt.NeedsReauth["Graph|$auC"] = 'AADSTS700082'
+Grant-AsoConsent -Tenant $auT -Kind Graph
+$au1 = (-not $auSt.Sessions.ContainsKey("Graph|$auC")) -and (-not $auSt.NeedsReauth.ContainsKey("Graph|$auC")) -and (Get-AsoSessionState $auT) -eq 'signed-in'
+Set-Item function:Invoke-AsoBrowserSignIn $auOrigBs
+# an old customer session that expired falls back to the partner sign-in
+$script:auCalls = @()
+function Invoke-RestMethod { param($TimeoutSec, $Method, $Uri, $Body) $script:auCalls += "$($Body.refresh_token)@$(([uri]$Uri).Segments[1].TrimEnd('/'))"
+    if ($Body.refresh_token -eq 'rt-old') { $e = [Exception]::new('bad'); $er = [Management.Automation.ErrorRecord]::new($e, 'x', 'NotSpecified', $null); $er.ErrorDetails = [Management.Automation.ErrorDetails]::new('{"error":"invalid_grant","error_description":"AADSTS700082: The refresh token has expired due to inactivity."}'); throw $er }
+    [pscustomobject]@{ access_token = 'at-ok'; refresh_token = $Body.refresh_token; expires_in = 3600 } }
+$auSt.Sessions["Graph|$auC"] = @{ RefreshToken = 'rt-old'; Account = 'x'; HomeTenantId = $auP }; $auSt.Tokens.Clear()
+$au2tok = ''; try { $au2tok = Get-AsoToken -Tenant $auT -Resource graph } catch { $au2tok = "ERR $($_.Exception.Message)" }
+$au2 = ($au2tok -eq 'at-ok') -and -not $auSt.Sessions.ContainsKey("Graph|$auC") -and (($script:auCalls -join ',') -match "rt-partner@$auC")
+# partner sign-in expired (sign-in frequency): flagged ONCE on the partner, not as a customer block
+function Invoke-RestMethod { param($TimeoutSec, $Method, $Uri, $Body) $e = [Exception]::new('bad'); $er = [Management.Automation.ErrorRecord]::new($e, 'x', 'NotSpecified', $null); $er.ErrorDetails = [Management.Automation.ErrorDetails]::new('{"error":"invalid_grant","error_description":"AADSTS70043: The refresh token has expired due to sign-in frequency checks by conditional access."}'); throw $er }
+$auSt.Tokens.Clear(); $script:AsoPartnerCheck = @{}
+$au3e = ''; try { [void](Get-AsoToken -Tenant $auT -Resource graph) } catch { $au3e = $_.Exception.Message }
+$au3 = ($au3e -like 'NeedsReauth:*partner*') -and $auSt.NeedsReauth.ContainsKey("Graph|$auP") -and (Get-AsoSessionState $auT) -eq 'partner-reauth'
+# the CUSTOMER refuses (its own MFA / CA) while the partner sign-in works: only that customer is blocked
+$auSt.NeedsReauth.Clear(); $script:AsoPartnerCheck = @{}
+function Invoke-RestMethod { param($TimeoutSec, $Method, $Uri, $Body) if ($Uri -match $auC) { $e = [Exception]::new('bad'); $er = [Management.Automation.ErrorRecord]::new($e, 'x', 'NotSpecified', $null); $er.ErrorDetails = [Management.Automation.ErrorDetails]::new('{"error":"interaction_required","error_description":"AADSTS50076: Due to a configuration change made by your administrator, you must use multi-factor authentication."}'); throw $er }; [pscustomobject]@{ access_token = 'at-p'; refresh_token = 'rt-partner'; expires_in = 3600 } }
+$au4e = ''; try { [void](Get-AsoToken -Tenant $auT -Resource graph) } catch { $au4e = $_.Exception.Message }
+$au4 = ($au4e -like 'CustomerSignInBlocked:*') -and -not $auSt.NeedsReauth.ContainsKey("Graph|$auP")
+Remove-Item function:Invoke-RestMethod
+$auSt.Sessions.Remove("Graph|$auP"); $auSt.Sessions.Remove("Graph|$auC"); $auSt.NeedsReauth.Clear(); $auSt.Tokens.Clear(); Set-AsoHttpHandler $auH
+# every Graph path an assessment calls is covered by the permissions of ITS section (onboarding asks for the union of all sections)
+$auNeed = [ordered]@{ '/reports/get' = 'Reports.Read.All'; 'userRegistrationDetails' = 'AuditLog.Read.All'; 'roleManagementPolicies' = 'RoleManagementPolicy.Read.Directory'; 'identityProtection/riskyUsers' = 'IdentityRiskyUser.Read.All'; 'riskDetections' = 'IdentityRiskEvent.Read.All'
+    'security/alerts_v2' = 'SecurityAlert.Read.All'; 'security/incidents' = 'SecurityIncident.Read.All'; 'secureScores' = 'SecurityEvents.Read.All'; 'runHuntingQuery' = 'ThreatHunting.Read.All'; 'deviceManagement/managedDevices' = 'DeviceManagementManagedDevices.Read.All'
+    'identity/conditionalAccess' = 'Policy.Read.All'; 'roleManagement/directory' = 'RoleManagement.Read.Directory'; 'oauth2PermissionGrants' = 'DelegatedPermissionGrant.Read.All'; 'deviceManagement/roleScopeTags' = 'DeviceManagementRBAC.Read.All' }
+$auGaps = @()
+foreach ($f in Get-ChildItem (Join-Path $root 'src/Assessments') -Filter *.ps1) {
+    $txt = Get-Content -LiteralPath $f.FullName -Raw; $rid = ([regex]::Match($txt, "New-AsoResult -Id '([A-Za-z]+)'")).Groups[1].Value
+    if (-not $rid -or -not $script:AsoSectionScopes.ContainsKey($rid) -or $rid -in 'Exchange', 'Purview') { continue }
+    $have = @(Get-AsoReadScopesFor @($rid))
+    foreach ($k in $auNeed.Keys) { if ($txt -match [regex]::Escape($k) -and $have -notcontains $auNeed[$k]) { $auGaps += "$rid needs $($auNeed[$k]) ($k)" } }
+}
+$auAll = @(Get-AsoAllReadScopes); $auApp = @(Get-AsoAppScopesFor 'Assessment'); $auAppW = @(Get-AsoAppScopesFor 'Enforce')
+$auAppOk = -not @($auAll | Where-Object { $_ -notin $auApp }).Count -and -not @(@($script:AsoWriteScopeByType.Values | ForEach-Object { $_ }) | Where-Object { $_ -notin $auAppW }).Count
+(Get-AsoBadScopes)['made.up.scope'] = $true; $auBad = (Get-AsoAuthState).BadScopes['made.up.scope'] -eq $true; (Get-AsoBadScopes).Remove('made.up.scope')
+Write-Host ("Sign-in GDAP/direct: GDAP consent keeps partner path={0}; expired old customer session -> partner={1}; partner expiry flagged on partner={2}; customer MFA only blocks that customer={3}; section permission gaps={4}; own apps carry every scope={5}; refused scope shared={6}" -f $au1, $au2, $au3, $au4, ($auGaps -join '; '), $auAppOk, $auBad)
+if (-not ($au1 -and $au2 -and $au3 -and $au4 -and -not $auGaps.Count -and $auAppOk -and $auBad)) { Write-Host "  sign-in check FAILED (au2tok=$au2tok calls=$($script:auCalls -join ',') au3e=$au3e au4e=$au4e)" -ForegroundColor Red; $fail++ }
 # ---- In-app update: package validation, config merge, version compare, helper script ----
 $upPkg = Test-AsoUpdatePackage -Dir $root
 $upTmp = Join-Path ([IO.Path]::GetTempPath()) ('aso-up-' + [guid]::NewGuid().ToString('N')); New-Item -ItemType Directory -Path (Join-Path $upTmp 'src/Core') -Force | Out-Null
