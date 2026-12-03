@@ -206,3 +206,4 @@ select{min-height:32px}
 .ditem input[type=checkbox]{margin-top:3px;flex:none}.ditem .osico{flex:none}.ditem-b{display:flex;flex-direction:column;flex:1;min-width:0}.ditem-b .muted{font-size:12.5px;line-height:1.4;margin-top:2px}
 .ditem .dtier{flex-basis:100%;margin-left:26px;max-width:calc(100% - 26px)}
 @media (max-width:600px){.ditems{grid-template-columns:1fr}}
+.tstable{table-layout:fixed}.tstable td{max-width:none;vertical-align:top}.tstable select{width:100%;max-width:100%;text-overflow:ellipsis}
