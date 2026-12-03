@@ -1083,6 +1083,7 @@ function Api-TSettingsApply($Body) {
                                 [void](Invoke-AsoGraph -Tenant $t -Method PATCH -Uri $spath -Body $pt.Body -Write -Beta:([bool]$s.beta)); $cache[$spath] = $pt.Next
                                 $o.Outcome = 'Updated'; $o.Detail = 'Changed'; [pscustomobject]$o; continue
                             }
+                            if ($s.whole) { $body = Get-AsoPutWholeBody -Current $cur -Props @($s.whole) -Overlay $body }   # PUT-only APIs: every required property is sent, the target's other values unchanged
                             if ($s.merge) { foreach ($mk in @($body.Keys | Where-Object { $body[$_] -is [hashtable] })) { $base = if ($cur.$mk) { $cur.$mk | ConvertTo-Json -Depth 10 | ConvertFrom-Json -AsHashtable } else { @{} }; foreach ($k2 in $body[$mk].Keys) { $base[$k2] = $body[$mk][$k2] }; $body[$mk] = $base } }
                             $prior = [ordered]@{}; foreach ($k in $body.Keys) { if ($k -eq '@odata.type') { $prior[$k] = $body[$k] } elseif ($body[$k] -is [hashtable]) { $sub = [ordered]@{}; foreach ($k2 in $body[$k].Keys) { $sub[$k2] = $cur.$k.$k2 }; $prior[$k] = $sub } else { $prior[$k] = $cur.$k } }
                             $mth = if ($s.method -eq 'PUT') { 'PUT' } else { 'PATCH' }   # adminConsentRequestPolicy only takes PUT (the whole object; prior holds every field written)

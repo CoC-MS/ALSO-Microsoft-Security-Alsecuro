@@ -19,7 +19,8 @@ function Get-AsoCloneTypes {
         @{ Id = 'AdminConsentRequestPolicy'; Title = 'Admin consent workflow'; Kind = 'singleton'; List = '/policies/adminConsentRequestPolicy'; Update = 'PUT'; Order = 4; Risk = 'Low'; Keep = 'isEnabled', 'notifyReviewers', 'remindersEnabled', 'requestDurationInDays' }
         @{ Id = 'AuthFlowsPolicy'; Title = 'Guest self-service sign-up (user flows)'; Kind = 'singleton'; List = '/policies/authenticationFlowsPolicy'; Update = 'PATCH'; Order = 4; Risk = 'Low'; Keep = 'selfServiceSignUp' }
         @{ Id = 'SecurityDefaults'; Title = 'Security defaults'; Kind = 'singleton'; List = '/policies/identitySecurityDefaultsEnforcementPolicy'; Update = 'PATCH'; Order = 4; Risk = 'High'; Keep = 'isEnabled' }
-        @{ Id = 'DeviceRegistration'; Title = 'Device settings (MFA to join, Windows LAPS)'; Kind = 'singleton'; List = '/policies/deviceRegistrationPolicy'; Update = 'PATCH'; Order = 4; Risk = 'Medium'; Keep = 'multiFactorAuthConfiguration', 'localAdminPassword' }
+        @{ Id = 'DeviceRegistration'; Title = 'Device settings (MFA to join, Windows LAPS, device limit)'; Kind = 'singleton'; List = '/policies/deviceRegistrationPolicy'; Update = 'PUT'; Order = 4; Risk = 'Medium'; Keep = 'multiFactorAuthConfiguration', 'localAdminPassword', 'userDeviceQuota'
+            PutWhole = 'userDeviceQuota', 'multiFactorAuthConfiguration', 'azureADRegistration', 'azureADJoin', 'localAdminPassword' }   # Microsoft only takes PUT with every required property: the target's own join / registration scope is kept
         @{ Id = 'SharePointSettings'; Title = 'SharePoint and OneDrive settings (sharing, OneDrive retention, idle sign-out)'; Kind = 'singleton'; List = '/admin/sharepoint/settings'; Update = 'PATCH'; Order = 4; Risk = 'Medium'; Keep = 'sharingCapability', 'isResharingByExternalUsersEnabled', 'isLegacyAuthProtocolsEnabled', 'isRequireAcceptingUserToMatchInvitedUserEnabled', 'deletedUserPersonalSiteRetentionPeriodInDays', 'idleSessionSignOut' }
         @{ Id = 'AppManagementPolicy'; Title = 'Application policies (Enterprise applications)'; Kind = 'singleton'; List = '/policies/defaultAppManagementPolicy'; Update = 'PATCH'; Order = 4; Risk = 'Medium'; Keep = 'isEnabled', 'applicationRestrictions', 'servicePrincipalRestrictions' }
         @{ Id = 'EnrollmentRestrictions'; Title = 'Intune enrollment restrictions (default, personally owned devices)'; Kind = 'singleton'; List = '/deviceManagement/deviceEnrollmentConfigurations/{tenantId}_DefaultPlatformRestrictions'; Update = 'PATCH'; Order = 4; Risk = 'Medium'; Keep = '@odata.type', 'iosRestriction', 'androidRestriction', 'androidForWorkRestriction', 'macOSRestriction', 'windowsRestriction' }
@@ -145,6 +146,14 @@ function ConvertTo-AsoSnapshotProps {
 function Get-AsoInventoryTypes { @((Read-AsoJson (Join-Path (Get-AsoRoot) 'config/tenant-inventory.json')).types) }   # what the Delete window can list and delete
 function Get-AsoInventoryType([string]$Id) { Get-AsoInventoryTypes | Where-Object { $_.id -eq $Id } | Select-Object -First 1 }
 function Get-AsoInventoryBase($T) { ([string]$T.list -split '\?')[0] }
+function Get-AsoPutWholeBody {
+    <# For APIs that only take PUT with the whole object (deviceRegistrationPolicy): the current values of every required property, with the changed ones laid over (one level deep). #>
+    param($Current, [string[]]$Props, $Overlay)
+    $h = if ($Current) { $Current | ConvertTo-Json -Depth 20 | ConvertFrom-Json -AsHashtable } else { @{} }
+    $b = [ordered]@{}; foreach ($k in $Props) { if ($h.ContainsKey($k) -and $null -ne $h[$k]) { $b[$k] = $h[$k] } }
+    if ($Overlay) { foreach ($k in @($Overlay.Keys)) { $v = $Overlay[$k]; if ($v -is [System.Collections.IDictionary] -and $b[$k] -is [System.Collections.IDictionary]) { foreach ($k2 in @($v.Keys)) { $b[$k][$k2] = $v[$k2] } } else { $b[$k] = $v } } }
+    $b
+}
 function Get-AsoCloneType([string]$Id) { Get-AsoAllCloneTypes | Where-Object { $_.Id -eq $Id } | Select-Object -First 1 }
 
 function Get-AsoPortalUrl([string]$TenantId, [string]$Type, [string]$Id) {
@@ -703,12 +712,14 @@ function Invoke-AsoCloneApply {
                     if ($Snapshot.mode -eq 'Portable' -and $body.Contains('roleScopeTagIds')) { $body.Remove('roleScopeTagIds') }   # keep the target's own scope tags
                     $path = if ($d.UpdatePath) { "$($d.UpdatePath)/$($row.CurrentId)" } elseif ($d.Kind -eq 'singleton') { ([string]$d.List).Replace('{tenantId}', [string]$Tenant.TenantId) } else { "$(Get-AsoTypeRoot $d $Tenant)/$($row.CurrentId)" }
                     if ($d.Id -eq 'AuthMethodConfig' -and -not $body.Contains('@odata.type') -and $cur.'@odata.type') { $body['@odata.type'] = $cur.'@odata.type' }
+                    if ($d.PutWhole) { $body = Get-AsoPutWholeBody -Current $cur -Props $d.PutWhole -Overlay $body }
                     $r.Action = "$($d.Update) $path"
                     if ($WhatIf) { $r.Outcome = 'WhatIf'; $r.Detail = "Would update $($row.Diff.Count) propert$(if ($row.Diff.Count -eq 1) { 'y' } else { 'ies' })" }
                     else {
                         # the prior value in the same shape the write uses (only the managed properties for settings objects), so Undo writes back exactly what was there
                         $prior = if ($d.Keep -or $d.SubKeep -or $d.GroupPolicy -or $d.TargetApps) { (ConvertTo-AsoSnapshotProps -Def $d -Item $cur -Mode 'Backup').Props } else { ConvertTo-AsoCleanBody $cur }
                         if ($d.Id -eq 'IntuneCompliancePolicy' -and $prior.Contains('scheduledActionsForRule')) { $prior.Remove('scheduledActionsForRule') }
+                        if ($d.PutWhole) { $prior = Get-AsoPutWholeBody -Current $cur -Props $d.PutWhole }
                         $rp.updated += [ordered]@{ type = $d.Id; name = $row.Name; id = $row.CurrentId; method = $d.Update; path = $path; prior = $prior; beta = [bool]$d.Beta }
                         Invoke-AsoCloneWrite -Tenant $Tenant -Type $d -Method $(if ($d.GroupPolicy) { 'PATCH' } else { $d.Update }) -Path $path -Body $body
                         $r.Outcome = 'Updated'; $r.Detail = "Updated $($row.Diff.Count) propert$(if ($row.Diff.Count -eq 1) { 'y' } else { 'ies' })"

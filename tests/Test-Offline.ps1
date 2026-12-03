@@ -687,4 +687,11 @@ $exFind = @($exRep.Findings | Where-Object { $_.Key -eq 'mdoGaps' })[0]
 $exOk = $exTypesOk -and $exReg.Count -ge 7 -and ($exAfter -ne $exBefore) -and ($exUndo -eq 'Reverted') -and ($exBack -eq $exBefore) -and $exRows.Count -ge 6 -and $exCol -ge 1 -and $exFind -and ([string]$exFind.Fix.Mode -in 'auto', 'partial')
 Write-Host ("Exchange tenant settings: registry={0} types ok={1}; write {2}->{3}, undo={4} back={5}; keyed report rows={6}, automatic column={7}, finding fix={8}" -f $exReg.Count, $exTypesOk, $exBefore, $exAfter, $exUndo, $exBack, $exRows.Count, $exCol, $(if ($exFind) { $exFind.Fix.Mode }))
 if (-not $exOk) { Write-Host '  Exchange tenant settings FAILED' -ForegroundColor Red; $fail++ }
+# ---- PUT-only APIs (deviceRegistrationPolicy): every required property is sent, the change laid over ----
+$pwCur = [pscustomobject]@{ id = 'deviceRegistrationPolicy'; userDeviceQuota = 20; multiFactorAuthConfiguration = 'notRequired'; azureADRegistration = [pscustomobject]@{ isAdminConfigurable = $false }; azureADJoin = [pscustomobject]@{ isAdminConfigurable = $true; allowedToJoin = [pscustomobject]@{ '@odata.type' = '#microsoft.graph.noDeviceRegistrationMembership' } }; localAdminPassword = [pscustomobject]@{ isEnabled = $false } }
+$pwB = Get-AsoPutWholeBody -Current $pwCur -Props @('userDeviceQuota', 'multiFactorAuthConfiguration', 'azureADRegistration', 'azureADJoin', 'localAdminPassword') -Overlay @{ localAdminPassword = @{ isEnabled = $true } }
+$pwReg = @(Get-AsoTSettingRegistry | Where-Object { $_.path -like '*deviceRegistrationPolicy*' -and $_.method -eq 'PUT' -and @($_.whole).Count -eq 5 }).Count
+$pwOk = ($pwB.Count -eq 5) -and ($pwB.localAdminPassword.isEnabled -eq $true) -and ($pwB.userDeviceQuota -eq 20) -and ($pwB.azureADJoin.allowedToJoin.'@odata.type' -like '*noDevice*') -and -not $pwB.Contains('id') -and $pwReg -eq 2 -and (Get-AsoCloneType 'DeviceRegistration').Update -eq 'PUT'
+Write-Host ("PUT-only settings: whole body keys={0}, change applied={1}, registry entries={2}, clone PUT={3}" -f $pwB.Count, $pwB.localAdminPassword.isEnabled, $pwReg, (Get-AsoCloneType 'DeviceRegistration').Update)
+if (-not $pwOk) { Write-Host '  PUT-only settings FAILED' -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

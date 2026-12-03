@@ -379,6 +379,14 @@
    "title": "Require multifactor authentication to register or join devices",
    "key": "TS-DEVMFA",
    "path": "/policies/deviceRegistrationPolicy",
+   "method": "PUT",
+   "whole": [
+    "userDeviceQuota",
+    "multiFactorAuthConfiguration",
+    "azureADRegistration",
+    "azureADJoin",
+    "localAdminPassword"
+   ],
    "options": {
     "recommended": {
      "label": "Yes",
@@ -401,6 +409,14 @@
    "title": "Windows LAPS (local admin passwords stored in Entra)",
    "key": "TS-LAPS",
    "path": "/policies/deviceRegistrationPolicy",
+   "method": "PUT",
+   "whole": [
+    "userDeviceQuota",
+    "multiFactorAuthConfiguration",
+    "azureADRegistration",
+    "azureADJoin",
+    "localAdminPassword"
+   ],
    "options": {
     "recommended": {
      "label": "Yes",
