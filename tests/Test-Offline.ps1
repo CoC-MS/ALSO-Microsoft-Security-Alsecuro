@@ -45,7 +45,7 @@ $rp = Get-AsoRestorePoints $target | Select-Object -First 1
 if (-not $rp) { Write-Host 'No restore point written' -ForegroundColor Red; $fail++ }
 $undo = Undo-AsoCloneApply -Tenant $target -RestorePointFile $rp.File
 Write-Host ('Undo: ' + ((($undo | Group-Object Outcome | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ' ')))
-if (@($undo | Where-Object { $_.Outcome -eq 'Failed' -or -not $_.Type }).Count) { Write-Host '  undo produced a failed or empty row' -ForegroundColor Red; $fail++ }
+if (@($undo | Where-Object { $_.Outcome -eq 'Failed' -or -not $_.Type }).Count) { @($undo | Where-Object { $_.Outcome -eq 'Failed' -or -not $_.Type }) | ForEach-Object { Write-Host "   $($_.Type) $($_.Name): $($_.Detail)" }; Write-Host '  undo produced a failed or empty row' -ForegroundColor Red; $fail++ }
 $rows3 = Test-AsoTenantAgainstSnapshot -Tenant $target -Snapshot $doc
 Write-Host ('After undo:   ' + ((($rows3 | Group-Object State | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ' ')))
 [void](Save-AsoCloneStateResult -Tenant $target -Rows $rows -Kind Golden -Name $doc.name)
@@ -350,4 +350,42 @@ $gxOk = (@($gxDoc.resources).Count -eq 3) -and -not @($gxDoc.errors).Count -and 
 Write-Host ("Legacy baselines / ADMX / collaboration restrictions: {0} resources, backup drift found={1}, restored={2}, undo={3}, golden created={4}, in desired state after apply={5}" -f @($gxDoc.resources).Count, ($gxBd -join '+'), $gxBclean, $gxBundo, (($gxW | Where-Object { $_ -match '^POST' }) -join '; '), (-not $gxAfter.Count))
 if ($gxAfter.Count) { $gxAfter | ForEach-Object { Write-Host "   $($_.Type) $($_.State) $($_.Detail)" } }
 if (-not $gxOk) { Write-Host '  Legacy baselines / ADMX / collaboration check FAILED' -ForegroundColor Red; $fail++ }
+# ---- Defender for Endpoint custom indicators: import file (portal CSV / plain list), preview, import in batches, undo, backup / golden, Delete window ----
+$csv = @"
+IndicatorType,IndicatorValue,ExpirationTime,Action,Severity,Title,Description,RecommendedActions,RbacGroups,Category,MitreTechniques,GenerateAlert
+IpAddress,198.51.100.7,,Block,High,Bad IP,From TI feed,,,,,TRUE
+Url,https://evil.example/login,,Warn,,Phish page,,,,,,
+DomainName,phish-login.example,,Block,High,Phishing domain,Reported by users,,,,,
+FileSha256,$('a' * 64),,BlockAndRemediate,High,Malware,,,,,,TRUE
+IpAddress,10.0.0.5,,Block,High,Private,,,,,,
+FileSha256,1234,,Block,High,Bad hash,,,,,,
+Url,https://evil.example/login,,Warn,,Phish page,,,,,,
+"@
+$mp = ConvertFrom-AsoIndicatorFile -Text $csv -Defaults @{ severity = 'Low' }
+$mpList = ConvertFrom-AsoIndicatorFile -Text "203.0.113.9`nbad.example`n$('b' * 40)`n# comment" -Defaults @{ action = 'Block'; fileAction = 'Audit'; expirationDays = 30 }
+$parseOk = (@($mp.Valid).Count -eq 4) -and (@($mp.Invalid).Count -eq 2) -and ($mp.Duplicates -eq 1) -and (@($mp.Valid | Where-Object indicatorType -eq 'Url')[0].severity -eq 'Low') -and
+    (@($mpList.Valid).Count -eq 3) -and ((@($mpList.Valid | ForEach-Object indicatorType) -join ',') -eq 'IpAddress,DomainName,FileSha1') -and (@($mpList.Valid)[2].action -eq 'Audit') -and @($mpList.Valid)[0].expirationTime
+Initialize-AsoDemo; $mdT = $tenants | Where-Object DisplayName -like 'Fabrikam*' | Select-Object -First 1; $mdN = $tenants | Where-Object DisplayName -like 'Northwind*' | Select-Object -First 1
+Set-AsoDemoTenant $mdT; $script:AsoCurrentTenantId = $mdT.TenantId; $script:AsoDemoMde = @{}
+$mdPrev = Import-AsoMdeIndicators -Tenant $mdT -Indicators $mp.Valid -WhatIf
+$mdPrevNew = @($mdPrev.Results | Where-Object { $_.Outcome -eq 'WhatIf' -and $_.Detail -eq 'Would create' }).Count; $mdPrevUpd = @($mdPrev.Results | Where-Object { $_.Outcome -eq 'WhatIf' -and $_.Detail -like 'Would update*' }).Count
+$script:AsoDemoWrites = @(); $mdRun = Import-AsoMdeIndicators -Tenant $mdT -Indicators $mp.Valid; $mdW = @($script:AsoDemoWrites)
+$mdAfter = @(Get-AsoMdeIndicators -Tenant $mdT).Count
+$mdAgain = Import-AsoMdeIndicators -Tenant $mdT -Indicators $mp.Valid -WhatIf; $mdSame = @($mdAgain.Results | Where-Object Outcome -eq 'Unchanged').Count
+[void](Undo-AsoCloneApply -Tenant $mdT -RestorePointFile $mdRun.RestorePoint)
+$mdUndone = @(Get-AsoMdeIndicators -Tenant $mdT); $mdRestored = @($mdUndone | Where-Object indicatorValue -eq 'phish-login.example')[0]
+# backup + golden copy into another tenant
+$mdDoc = Export-AsoTenantSnapshot -Tenant $mdT -Types 'MdeIndicator' -Mode Portable
+[void](Get-AsoMdeIndicators -Tenant $mdN); $script:AsoDemoMde[[string]$mdN.TenantId].List.Clear()
+$mdRows = @(Test-AsoTenantAgainstSnapshot -Tenant $mdN -Snapshot $mdDoc); $mdNbefore = @(Get-AsoMdeIndicators -Tenant $mdN).Count
+$mdCl = @(Invoke-AsoCloneApply -Tenant $mdN -Rows @($mdRows | Where-Object { $_.State -in 'Missing', 'Drifted' }) -Snapshot $mdDoc)
+$mdClean = -not @(Test-AsoTenantAgainstSnapshot -Tenant $mdN -Snapshot $mdDoc | Where-Object State -ne 'InDesiredState').Count
+# no Defender for Endpoint: skipped with the reason, never an error in a backup
+$script:AsoDemoMde[[string]$mdN.TenantId].On = $false
+$mdNo = Export-AsoTenantSnapshot -Tenant $mdN -Types 'MdeIndicator' -Mode Backup; $mdNoCmp = @(Test-AsoTenantAgainstSnapshot -Tenant $mdN -Snapshot $mdDoc)[0].State
+$mdOk = $parseOk -and $mdPrevNew -eq 3 -and $mdPrevUpd -eq 1 -and ($mdW -contains 'MDE POST /api/indicators/import') -and $mdAfter -eq 5 -and $mdSame -eq 4 -and @($mdUndone).Count -eq 2 -and $mdRestored.action -eq 'Warn' -and
+    @($mdDoc.resources).Count -eq 2 -and ($mdCl | Where-Object Outcome -eq 'Created').Count -eq 2 -and $mdClean -and -not @($mdNo.errors).Count -and @($mdNo.notIncluded).Count -eq 1 -and $mdNoCmp -eq 'Unsupported' -and
+    (@(Get-AsoWriteScopesFor @('MdeIndicator')).Count -eq 0) -and (Get-AsoInventoryType 'MdeIndicator').transport -eq 'mde'
+Write-Host ("Defender indicators: parse ok={0} (valid {1}, invalid {2}, duplicates {3}), preview new={4} update={5}, imported -> {6} in tenant, re-run unchanged={7}, undo -> {8} left (updated one restored={9}), golden copy created={10} clean={11}, no MDE -> notIncluded={12} compare={13}" -f $parseOk, @($mp.Valid).Count, @($mp.Invalid).Count, $mp.Duplicates, $mdPrevNew, $mdPrevUpd, $mdAfter, $mdSame, @($mdUndone).Count, ($mdRestored.action -eq 'Warn'), @($mdCl | Where-Object Outcome -eq 'Created').Count, $mdClean, @($mdNo.notIncluded).Count, $mdNoCmp)
+if (-not $mdOk) { @($mp.Invalid) | ForEach-Object { Write-Host "   invalid line $($_.line): $($_.reason)" }; Write-Host '  Defender indicators check FAILED' -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

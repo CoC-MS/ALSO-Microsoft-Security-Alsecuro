@@ -299,6 +299,17 @@
       "key": "deviceName",
       "beta": false,
       "restore": "none"
+    },
+    {
+      "section": "Defender",
+      "id": "MdeIndicator",
+      "title": "Custom indicators (Defender for Endpoint)",
+      "transport": "mde",
+      "list": "mde:/api/indicators",
+      "key": "key",
+      "beta": false,
+      "restore": "recreate",
+      "create": "mde:/api/indicators"
     }
   ]
 }

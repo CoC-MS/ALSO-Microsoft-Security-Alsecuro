@@ -353,6 +353,8 @@ function Invoke-AsoApi {
         'POST boxreport' { return Api-BoxReport $Body }
         'GET tsettings' { return Api-TSettings $Query }
         'POST tsettings/apply' { return Api-TSettingsApply $Body }
+        'POST mde/parse' { return Api-MdeParse $Body }
+        'POST mde/import' { return Api-MdeImport $Body }
         'POST pkg/import' { return Api-PkgImport $Body }
         'GET history' { return Api-History }
         'POST history/undo' { return Api-HistoryUndo $Body }
@@ -931,6 +933,57 @@ function Api-TSettingsApply($Body) {
 }
 
 
+# ---------- Defender for Endpoint custom indicators (deployment wizard) ----------
+$script:MdeImports = @{}
+function New-AsoNeedMde($Tenants, [switch]$Write) {
+    # indicators are written with the 'Enable changes' sign-in of the customer (Defender for Endpoint resource of the same app)
+    if (-not $Write) { return $null }
+    $n = @($Tenants | Where-Object { $_.Source -ne 'Demo' -and -not (Test-AsoSignedIn -Tenant $_ -Client GraphWrite) })
+    if (-not $n.Count) { return $null }
+    @{ ok = $false; needsWrite = $true; tenantIds = @($n | ForEach-Object { $_.TenantId }); names = @($n | ForEach-Object { $_.DisplayName }); scopes = @('Directory.Read.All'); missing = @(); error = "Sign in again to allow changes (Defender for Endpoint) for: $(($n | ForEach-Object { $_.DisplayName }) -join ', ')" }
+}
+function Api-MdeParse($Body) {
+    $txt = [string]$Body.text; if (-not $txt.Trim()) { return New-AsoErr 'The file is empty.' }
+    if ($txt.Length -gt 20MB) { return New-AsoErr 'The file is too large (more than 20 MB).' }
+    $def = @{}; if ($Body.defaults) { foreach ($k in 'action', 'fileAction', 'severity', 'expirationDays', 'title', 'description') { $v = $Body.defaults.$k; if ($null -ne $v -and [string]$v -ne '') { $def[$k] = $v } }; if ($null -ne $Body.defaults.generateAlert) { $def['generateAlert'] = [bool]$Body.defaults.generateAlert } }
+    try { $r = ConvertFrom-AsoIndicatorFile -Text $txt -Defaults $def } catch { return New-AsoErr "The file could not be read: $($_.Exception.Message)" }
+    $id = [guid]::NewGuid().ToString('n'); $script:MdeImports[$id] = @{ At = Get-Date; Indicators = @($r.Valid); Name = [string]$Body.fileName }
+    foreach ($k in @($script:MdeImports.Keys)) { if (((Get-Date) - $script:MdeImports[$k].At).TotalHours -gt 12) { $script:MdeImports.Remove($k) } }
+    $byType = @{}; foreach ($i in $r.Valid) { $byType[[string]$i.indicatorType] = 1 + [int]$byType[[string]$i.indicatorType] }
+    @{ ok = $true; id = $id; valid = @($r.Valid).Count; duplicates = $r.Duplicates; invalid = @($r.Invalid | Select-Object -First 300); invalidCount = @($r.Invalid).Count; byType = $byType
+        sample = @($r.Valid | Select-Object -First 200 | ForEach-Object { [pscustomobject]@{ type = $_.indicatorType; value = $_.indicatorValue; action = $_.action; severity = $_.severity; title = $_.title; expires = [string]$_.expirationTime; alert = [bool]$_.generateAlert } }) }
+}
+function Api-MdeImport($Body) {
+    $t = @(Get-AsoTenantsFromBody $Body); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
+    $imp = $script:MdeImports[[string]$Body.id]; if (-not $imp) { return New-AsoErr 'Pick the indicator file again (the upload expired).' }
+    $dry = [bool]$Body.dry
+    $need = Test-AsoNeedSignIn $t; if ($need.Count) { return New-AsoErr "Sign in first: $($need -join ', ')" }
+    if (-not $dry) {
+        $nw = New-AsoNeedMde $t -Write; if ($nw) { return $nw }
+        if (-not $Body.confirmed) { return New-AsoNeedConfirm "Import $(@($imp.Indicators).Count) Defender for Endpoint indicator(s) into $($t.Count) customer(s)? Existing indicators with the same value are updated; the previous values are saved so you can undo (Undo also deletes the new ones)." }
+    }
+    [void](Add-AsoWebJob -Name $(if ($dry) { 'Defender indicators preview' } else { 'Import Defender indicators' }) -Arguments @{ Tenants = @($t); Ind = @($imp.Indicators); Dry = $dry; Label = "Defender for Endpoint indicators$(if ($imp.Name) { ': ' + $imp.Name })" } -Script {
+            foreach ($t in @($AsoArgs.Tenants)) {
+                if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
+                Send-AsoMessage "Reading the indicators of $($t.DisplayName)..."
+                try {
+                    $r = Import-AsoMdeIndicators -Tenant $t -Indicators $AsoArgs.Ind -WhatIf:([bool]$AsoArgs.Dry) -Label $AsoArgs.Label -OnProgress { param($m) Send-AsoMessage $m }
+                    $res = @($r.Results); $cnt = @{}; foreach ($x in $res) { $cnt[[string]$x.Outcome] = 1 + [int]$cnt[[string]$x.Outcome] }
+                    $sum = @(foreach ($k in 'Created', 'Updated', 'WhatIf', 'Unchanged', 'Failed') { if ($cnt[$k]) { "$($cnt[$k]) $(@{ Created = 'created'; Updated = 'updated'; WhatIf = 'to create / update'; Unchanged = 'already there'; Failed = 'failed' }[$k])" } }) -join ', '
+                    $wouldNew = @($res | Where-Object { $_.Outcome -eq 'WhatIf' -and $_.Detail -eq 'Would create' }).Count; $wouldUpd = @($res | Where-Object { $_.Outcome -eq 'WhatIf' -and $_.Detail -ne 'Would create' }).Count
+                    $oc = if ($cnt['Failed'] -and -not ($cnt['Created'] -or $cnt['Updated'])) { 'Failed' } elseif ($AsoArgs.Dry) { 'WhatIf' } elseif ($cnt['Created'] -or $cnt['Updated']) { 'Created' } else { 'Unchanged' }
+                    [pscustomobject]@{ Type = 'MdeIndicators'; Name = "$(@($AsoArgs.Ind).Count) indicator(s)"; Action = 'POST /api/indicators/import'; Outcome = $oc; Detail = $(if ($AsoArgs.Dry) { "Would create $wouldNew, update $wouldUpd; $($cnt['Unchanged'] + 0) already there with the same settings" } else { $sum }); Tenant = $t.DisplayName; TenantId = $t.TenantId; Id = '' }
+                    foreach ($x in @($res | Where-Object { $_.Outcome -eq 'Failed' } | Select-Object -First 50)) { $x }
+                    foreach ($x in @($res | Where-Object { $_.Outcome -eq 'WhatIf' -and $_.Detail -ne 'Would create' } | Select-Object -First 50)) { $x }
+                } catch {
+                    $em = [string]$_.Exception.Message
+                    [pscustomobject]@{ Type = 'MdeIndicators'; Name = "$(@($AsoArgs.Ind).Count) indicator(s)"; Action = ''; Outcome = $(if ($em -match '^MdeNotAvailable') { 'Skipped' } else { 'Failed' }); Detail = $(if ($em -match '^MdeNotAvailable') { $em -replace '^MdeNotAvailable:\s*', '' } else { Get-AsoErrText $_ }); Tenant = $t.DisplayName; TenantId = $t.TenantId; Id = '' }
+                }
+            }
+            Stop-AsoDemo } -OnDone { param($s) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); Format-AsoOutcomeSummary @($s.Output) 'Indicators:' })
+    @{ ok = $true }
+}
+
 function Api-History {
     $rows = foreach ($c in Get-AsoCustomers) { foreach ($rp in @(Get-AsoRestorePoints $c)) {
             $sha = [Security.Cryptography.SHA1]::Create(); $id = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("$($c.TenantId)|$($rp.Name)")) | ForEach-Object { $_.ToString('x2') }); $script:HistIndex[$id] = @{ Tenant = $c; File = $rp.File; Rp = $rp }
@@ -1356,6 +1409,12 @@ function Api-TenantInventory($Body) {
                 if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
                 foreach ($d in $types) {
                     Send-AsoMessage "Reading $($d.title) in $($t.DisplayName)"
+                    if ([string]$d.transport -eq 'mde') {
+                        # Defender for Endpoint custom indicators (own API)
+                        try { $items = @(Get-AsoMdeIndicators -Tenant $t) } catch { [pscustomobject]@{ ReadError = "$($d.title) in $($t.DisplayName): $(([string]$_.Exception.Message) -replace '^MdeNotAvailable:\s*', '')" }; continue }
+                        foreach ($i in $items) { [pscustomobject]@{ Tenant = $t.DisplayName; TenantId = $t.TenantId; State = 'Present'; Type = $d.id; TypeTitle = [string]$d.title; Section = $AsoArgs.Section; Name = "$($i.indicatorType): $($i.indicatorValue)"; CurrentId = [string]$i.id; Detail = [string]$i.creationTimeDateTimeUtc; Info = "$($i.action), $($i.severity) - $($i.title)$(if ($i.createdBy) { ' (by ' + $i.createdBy + ')' })"; Restore = 'recreate' } }
+                        continue
+                    }
                     try { $items = @(Invoke-AsoGraph -Tenant $t -Uri $d.list -Beta:([bool]$d.beta) -MaxItems 1500) } catch { if ($t.Source -ne 'Demo') { [pscustomobject]@{ ReadError = "$($d.title) in $($t.DisplayName): $(Get-AsoErrText $_)" } }; continue }
                     if ($d.filter) { $flt = [scriptblock]::Create([string]$d.filter); $items = @($items | Where-Object $flt) }
                     foreach ($i in $items) {
@@ -1400,12 +1459,28 @@ function Api-TenantDelete($Body) {
             foreach ($g in @($AsoArgs.Groups)) {
                 $t = $g.Tenant; if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
                 $rp = [ordered]@{ schema = 'alsecuro.restore-point/1'; tenantId = $t.TenantId; tenantName = $t.DisplayName; createdUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); snapshot = 'Deleted items'; whatIf = [bool]$AsoArgs.Dry; created = @(); updated = @(); deleted = @() }
-                $i = 0; $rpFile = ''
+                $i = 0; $rpFile = ''; $mdeNow = $null
                 try {
                     foreach ($r in @($g.Rows)) {
                         $i++; $d = Get-AsoInventoryType $r.Type; $base = Get-AsoInventoryBase $d
                         $o = [ordered]@{ Type = $r.Type; Name = $r.Name; Action = "DELETE $base/$($r.CurrentId)"; Outcome = ''; Detail = ''; Tenant = $t.DisplayName; TenantId = $t.TenantId; Id = $r.CurrentId }
                         Send-AsoMessage ("PROGRESS|{0}|{1} {2}/{3}: {4}" -f [int](100 * ($i - 1) / [math]::Max(1, @($g.Rows).Count)), $(if ($AsoArgs.Dry) { 'Checking' } else { 'Deleting' }), $i, @($g.Rows).Count, $r.Name)
+                        if ([string]$d.transport -eq 'mde') {
+                            $o.Action = "DELETE /api/indicators/$($r.CurrentId)"
+                            try {
+                                if ($AsoArgs.Dry) { $o.Outcome = 'WhatIf'; $o.Detail = 'Would delete' }
+                                else {
+                                    if (-not $mdeNow) { $mdeNow = @{}; foreach ($x in @(Get-AsoMdeIndicators -Tenant $t)) { $mdeNow[[string]$x.id] = $x } }
+                                    $cur = $mdeNow[[string]$r.CurrentId]; if (-not $cur) { throw 'The indicator no longer exists (nothing was deleted).' }
+                                    $item = [ordered]@{ type = $d.id; transport = 'mde'; name = $r.Name; id = $r.CurrentId; create = 'mde:/api/indicators'; beta = $false; restore = 'recreate'; body = (ConvertTo-AsoMdeProps -Item $cur -Mode 'Backup').Props; units = @() }
+                                    $rp.deleted += $item; if (-not $rpFile) { $rpFile = Join-Path (Get-AsoBackupDir $t) ("restorepoint-{0}.json" -f (Get-Date).ToString('yyyyMMdd-HHmmss')) }; Save-AsoJson -Object $rp -Path $rpFile -Depth 40
+                                    try { [void](Invoke-AsoMde -Tenant $t -Method DELETE -Path "/api/indicators/$($r.CurrentId)" -Write) }
+                                    catch { $rp.deleted = @($rp.deleted | Where-Object { -not [object]::ReferenceEquals($_, $item) }); if ($rp.deleted.Count) { Save-AsoJson -Object $rp -Path $rpFile -Depth 40 } else { Remove-Item -LiteralPath $rpFile -Force -ErrorAction SilentlyContinue; $rpFile = '' }; throw }
+                                    $o.Outcome = 'Deleted'; $o.Detail = 'Deleted (a copy is saved for Undo)'
+                                }
+                            } catch { $o.Outcome = 'Failed'; $o.Detail = Get-AsoErrText $_ }
+                            [pscustomobject]$o; continue
+                        }
                         try {
                             if ($AsoArgs.Dry) { $o.Outcome = 'WhatIf'; $o.Detail = 'Would delete'; if ($base -eq '/users') { $rm = Remove-AsoUserFromRestrictedUnits -Tenant $t -UserId ([string]$r.CurrentId) -WhatIf; if ($rm) { $o.Detail = "Would delete. $rm" } } }
                             else {

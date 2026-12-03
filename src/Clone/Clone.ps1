@@ -68,7 +68,8 @@ function Get-AsoAllCloneTypes {
     $all = New-Object System.Collections.Generic.List[object]
     foreach ($t in Get-AsoCloneTypes) { $all.Add($t) }
     foreach ($t in Get-AsoExoCloneTypes) { $all.Add($t) }   # Exchange Online / Defender for Office 365 (CloneExt.ps1)
-    foreach ($t in Get-AsoGxCloneTypes) { $all.Add($t) }    # legacy Intune baselines, custom ADMX, collaboration restrictions (CloneGraphExt.ps1)
+    foreach ($t in Get-AsoGxCloneTypes) { $all.Add($t) }
+    foreach ($t in Get-AsoMdeCloneTypes) { $all.Add($t) }   # Defender for Endpoint custom indicators (Integrations/Defender.ps1)    # legacy Intune baselines, custom ADMX, collaboration restrictions (CloneGraphExt.ps1)
     $known = @{}; foreach ($t in $all) { $known[$t.Id] = $true }
     $pt = Read-AsoJson (Join-Path (Get-AsoRoot) 'config/package-types.json')
     foreach ($p in $pt.types.PSObject.Properties) {
@@ -291,6 +292,7 @@ function Get-AsoCloneItem {
     $root = if ($Type.UpdatePath) { [string]$Type.UpdatePath } else { Get-AsoTypeRoot $Type $Tenant }
     $q = if ($Type.Expand) { '?$expand=' + $Type.Expand } else { '' }
     $it = Invoke-AsoGraph -Tenant $Tenant -Uri "$root/$Id$q" -Beta:$beta
+    if ($it -is [array]) { $it = @($it | Where-Object { $_ -and [string]$_.id -eq $Id }) | Select-Object -First 1 }   # never a list instead of the one object (the prior value for Undo must be that object)
     if ($it -and $Type.Settings) { $it | Add-Member -NotePropertyName settings -NotePropertyValue @(Invoke-AsoGraph -Tenant $Tenant -Uri "$root/$Id/settings" -Beta:$beta) -Force }
     if ($it -and $Type.GroupPolicy) { $it | Add-Member -NotePropertyName definitionValues -NotePropertyValue @(Get-AsoGpoValues $Tenant $Id) -Force }
     $it
@@ -746,8 +748,10 @@ function Remove-AsoUserFromRestrictedUnits {
 function Get-AsoRestorePoints($Tenant) {
     Get-ChildItem (Get-AsoBackupDir $Tenant) -Filter 'restorepoint-*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | ForEach-Object {
         $d = Read-AsoJson $_.FullName
-        $items = @(@($d.created | ForEach-Object { "Created: $($_.type) $($_.name)" }) + @($d.updated | ForEach-Object { "Changed: $($_.type) $($_.name)" }) + @($d.deleted | ForEach-Object { "Deleted: $($_.type) $($_.name)" }))
-        [pscustomobject]@{ File = $_.FullName; Name = $_.Name; CreatedUtc = ([datetime]$d.createdUtc).ToUniversalTime().ToString('o'); Created = ([datetime]$d.createdUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm'); Snapshot = [string]$d.snapshot; Created_n = @($d.created).Count; Updated_n = @($d.updated).Count; Deleted_n = @($d.deleted).Count; Undone = [bool]$d.undoneUtc; Items = $items; Types = @(@($d.created) + @($d.updated) + @($d.deleted) | ForEach-Object { [string]$_.type } | Where-Object { $_ } | Select-Object -Unique) }
+        $cr = @($d.created | Where-Object { $_ }); $up = @($d.updated | Where-Object { $_ }); $dl = @($d.deleted | Where-Object { $_ })
+        $items = @(@($cr | ForEach-Object { "Created: $($_.type) $($_.name)" }) + @($up | ForEach-Object { "Changed: $($_.type) $($_.name)" }) + @($dl | ForEach-Object { "Deleted: $($_.type) $($_.name)" }))
+        $crN = 0; foreach ($c in $cr) { $crN += $(if ($c.PSObject.Properties['ids'] -and @($c.ids).Count) { @($c.ids).Count } else { 1 }) }   # one entry can stand for a batch (Defender indicators)
+        [pscustomobject]@{ File = $_.FullName; Name = $_.Name; CreatedUtc = ([datetime]$d.createdUtc).ToUniversalTime().ToString('o'); Created = ([datetime]$d.createdUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm'); Snapshot = [string]$d.snapshot; Created_n = $crN; Updated_n = $up.Count; Deleted_n = $dl.Count; Undone = [bool]$d.undoneUtc; Items = $items; Types = @(@($d.created) + @($d.updated) + @($d.deleted) | ForEach-Object { [string]$_.type } | Where-Object { $_ } | Select-Object -Unique) }
     }
 }
 
@@ -805,6 +809,7 @@ function Undo-AsoCloneApply {
         try {
             if (& $isDone $dl) { $o.Outcome = 'Skipped'; $o.Detail = 'Already restored earlier.' }
             elseif ($WhatIf) { $o.Outcome = 'WhatIf' }
+            elseif ($dl.PSObject.Properties['transport'] -and [string]$dl.transport -eq 'mde') { $b = $dl.body | ConvertTo-Json -Depth 20 | ConvertFrom-Json -AsHashtable; $nw = Invoke-AsoMde -Tenant $Tenant -Method POST -Path '/api/indicators' -Body (ConvertTo-AsoMdeBody $b) -Write; $o.Outcome = 'Created'; $o.Detail = "Indicator recreated (new id $($nw.id))"; & $markDone $dl }
             elseif ([string]$dl.restore -eq 'none') { $o.Outcome = 'Skipped'; $o.Detail = 'This kind of object cannot be restored by Undo (only recreated by hand).' }
             elseif ([string]$dl.restore -eq 'bin') {
                 [void](Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri "/directory/deletedItems/$($dl.id)/restore" -Body @{} -Write); $o.Outcome = 'Created'; $o.Detail = 'Restored from the Entra recycle bin (kept for 30 days)'; & $markDone $dl
