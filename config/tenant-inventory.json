@@ -1,6 +1,13 @@
 {
   "_comment": "What the Delete window can list and delete in a customer tenant (Microsoft Graph). section = tab in the window; restore: recreate (copy saved, recreate on Undo), bin (restore from the Entra recycle bin), group (Microsoft 365 groups from the bin, security groups recreated empty), none (cannot be restored).",
   "types": [
+    {"section": "Exchange", "id": "ExoAntiSpamPolicy", "title": "Anti-spam policies (inbound)", "transport": "exo", "key": "Name", "restore": "recreate"},
+    {"section": "Exchange", "id": "ExoOutboundSpamPolicy", "title": "Anti-spam policies (outbound)", "transport": "exo", "key": "Name", "restore": "recreate"},
+    {"section": "Exchange", "id": "ExoAntiPhishPolicy", "title": "Anti-phishing policies", "transport": "exo", "key": "Name", "restore": "recreate"},
+    {"section": "Exchange", "id": "ExoAntiMalwarePolicy", "title": "Anti-malware policies", "transport": "exo", "key": "Name", "restore": "recreate"},
+    {"section": "Exchange", "id": "ExoSafeLinksPolicy", "title": "Safe Links policies", "transport": "exo", "key": "Name", "restore": "recreate"},
+    {"section": "Exchange", "id": "ExoSafeAttachmentPolicy", "title": "Safe Attachments policies", "transport": "exo", "key": "Name", "restore": "recreate"},
+    {"section": "Exchange", "id": "ExoTransportRule", "title": "Mail flow rules", "transport": "exo", "key": "Name", "restore": "recreate"},
     {
       "section": "Intune",
       "id": "IntuneCompliancePolicy",

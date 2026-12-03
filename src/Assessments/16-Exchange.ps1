@@ -95,23 +95,23 @@ function Invoke-AsoExchangeAssessment {
     $def = { param($List) $l = @($List); $d = @($l | Where-Object { $_.IsDefault }) | Select-Object -First 1; if ($d) { $d } else { $l | Select-Object -First 1 } }
     $hcf = & $def $c.st.HostedContentFilterPolicy
     if ($hcf) {
-        & $chk 'Anti-spam (inbound)' 'Bulk e-mail threshold' $hcf.BulkThreshold '6 or lower' ([int]$hcf.BulkThreshold -le 6)
-        & $chk 'Anti-spam (inbound)' 'High-confidence phishing' $hcf.HighConfidencePhishAction 'Quarantine' ([string]$hcf.HighConfidencePhishAction -eq 'Quarantine')
-        & $chk 'Anti-spam (inbound)' 'High-confidence spam' $hcf.HighConfidenceSpamAction 'Quarantine' ([string]$hcf.HighConfidenceSpamAction -eq 'Quarantine')
-        & $chk 'Anti-spam (inbound)' 'Zero-hour auto purge (spam / phishing)' "$($hcf.SpamZapEnabled) / $($hcf.PhishZapEnabled)" 'On / On' ($hcf.SpamZapEnabled -ne $false -and $hcf.PhishZapEnabled -ne $false)
+        & $chk 'Anti-spam (inbound)' 'Bulk e-mail threshold' $hcf.BulkThreshold '6 or lower' ([int]$hcf.BulkThreshold -le 6) '' 'TS-MDO-SPAM'
+        & $chk 'Anti-spam (inbound)' 'High-confidence phishing' $hcf.HighConfidencePhishAction 'Quarantine' ([string]$hcf.HighConfidencePhishAction -eq 'Quarantine') '' 'TS-MDO-SPAM'
+        & $chk 'Anti-spam (inbound)' 'High-confidence spam' $hcf.HighConfidenceSpamAction 'Quarantine' ([string]$hcf.HighConfidenceSpamAction -eq 'Quarantine') '' 'TS-MDO-SPAM'
+        & $chk 'Anti-spam (inbound)' 'Zero-hour auto purge (spam / phishing)' "$($hcf.SpamZapEnabled) / $($hcf.PhishZapEnabled)" 'On / On' ($hcf.SpamZapEnabled -ne $false -and $hcf.PhishZapEnabled -ne $false) '' 'TS-MDO-SPAM'
     }
     $out = & $def $c.st.HostedOutboundSpamFilterPolicy
-    if ($out) { & $chk 'Anti-spam (outbound)' 'Automatic external forwarding' $out.AutoForwardingMode 'Off' ([string]$out.AutoForwardingMode -eq 'Off') }
+    if ($out) { & $chk 'Anti-spam (outbound)' 'Automatic external forwarding' $out.AutoForwardingMode 'Off' ([string]$out.AutoForwardingMode -eq 'Off') '' 'TS-MDO-OUTFWD' }
     $ap = & $def $c.st.AntiPhishPolicy
     if ($ap) {
-        & $chk 'Anti-phishing' 'Spoof intelligence' $ap.EnableSpoofIntelligence 'On' ([bool]$ap.EnableSpoofIntelligence)
-        & $chk 'Anti-phishing' 'First contact safety tip' $ap.EnableFirstContactSafetyTips 'On' ([bool]$ap.EnableFirstContactSafetyTips)
-        & $chk 'Anti-phishing' 'Unauthenticated sender indicator' $ap.EnableUnauthenticatedSender 'On' ([bool]$ap.EnableUnauthenticatedSender)
-        & $chk 'Anti-phishing' 'Honor DMARC policy' $ap.HonorDmarcPolicy 'On' ([bool]$ap.HonorDmarcPolicy)
-        if (-not $c.noMdo) { & $chk 'Anti-phishing' 'Mailbox intelligence protection' $ap.EnableMailboxIntelligenceProtection 'On' ([bool]$ap.EnableMailboxIntelligenceProtection) }
+        & $chk 'Anti-phishing' 'Spoof intelligence' $ap.EnableSpoofIntelligence 'On' ([bool]$ap.EnableSpoofIntelligence) '' 'TS-MDO-PHISH'
+        & $chk 'Anti-phishing' 'First contact safety tip' $ap.EnableFirstContactSafetyTips 'On' ([bool]$ap.EnableFirstContactSafetyTips) '' 'TS-MDO-PHISH'
+        & $chk 'Anti-phishing' 'Unauthenticated sender indicator' $ap.EnableUnauthenticatedSender 'On' ([bool]$ap.EnableUnauthenticatedSender) '' 'TS-MDO-PHISH'
+        & $chk 'Anti-phishing' 'Honor DMARC policy' $ap.HonorDmarcPolicy 'On' ([bool]$ap.HonorDmarcPolicy) '' 'TS-MDO-PHISH'
+        if (-not $c.noMdo) { & $chk 'Anti-phishing' 'Mailbox intelligence protection' $ap.EnableMailboxIntelligenceProtection 'On' ([bool]$ap.EnableMailboxIntelligenceProtection) '' 'TS-MDO-IMPERSONATION' }
     }
     $mw = & $def $c.st.MalwareFilterPolicy
-    if ($mw) { & $chk 'Anti-malware' 'Common attachments filter' $mw.EnableFileFilter 'On' ([bool]$mw.EnableFileFilter); & $chk 'Anti-malware' 'Zero-hour auto purge' $mw.ZapEnabled 'On' ($mw.ZapEnabled -ne $false) }
+    if ($mw) { & $chk 'Anti-malware' 'Common attachments filter' $mw.EnableFileFilter 'On' ([bool]$mw.EnableFileFilter) '' 'TS-MDO-MALWARE'; & $chk 'Anti-malware' 'Zero-hour auto purge' $mw.ZapEnabled 'On' ($mw.ZapEnabled -ne $false) '' 'TS-MDO-MALWARE' }
     $preset = @(@($c.st.EOPProtectionPolicyRule) + @($c.st.ATPProtectionPolicyRule) | Where-Object { [string]$_.State -eq 'Enabled' })
     & $chk 'Preset security policies' 'Standard / Strict preset enabled' $(if ($preset.Count) { (@($preset | ForEach-Object { $_.Name }) | Select-Object -Unique) -join ', ' } else { 'Off' }) 'Standard (or Strict) for all recipients' ([bool]$preset.Count)
     if ($c.noMdo) {
@@ -119,10 +119,10 @@ function Invoke-AsoExchangeAssessment {
     } else {
         $slOn = @($c.st.SafeLinksRule | Where-Object { [string]$_.State -eq 'Enabled' }).Count -or @($c.st.ATPProtectionPolicyRule | Where-Object { [string]$_.State -eq 'Enabled' }).Count
         $saOn = @($c.st.SafeAttachmentRule | Where-Object { [string]$_.State -eq 'Enabled' }).Count -or @($c.st.ATPProtectionPolicyRule | Where-Object { [string]$_.State -eq 'Enabled' }).Count
-        & $chk 'Defender for Office 365' 'Safe Links policy applied' $(if ($slOn) { 'Yes' } else { 'No' }) 'Yes (all recipients)' ([bool]$slOn)
-        & $chk 'Defender for Office 365' 'Safe Attachments policy applied' $(if ($saOn) { 'Yes' } else { 'No' }) 'Yes (all recipients)' ([bool]$saOn)
+        & $chk 'Defender for Office 365' 'Safe Links policy applied' $(if ($slOn) { 'Yes' } else { 'No' }) 'Yes (all recipients)' ([bool]$slOn) '' 'TS-MDO-SAFELINKS'
+        & $chk 'Defender for Office 365' 'Safe Attachments policy applied' $(if ($saOn) { 'Yes' } else { 'No' }) 'Yes (all recipients)' ([bool]$saOn) '' 'TS-MDO-SAFEATT'
         $atp = @($c.st.AtpPolicyForO365)[0]
-        if ($atp) { & $chk 'Defender for Office 365' 'Safe Attachments for SharePoint / OneDrive / Teams' $atp.EnableATPForSPOTeamsODB 'On' ([bool]$atp.EnableATPForSPOTeamsODB) }
+        if ($atp) { & $chk 'Defender for Office 365' 'Safe Attachments for SharePoint / OneDrive / Teams' $atp.EnableATPForSPOTeamsODB 'On' ([bool]$atp.EnableATPForSPOTeamsODB) '' 'TS-MDO-ATPSPO' }
     }
     $org = @($c.st.OrganizationConfig)[0]
     if ($org) {
@@ -139,7 +139,7 @@ function Invoke-AsoExchangeAssessment {
     $owa = @(@($c.st.OwaMailboxPolicy) | Where-Object { $_.IsDefault -or [string]$_.Name -eq 'OwaMailboxPolicy-Default' })[0]
     if ($owa -and $null -ne $owa.AdditionalStorageProvidersAvailable) { & $chk 'Organisation' 'Outlook on the web: third-party file storage (Dropbox, Google Drive...)' $(if ($owa.AdditionalStorageProvidersAvailable) { 'Allowed' } else { 'Blocked' }) 'Blocked' (-not $owa.AdditionalStorageProvidersAvailable) '' 'TS-EXO-OWASTORAGE' }
     $rdDef = @($c.st.RemoteDomain | Where-Object { [string]$_.DomainName -eq '*' })[0]
-    if ($rdDef) { & $chk 'Mail flow' 'Automatic forwarding (default remote domain)' $(if ($rdDef.AutoForwardEnabled) { 'Allowed' } else { 'Blocked' }) 'Blocked' (-not $rdDef.AutoForwardEnabled) }
+    if ($rdDef) { & $chk 'Mail flow' 'Automatic forwarding (default remote domain)' $(if ($rdDef.AutoForwardEnabled) { 'Allowed' } else { 'Blocked' }) 'Blocked' (-not $rdDef.AutoForwardEnabled) '' 'TS-EXO-REMOTEFWD' }
 
     # --- DKIM ---
     $dk = @{}; foreach ($d in @($c.st.DkimSigningConfig)) { $n = if ($d.Domain) { [string]$d.Domain } else { [string]$d.Name }; if ($n) { $dk[$n.ToLowerInvariant()] = $d } }

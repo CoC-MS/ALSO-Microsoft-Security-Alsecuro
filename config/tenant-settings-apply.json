@@ -1232,6 +1232,248 @@
    "portal": "Microsoft Purview: record user and admin activity (unified audit log)"
   },
   {
+   "id": "TS-MDO-SPAM",
+   "area": "Defender for Office 365",
+   "title": "Anti-spam (default policy)",
+   "key": "TS-MDO-SPAM",
+   "path": "exo:ExoDefaultAntiSpam",
+   "exo": "ExoDefaultAntiSpam",
+   "options": {
+    "recommended": {
+     "label": "ALSO recommendation: bulk threshold 6, high-confidence spam / phishing and phishing to quarantine, zero-hour auto purge on",
+     "body": {
+      "BulkThreshold": 6,
+      "HighConfidenceSpamAction": "Quarantine",
+      "HighConfidencePhishAction": "Quarantine",
+      "PhishSpamAction": "Quarantine",
+      "SpamZapEnabled": true,
+      "PhishZapEnabled": true
+     }
+    },
+    "alternative": {
+     "label": "Microsoft default (bulk threshold 7, high-confidence spam to Junk)",
+     "body": {
+      "BulkThreshold": 7,
+      "HighConfidenceSpamAction": "MoveToJmf",
+      "HighConfidencePhishAction": "Quarantine",
+      "PhishSpamAction": "Quarantine",
+      "SpamZapEnabled": true,
+      "PhishZapEnabled": true
+     }
+    }
+   },
+   "portal": "Anti-spam inbound policy (Default): bulk threshold, quarantine and zero-hour auto purge"
+  },
+  {
+   "id": "TS-MDO-OUTFWD",
+   "area": "Defender for Office 365",
+   "title": "Automatic forwarding to external addresses",
+   "key": "TS-MDO-OUTFWD",
+   "path": "exo:ExoDefaultOutboundSpam",
+   "exo": "ExoDefaultOutboundSpam",
+   "options": {
+    "recommended": {
+     "label": "Off",
+     "body": {
+      "AutoForwardingMode": "Off"
+     }
+    },
+    "alternative": {
+     "label": "Automatic (system-controlled)",
+     "body": {
+      "AutoForwardingMode": "Automatic"
+     }
+    }
+   },
+   "portal": "Anti-spam outbound policy (Default): automatic forwarding rules to external addresses"
+  },
+  {
+   "id": "TS-MDO-PHISH",
+   "area": "Defender for Office 365",
+   "title": "Anti-phishing (default policy)",
+   "key": "TS-MDO-PHISH",
+   "path": "exo:ExoDefaultAntiPhish",
+   "exo": "ExoDefaultAntiPhish",
+   "options": {
+    "recommended": {
+     "label": "On: spoof intelligence, first contact safety tip, unauthenticated sender (?) and \"via\" tag, honor DMARC",
+     "body": {
+      "EnableSpoofIntelligence": true,
+      "EnableFirstContactSafetyTips": true,
+      "EnableUnauthenticatedSender": true,
+      "EnableViaTag": true,
+      "HonorDmarcPolicy": true
+     }
+    },
+    "alternative": {
+     "label": "Microsoft default (no first contact safety tip)",
+     "body": {
+      "EnableSpoofIntelligence": true,
+      "EnableFirstContactSafetyTips": false,
+      "EnableUnauthenticatedSender": true,
+      "EnableViaTag": true,
+      "HonorDmarcPolicy": true
+     }
+    }
+   },
+   "portal": "Anti-phishing policy (Office365 AntiPhish Default): spoof protection and safety tips"
+  },
+  {
+   "id": "TS-MDO-IMPERSONATION",
+   "area": "Defender for Office 365",
+   "title": "Impersonation protection (Defender for Office 365)",
+   "key": "TS-MDO-IMPERSONATION",
+   "path": "exo:ExoDefaultAntiPhish",
+   "exo": "ExoDefaultAntiPhish",
+   "options": {
+    "recommended": {
+     "label": "On: mailbox intelligence protection (move to Junk), organisation domains protection, impersonation safety tips",
+     "body": {
+      "EnableMailboxIntelligence": true,
+      "EnableMailboxIntelligenceProtection": true,
+      "MailboxIntelligenceProtectionAction": "MoveToJmf",
+      "EnableOrganizationDomainsProtection": true,
+      "EnableSimilarUsersSafetyTips": true,
+      "EnableSimilarDomainsSafetyTips": true,
+      "EnableUnusualCharactersSafetyTips": true
+     }
+    },
+    "alternative": {
+     "label": "Off",
+     "body": {
+      "EnableMailboxIntelligenceProtection": false,
+      "EnableOrganizationDomainsProtection": false
+     }
+    }
+   },
+   "portal": "Anti-phishing policy (Office365 AntiPhish Default): impersonation protection - needs Defender for Office 365 Plan 1"
+  },
+  {
+   "id": "TS-MDO-MALWARE",
+   "area": "Defender for Office 365",
+   "title": "Anti-malware (default policy)",
+   "key": "TS-MDO-MALWARE",
+   "path": "exo:ExoDefaultMalware",
+   "exo": "ExoDefaultMalware",
+   "options": {
+    "recommended": {
+     "label": "On: common attachments filter and zero-hour auto purge",
+     "body": {
+      "EnableFileFilter": true,
+      "ZapEnabled": true
+     }
+    },
+    "alternative": {
+     "label": "Common attachments filter off",
+     "body": {
+      "EnableFileFilter": false,
+      "ZapEnabled": true
+     }
+    }
+   },
+   "portal": "Anti-malware policy (Default): common attachments filter, zero-hour auto purge"
+  },
+  {
+   "id": "TS-MDO-SAFELINKS",
+   "area": "Defender for Office 365",
+   "title": "Safe Links for all recipients",
+   "key": "TS-MDO-SAFELINKS",
+   "path": "exo:ExoSafeLinksPolicy",
+   "exoCreate": "ExoSafeLinksPolicy",
+   "exoName": "ALSO Safe Links",
+   "options": {
+    "recommended": {
+     "label": "Create \"ALSO Safe Links\" (e-mail, Teams and Office apps; URLs scanned before delivery; no click-through)",
+     "body": {
+      "EnableSafeLinksForEmail": true,
+      "EnableSafeLinksForTeams": true,
+      "EnableSafeLinksForOffice": true,
+      "TrackClicks": true,
+      "AllowClickThrough": false,
+      "ScanUrls": true,
+      "EnableForInternalSenders": true,
+      "DeliverMessageAfterScan": true,
+      "DisableUrlRewrite": false
+     }
+    },
+    "alternative": {
+     "label": "Do not create",
+     "body": {}
+    }
+   },
+   "portal": "Safe Links policy for all recipients - needs Defender for Office 365 Plan 1"
+  },
+  {
+   "id": "TS-MDO-SAFEATT",
+   "area": "Defender for Office 365",
+   "title": "Safe Attachments for all recipients",
+   "key": "TS-MDO-SAFEATT",
+   "path": "exo:ExoSafeAttachmentPolicy",
+   "exoCreate": "ExoSafeAttachmentPolicy",
+   "exoName": "ALSO Safe Attachments",
+   "options": {
+    "recommended": {
+     "label": "Create \"ALSO Safe Attachments\" (block, admin-only quarantine)",
+     "body": {
+      "Enable": true,
+      "Action": "Block",
+      "QuarantineTag": "AdminOnlyAccessPolicy"
+     }
+    },
+    "alternative": {
+     "label": "Do not create",
+     "body": {}
+    }
+   },
+   "portal": "Safe Attachments policy for all recipients - needs Defender for Office 365 Plan 1"
+  },
+  {
+   "id": "TS-MDO-ATPSPO",
+   "area": "Defender for Office 365",
+   "title": "Safe Attachments for SharePoint, OneDrive and Teams",
+   "key": "TS-MDO-ATPSPO",
+   "path": "exo:ExoAtpGlobal",
+   "exo": "ExoAtpGlobal",
+   "options": {
+    "recommended": {
+     "label": "On",
+     "body": {
+      "EnableATPForSPOTeamsODB": true
+     }
+    },
+    "alternative": {
+     "label": "Off",
+     "body": {
+      "EnableATPForSPOTeamsODB": false
+     }
+    }
+   },
+   "portal": "Safe Attachments for SharePoint, OneDrive and Microsoft Teams - needs Defender for Office 365 Plan 1"
+  },
+  {
+   "id": "TS-EXO-REMOTEFWD",
+   "area": "Exchange Online",
+   "title": "Automatic forwarding (default remote domain)",
+   "key": "TS-EXO-REMOTEFWD",
+   "path": "exo:ExoDefaultRemoteDomain",
+   "exo": "ExoDefaultRemoteDomain",
+   "options": {
+    "recommended": {
+     "label": "Blocked",
+     "body": {
+      "AutoForwardEnabled": false
+     }
+    },
+    "alternative": {
+     "label": "Allowed",
+     "body": {
+      "AutoForwardEnabled": true
+     }
+    }
+   },
+   "portal": "Remote domains > Default: allow automatic forwarding"
+  },
+  {
    "id": "TS-AUTH-DISPLAY",
    "area": "Sign-in methods",
    "title": "Microsoft Authenticator: show application name and location",

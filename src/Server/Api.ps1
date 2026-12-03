@@ -309,6 +309,7 @@ function Invoke-AsoApi {
         'GET azure/targets' { return Api-AzureTargets $Query }
         'GET async' { $x = $script:AsyncResults[[string]$Query['key']]; if (-not $x) { return New-AsoErr 'Unknown or expired request.' }; return @{ ok = $true; done = [bool]$x.done; failed = [bool]$x.failed; error = [string]$x.error; rows = @($x.rows) } }
         'GET azure/rollback' { return Api-AzureRollback $Query }
+        'GET azure/snapshots' { return Api-AzureSnapshots }
         'GET azure/remediation' { return Api-AzureRemediation $Query }
         'GET messages' { return @{ ok = $true; jobs = @(Get-AsoJobHistoryPersisted) } }
         'GET log' {
@@ -479,6 +480,7 @@ function Invoke-AsoApi {
         'POST purview/warm' { return @{ ok = $true } }   # nothing to pre-start: Purview runs over Microsoft's admin API (the module worker only starts when that is not possible)   # only pre-starts when no sign-in window would appear by surprise
         'POST purview/list' { return Api-PurviewList $Body }
         'GET purview/rows' { return Api-PurviewRows $Query }
+        'GET purview/licences' { return @{ ok = $true; rows = @(@(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' }) | ForEach-Object { Get-AsoCustomer $_ } | Where-Object { $_ } | ForEach-Object { Get-AsoPurviewLicence $_ }) } }
         'POST purview/remove' { return Api-PurviewRemove $Body }
         'GET purview/result' { return Api-PurviewResult $Query }
         'POST tenant/inventory' { return Api-TenantInventory $Body }
@@ -1064,7 +1066,7 @@ function Api-TSettingsApply($Body) {
     $pim = $null; if ($Body.pim -and $Body.pim.choices) { $pc = @{}; $chs = $Body.pim.choices; $keys = if ($chs -is [System.Collections.IDictionary]) { @($chs.Keys) } else { @($chs.PSObject.Properties.Name) }; foreach ($kk in $keys) { $vv = [string]$chs.$kk; if ($kk -match '^[0-9a-fA-F\-]{36}$' -and $vv -match '^c\d{1,2}$') { $pc[[string]$kk] = $vv } }; $known = @(Get-AsoPimRoles | ForEach-Object { $_.name }); $pr = @(@($Body.pim.roles) | Where-Object { $_ -in $known }); if ($pc.Count -and $pr.Count) { $pim = @{ choices = $pc; roles = $pr } } }
     if (-not $choices.Count -and -not $pim) { return New-AsoErr 'Tick at least one setting.' }
     $dry = [bool]$Body.dry
-    if (-not $dry) { $wt = @(Get-AsoTSettingRegistry | Where-Object { $choices.ContainsKey([string]$_.id) } | ForEach-Object { if ($_.exo) { [string]$_.exo } else { Get-AsoWriteTypeForPath ([string]$_.path) } }); if ($pim) { $wt += 'PimPolicy' }; $nw = New-AsoNeedWriteFor $t $wt; if ($nw) { return $nw }
+    if (-not $dry) { $wt = @(Get-AsoTSettingRegistry | Where-Object { $choices.ContainsKey([string]$_.id) } | ForEach-Object { if ($_.exoCreate) { [string]$_.exoCreate } elseif ($_.exo) { [string]$_.exo } else { Get-AsoWriteTypeForPath ([string]$_.path) } }); if ($pim) { $wt += 'PimPolicy' }; $nw = New-AsoNeedWriteFor $t $wt; if ($nw) { return $nw }
         if (-not $Body.confirmed) { return New-AsoNeedConfirm "Change $($choices.Count + $(if ($pim) { 1 } else { 0 })) tenant-wide setting(s) in $($t.Count) customer(s)? The previous values are saved so you can undo." } }
     [void](Add-AsoWebJob -Name $(if ($dry) { 'Tenant settings preview' } else { 'Apply tenant settings' }) -Arguments @{ Tenants = @($t); Choices = $choices; Dry = $dry; Pim = $pim } -Script {
             $reg = Get-AsoTSettingRegistry
@@ -1074,15 +1076,30 @@ function Api-TSettingsApply($Body) {
                 $cache = @{}
                 foreach ($s in $reg) {
                     if (-not $AsoArgs.Choices.ContainsKey([string]$s.id)) { continue }
-                    $o = [ordered]@{ Type = 'TenantSetting'; Name = "$(if ($s.portal) { $s.portal } else { $s.title }): $($s.options.($AsoArgs.Choices[[string]$s.id]).label)"; Action = $(if ($s.exo) { "Set-$((Get-AsoCloneType ([string]$s.exo)).Noun) $(@($s.options.($AsoArgs.Choices[[string]$s.id]).body.PSObject.Properties | ForEach-Object { "-$($_.Name) `$$($_.Value)" }) -join ' ')" } else { "$(if ($s.method -eq 'PUT') { 'PUT' } else { 'PATCH' }) $(([string]$s.path).Replace('{tenantId}', [string]$t.TenantId))" }); Outcome = ''; Detail = ''; Tenant = $t.DisplayName; TenantId = $t.TenantId; Id = '' }
+                    $o = [ordered]@{ Type = 'TenantSetting'; Name = "$(if ($s.portal) { $s.portal } else { $s.title }): $($s.options.($AsoArgs.Choices[[string]$s.id]).label)"; Action = $(if ($s.exoCreate) { '' } elseif ($s.exo) { "Set-$((Get-AsoCloneType ([string]$s.exo)).Noun) $(@($s.options.($AsoArgs.Choices[[string]$s.id]).body.PSObject.Properties | ForEach-Object { "-$($_.Name) `$$($_.Value)" }) -join ' ')" } else { "$(if ($s.method -eq 'PUT') { 'PUT' } else { 'PATCH' }) $(([string]$s.path).Replace('{tenantId}', [string]$t.TenantId))" }); Outcome = ''; Detail = ''; Tenant = $t.DisplayName; TenantId = $t.TenantId; Id = '' }
                     try {
                         $body = $s.options.($AsoArgs.Choices[[string]$s.id]).body | ConvertTo-Json -Depth 10 | ConvertFrom-Json -AsHashtable
+                        if ($s.exoCreate) {
+                            # Defender for Office 365 policy that ALSecuro creates (Safe Links / Safe Attachments for all recipients) - left alone when it already exists; Undo deletes it again
+                            $o.Action = "New-$((Get-AsoCloneType ([string]$s.exoCreate)).Noun) '$($s.exoName)' + rule for all accepted domains"
+                            if ($AsoArgs.Choices[[string]$s.id] -ne 'recommended') { $o.Outcome = 'Skipped'; $o.Detail = 'Not created (your choice)'; [pscustomobject]$o; continue }
+                            $def = Get-AsoCloneType ([string]$s.exoCreate)
+                            $have = $null; try { $have = @(Get-AsoExoObjects $t $def) } catch { if (Get-AsoExoNotAvailable ([string]$_.Exception.Message)) { $o.Outcome = 'Skipped'; $o.Detail = 'Needs Defender for Office 365 Plan 1 (Business Premium, E5, or the add-on) - not licensed in this tenant.'; [pscustomobject]$o; continue }; throw }
+                            $on = @($have | Where-Object { @(@($_._rule) | Where-Object { $_ -and [string]$_.State -eq 'Enabled' }).Count })
+                            if (@($have | Where-Object { [string]$_.Name -eq [string]$s.exoName }).Count) { $o.Outcome = 'AlreadyPresent'; $o.Detail = 'Already exists'; [pscustomobject]$o; continue }
+                            if ($on.Count) { $o.Outcome = 'AlreadyPresent'; $o.Detail = "An enabled policy already covers recipients: $(@($on | ForEach-Object { $_.Name }) -join ', ') - nothing created."; [pscustomobject]$o; continue }
+                            if ($AsoArgs.Dry) { $o.Outcome = 'WhatIf'; $o.Detail = 'Would create'; [pscustomobject]$o; continue }
+                            $body['rule'] = @{ Name = [string]$s.exoName; State = 'Enabled' }
+                            $sk = @(Set-AsoExoObject -Tenant $t -Def $def -Name ([string]$s.exoName) -Props $body -Create)
+                            $rp.created += [ordered]@{ transport = 'exo'; type = $def.Id; name = [string]$s.exoName; id = ''; path = "exo:$($def.Noun)" }
+                            $o.Outcome = 'Created'; $o.Detail = $(if ($sk.Count) { "Created (not offered for this tenant: $($sk -join ', '))" } else { 'Created for all recipients (all accepted domains)' }); [pscustomobject]$o; continue
+                        }
                         if ($AsoArgs.Dry) { $o.Outcome = 'WhatIf'; $o.Detail = 'Would change' }
                         else {
                             if ($s.exo) {
                                 # Exchange Online / Purview organisation setting (Exchange admin API, Exchange / Purview sign-in); undo goes through the same Exchange restore-point entry as Clone & Backup
                                 $def = Get-AsoCloneType ([string]$s.exo); if (-not $def) { throw "Unknown Exchange setting type $($s.exo)." }
-                                $ck = "exo:$($def.Id)"; if (-not $cache.ContainsKey($ck)) { $cache[$ck] = @(Get-AsoExoObjects $t $def)[0] }
+                                $ck = "exo:$($def.Id)"; if (-not $cache.ContainsKey($ck)) { try { $cache[$ck] = @(Get-AsoExoObjects $t $def)[0] } catch { if ($def.Mdo -and (Get-AsoExoNotAvailable ([string]$_.Exception.Message))) { $o.Outcome = 'Skipped'; $o.Detail = 'Needs Defender for Office 365 Plan 1 (Business Premium, E5, or the add-on) - not licensed in this tenant.'; [pscustomobject]$o; continue }; throw } }
                                 $cur = $cache[$ck]; if (-not $cur) { throw 'This setting is not available in this tenant (no Exchange Online organisation, or the licence does not include it).' }
                                 $prior = [ordered]@{}; $diff = $false
                                 foreach ($k in $body.Keys) { $prior[$k] = $cur.$k; if ([string]$cur.$k -ne [string]$body[$k]) { $diff = $true } }
@@ -1443,7 +1460,7 @@ function Api-Azure($Body) {
         if (-not $ctlSel.Count) { return New-AsoErr 'Tick at least one control to remediate.' }
         $risky = @(Get-AsoAzurePlanRows @($t | ForEach-Object { $_.TenantId }) | Where-Object { $_.controlId -in $ctlSel -and [string]$_.impact -in 'HighImpact', 'Irreversible', 'Paid' } | ForEach-Object { "$($_.controlId) ($($_.impact))" } | Select-Object -Unique)
         if (-not $whatIf -and $risky.Count -and -not (Test-AsoConfirmed $Body 'YES')) { return New-AsoNeedConfirm -Typed 'YES' "These changes are high-impact, irreversible or paid: $($risky -join ', '). They change Azure resources of $(($t | ForEach-Object { $_.DisplayName }) -join ', '). The previous values are saved in a rollback snapshot where the change can be reversed." }
-        if (-not $whatIf -and -not $risky.Count -and -not $Body.confirmed) { return New-AsoNeedConfirm "Apply $($ctlSel.Count) Azure control(s) to: $(($t | ForEach-Object { $_.DisplayName }) -join ', ')? The previous values are saved in a rollback snapshot, so Undo / Delete > Undo Azure remediation can put them back (controls marked irreversible cannot be rolled back)." }
+        if (-not $whatIf -and -not $risky.Count -and -not $Body.confirmed) { return New-AsoNeedConfirm "Apply $($ctlSel.Count) Azure control(s) to: $(($t | ForEach-Object { $_.DisplayName }) -join ', ')? The previous values are saved in a rollback snapshot, so Undo / Delete > Undo > Azure remediation can put them back (controls marked irreversible cannot be rolled back)." }
     }
     if ($what -in 'Remediate', 'Rollback' -and -not $whatIf) { $nw = @($t | Where-Object { $_.Source -ne 'Demo' -and -not (Test-AsoSignedIn -Tenant $_ -Client ArmWrite) }); if ($nw.Count) { return @{ ok = $false; needsAzureWrite = $true; tenantIds = @($nw | ForEach-Object { $_.TenantId }); error = "Sign in for Azure changes: $(($nw | ForEach-Object { $_.DisplayName }) -join ', ')" } } }
     if ($what -in 'Remediate', 'Rollback') {
@@ -1489,6 +1506,16 @@ function Api-AzureTargets($Query) {
     # the customer's Log Analytics workspaces and storage accounts (picked instead of typing ARM ids) - read in the background
     $t = @(@(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' }) | ForEach-Object { Get-AsoCustomer $_ } | Where-Object { $_ })
     Start-AsoAsync 'Azure targets' { foreach ($c in @($AsoArgs.Tenants)) { Get-AsoAzureTargetsFor $c } } @{ Tenants = @($t) }
+}
+function Api-AzureSnapshots {
+    # Undo > Azure: every customer whose last Azure remediation can still be rolled back (a saved snapshot that was not rolled back yet)
+    $rows = @(foreach ($c in @(Get-AsoCustomers)) {
+            $d = Join-Path (Get-AsoTenantDir $c.TenantId) 'azure'; if (-not (Test-Path -LiteralPath $d)) { continue }
+            $f = Get-ChildItem -LiteralPath $d -Filter 'RemediationSnapshot_*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+            if (-not $f) { continue }
+            [pscustomobject]@{ id = [string]$c.TenantId; tenantId = [string]$c.TenantId; tenant = $c.DisplayName; when = $f.LastWriteTime.ToString('yyyy-MM-dd HH:mm'); what = 'Azure remediation (resources put back to the saved values)' }
+        })
+    @{ ok = $true; rows = $rows }
 }
 function Api-AzureRollback($Query) {
     $out = @(); foreach ($id in @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' })) {
@@ -1673,6 +1700,16 @@ function Api-TenantInventory($Body) {
                 if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
                 foreach ($d in $types) {
                     Send-AsoMessage "Reading $($d.title) in $($t.DisplayName)"
+                    if ([string]$d.transport -eq 'exo') {
+                        # Exchange Online / Defender for Office 365 custom policies and mail flow rules (Exchange admin API, Exchange / Purview sign-in); Microsoft's built-in and preset policies are never listed
+                        $xd = Get-AsoCloneType ([string]$d.id)
+                        try { $items = @(Get-AsoExoObjects $t $xd) } catch { $m = [string]$_.Exception.Message; if (-not (Get-AsoExoNotAvailable $m) -or $xd.Id -notin 'ExoSafeLinksPolicy', 'ExoSafeAttachmentPolicy') { [pscustomobject]@{ ReadError = "$($d.title) in $($t.DisplayName): $(Get-AsoErrText $_)" } }; continue }
+                        foreach ($i in @($items | Where-Object { -not $_.IsDefault })) {
+                            $rs = if ($xd.IsRule) { [string]$i.State } elseif ($i._rule) { "rule $([string]$i._rule.State)" } else { 'no rule' }
+                            [pscustomobject]@{ Tenant = $t.DisplayName; TenantId = $t.TenantId; State = 'Present'; Type = $d.id; TypeTitle = [string]$d.title; Section = $AsoArgs.Section; Name = [string]$i.Name; CurrentId = [string]$i.Name; Detail = [string]$(if ($i.WhenChangedUTC) { ([datetime]$i.WhenChangedUTC).ToString('yyyy-MM-dd') } else { '' }); Info = $rs; Restore = 'recreate'; Risk = ''; Family = ''; Tier = '' }
+                        }
+                        continue
+                    }
                     if ([string]$d.transport -eq 'mde') {
                         # Defender for Endpoint custom indicators (own API)
                         try { $items = @(Get-AsoMdeIndicators -Tenant $t) } catch { [pscustomobject]@{ ReadError = "$($d.title) in $($t.DisplayName): $(([string]$_.Exception.Message) -replace '^MdeNotAvailable:\s*', '')" }; continue }
@@ -1729,6 +1766,21 @@ function Api-TenantDelete($Body) {
                         $i++; $d = Get-AsoInventoryType $r.Type; $base = Get-AsoInventoryBase $d
                         $o = [ordered]@{ Type = $r.Type; Name = $r.Name; Action = "DELETE $base/$($r.CurrentId)"; Outcome = ''; Detail = ''; Tenant = $t.DisplayName; TenantId = $t.TenantId; Id = $r.CurrentId }
                         Send-AsoMessage ("PROGRESS|{0}|{1} {2}/{3}: {4}" -f [int](100 * ($i - 1) / [math]::Max(1, @($g.Rows).Count)), $(if ($AsoArgs.Dry) { 'Checking' } else { 'Deleting' }), $i, @($g.Rows).Count, $r.Name)
+                        if ([string]$d.transport -eq 'exo') {
+                            $xd = Get-AsoCloneType ([string]$d.id); $o.Action = "Remove-$($xd.Noun) '$($r.Name)'$(if ($xd.RuleNoun) { ' (and its rule)' })"
+                            try {
+                                if ($AsoArgs.Dry) { $o.Outcome = 'WhatIf'; $o.Detail = 'Would delete' }
+                                else {
+                                    $cur = @(Get-AsoExoObjects $t $xd | Where-Object { [string]$_.Name -eq [string]$r.CurrentId })[0]; if (-not $cur) { throw 'The policy no longer exists (nothing was deleted).' }
+                                    $item = [ordered]@{ type = $xd.Id; transport = 'exo'; name = [string]$r.Name; id = [string]$r.CurrentId; create = "exo:$($xd.Noun)"; beta = $false; restore = 'recreate'; body = (ConvertTo-AsoExoProps -Def $xd -Item $cur -Mode 'Backup').Props; units = @() }
+                                    $rp.deleted += $item; if (-not $rpFile) { $rpFile = New-AsoRestorePointPath $t }; Save-AsoJson -Object $rp -Path $rpFile -Depth 40
+                                    try { [void](Undo-AsoExtEntry -Tenant $t -Entry ([pscustomobject]@{ transport = 'exo'; type = $xd.Id; name = [string]$r.CurrentId }) -Kind created) }
+                                    catch { $rp.deleted = @($rp.deleted | Where-Object { -not [object]::ReferenceEquals($_, $item) }); if ($rp.deleted.Count) { Save-AsoJson -Object $rp -Path $rpFile -Depth 40 } else { Remove-Item -LiteralPath $rpFile -Force -ErrorAction SilentlyContinue; $rpFile = '' }; throw }
+                                    $o.Outcome = 'Deleted'; $o.Detail = 'Deleted (a copy is saved for Undo)'
+                                }
+                            } catch { $o.Outcome = 'Failed'; $o.Detail = Get-AsoErrText $_ }
+                            [pscustomobject]$o; continue
+                        }
                         if ([string]$d.transport -eq 'mde') {
                             $o.Action = "DELETE /api/indicators/$($r.CurrentId)"
                             try {
@@ -1858,6 +1910,17 @@ function Get-AsoPurviewLogInfo([string]$Kind, [string]$TenantId) {
     $failed = $done -and ($txt -match '(?im)^ERROR:|auto-install failed|mismatch and auto-install|is required to continue|could not be loaded|not recognized as')
     [pscustomobject]@{ exists = $true; done = $done; failed = $failed; text = $txt }
 }
+function Get-AsoPurviewLicence($Tenant) {
+    <# Which Purview baseline fits the customer's licences (licence table: DLP for Teams needs E5 / E5 Compliance / Purview suite; Business Premium, E3 and lower get the subset without Teams).
+       Read from the latest Licensing assessment; unknown licences get the subset, which works everywhere. #>
+    $p = $null; try { $p = Get-AsoTenantProfileFromResult $Tenant } catch { }
+    $full = $false; $why = ''
+    if ($p) {
+        $full = ([string]$p.Base -in 'E5', 'E7') -or (@($p.Addons) -contains 'PurviewSuite') -or (@($p.Capabilities) -contains 'PurviewInfoProtectionP2')
+        $why = "$([string]$p.BaseLabel)$(if (@($p.Addons) -contains 'PurviewSuite') { ' + Purview suite' })"
+    } else { $why = 'Licences not read yet (run an assessment) - the subset that works with every licence is used' }
+    [pscustomobject]@{ tenantId = [string]$Tenant.TenantId; tenant = $Tenant.DisplayName; licence = $why; known = [bool]$p; bp = (-not $full); baseline = $(if ($full) { 'Full (E5 / E5 Compliance): DLP includes Teams' } else { 'Business Premium / E3 subset: no Teams location in DLP' }) }
+}
 function Api-PurviewRun($Body) {
     $t = @(Get-AsoPurviewTenants $Body); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
     $np = New-AsoNeedPurviewSignIn $t; if ($np) { return $np }
@@ -1866,7 +1929,8 @@ function Api-PurviewRun($Body) {
     $what = [bool]$Body.whatIf; $reports = @(); $queued = 0; $notes = @()
     foreach ($c in $t) {
         if ($c.Source -eq 'Demo') { $notes += "$($c.DisplayName): demo customer - nothing to run."; continue }
-        try { $cmd = New-AsoPurviewNativeDeployCommand -Tenant $c -Options $opt -WhatIf $what; Add-AsoPurviewConsole $cmd; $queued++; $u = ('/reports/tenants/' + $c.TenantId + '/' + (Split-Path $cmd.Report -Leaf)); if (-not $script:PurviewReports) { $script:PurviewReports = @{} }; $script:PurviewReports[[string]$c.TenantId] = @{ url = $u; path = $cmd.Report; whatIf = $what }; $reports += [pscustomobject]@{ tenantId = $c.TenantId; tenant = $c.DisplayName; url = $u } }
+        $o1 = $opt.Clone(); if ($opt['licAuto']) { $lic = Get-AsoPurviewLicence $c; if ($lic.bp) { $o1['bpOnly'] = $true } else { $o1.Remove('bpOnly') } }   # per customer from its licences
+        try { $cmd = New-AsoPurviewNativeDeployCommand -Tenant $c -Options $o1 -WhatIf $what; Add-AsoPurviewConsole $cmd; $queued++; $u = ('/reports/tenants/' + $c.TenantId + '/' + (Split-Path $cmd.Report -Leaf)); if (-not $script:PurviewReports) { $script:PurviewReports = @{} }; $script:PurviewReports[[string]$c.TenantId] = @{ url = $u; path = $cmd.Report; whatIf = $what }; $reports += [pscustomobject]@{ tenantId = $c.TenantId; tenant = $c.DisplayName; url = $u } }
         catch { $notes += "$($c.DisplayName): not started - $($_.Exception.Message)" }   # one customer failing never hides that the others already started
     }
     if (-not $queued -and $notes.Count -and -not @($t | Where-Object { $_.Source -eq 'Demo' }).Count) { return New-AsoErr ($notes -join ' ') }
