@@ -333,6 +333,7 @@ function Invoke-AsoApi {
         'GET async' { $x = $script:AsyncResults[[string]$Query['key']]; if (-not $x) { return New-AsoErr 'Unknown or expired request.' }; return @{ ok = $true; done = [bool]$x.done; failed = [bool]$x.failed; error = [string]$x.error; rows = @($x.rows) } }
         'GET azure/rollback' { return Api-AzureRollback $Query }
         'GET azure/snapshots' { return Api-AzureSnapshots }
+        'GET purview/deployments' { return Api-PurviewDeployments }
         'GET azure/remediation' { return Api-AzureRemediation $Query }
         'GET messages' { return @{ ok = $true; jobs = @(Get-AsoJobHistoryPersisted) } }
         'GET log' {
@@ -1587,6 +1588,26 @@ function Api-AzureTargets($Query) {
     $t = @(@(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' }) | ForEach-Object { Get-AsoCustomer $_ } | Where-Object { $_ })
     Start-AsoAsync 'Azure targets' { foreach ($c in @($AsoArgs.Tenants)) { Get-AsoAzureTargetsFor $c } } @{ Tenants = @($t) }
 }
+function Api-PurviewDeployments {
+    # Undo: every customer the ALSO Purview baseline was deployed to (a real run that created something). Taken from the run logs and kept in the
+    # customer's folder (purview-deploys.json), so the record survives the log clean-up. Undo removes what carries the ALSO tag - found when it is previewed.
+    $rows = @(foreach ($c in @(Get-AsoCustomers)) {
+            $rec = Join-Path (Get-AsoTenantDir $c.TenantId) 'purview-deploys.json'
+            $known = @(); if (Test-Path -LiteralPath $rec) { try { $known = @(Get-Content -LiteralPath $rec -Raw | ConvertFrom-Json) } catch { $known = @() } }
+            $have = @{}; foreach ($k in $known) { $have[[string]$k.log] = $true }; $new = @()
+            foreach ($f in @(Get-ChildItem -LiteralPath (Get-AsoPurviewDir) -Filter "log-run-$($c.TenantId)*.txt" -ErrorAction SilentlyContinue)) {
+                if ($have.ContainsKey($f.Name)) { continue }
+                $names = @(); foreach ($ln in @(Get-Content -LiteralPath $f.FullName -ErrorAction SilentlyContinue)) { if ($ln -like '##ROW##*') { try { $o = $ln.Substring(7) | ConvertFrom-Json; if ([string]$o.Outcome -eq 'Created') { $names += [string]$o.Name } } catch { } } }
+                if ($names.Count) { $new += [pscustomobject]@{ log = $f.Name; whenUtc = $f.LastWriteTimeUtc.ToString('o'); created = $names } }
+            }
+            if ($new.Count) { $known = @($known) + $new; try { Save-AsoJson -Object $known -Path $rec -Depth 4 } catch { } }
+            if (-not $known.Count) { continue }
+            $last = @($known | Sort-Object { [string]$_.whenUtc } -Descending)[0]; $all = @($known | ForEach-Object { @($_.created) } | Select-Object -Unique)
+            [pscustomobject]@{ id = [string]$c.TenantId; tenantId = [string]$c.TenantId; tenant = $c.DisplayName; whenUtc = [string]$last.whenUtc; when = ([datetime]$last.whenUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm'); createdN = $all.Count
+                what = 'Purview baseline (labels, label policy, DLP, retention) - removes what carries the ALSO tag'; items = (@($all | Select-Object -First 8) -join '; ') + $(if ($all.Count -gt 8) { "; ... +$($all.Count - 8) more" } else { '' }) }
+        })
+    @{ ok = $true; rows = $rows }
+}
 function Api-AzureSnapshots {
     # Undo > Azure: every customer whose last Azure remediation can still be rolled back (a saved snapshot that was not rolled back yet)
     $rows = @(foreach ($c in @(Get-AsoCustomers)) {
@@ -1987,7 +2008,7 @@ function Send-AsoPurviewJob($Cmd) {
         $base = Join-Path (Get-AsoPurviewDir) ((([IO.Path]::GetFileNameWithoutExtension([string]$Cmd.Log)) -replace '-\d{15,}$', '') + '.txt')
         $Cmd.Log = New-AsoPurviewJobLog $base
         [IO.File]::WriteAllText($Cmd.Log, "Connecting to Security & Compliance...`r`n", (New-Object Text.UTF8Encoding($false))); if (-not $script:PurviewRestLogs) { $script:PurviewRestLogs = @{} }; $script:PurviewRestLogs[$Cmd.Log] = $true
-        [void](Add-AsoWebJob -Name ($Cmd.Title -replace '^ALSecuro - ', '') -Arguments @{ T = $Cmd.Tenant; B = [string]$Cmd.Body; L = $Cmd.Log } -Script { Invoke-AsoPurviewRestBody -Tenant $AsoArgs.T -Body $AsoArgs.B -Log $AsoArgs.L } -OnDone ([scriptblock]::Create("param(`$s) if (`$s.Failed) { try { [IO.File]::AppendAllText($(ConvertTo-AsoPsLiteral $Cmd.Log), ('ERROR: ' + `$s.Error + [Environment]::NewLine + '##DONE##' + [Environment]::NewLine)) } catch { } }; ''")))
+        [void](Add-AsoWebJob -Name ($Cmd.Title -replace '^ALSecuro - ', '') -Arguments @{ T = $Cmd.Tenant; B = [string]$Cmd.Body; L = $Cmd.Log; P = @($(if ($Cmd.PSObject.Properties['Prefetch']) { $Cmd.Prefetch })) } -Script { Invoke-AsoPurviewRestBody -Tenant $AsoArgs.T -Body $AsoArgs.B -Log $AsoArgs.L -Prefetch @($AsoArgs.P) } -OnDone ([scriptblock]::Create("param(`$s) if (`$s.Failed) { try { [IO.File]::AppendAllText($(ConvertTo-AsoPsLiteral $Cmd.Log), ('ERROR: ' + `$s.Error + [Environment]::NewLine + '##DONE##' + [Environment]::NewLine)) } catch { } }; ''")))
         Write-AsoLog "Purview job started (admin API): $($Cmd.Title)"
         return
     }
@@ -2036,7 +2057,20 @@ function Get-AsoPurviewLicence($Tenant) {
         $full = ([string]$p.Base -in 'E5', 'E7') -or (@($p.Addons) -contains 'PurviewSuite') -or (@($p.Capabilities) -contains 'PurviewInfoProtectionP2')
         $why = "$([string]$p.BaseLabel)$(if (@($p.Addons) -contains 'PurviewSuite') { ' + Purview suite' })"
     } else { $why = 'Licences not read yet (run an assessment) - the subset that works with every licence is used' }
-    [pscustomobject]@{ tenantId = [string]$Tenant.TenantId; tenant = $Tenant.DisplayName; licence = $why; known = [bool]$p; bp = (-not $full); baseline = $(if ($full) { 'Full (E5 / E5 Compliance): DLP includes Teams' } else { 'Business Premium / E3 subset: no Teams location in DLP' }) }
+    # what the customer already has, from the latest Purview assessment (no extra read here - the preview checks it live)
+    $have = 'Not assessed yet - the preview checks it'
+    $lt = { param($v) try { ([datetime]::Parse([string]$v, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal)).ToLocalTime().ToString('yyyy-MM-dd HH:mm') } catch { [string]$v } }
+    try {
+        $pr = Get-AsoResult $Tenant.TenantId 'Purview'
+        if ($pr -and $pr.Status -ne 'Unavailable') {
+            $sum = @(@($pr.Tables) | Where-Object { $_.Id -eq 'purviewsummary' } | Select-Object -First 1); $st = @{}; foreach ($r in @($sum.Rows)) { $st[[string]$r.Area] = [string]$r.State }
+            $bits = @(); if ($st['Unified audit log']) { $bits += "Audit log: $($st['Unified audit log'])" }; foreach ($k in 'Sensitivity labels', 'Data loss prevention', 'Retention') { if ($st[$k]) { $bits += "$($k): $($st[$k])" } }
+            $dep = ''; try { $df = Join-Path (Get-AsoTenantDir $Tenant.TenantId) 'purview-deploys.json'; if (Test-Path -LiteralPath $df) { $dj = Get-Content -LiteralPath $df -Raw | ConvertFrom-Json; if (@($dj.created).Count) { $dep = 'ALSO baseline deployed ' + (& $lt $dj.whenUtc) } } } catch { }
+            if ($bits.Count) { $have = (@($bits) + @($dep | Where-Object { $_ })) -join ' | ' }
+            if ($bits.Count -and $pr.PSObject.Properties['GeneratedUtc'] -and $pr.GeneratedUtc) { $have += " (assessed $(& $lt $pr.GeneratedUtc))" }
+        }
+    } catch { }
+    [pscustomobject]@{ tenantId = [string]$Tenant.TenantId; tenant = $Tenant.DisplayName; licence = $why; known = [bool]$p; bp = (-not $full); inTenant = $have; baseline = $(if ($full) { 'Full (E5 / E5 Compliance): DLP includes Teams' } else { 'Business Premium / E3 subset: no Teams location in DLP' }) }
 }
 function Api-PurviewRun($Body) {
     $t = @(Get-AsoPurviewTenants $Body); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
@@ -2074,11 +2108,18 @@ function Get-AsoPurviewGraphItems($Tenant) {
 }
 function Api-PurviewList($Body) {
     $t = @(Get-AsoPurviewTenants $Body); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
+    # areas: only keys from the fixed list (never free text from the browser); none given = every area of the mode
+    $areas = @(@($Body.areas) | Where-Object { $_ } | ForEach-Object { [string]$_ })
+    $bad = @($areas | Where-Object { -not $script:AsoPurviewListAreas.Contains($_) }); if ($bad.Count) { return New-AsoErr "Unknown Purview area: $($bad -join ', ')." }
+    $hasAreas = if ($Body -is [System.Collections.IDictionary]) { $Body.Contains('areas') } else { [bool]$Body.PSObject.Properties['areas'] }
+    if ($hasAreas -and $null -ne $Body.areas -and -not $areas.Count) { return New-AsoErr 'Tick at least one Purview area to read.' }
     $np = New-AsoNeedPurviewSignIn $t; if ($np) { return $np }
     $queued = 0; $lerr = @()
+    $graphPreview = [bool]$Body.all -and (-not $areas.Count -or @($areas | Where-Object { $_ -in 'label', 'retentionlabel' }).Count)
     foreach ($c in $t) {
         if ($c.Source -eq 'Demo') { $script:PurviewStart[$c.TenantId] = Get-Date; $script:PurviewAllMode[$c.TenantId] = [bool]$Body.all; continue }
-        try { $gf = Join-Path (Get-AsoPurviewDir) "inventory-graph-$($c.TenantId).json"; if (Test-Path $gf) { Remove-Item $gf -Force }; $script:PurviewAllMode[$c.TenantId] = [bool]$Body.all; $f = Join-Path (Get-AsoPurviewDir) "inventory-$($c.TenantId).json"; foreach ($x in $f, "$f.errors") { if (Test-Path -LiteralPath $x) { Remove-Item -LiteralPath $x -Force } }; $script:PurviewStart[$c.TenantId] = Get-Date; if ($Body.all) { try { $gi = @(Get-AsoPurviewGraphItems $c); if ($gi.Count) { Save-AsoJson -Object $gi -Path $gf -Depth 4 } } catch { } }; Add-AsoPurviewConsole (New-AsoPurviewListCommand -Tenant $c -OutFile $f -All:([bool]$Body.all)); $queued++ }
+        try { $gf = Join-Path (Get-AsoPurviewDir) "inventory-graph-$($c.TenantId).json"; if (Test-Path $gf) { Remove-Item $gf -Force }; $script:PurviewAllMode[$c.TenantId] = [bool]$Body.all; $f = Join-Path (Get-AsoPurviewDir) "inventory-$($c.TenantId).json"; foreach ($x in $f, "$f.errors") { if (Test-Path -LiteralPath $x) { Remove-Item -LiteralPath $x -Force } }; $script:PurviewStart[$c.TenantId] = Get-Date; Add-AsoPurviewConsole (New-AsoPurviewListCommand -Tenant $c -OutFile $f -All:([bool]$Body.all) -Areas $areas); $queued++
+            if ($graphPreview) { try { $gi = @(Get-AsoPurviewGraphItems $c | Where-Object { -not $areas.Count -or ($_.kind -eq 'Sensitivity label' -and $areas -contains 'label') -or ($_.kind -eq 'Retention label' -and $areas -contains 'retentionlabel') }); if ($gi.Count) { Save-AsoJson -Object $gi -Path $gf -Depth 4 } } catch { } } }   # quick Graph preview after the job is queued, so it never delays the start
         catch { $lerr += "$($c.DisplayName): $($_.Exception.Message)" }
     }
     if (-not $queued -and $lerr.Count -and -not @($t | Where-Object { $_.Source -eq 'Demo' }).Count) { return New-AsoErr ($lerr -join ' | ') }

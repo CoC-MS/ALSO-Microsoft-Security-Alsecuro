@@ -9,6 +9,22 @@ function Invoke-AsoSitesGroupsAssessment {
 
     $ctx.sitesOk = $false
     Add-AsoSafe $res 'SharePoint site usage' { $ctx.sites = @(Get-AsoGraphCsvReport -Tenant $Tenant -Path "/reports/getSharePointSiteUsageDetail(period='D180')"); $ctx.sitesOk = $true }
+    # the usage report leaves "Site URL" empty when Microsoft 365 conceals site names in reports (the default) - the address and name then come from the
+    # Graph site list, matched on the site collection id. When the report cannot be read at all, the list still shows the sites (without usage numbers).
+    $ctx.siteList = @{}; $ctx.listOnly = $false
+    if (-not $ctx.sitesOk -or @($ctx.sites | Where-Object { -not [string]$_.'Site URL' -and $_.'Site Id' }).Count) {
+        try {
+            foreach ($x in @(Invoke-AsoGraph -Tenant $Tenant -Uri '/sites?search=*&$select=id,webUrl,displayName,createdDateTime,lastModifiedDateTime&$top=999')) {
+                $parts = ([string]$x.id) -split ','; $k = if ($parts.Count -ge 2) { $parts[1] } else { [string]$x.id }
+                if ($k) { $ctx.siteList[$k.ToLowerInvariant()] = $x }
+            }
+        } catch { $res.Notes.Add("The SharePoint site list could not be read: $(Get-AsoErrText $_)") }
+        if (-not $ctx.sitesOk -and $ctx.siteList.Count) {
+            $ctx.listOnly = $true
+            $ctx.sites = @($ctx.siteList.Values | ForEach-Object { [pscustomobject]@{ 'Site Id' = (([string]$_.id) -split ',')[1]; 'Site URL' = [string]$_.webUrl; 'Last Activity Date' = [string]$_.lastModifiedDateTime; 'Is Deleted' = 'False'; 'Owner Display Name' = ''; 'Owner Principal Name' = ''; 'Storage Used (Byte)' = ''; 'Root Web Template' = ''; 'File Count' = 0; 'Active File Count' = 0; 'Page View Count' = 0; ListOnly = $true } })
+            $res.Notes.Add('The SharePoint usage report could not be read, so the sites come from the SharePoint site list: "last activity" is the last change, and owners and storage are not shown. The usage report needs the Reports Reader (or Global Reader) role and the permission Reports.Read.All.')
+        }
+    }
     Add-AsoSafe $res 'Group activity report' { $ctx.gAct = @(Get-AsoGraphCsvReport -Tenant $Tenant -Path "/reports/getOffice365GroupsActivityDetail(period='D180')") }
     Add-AsoSafe $res 'Groups' { $ctx.groups = @(Invoke-AsoGraph -Tenant $Tenant -Uri '/groups?$select=id,displayName,groupTypes,mail,mailNickname,mailEnabled,securityEnabled,visibility,createdDateTime,renewedDateTime,resourceProvisioningOptions,membershipRule,onPremisesSyncEnabled&$top=999') }
     # Owners: $expand=owners is capped at 20 objects by Graph, so read them with $batch (20 groups per call, all owners of each group).
@@ -30,6 +46,9 @@ function Invoke-AsoSitesGroupsAssessment {
     $concealed = $false
     foreach ($s in $ctx.sites) {
         if ($s.'Is Deleted' -eq 'True') { continue }
+        $lst = $null; $sid = ([string]$s.'Site Id').ToLowerInvariant(); if ($sid -and $ctx.siteList.ContainsKey($sid)) { $lst = $ctx.siteList[$sid] }
+        if (-not [string]$s.'Site URL' -and $lst) { $s | Add-Member -NotePropertyName 'Site URL' -NotePropertyValue ([string]$lst.webUrl) -Force }
+        if (-not [string]$s.'Site URL') { continue }   # neither the report nor the site list knows this site (deleted / no access)
         if (-not $refresh -and $s.'Report Refresh Date') { $refresh = [string]$s.'Report Refresh Date' }
         if ([string]$s.'Site URL' -match $systemRx) { continue }
         $lastRaw = [string]$s.'Last Activity Date'
@@ -45,22 +64,24 @@ function Invoke-AsoSitesGroupsAssessment {
             $owner = (@($go | ForEach-Object { if ($_.displayName) { $_.displayName } else { $_.userPrincipalName } }) -join '; '); $upn = (@($go | ForEach-Object { $_.userPrincipalName } | Where-Object { $_ }) -join '; ')
         }
         $inactive = (-not $last) -or ($days -ge [int]$t.inactiveSiteDays)
+        if ($s.PSObject.Properties['ListOnly'] -and -not $grp) { $hidden = $true }   # owner not known without the usage report: never counted as "no owner"
         $noOwner = [string]::IsNullOrWhiteSpace($owner) -and [string]::IsNullOrWhiteSpace($upn) -and -not $hidden
         $storageGb = if ($s.'Storage Used (Byte)') { [math]::Round([double]$s.'Storage Used (Byte)' / 1GB, 2) } else { 0 }
         $tpl = [string]$s.'Root Web Template'
         $type = if ($grp) { if (@($grp.resourceProvisioningOptions) -contains 'Team') { 'Microsoft Teams team site' } else { 'Microsoft 365 group site' } } elseif ($tpl -match '(?i)communication') { 'Communication site' } elseif ($tpl) { $tpl } else { 'Site' }
         $name = ''; if ([string]$s.'Site URL' -match '(?i)/(sites|teams)/([^/]+)') { $name = $Matches[2] } else { $name = ([string]$s.'Site URL' -replace '^https://', '').TrimEnd('/') }
-        if ($grp -and $grp.displayName) { $name = [string]$grp.displayName }
+        if ($grp -and $grp.displayName) { $name = [string]$grp.displayName } elseif ($lst -and $lst.displayName) { $name = [string]$lst.displayName }
         $status = if ($inactive -and $noOwner) { 'Inactive, no owner' } elseif ($inactive) { 'Inactive' } elseif ($noOwner) { 'No owner' } else { 'OK' }
         $action = switch ($status) { 'Inactive, no owner' { 'Archive or delete: nobody owns it and nobody uses it' } 'Inactive' { 'Ask the owner, then archive or delete' } 'No owner' { 'Assign at least two owners' } default { '' } }
         $ownerCount = if ($grp -and -not $grp.ownersUnknown) { @($grp.owners).Count } elseif ($noOwner -or $hidden) { if ($hidden) { $null } else { 0 } } else { 1 }
         $siteRows.Add([pscustomobject]@{
-                Site = $name; Url = [string]$s.'Site URL'; Type = $type; Status = $status; Owner = $(if ($hidden) { '(names hidden by Microsoft 365 privacy setting)' } elseif ($noOwner) { '(none)' } else { $owner }); OwnerUpn = $upn; OwnerCount = $ownerCount
+                Site = $name; Url = [string]$s.'Site URL'; Type = $type; Status = $status; Owner = $(if ($hidden -and $s.PSObject.Properties['ListOnly']) { '(unknown - the usage report could not be read)' } elseif ($hidden) { '(names hidden by Microsoft 365 privacy setting)' } elseif ($noOwner) { '(none)' } else { $owner }); OwnerUpn = $upn; OwnerCount = $ownerCount
                 LastActivity = if ($last) { $last.ToString('yyyy-MM-dd') } else { '' }; DaysInactive = $days; Files = [int]$s.'File Count'; ActiveFiles = [int]$s.'Active File Count'; PageViews = [int]$s.'Page View Count'; StorageGB = $storageGb
                 Inactive = $inactive; NoOwner = $noOwner; Action = $action; OwnerSource = $(if ($hidden) { 'Hidden' } else { $ownerSource })
             })
     }
     if ($refresh) { $res.Notes.Add("SharePoint activity comes from the Microsoft 365 usage report, last refreshed by Microsoft on $refresh (it lags 2-3 days). System sites (hubs, search, app catalog, OneDrive) are excluded.") }
+    if (@($ctx.sites | Where-Object { $_.'Site Id' -and -not $_.PSObject.Properties['ListOnly'] }).Count -and $ctx.siteList.Count -and -not $ctx.listOnly) { $res.Notes.Add('Microsoft 365 hides site names in usage reports for this customer: the site addresses and names were taken from the SharePoint site list instead.') }
     if ($concealed) { $res.Notes.Add('Microsoft 365 "conceal user, group and site names" is on: owner names in usage reports are hashed. Turn it off in the M365 admin center > Settings > Reports to see real owner names.') }
 
     # --- groups ---

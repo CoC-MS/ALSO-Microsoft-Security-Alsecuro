@@ -1343,4 +1343,66 @@ $w8Js2 = Get-Content (Join-Path $root 'src/Web/app.js') -Raw; $w8Api = Get-Conte
 $w8Upd = -not (Test-Path (Join-Path $root 'src/Core/Update.ps1')) -and -not (Test-Path (Join-Path $root 'tools/Apply-Update.ps1')) -and $w8Api -notmatch "'(GET|POST) update" -and $w8Api -notmatch 'Get-AsoUpdateInfo' -and $w8Js2 -notmatch 'startAppUpdate|Check for app update' -and -not (Get-AsoConfig).PSObject.Properties['update'] -and (Get-AsoLocalVersion) -match '^\d+\.\d+\.\d+$'
 Write-Host ("Fixes 1.1.18: alert assets (named first, placeholder IP dropped)={0}; pins never reset={1}; mixed licences (per plan, partial add-on, none when single / override)={2}; licensing guide refreshed from GitHub={3}; Licensing report (licence mix, Defender for Cloud plans)={4}; in-app update removed={5}" -f $w8Ok, $w8Pin, $w8Mix, $w8Guide2, $w8Rep, $w8Upd)
 if (-not ($w8Ok -and $w8Pin -and $w8Mix -and $w8Guide2 -and $w8Rep -and $w8Upd)) { Write-Host "  1.1.18 check FAILED (assets=$($w8 -join ',') r1=$($w8R1.Tier)/$($w8R1.LicenceNote) r2=$($w8R2.Tier)/$($w8R2.LicenceNote) r3=$($w8R3.Tier)/$($w8R3.LicenceNote) r4=$($w8R4.LicenceNote) g=$($w8G1.From)/$($w8G2.From) tabs=$($w8Tab -join ',') e5=$($w8E5.Count) plans=$($w8Plans.Count))" -ForegroundColor Red; $fail++ }
+# ---------- 1.1.20: Purview reads only the ticked areas and in parallel, label names, sites with concealed names, GDAP partner groups, one Undo list ----------
+$x0 = [pscustomobject]@{ TenantId = '12121212-1212-1212-1212-121212121212'; DisplayName = 'X20'; Source = 'Direct' }
+[void](Set-AsoCustomer -TenantId $x0.TenantId -DisplayName 'X20' -Source Direct -SignedInAs 'admin@x20.example')
+$x0f = Join-Path $DataDir 'x20-inv.json'
+$x0c = New-AsoPurviewListCommand -Tenant $x0 -OutFile $x0f -All -Areas 'dlp', 'label'
+$x0Areas = @([regex]::Matches($x0c.Body, '(?m)^\s*Read-Area ')).Count
+$x0Ok = @($x0c.Areas).Count -eq 2 -and @($x0c.Prefetch) -contains 'Get-Label' -and @($x0c.Prefetch) -contains 'Get-DlpCompliancePolicy' -and @($x0c.Prefetch).Count -eq 2 -and $x0c.Body -notmatch 'Get-RetentionCompliancePolicy' -and $x0c.Body -notmatch '#A:'
+$x0Bad = Api-PurviewList @{ tenantIds = @($x0.TenantId); areas = @('dlp', 'Remove-Everything') }
+$x0Ok = $x0Ok -and $x0Bad.ok -eq $false -and [string]$x0Bad.error -match 'Unknown Purview area'
+# parallel prefetch: clean answers cached and served once; a throttled one falls back; a call with parameters never uses the cache
+$x1Orig = @{}; foreach ($n in 'Get-AsoIppsToken', 'Get-AsoComplianceHost', 'Get-AsoInitialDomain', 'Invoke-AsoCcHttpBatch', 'Invoke-AsoComplianceCmd') { $x1Orig[$n] = (Get-Item "Function:\$n").ScriptBlock }
+$script:x1Sent = New-Object System.Collections.Generic.List[string]
+Set-Item Function:\Get-AsoIppsToken { param($T, $K) [pscustomobject]@{ AccessToken = 'test-token' } }
+Set-Item Function:\Get-AsoComplianceHost { param($T, $Tok) 'eur.ps.compliance.protection.outlook.com' }
+Set-Item Function:\Get-AsoInitialDomain { param($T) 'x20.onmicrosoft.com' }
+Set-Item Function:\Invoke-AsoCcHttpBatch { param($Requests, $Throttle, $TimeoutSec) $o = @{}; foreach ($r in $Requests) { $o[$r.Key] = if ($r.Key -eq 'Get-DlpCompliancePolicy') { @{ Status = 429; Text = ''; Ms = 5 } } else { @{ Status = 200; Text = '{"value":[{"Name":"pre-' + $r.Key + '"}]}'; Ms = 5 } } }; $o }
+Set-Item Function:\Invoke-AsoComplianceCmd { param($Tenant, $Cmdlet, $Params) $script:x1Sent.Add("$Cmdlet|$(@($Params.Keys) -join ',')"); [pscustomobject]@{ Name = "live-$Cmdlet" } }
+$x1Log = Join-Path $DataDir 'x20-run.txt'
+$x1Body = 'Write-Host ("A=" + (@(Get-Label)[0].Name)); Write-Host ("B=" + (@(Get-Label -Identity x -ErrorAction Stop)[0].Name)); Write-Host ("C=" + (@(Get-Label)[0].Name)); Write-Host ("D=" + (@(Get-DlpCompliancePolicy)[0].Name))'
+Invoke-AsoPurviewRestBody -Tenant $x0 -Body $x1Body -Log $x1Log -Prefetch 'Get-Label', 'Get-DlpCompliancePolicy'
+foreach ($n in $x1Orig.Keys) { Set-Item "Function:\$n" $x1Orig[$n] }
+$x1Txt = Get-Content $x1Log -Raw
+$x1Ok = $x1Txt -match 'A=pre-Get-Label' -and $x1Txt -match 'B=live-Get-Label' -and $x1Txt -match 'C=live-Get-Label' -and $x1Txt -match 'D=live-Get-DlpCompliancePolicy' -and $x1Txt -match 'Read 1 of 2 area' -and $x1Txt -notmatch 'test-token' -and @($script:x1Sent | Where-Object { $_ -eq 'Get-Label|Identity' }).Count -eq 1
+# deployment: a customer label with the same display name is not created again, and the reads are done in parallel first
+$x2c = New-AsoPurviewNativeDeployCommand -Tenant $x0 -Options @{ skipTenantSettings = $true; skipDlp = $true } -WhatIf $true
+$x2Orig = (Get-Item Function:\Invoke-AsoComplianceCmd).ScriptBlock
+Set-Item Function:\Invoke-AsoComplianceCmd { param($Tenant, $Cmdlet, $Params) if ($Cmdlet -eq 'Get-Label') { [pscustomobject]@{ Name = 'Confidential-MS'; DisplayName = 'Confidential'; Identity = 'g1' } } elseif ($Cmdlet -eq 'Get-LabelPolicy') { @() } else { @() } }
+$x2Log = Join-Path $DataDir 'x20-dep.txt'; Invoke-AsoPurviewRestBody -Tenant $x0 -Body $x2c.Body -Log $x2Log -Prefetch @($x2c.Prefetch)
+Set-Item Function:\Invoke-AsoComplianceCmd $x2Orig
+$x2Rows = @(Get-Content $x2Log | Where-Object { $_ -like '##ROW##*' } | ForEach-Object { $_.Substring(7) | ConvertFrom-Json })
+$x2Ok = @($x2c.Prefetch) -contains 'Get-Label' -and @($x2c.Prefetch) -notcontains 'Get-DlpCompliancePolicy' -and @($x2Rows | Where-Object { $_.Name -eq 'Confidential' -and $_.Outcome -eq 'Exists' }).Count -eq 1 -and @($x2Rows | Where-Object { $_.Name -eq 'General' -and $_.Outcome -eq 'Would create' }).Count -eq 1 -and @($x2Rows | Where-Object { $_.Area -eq 'Label policy' -and $_.Outcome -eq 'Would create' }).Count -eq 1
+# SharePoint sites: names concealed in the usage report -> address and name from the site list (matched on Site Id); report not readable -> the site list
+$x3Sid = '31313131-3131-3131-3131-313131313131'; $x3H = $script:AsoHttpHandler; $x3Ms = (Get-Item Function:\Get-AsoMissingScopes).ScriptBlock; Set-Item Function:\Get-AsoMissingScopes { param($Tenant, $Needed) @() }
+$script:x3Fail = $false
+Set-AsoHttpHandler { param($m, $u, $b)
+    if ($u -match 'getSharePointSiteUsageDetail') { if ($script:x3Fail) { throw 'HTTP 403 Forbidden' }; return @([pscustomobject]@{ 'Report Refresh Date' = '2026-12-01'; 'Site Id' = $x3Sid; 'Site URL' = ''; 'Owner Display Name' = 'A1B2C3D4E5F60718293A4B5C6D7E8F90'; 'Owner Principal Name' = ''; 'Is Deleted' = 'False'; 'Last Activity Date' = '2026-11-30'; 'File Count' = '3'; 'Active File Count' = '1'; 'Page View Count' = '5'; 'Storage Used (Byte)' = '1073741824'; 'Root Web Template' = 'Team Site' }) }
+    if ($u -match '/sites\?search') { return [pscustomobject]@{ value = @([pscustomobject]@{ id = "x20.sharepoint.com,$x3Sid,abc"; webUrl = 'https://x20.sharepoint.com/sites/Finance'; displayName = 'Finance team' }) } }
+    [pscustomobject]@{ value = @() } }
+$x3R = Invoke-AsoSitesGroupsAssessment -Tenant $x0 -Config (Get-AsoConfig)
+$script:x3Fail = $true; $x3R2 = Invoke-AsoSitesGroupsAssessment -Tenant $x0 -Config (Get-AsoConfig)
+$script:AsoHttpHandler = $x3H; Set-Item Function:\Get-AsoMissingScopes $x3Ms
+$x3a = @(($x3R.Tables | Where-Object Id -eq 'sites').Rows); $x3b = @(($x3R2.Tables | Where-Object Id -eq 'sites').Rows)
+$x3Ok = $x3a.Count -eq 1 -and $x3a[0].Site -eq 'Finance team' -and $x3a[0].Url -like '*/sites/Finance' -and $x3a[0].StorageGB -eq 1 -and $x3b.Count -eq 1 -and $x3b[0].Status -notmatch 'no owner' -and (@($x3R2.Notes) -join ' ') -match 'site list'
+# GDAP partner groups in the roles report: partner access, no "could not be read" notes, no PIM for Groups calls for them
+$script:x4Pim = 0; $x4H = $script:AsoHttpHandler
+Set-AsoHttpHandler { param($m, $u, $b)
+    if ($u -match 'roleDefinitions') { return [pscustomobject]@{ value = @([pscustomobject]@{ id = 'r1'; displayName = 'Global Administrator'; templateId = '62e90394-69f5-4237-9190-012177145e10'; isPrivileged = $true }) } }
+    if ($u -match 'roleManagement/directory/roleAssignments\?') { return [pscustomobject]@{ value = @([pscustomobject]@{ principalId = 'g-gdap'; roleDefinitionId = 'r1'; directoryScopeId = '/'; principal = [pscustomobject]@{ '@odata.type' = '#microsoft.graph.group'; displayName = 'O365SupportGDAP @( Test Partner CSP , testpartner.onmicrosoft.com )' } }) } }
+    if ($u -match '\$batch') { if (($b | ConvertTo-Json -Depth 6) -match 'privilegedAccess') { $script:x4Pim++ }; return [pscustomobject]@{ responses = @() } }
+    [pscustomobject]@{ value = @() } }
+$x4Res = New-AsoResult -Id 'Roles' -Title 't' -Tenant $x0; $x4 = Get-AsoEntraRoleRows -Tenant $x0 -Res $x4Res
+$script:AsoHttpHandler = $x4H
+$x4Ok = @($x4.Rows | Where-Object { $_.Type -eq 'Partner (GDAP)' -and $_.Via -eq 'Partner: Test Partner CSP' }).Count -eq 1 -and -not ((@($x4Res.Notes) -join ' ') -match 'could not be read') -and (@($x4Res.Notes) -join ' ') -match 'GDAP' -and $script:x4Pim -eq 0
+$x4Txt = Get-Content (Join-Path $root 'src/Assessments/02-Roles.ps1') -Raw
+$x4Ok = $x4Ok -and $x4Txt -match 'Azure sign-ins are not kept when ALSecuro restarts'
+# browser: the delete window reads nothing on open, one Undo list, tools in the same tab, reports link back to Reports
+$x5Js = Get-Content (Join-Path $root 'src/Web/app.js') -Raw; $x5Html = Get-Content (Join-Path $root 'src/Reports/Html.ps1') -Raw
+$x5Undo = $x5Js.Substring($x5Js.IndexOf('function openUndoWizard'), 9000)
+$x5Ok = $x5Js -match "cur: '', pick: \{\}, pvAreas: null" -and $x5Undo -notmatch 'Azure remediation\x27, ' -and $x5Undo -match "'purview/deployments'" -and $x5Undo -match "'azure/snapshots'" -and $x5Undo -notmatch "tab: opts.tab" -and $x5Js -match 'function subTool\(page, key\) \{ return function \(\) \{ SUBTOOLS\[page\]\[key\]\(\); \}; \}' -and $x5Js -notmatch "'#' \+ page \+ '\?open='" -and $x5Html -match 'data-app=""reports""' -and $x5Html -match "getAttribute\('data-app'\)==='reports'"
+[void](Remove-AsoCustomers -TenantIds @($x0.TenantId))
+Write-Host ("Fixes 1.1.20: Purview list reads only the ticked areas={0}; parallel reads (cached once, throttled falls back, no token in log)={1}; deploy keeps same-named customer labels={2}; SharePoint sites with concealed names / report not readable={3}; GDAP partner groups + Azure note={4}; browser (read nothing on open, one Undo list, same tab, back to Reports)={5}" -f $x0Ok, $x1Ok, $x2Ok, $x3Ok, $x4Ok, $x5Ok)
+if (-not ($x0Ok -and $x1Ok -and $x2Ok -and $x3Ok -and $x4Ok -and $x5Ok)) { Write-Host "  1.1.20 check FAILED (areas=$x0Areas pre=$(@($x0c.Prefetch) -join ',') bad=$($x0Bad.error) | log=$($x1Txt -replace '\s+', ' ') sent=$($script:x1Sent -join ';') | dep=$(($x2Rows | ForEach-Object { "$($_.Name):$($_.Outcome)" }) -join ',') | sites=$(($x3a | ForEach-Object { "$($_.Site)/$($_.Url)/$($_.StorageGB)" }) -join ',') / $(($x3b | ForEach-Object { "$($_.Site)/$($_.Status)" }) -join ',') | roles=$(($x4.Rows | ForEach-Object { "$($_.Type)/$($_.Via)" }) -join ',') notes=$(@($x4Res.Notes) -join ' ') pim=$($script:x4Pim))"; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

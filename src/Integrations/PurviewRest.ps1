@@ -36,7 +36,11 @@ function Get-AsoComplianceHost($Tenant, [string]$Token) {
     # region discovery: the AutogenSession banner redirects to the customer's Security & Compliance pod (cached per customer)
     $tid = ([string]$Tenant.TenantId).ToLowerInvariant()
     if ($script:AsoCcHost.ContainsKey($tid)) { return $script:AsoCcHost[$tid] }
-    $h = 'ps.compliance.protection.outlook.com'
+    # remembered on disk too: every Purview job runs in its own runspace and would otherwise ask Microsoft again (one extra round trip per job)
+    $hf = Join-Path (Get-AsoPurviewDir) 'cc-hosts.json'; $known = @{}
+    try { if (Test-Path -LiteralPath $hf) { $j = Get-Content -LiteralPath $hf -Raw | ConvertFrom-Json; foreach ($pr in $j.PSObject.Properties) { $known[$pr.Name] = [string]$pr.Value } } } catch { }
+    if ($known[$tid] -match '^[a-z0-9]+\.ps\.compliance\.protection\.outlook\.com$|^ps\.compliance\.protection\.outlook\.com$') { $script:AsoCcHost[$tid] = $known[$tid]; return $known[$tid] }
+    $h = 'ps.compliance.protection.outlook.com'; $found = $false
     try {
         $req = [Net.HttpWebRequest]::Create("https://ps.compliance.protection.outlook.com/adminapi/beta/$tid/EXOBanner('AutogenSession')?Version=$($script:AsoCcModuleVersion)")
         $req.Method = 'GET'; $req.AllowAutoRedirect = $false; $req.Timeout = 30000; $req.Headers['Authorization'] = "Bearer $Token"
@@ -44,10 +48,11 @@ function Get-AsoComplianceHost($Tenant, [string]$Token) {
         try { $resp = $req.GetResponse() } catch { $ex = $_.Exception; while ($ex -and -not ($ex -is [Net.WebException])) { $ex = $ex.InnerException }; if ($ex) { $resp = $ex.Response } }
         if ($resp) {
             $loc = [string]$resp.Headers['Location']; $resp.Close()
-            if ($loc) { $first = (([uri]$loc).Host -split '\.')[0]; if ($first) { $h = "$first.ps.compliance.protection.outlook.com" } }
+            if ($loc) { $first = (([uri]$loc).Host -split '\.')[0]; if ($first -match '^[a-z0-9]+$') { $h = "$first.ps.compliance.protection.outlook.com"; $found = $true } }
         }
     } catch { Write-AsoLog "Security & Compliance region lookup for $($Tenant.DisplayName): $($_.Exception.Message)" 'INFO' }
     $script:AsoCcHost[$tid] = $h
+    if ($found) { try { $known[$tid] = $h; ConvertTo-Json -InputObject $known | Set-Content -LiteralPath $hf -Encoding UTF8 } catch { } }   # only a real answer is remembered (a failed lookup is asked again next time)
     $h
 }
 
@@ -161,8 +166,75 @@ function Invoke-AsoCcProxy([string]$Cmdlet, [object[]]$A) {
             $p[$k] = $v
         } else { $i++ }
     }
+    # read in advance (in parallel) for this job: a parameterless read is answered from that result once; everything else goes to Microsoft as before
+    if (-not $p.Count -and $script:AsoCcPrefetch -and $script:AsoCcPrefetch.ContainsKey($Cmdlet)) { $pre = $script:AsoCcPrefetch[$Cmdlet]; $script:AsoCcPrefetch.Remove($Cmdlet); return $pre }
     try { Invoke-AsoComplianceCmd -Tenant $script:AsoCcTenant -Cmdlet $Cmdlet -Params $p }
     catch { if ($ea -in 'SilentlyContinue', 'Ignore') { return }; throw }
+}
+
+function Invoke-AsoCcHttpBatch {
+    <# Sends several admin API requests at the same time (at most -Throttle in flight). Each request: @{ Key; Uri; Body; Headers }.
+       Returns key -> @{ Status; Text; Ms; Error } (Status 0 = no answer). Separate so tests can replace the transport. #>
+    param([Parameter(Mandatory)][object[]]$Requests, [int]$Throttle = 4, [int]$TimeoutSec = 180)
+    $client = [System.Net.Http.HttpClient]::new(); $client.Timeout = [TimeSpan]::FromSeconds($TimeoutSec)
+    $out = @{}; $queue = [System.Collections.Generic.Queue[object]]::new(); foreach ($r in $Requests) { $queue.Enqueue($r) }
+    $running = [System.Collections.Generic.List[object]]::new()
+    try {
+        while ($queue.Count -or $running.Count) {
+            while ($queue.Count -and $running.Count -lt $Throttle) {
+                $r = $queue.Dequeue(); $msg = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Post, [string]$r.Uri)
+                foreach ($k in $r.Headers.Keys) { [void]$msg.Headers.TryAddWithoutValidation([string]$k, [string]$r.Headers[$k]) }
+                $msg.Content = [System.Net.Http.StringContent]::new([string]$r.Body, [Text.Encoding]::UTF8, 'application/json')
+                $running.Add([pscustomobject]@{ Key = $r.Key; Task = $client.SendAsync($msg); Sw = [Diagnostics.Stopwatch]::StartNew(); Msg = $msg })
+            }
+            $i = [System.Threading.Tasks.Task]::WaitAny([System.Threading.Tasks.Task[]]@($running | ForEach-Object { $_.Task }))
+            $done = $running[$i]; $running.RemoveAt($i)
+            try { $resp = $done.Task.GetAwaiter().GetResult(); $txt = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult(); $out[$done.Key] = @{ Status = [int]$resp.StatusCode; Text = $txt; Ms = $done.Sw.ElapsedMilliseconds; Error = '' }; $resp.Dispose() }
+            catch { $out[$done.Key] = @{ Status = 0; Text = ''; Ms = $done.Sw.ElapsedMilliseconds; Error = [string]$_.Exception.Message } }
+            $done.Msg.Dispose()
+        }
+    } finally { $client.Dispose() }
+    $out
+}
+
+function Invoke-AsoCcPrefetch {
+    <#
+      Reads several parameterless Security & Compliance cmdlets AT THE SAME TIME (Purview list: one request per area instead of one after another).
+      Only clean answers (HTTP 2xx, all pages) are kept in $script:AsoCcPrefetch; anything else is left out, so the job sends that cmdlet the normal
+      way (Invoke-AsoComplianceCmd: token renewal, throttling and unlicensed-area handling). Reads only - never a change.
+    #>
+    param([Parameter(Mandatory)]$Tenant, [string[]]$Cmdlets, [int]$Throttle = 4)
+    $script:AsoCcPrefetch = @{}
+    $list = @($Cmdlets | Where-Object { $_ -and (Test-AsoCcReadCmdlet $_) -and -not (Test-AsoExoCmdlet $_) } | Select-Object -Unique)
+    if ($list.Count -lt 2 -or $Tenant.Source -eq 'Demo') { return 0 }   # one area gains nothing from running in parallel
+    $tid = ([string]$Tenant.TenantId).ToLowerInvariant()
+    $tok = Get-AsoIppsToken $Tenant 'ipps'; if (-not $tok) { return 0 }
+    $base = 'https://' + (Get-AsoComplianceHost $Tenant $tok.AccessToken); $dom = Get-AsoInitialDomain $Tenant
+    $anchor = if ($dom) { 'UPN:SystemMailbox{bb558c35-97f1-4cb9-8ff7-d53741dc928c}@' + $dom } else { 'APP:SystemMailbox{bb558c35-97f1-4cb9-8ff7-d53741dc928c}@' + $tid }
+    $h = @{ Authorization = "Bearer $($tok.AccessToken)"; Prefer = 'odata.maxpagesize=1000'; 'X-AnchorMailbox' = $anchor }
+    $uri = "$base/adminapi/beta/$tid/InvokeCommand"
+    $req = @($list | ForEach-Object { @{ Key = $_; Uri = $uri; Headers = $h; Body = (ConvertTo-Json -Depth 5 -Compress -InputObject @{ CmdletInput = @{ CmdletName = $_; Parameters = @{} } }) } })
+    $res = Invoke-AsoCcHttpBatch -Requests $req -Throttle $Throttle
+    $kept = 0
+    foreach ($c in $list) {
+        $r = $res[$c]; if (-not $r) { continue }
+        Add-AsoApiMetric -Uri "$uri/$c" -Method 'POST' -Status ([int]$r.Status) -Ms ([int64]$r.Ms) -Retries 0 -TenantId $tid -Failed:(-not ($r.Status -ge 200 -and $r.Status -lt 300))
+        if (-not ($r.Status -ge 200 -and $r.Status -lt 300)) { continue }   # left to the normal path (it retries / renews / explains)
+        try {
+            $j = $r.Text | ConvertFrom-Json -ErrorAction Stop
+            $items = New-Object System.Collections.Generic.List[object]
+            $vals = if ($j.PSObject.Properties['value']) { $j.value } elseif ($j.PSObject.Properties['@adminapi.warnings']) { @() } else { $j }
+            foreach ($v in @($vals)) { if ($null -ne $v) { $items.Add($v) } }
+            $next = if ($j.PSObject.Properties['@odata.nextLink']) { [string]$j.'@odata.nextLink' } else { '' }
+            while ($next) {   # more pages (rare for these lists): fetched one after another
+                $pg = Invoke-RestMethod -Method Post -Uri $next -Headers $h -Body ([Text.Encoding]::UTF8.GetBytes($req[[array]::IndexOf($list, $c)].Body)) -ContentType 'application/json; charset=utf-8' -TimeoutSec 180 -ErrorAction Stop
+                foreach ($v in @($pg.value)) { if ($null -ne $v) { $items.Add($v) } }
+                $next = if ($pg.PSObject.Properties['@odata.nextLink']) { [string]$pg.'@odata.nextLink' } else { '' }
+            }
+            $script:AsoCcPrefetch[$c] = $items.ToArray(); $kept++
+        } catch { $script:AsoCcPrefetch.Remove($c) }   # not usable: the normal path reads it
+    }
+    $kept
 }
 
 function Add-AsoCcLog([string]$Text) {
@@ -172,16 +244,22 @@ function Add-AsoCcLog([string]$Text) {
 
 function Invoke-AsoPurviewRestBody {
     <# Runs a Purview job script (deploy / list / remove) with every Security & Compliance cmdlet it uses answered by the admin API. Output goes to the job's log file, ending with ##DONE##. #>
-    param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)][string]$Body, [Parameter(Mandatory)][string]$Log)
-    $script:AsoCcTenant = $Tenant; $script:AsoCcLog = $Log
+    param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)][string]$Body, [Parameter(Mandatory)][string]$Log, [string[]]$Prefetch)
+    $script:AsoCcTenant = $Tenant; $script:AsoCcLog = $Log; $script:AsoCcPrefetch = @{}
     $names = @([regex]::Matches($Body, '\b(Get|Set|New|Remove)-(Label|LabelPolicy|Dlp[A-Za-z]+|AutoSensitivityLabel[A-Za-z]+|Retention[A-Za-z]+|ComplianceTag|InsiderRiskPolicy|SupervisoryReview[A-Za-z0-9]+|AdminAuditLogConfig)\b') | ForEach-Object { $_.Value } | Select-Object -Unique)
     foreach ($n in $names) { Set-Item -Path "function:global:$n" -Value ([scriptblock]::Create('Invoke-AsoCcProxy ''' + $n + ''' $args')) }
     Set-Item -Path 'function:global:Write-Host' -Value { param([Parameter(Position = 0)]$Object, $ForegroundColor, $BackgroundColor, [switch]$NoNewline, $Separator) Add-AsoCcLog ([string]$Object) }
     try {
         Add-AsoCcLog 'Connected to Security & Compliance (Microsoft admin API, no PowerShell module).'
+        if (@($Prefetch).Count -gt 1) {
+            $pt = [Diagnostics.Stopwatch]::StartNew()
+            try { $n = Invoke-AsoCcPrefetch -Tenant $Tenant -Cmdlets $Prefetch; if ($n) { Add-AsoCcLog ("Read {0} of {1} area(s) at the same time in {2} s." -f $n, @($Prefetch).Count, [int]$pt.Elapsed.TotalSeconds) } }
+            catch { $script:AsoCcPrefetch = @{}; Add-AsoCcLog ('Reading in parallel was not possible (' + $_.Exception.Message + ') - the areas are read one after another.') }
+        }
         try { . ([scriptblock]::Create($Body)) } catch { Add-AsoCcLog ('ERROR: ' + $_.Exception.Message) }
     } finally {
         foreach ($n in @($names) + 'Write-Host') { Remove-Item -LiteralPath "Function:\$n" -Force -ErrorAction SilentlyContinue }
+        $script:AsoCcPrefetch = @{}
         Add-AsoCcLog '##DONE##'
     }
 }

@@ -10,7 +10,12 @@ function Get-AsoPurviewLocText($Value) {
 function Invoke-AsoPurviewAssessment {
     param([Parameter(Mandatory)]$Tenant, $Config)
     $res = New-AsoResult -Id 'Purview' -Title 'Microsoft Purview (labels, DLP, retention, audit)' -Tenant $Tenant
-    $x = { param([string]$Cmd, [hashtable]$P = @{}) , @(Invoke-AsoComplianceCmd -Tenant $Tenant -Cmdlet $Cmd -Params $P | Where-Object { $_ }) }   # always an array (an empty result must not become $null)
+    # the areas are read AT THE SAME TIME first (one round trip each, in parallel); whatever did not come back cleanly is read the normal way below
+    $script:AsoCcPrefetch = @{}
+    if ($Tenant.Source -ne 'Demo' -and (Get-Command Invoke-AsoCcPrefetch -ErrorAction SilentlyContinue)) { try { [void](Invoke-AsoCcPrefetch -Tenant $Tenant -Cmdlets 'Get-Label', 'Get-LabelPolicy', 'Get-DlpCompliancePolicy', 'Get-RetentionCompliancePolicy', 'Get-RetentionComplianceRule', 'Get-InsiderRiskPolicy', 'Get-SupervisoryReviewPolicyV2') } catch { $script:AsoCcPrefetch = @{} } }
+    $x = { param([string]$Cmd, [hashtable]$P = @{})
+        if (-not $P.Count -and $script:AsoCcPrefetch -and $script:AsoCcPrefetch.ContainsKey($Cmd)) { $v = $script:AsoCcPrefetch[$Cmd]; $script:AsoCcPrefetch.Remove($Cmd); return , @($v | Where-Object { $_ }) }
+        , @(Invoke-AsoComplianceCmd -Tenant $Tenant -Cmdlet $Cmd -Params $P | Where-Object { $_ }) }   # always an array (an empty result must not become $null)
     $c = @{ labels = @(); lpol = @(); dlp = @(); ret = @(); retRules = @(); audit = $null; irm = $null; cc = $null }
 
     try { $c.labels = & $x 'Get-Label' }
@@ -29,6 +34,7 @@ function Invoke-AsoPurviewAssessment {
     Add-AsoSafe $res 'Unified audit log' { $c.audit = @(& $x 'Get-AdminAuditLogConfig')[0] }
     try { $c.irm = @(& $x 'Get-InsiderRiskPolicy') } catch { $c.irm = $null }
     try { $c.cc = @(& $x 'Get-SupervisoryReviewPolicyV2') } catch { $c.cc = $null }
+    $script:AsoCcPrefetch = @{}
 
     $lblById = @{}; foreach ($l in $c.labels) { foreach ($k in @($l.Guid, $l.ImmutableId, $l.Name)) { if ($k) { $lblById[[string]$k] = $l } } }
     $published = @{}; foreach ($p in $c.lpol) { if ($p.Enabled -ne $false) { foreach ($n in @($p.Labels) + @($p.ScopedLabels)) { if ($n) { $published[[string]$n] = $true } } } }

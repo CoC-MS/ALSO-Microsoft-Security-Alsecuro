@@ -111,8 +111,9 @@ $runStart = Get-Date
 function Add-Res($area, $name, $outcome, $detail = '') { $r = [pscustomobject]@{ Area = $area; Name = $name; Outcome = $outcome; Detail = [string]$detail }; $res.Add($r); Write-Host ('{0,-14} {1}: {2} {3}' -f $outcome, $area, $name, $detail); Write-Host ('##ROW##' + (ConvertTo-Json -InputObject $r -Compress)) }
 # one list call per kind of object (not one call per object): every admin API call takes seconds
 $have = @{}
+$dispOf = @{}
 function Has([string]$cmd, [string]$name) {
-    if (-not $have.ContainsKey($cmd)) { try { $have[$cmd] = @(& $cmd -ErrorAction Stop | ForEach-Object { [string]$_.Name; [string]$_.Identity } | Where-Object { $_ }) } catch { $have[$cmd] = 'LIST-FAILED' } }
+    if (-not $have.ContainsKey($cmd)) { try { $have[$cmd] = @(& $cmd -ErrorAction Stop | ForEach-Object { if ($cmd -eq 'Get-Label' -and $_.DisplayName) { $dispOf[([string]$_.DisplayName).ToLowerInvariant()] = [string]$_.Name }; [string]$_.Name; [string]$_.Identity } | Where-Object { $_ }) } catch { $have[$cmd] = 'LIST-FAILED' } }
     if ($have[$cmd] -is [string]) { return (Present { & $cmd -Identity $name -ErrorAction Stop }) }
     $have[$cmd] -contains $name
 }
@@ -139,6 +140,8 @@ if ($o.labels) {
     $made = @()
     foreach ($l in $labels) {
         $ln = $l
+        # the customer already has a label with this name (often Microsoft's default labels): not created a second time and not put into the ALSO policy
+        if (-not (Has 'Get-Label' $ln.n) -and $dispOf.ContainsKey($ln.d.ToLowerInvariant())) { Add-Res 'Sensitivity label' $ln.d 'Exists' ('the customer already has a label named ''' + $ln.d + ''' - not created again'); continue }
         $ok = Step 'Sensitivity label' $ln.d { Has 'Get-Label' $ln.n } {
             $p = @{ Name = $ln.n; DisplayName = $ln.d; Tooltip = $ln.t; Comment = $tag; ContentType = 'File, Email' }
             if ($ln.mark) { $p.ApplyContentMarkingFooterEnabled = $true; $p.ApplyContentMarkingFooterText = $ln.mark; $p.ApplyContentMarkingFooterFontSize = 10; $p.ApplyContentMarkingFooterAlignment = 'Center' }
@@ -146,9 +149,10 @@ if ($o.labels) {
         if ($ok -or (Has 'Get-Label' $ln.n)) { $made += $ln.n }   # a label that could not be created is never put into the label policy
     }
     $defId = ''; if (-not $whatIf) { try { $defId = [string](Get-Label -Identity 'BP-ALSO-General' -ErrorAction Stop).Guid } catch { } }
-    [void](Step 'Label policy' 'ALSO label policy' { Has 'Get-LabelPolicy' 'BP-ALSO-Label-Policy' } {
+    if (-not $made.Count -and -not (Has 'Get-LabelPolicy' 'BP-ALSO-Label-Policy')) { Add-Res 'Label policy' 'ALSO label policy' 'Skipped' 'the customer already has its own labels with these names - no ALSO label policy is needed' }
+    else { [void](Step 'Label policy' 'ALSO label policy' { Has 'Get-LabelPolicy' 'BP-ALSO-Label-Policy' } {
         $settings = @{ mandatory = 'false'; requiredowngradejustification = 'true' }; if ($defId) { $settings.defaultlabelid = $defId }
-        New-LabelPolicy -Name 'BP-ALSO-Label-Policy' -Labels $made -ExchangeLocation All -Comment $tag -Settings $settings })
+        New-LabelPolicy -Name 'BP-ALSO-Label-Policy' -Labels $made -ExchangeLocation All -Comment $tag -Settings $settings }) }
 }
 if ($o.dlp) {
     $ruleName = 'BP-ALSO-DLP-Rule-Financial-and-ID'; $ruleThere = Has 'Get-DlpComplianceRule' $ruleName
@@ -184,14 +188,31 @@ Write-Host ('Done in {3} s: {0} created / changed, {1} already there, {2} failed
 '@
     $body = $body.Replace('__WHATIF__', $(if ($WhatIf) { '$true' } else { '$false' })).Replace('__OPTS__', $opt).Replace('__TAG__', $script:AsoPurviewTag).Replace('__REPORT__', (ConvertTo-AsoPsQuotedContent $report)).Replace('__TENANT__', (ConvertTo-AsoPsQuotedContent ([string]$Tenant.DisplayName -replace '[<>&"'']', '')))   # display names come from the customer tenant: never let one end the string
     $body = (($body -split "`r?`n") -join "`n")
-    [pscustomobject]@{ Title = "ALSecuro - Purview $(if ($WhatIf) { 'preview' } else { 'deployment' }) - $($Tenant.DisplayName)"; Body = $body; Report = $report; Log = (Get-AsoPurviewLogFile 'run' $Tenant.TenantId); Kind = 'deploy'; Tenant = $Tenant }
+    # the lists the run checks first (what already exists) are read at the same time; each is read before anything of its kind is created
+    $pre = @(); if (-not $Options['skipLabels']) { $pre += 'Get-Label', 'Get-LabelPolicy' }; if (-not $Options['skipDlp']) { $pre += 'Get-DlpComplianceRule', 'Get-DlpCompliancePolicy', 'Get-DlpSensitiveInformationType' }; if ($Options['applyRetention']) { $pre += 'Get-RetentionCompliancePolicy', 'Get-RetentionComplianceRule' }
+    [pscustomobject]@{ Title = "ALSecuro - Purview $(if ($WhatIf) { 'preview' } else { 'deployment' }) - $($Tenant.DisplayName)"; Body = $body; Report = $report; Log = (Get-AsoPurviewLogFile 'run' $Tenant.TenantId); Kind = 'deploy'; Tenant = $Tenant; Prefetch = $pre }
 }
 
+# the areas the Purview list can read: key -> cmdlet, label, part of the 'what ALSO deployed' read (Managed)
+$script:AsoPurviewListAreas = [ordered]@{
+    dlp            = @{ Cmdlet = 'Get-DlpCompliancePolicy'; Label = 'DLP policies'; Managed = $true }
+    autolabel      = @{ Cmdlet = 'Get-AutoSensitivityLabelPolicy'; Label = 'Auto-labeling policies'; Managed = $true }
+    labelpolicy    = @{ Cmdlet = 'Get-LabelPolicy'; Label = 'Label policies'; Managed = $true }
+    label          = @{ Cmdlet = 'Get-Label'; Label = 'Sensitivity labels'; Managed = $true }
+    retention      = @{ Cmdlet = 'Get-RetentionCompliancePolicy'; Label = 'Retention policies'; Managed = $true }
+    retentionlabel = @{ Cmdlet = 'Get-ComplianceTag'; Label = 'Retention labels'; Managed = $false }
+    insiderrisk    = @{ Cmdlet = 'Get-InsiderRiskPolicy'; Label = 'Insider Risk policies'; Managed = $false }
+    commcompliance = @{ Cmdlet = 'Get-SupervisoryReviewPolicyV2'; Label = 'Communication compliance policies'; Managed = $false }
+}
 function New-AsoPurviewListCommand {
     # Lists Purview objects of a tenant into a JSON file. -All = everything that exists (Delete window); otherwise only what the ALSO toolkit created (tag / BP-ALSO names).
-    param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)][string]$OutFile, [switch]$All)
+    # -Areas: only these areas are read (keys of $script:AsoPurviewListAreas); default = every area of the mode
+    param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)][string]$OutFile, [switch]$All, [string[]]$Areas)
     $root = Get-AsoPurviewRoot; if (-not $root) { throw 'The Purview templates have not been downloaded yet.' }
     $upn = Get-AsoPurviewAdmin $Tenant; $pre = Get-AsoPurviewPrelude
+    $modeKeys = @($script:AsoPurviewListAreas.Keys | Where-Object { $All -or $script:AsoPurviewListAreas[$_].Managed })
+    $use = if ($Areas) { @($modeKeys | Where-Object { $Areas -contains $_ }) } else { $modeKeys }
+    if (-not $use.Count) { throw 'Choose at least one Purview area to read.' }
     $body = @'
 $ErrorActionPreference = 'Stop'
 $all = __ALL__
@@ -216,26 +237,28 @@ function Read-Area([string]$label, [scriptblock]$sb) {
     try { & $sb } catch { $m = ("Could not read {0}: {1}" -f $label, $_.Exception.Message); $areaErrors.Add($m); Write-Host $m -ForegroundColor Yellow; ConvertTo-Json -InputObject $areaErrors.ToArray() | Set-Content -LiteralPath '__OUT__.errors' -Encoding UTF8 }
     Write-Host ("  {0}: {1} s, {2} object(s) so far" -f $label, [int]((Get-Date) - $t0).TotalSeconds, $items.Count); Save-Out
 }
-Read-Area 'DLP policies' { foreach ($o in @(Get-DlpCompliancePolicy)) { if ($all -or (Test-Managed $o)) { $kind = if ([string]$o.Name -match 'DSPM for AI|Copilot') { 'DSPM for AI policy' } else { 'DLP policy' }; Add-Item $kind $o ([string]$o.Mode) } } }
-Read-Area 'auto-labeling policies' { foreach ($o in @(Get-AutoSensitivityLabelPolicy)) { if ($all -or (Test-Managed $o)) { Add-Item 'Auto-labeling policy' $o ([string]$o.Mode) ([string]$o.ApplySensitivityLabel) } } }
-Read-Area 'label policies' { foreach ($o in @(Get-LabelPolicy)) { if ($all -or (Test-Managed $o)) { Add-Item 'Label policy' $o ([string]$(if ($o.Enabled -eq $false) { 'Disabled' } else { 'Published' })) } } }
-Read-Area 'sensitivity labels' { foreach ($o in @(Get-Label)) { if ($all -or (Test-Managed $o)) { Add-Item 'Sensitivity label' $o ([string]$(if ($o.Disabled) { 'Disabled' } else { 'Active' })) $(if ($o.DisplayName -and [string]$o.DisplayName -ne [string]$o.Name) { 'Internal name: ' + [string]$o.Name } else { '' }) $false ([string]$(if ($o.DisplayName) { $o.DisplayName } else { $o.Name })) } } }   # labels made in the portal have a GUID as Name: show the name people know
-Read-Area 'retention policies' { foreach ($o in @(Get-RetentionCompliancePolicy)) { if ($all -or (Test-Managed $o)) { $lock = [bool]$o.RestrictiveRetention; Add-Item 'Retention policy' $o ([string]$(if ($lock) { 'Preservation Lock' } elseif ($o.Enabled -eq $false) { 'Disabled' } else { 'Enabled' })) $(if ($lock) { 'Preservation Lock - Microsoft does not allow this policy to be deleted' } else { '' }) $lock } } }
+#A:dlp Read-Area 'DLP policies' { foreach ($o in @(Get-DlpCompliancePolicy)) { if ($all -or (Test-Managed $o)) { $kind = if ([string]$o.Name -match 'DSPM for AI|Copilot') { 'DSPM for AI policy' } else { 'DLP policy' }; Add-Item $kind $o ([string]$o.Mode) } } }
+#A:autolabel Read-Area 'auto-labeling policies' { foreach ($o in @(Get-AutoSensitivityLabelPolicy)) { if ($all -or (Test-Managed $o)) { Add-Item 'Auto-labeling policy' $o ([string]$o.Mode) ([string]$o.ApplySensitivityLabel) } } }
+#A:labelpolicy Read-Area 'label policies' { foreach ($o in @(Get-LabelPolicy)) { if ($all -or (Test-Managed $o)) { Add-Item 'Label policy' $o ([string]$(if ($o.Enabled -eq $false) { 'Disabled' } else { 'Published' })) } } }
+#A:label Read-Area 'sensitivity labels' { foreach ($o in @(Get-Label)) { if ($all -or (Test-Managed $o)) { Add-Item 'Sensitivity label' $o ([string]$(if ($o.Disabled) { 'Disabled' } else { 'Active' })) $(if ($o.DisplayName -and [string]$o.DisplayName -ne [string]$o.Name) { 'Internal name: ' + [string]$o.Name } else { '' }) $false ([string]$(if ($o.DisplayName) { $o.DisplayName } else { $o.Name })) } } }   # labels made in the portal have a GUID as Name: show the name people know
+#A:retention Read-Area 'retention policies' { foreach ($o in @(Get-RetentionCompliancePolicy)) { if ($all -or (Test-Managed $o)) { $lock = [bool]$o.RestrictiveRetention; Add-Item 'Retention policy' $o ([string]$(if ($lock) { 'Preservation Lock' } elseif ($o.Enabled -eq $false) { 'Disabled' } else { 'Enabled' })) $(if ($lock) { 'Preservation Lock - Microsoft does not allow this policy to be deleted' } else { '' }) $lock } } }
 if ($all) {
-    Read-Area 'retention labels' { foreach ($o in @(Get-ComplianceTag)) { Add-Item 'Retention label' $o ([string]$o.RetentionAction) } }
-    Read-Area 'Insider Risk policies' { foreach ($o in @(Get-InsiderRiskPolicy)) { Add-Item 'Insider Risk policy' $o ([string]$(if ($o.Enabled -eq $false) { 'Disabled' } else { 'Enabled' })) ([string]$o.InsiderRiskScenario) } }
-    Read-Area 'communication compliance policies' { foreach ($o in @(Get-SupervisoryReviewPolicyV2)) { Add-Item 'Communication compliance policy' $o ([string]$(if ($o.Enabled -eq $false) { 'Disabled' } else { 'Enabled' })) } }
-    $ai = @($items | Where-Object { $_.kind -eq 'DSPM for AI policy' }).Count
-    $items.Add([pscustomobject]@{ kind = 'DSPM for AI status'; name = 'DSPM for AI / Copilot DLP policies'; identity = ''; guid = ''; info = ($ai.ToString() + ' policy/policies found'); managed = $false; state = $(if ($ai) { 'Present' } else { 'None' }); readonly = $true })
+#A:retentionlabel Read-Area 'retention labels' { foreach ($o in @(Get-ComplianceTag)) { Add-Item 'Retention label' $o ([string]$o.RetentionAction) } }
+#A:insiderrisk Read-Area 'Insider Risk policies' { foreach ($o in @(Get-InsiderRiskPolicy)) { Add-Item 'Insider Risk policy' $o ([string]$(if ($o.Enabled -eq $false) { 'Disabled' } else { 'Enabled' })) ([string]$o.InsiderRiskScenario) } }
+#A:commcompliance Read-Area 'communication compliance policies' { foreach ($o in @(Get-SupervisoryReviewPolicyV2)) { Add-Item 'Communication compliance policy' $o ([string]$(if ($o.Enabled -eq $false) { 'Disabled' } else { 'Enabled' })) } }
+#A:dlp $ai = @($items | Where-Object { $_.kind -eq 'DSPM for AI policy' }).Count
+#A:dlp $items.Add([pscustomobject]@{ kind = 'DSPM for AI status'; name = 'DSPM for AI / Copilot DLP policies'; identity = ''; guid = ''; info = ($ai.ToString() + ' policy/policies found'); managed = $false; state = $(if ($ai) { 'Present' } else { 'None' }); readonly = $true })
 }
 Save-Out
 Remove-Item -LiteralPath '__OUT__.progress' -Force -ErrorAction SilentlyContinue
 Write-Host ("Found {0} object(s). ALSecuro reads this list now." -f $items.Count) -ForegroundColor Green
 '@
-    $body = $body.Replace('__ALL__', $(if ($All) { '$true' } else { '$false' })).Replace('__TOTAL__', $(if ($All) { '8' } else { '5' })).Replace('__TAG__', $script:AsoPurviewTag).Replace('__OUT__', (ConvertTo-AsoPsQuotedContent $OutFile))
+    # keep only the ticked areas' lines (#A:<key> marks the line of each area)
+    $body = (@(($body -split "`r?`n") | ForEach-Object { if ($_ -match '^#A:(\w+) (.*)$') { if ($use -contains $Matches[1]) { $Matches[2] } } else { $_ } }) -join "`n")
+    $body = $body.Replace('__ALL__', $(if ($All) { '$true' } else { '$false' })).Replace('__TOTAL__', [string]$use.Count).Replace('__TAG__', $script:AsoPurviewTag).Replace('__OUT__', (ConvertTo-AsoPsQuotedContent $OutFile))
     $body = (($body -split "`r?`n") -join "`n")
     $conn = Get-AsoPurviewSessionConnect $Tenant $upn
-    [pscustomobject]@{ Title = "ALSecuro - Purview: read $(if ($All) { 'everything that exists' } else { 'what ALSO deployed' }) - $($Tenant.DisplayName)"; Body = $body.Replace('# __CONNECT__', ''); Command = (@($pre.Lines) + $body.Replace('# __CONNECT__', $conn)) -join "`n"; WorkingDirectory = $root; Log = (Get-AsoPurviewLogFile 'list' $Tenant.TenantId); Kind = 'list'; Tenant = $Tenant }
+    [pscustomobject]@{ Title = "ALSecuro - Purview: read $(if ($All) { 'everything that exists' } else { 'what ALSO deployed' }) - $($Tenant.DisplayName)"; Body = $body.Replace('# __CONNECT__', ''); Command = (@($pre.Lines) + $body.Replace('# __CONNECT__', $conn)) -join "`n"; WorkingDirectory = $root; Log = (Get-AsoPurviewLogFile 'list' $Tenant.TenantId); Kind = 'list'; Tenant = $Tenant; Areas = $use; Prefetch = @($use | ForEach-Object { $script:AsoPurviewListAreas[$_].Cmdlet }) }
 }
 
 function New-AsoPurviewRemoveCommand {

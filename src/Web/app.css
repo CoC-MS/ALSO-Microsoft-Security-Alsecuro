@@ -241,3 +241,6 @@ td .small{font-size:12px;line-height:1.35;margin-top:3px;max-width:260px}
 
 .wzcompare { margin: 4px 0 10px; }
 
+.readpick { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 4px 0 6px; }
+.readpick.sub { margin-left: 18px; padding-left: 10px; border-left: 2px solid var(--line, #ccc); }
+.readopt { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; white-space: nowrap; }

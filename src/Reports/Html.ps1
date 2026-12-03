@@ -122,7 +122,7 @@ asoThemeIcon(t);}
 function asoThemeIcon(t){var b=document.getElementById('themeBtn');if(!b){return;}b.innerHTML=t==='dark'?'<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11z"/></svg>':'<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></svg>';b.title=t==='dark'?'Switch to light mode':'Switch to dark mode';}
 if(/embed=1/.test(location.hash)){document.documentElement.className='embed';}
 asoTheme();asoThemeIcon(document.documentElement.getAttribute('data-theme'));
-(function(){if(!/^https?:$/.test(location.protocol)){return;}var L=document.querySelectorAll('a[data-app]');for(var i=0;i<L.length;i++){L[i].href='/#dashboard';L[i].onclick=function(e){try{if(window.top!==window){e.preventDefault();try{window.top.location.hash='#dashboard';}catch(x2){window.top.location.href=new URL('/#dashboard',location.href).href;}return;}var o=window.opener;if(o&&!o.closed&&o.location.origin===location.origin){e.preventDefault();o.location.hash='#dashboard';o.focus();window.close();setTimeout(function(){location.href='/#dashboard';},400);}}catch(x){}};}})();
+(function(){if(!/^https?:$/.test(location.protocol)){return;}var L=document.querySelectorAll('a[data-app]');for(var i=0;i<L.length;i++){(function(a){var pg=a.getAttribute('data-app')==='reports'?'reports':'dashboard';a.href='/#'+pg;a.onclick=function(e){try{if(window.top!==window){e.preventDefault();try{window.top.location.hash='#'+pg;}catch(x2){window.top.location.href=new URL('/#'+pg,location.href).href;}return;}var o=window.opener;if(o&&!o.closed&&o.location.origin===location.origin){e.preventDefault();o.location.hash='#'+pg;o.focus();window.close();setTimeout(function(){location.href='/#'+pg;},400);}}catch(x){}};})(L[i]);}})();
 function asoDrill(t){var lab=((t.querySelector('.l,.tbody .l')||t).textContent||'').toLowerCase();var h=t.getAttribute('data-href');if(h){location.href=h;return;}
 var card=t.closest('.card');if(card){var a=card.querySelector('a[href*=".html"]');if(a){location.href=a.getAttribute('href');return;}}
 var words=lab.split(/[^a-z0-9]+/).filter(function(w){return w.length>3;});var best=null,bs=0;var tabs=document.querySelectorAll('#tabs .tab,.tabs .tab');
@@ -154,7 +154,7 @@ function Get-AsoReportNavHtml {
         foreach ($c in @(Get-AsoCustomers | Sort-Object DisplayName)) { [void]$h.Append("<a href=""tenants/$($c.TenantId)/index.html"">$(& $e $c.DisplayName)</a>") }
         return $h.ToString()
     }
-    [void]$h.Append("<a data-app=""1"" href=""../../dashboard.html"">&larr; Dashboard</a><a href=""index.html""$(if ($ActiveHref -in '', 'index.html') { ' class="on"' })>Customer overview</a>")
+    [void]$h.Append("<a data-app=""1"" href=""../../dashboard.html"">&larr; Dashboard</a><a data-app=""reports"" href=""../../dashboard.html"">&larr; Reports</a><a href=""index.html""$(if ($ActiveHref -in '', 'index.html') { ' class="on"' })>Customer overview</a>")
     $cfg = Get-AsoCategoryConfig; $byCat = [ordered]@{}
     foreach ($id in (Get-AsoAllResultIds)) {
         $r = Get-AsoResult $TenantId $id; if (-not $r) { continue }
@@ -263,7 +263,7 @@ if(window.navigator&&window.navigator.msSaveBlob){window.navigator.msSaveBlob(ne
 var a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.download=name;document.body.appendChild(a);a.click();document.body.removeChild(a);};
 draw();
 '@
-    $crumb = "<a data-app=""1"" href=""../../dashboard.html"">&larr; Dashboard</a>"   # the left menu has the customer overview; the top link goes back to the app
+    $crumb = "<a data-app=""1"" href=""../../dashboard.html"">&larr; Dashboard</a> <a data-app=""reports"" href=""../../dashboard.html"">&larr; Reports</a>"   # the left menu has the customer overview; the top link goes back to the app
     $html = Get-AsoHtmlShell -Title $title -Crumb $crumb -BodyHtml $body -DataJson $json -Script $js -NavHtml (Get-AsoReportNavHtml -TenantId $Result.TenantId -ActiveHref (Split-Path $Path -Leaf))
     Export-Utf8NoBomFile -Path $Path -Content $html
 }
@@ -342,7 +342,7 @@ document.getElementById('freset').onclick=function(){F={cat:'',sub:'',sev:'',q:'
 fillCat();fillSub();draw();
 window.addEventListener('hashchange',function(){readHash();fillCat();fillSub();draw();});
 '@
-    $html = Get-AsoHtmlShell -Title "Customer overview - $($Customer.DisplayName)" -Crumb '<a data-app="1" href="../../dashboard.html">&larr; Dashboard</a>' -BodyHtml $body -DataJson (ConvertTo-AsoSafeJsonForHtml $data 12) -Script $js -NavHtml (Get-AsoReportNavHtml -TenantId $Customer.TenantId -ActiveHref 'index.html')
+    $html = Get-AsoHtmlShell -Title "Customer overview - $($Customer.DisplayName)" -Crumb '<a data-app="1" href="../../dashboard.html">&larr; Dashboard</a> <a data-app="reports" href="../../dashboard.html">&larr; Reports</a>' -BodyHtml $body -DataJson (ConvertTo-AsoSafeJsonForHtml $data 12) -Script $js -NavHtml (Get-AsoReportNavHtml -TenantId $Customer.TenantId -ActiveHref 'index.html')
     Export-Utf8NoBomFile -Path $Path -Content $html
 }
 

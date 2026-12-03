@@ -77,8 +77,18 @@ function Get-AsoEntraRoleRows {
     # --- roles assigned to groups: expand members + PIM for Groups ---
     Add-AsoSafe $Res 'Group-assigned roles' {
         $gids = @($groupPrincipals.Keys)
+        $nameMap = @{}; foreach ($r in $rows) { if ($r.Type -eq 'Group') { $nameMap[$r.PrincipalId] = $r.Principal } }
+        # GDAP: roles held by the PARTNER's security groups ("<group> @( <partner> , <partner>.onmicrosoft.com )"). Their members live in the partner
+        # tenant, so the customer tenant cannot list them and PIM for Groups does not apply - shown as partner access, not as a read error.
+        $gdapRx = '@\(\s*(?<p>[^,()]+?)\s*,\s*(?<d>[A-Za-z0-9.-]+\.onmicrosoft\.com)\s*\)\s*$'
+        $gdap = @($gids | Where-Object { [string]$nameMap[$_] -match $gdapRx })
+        if ($gdap.Count) {
+            $partners = @($gdap | ForEach-Object { if ([string]$nameMap[$_] -match $gdapRx) { $Matches['p'].Trim() } } | Select-Object -Unique)
+            foreach ($r in $rows) { if ($r.Type -eq 'Group' -and $gdap -contains $r.PrincipalId) { $r.Type = 'Partner (GDAP)'; $r.Via = 'Partner: ' + $(if ([string]$r.Principal -match $gdapRx) { $Matches['p'].Trim() } else { 'GDAP' }) } }
+            $Res.Notes.Add("$($gdap.Count) role assignment group(s) belong to your partner's GDAP access ($($partners -join ', ')): their members are managed in the partner tenant and cannot be listed from the customer tenant. They are shown as partner access.")
+            $gids = @($gids | Where-Object { $gdap -notcontains $_ })
+        }
         if ($gids.Count -gt 0) {
-            $nameMap = @{}; foreach ($r in $rows) { if ($r.Type -eq 'Group') { $nameMap[$r.PrincipalId] = $r.Principal } }
             $mem = Invoke-AsoGraphBatch -Tenant $Tenant -Requests @($gids | ForEach-Object { @{ id = "m$_"; url = "/groups/$_/transitiveMembers/microsoft.graph.user?`$select=id,displayName,userPrincipalName,userType,accountEnabled&`$top=100" } })
             foreach ($gid in $gids) {
                 $body = $mem["m$gid"]
@@ -135,7 +145,7 @@ function Invoke-AsoRolesAssessment {
     elseif (-not (Test-AsoSignedIn -Tenant $Tenant -Client Arm)) {
         $cz = Get-AsoCustomer $Tenant.TenantId
         if (-not ($cz.AzureCheckedUtc -and [int]$cz.AzureSubCount -eq 0)) {
-            $res.Notes.Add($(if ([string]$cz.AzureMessage) { 'Azure roles were not collected. ' + [string]$cz.AzureMessage } else { 'Azure roles were not collected: Azure is not connected for this customer yet. Press Connect Azure on the Customers page (one extra Microsoft sign-in) or run the assessment again.' }))
+            $res.Notes.Add($(if ([string]$cz.AzureStatus -eq 'Connected' -or [int]$cz.AzureSubCount -gt 0) { "Azure roles were not collected: the customer has $([int]$cz.AzureSubCount) Azure subscription(s), but there is no Azure sign-in in this ALSecuro session (Azure sign-ins are not kept when ALSecuro restarts). Press Connect Azure on the Customers page, then run this report again." } elseif ([string]$cz.AzureMessage) { 'Azure roles were not collected. ' + [string]$cz.AzureMessage } else { 'Azure roles were not collected: Azure is not connected for this customer yet. Press Connect Azure on the Customers page (one extra Microsoft sign-in) or run the assessment again.' }))
             if ($res.Status -eq 'Completed') { $res.Status = 'Partial' }
         }
     } else {
@@ -223,7 +233,7 @@ function Invoke-AsoRolesAssessment {
     $guestRoles = @($rows | Where-Object { $_.Type -eq 'Guest' -and $_.Privileged })
     $spRoles = @($rows | Where-Object { $_.Type -eq 'ServicePrincipal' -and $_.Privileged })
     $disabled = @($rows | Where-Object { $_.Enabled -eq $false -and $_.Privileged })
-    $viaGroups = @($rows | Where-Object { $_.Via -ne 'Direct' })
+    $viaGroups = @($rows | Where-Object { $_.Via -ne 'Direct' -and $_.Via -notlike 'Partner:*' })
     $eligible = @($rows | Where-Object { $_.State -like 'Eligible*' })
     $azOwnerPerm = @($azRows | Where-Object { $_.Role -in 'Owner', 'User Access Administrator' -and $_.State -like 'Active (permanent)*' -and $_.Type -in 'User', 'Guest' })
 
@@ -243,6 +253,7 @@ function Invoke-AsoRolesAssessment {
     $res.Kpis.Add((New-AsoKpi 'guestPriv' 'Guests in privileged roles' $guestRoles.Count $(if ($guestRoles.Count) { 'bad' } else { 'ok' })))
     $res.Kpis.Add((New-AsoKpi 'spPriv' 'Service principals in privileged roles' $spRoles.Count $(if ($spRoles.Count) { 'warn' } else { 'ok' })))
     $res.Kpis.Add((New-AsoKpi 'viaGroups' 'Role assignments via groups / PIM groups' $viaGroups.Count 'info'))
+    $gdapRows = @($rows | Where-Object { $_.Via -like 'Partner:*' }); if ($gdapRows.Count) { $res.Kpis.Add((New-AsoKpi 'partnerGdap' 'Roles held by the partner (GDAP)' $gdapRows.Count 'info')) }
     $res.Notes.Add("Read $($eligible.Count) eligible (PIM) role assignment(s), including $($gaElig.Count) Global Administrator(s) ($($gaEligDirect.Count) direct, $($gaEligGroup.Count) via PIM groups).")
     $res.Kpis.Add((New-AsoKpi 'azureActive' 'Azure active role assignments' @($azRows | Where-Object { $_.State -like 'Active*' }).Count 'info'))
     $res.Kpis.Add((New-AsoKpi 'azureEligible' 'Azure eligible role assignments' @($azRows | Where-Object { $_.State -like 'Eligible*' }).Count 'info'))
