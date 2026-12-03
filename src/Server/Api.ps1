@@ -383,6 +383,7 @@ function Invoke-AsoApi {
                 } -OnDone ([scriptblock]::Create("param(`$s) Invoke-AsoAfterSignIn @('$($c.TenantId)'); `$m = @(`$s.Output | Where-Object { `$_ -is [string] }) | Select-Object -Last 1; if (`$m) { `$m } else { 'Signed in again.' }")))
             return @{ ok = $true; message = 'A browser window opens for the sign-in.' }
         }
+        'GET diagnostics/api' { return @{ ok = $true; metrics = (Get-AsoApiMetrics) } }   # read-only: counters kept in memory since the app started
         'GET settings' { return @{ ok = $true; apps = (Get-AsoAppStatus); dataDir = (Get-AsoDataDir); version = (Get-AsoLocalVersion); pwsh = $PSVersionTable.PSVersion.ToString(); config = (Get-AsoConfig).thresholds } }
         'POST openfolder' {
             $p = switch ([string]$Body.what) { 'data' { Get-AsoDataDir } 'reports' { Get-AsoSubDir 'reports' } 'golden' { Get-AsoGoldenDir } default { $null } }

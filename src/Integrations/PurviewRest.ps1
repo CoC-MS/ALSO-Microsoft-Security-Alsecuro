@@ -92,7 +92,7 @@ function Invoke-AsoComplianceCmd {
         while ($true) {
             $try++
             $sw = [Diagnostics.Stopwatch]::StartNew()
-            try { $r = Invoke-RestMethod -Method Post -Uri $uri -Headers $h -Body ([Text.Encoding]::UTF8.GetBytes($body)) -ContentType 'application/json; charset=utf-8' -TimeoutSec 180 -ErrorAction Stop; if ($sw.Elapsed.TotalSeconds -gt 20) { Write-AsoLog "Slow admin API call: $Cmdlet took $([int]$sw.Elapsed.TotalSeconds) s for $($Tenant.DisplayName)" 'INFO' }; break }
+            try { $r = Invoke-RestMethod -Method Post -Uri $uri -Headers $h -Body ([Text.Encoding]::UTF8.GetBytes($body)) -ContentType 'application/json; charset=utf-8' -TimeoutSec 180 -ErrorAction Stop; Add-AsoApiMetric -Uri "$uri/$Cmdlet" -Method 'POST' -Status 200 -Ms $sw.ElapsedMilliseconds -Retries ($try - 1) -TenantId $tid; if ($sw.Elapsed.TotalSeconds -gt 20) { Write-AsoLog "Slow admin API call: $Cmdlet took $([int]$sw.Elapsed.TotalSeconds) s for $($Tenant.DisplayName)" 'INFO' }; break }
             catch {
                 $st = 0; try { $st = [int]$_.Exception.Response.StatusCode } catch { }
                 # HTTP 500 is also how the admin API answers ordinary cmdlet errors ("couldn't be found"): only retry what looks temporary
@@ -101,6 +101,7 @@ function Invoke-AsoComplianceCmd {
                 $hard = $st -in 429, 502, 503, 504 -or ($st -eq 500 -and $et -match 'time(d)? ?out|temporar|try again|throttl|busy|unavailable')
                 $soft = $st -eq 500 -and $et -match '^\s*$|internal server error|An error has occurred'
                 if (-not $isRead) { $hard = $st -eq 429; $soft = $false }
+                Add-AsoApiMetric -Uri "$uri/$Cmdlet" -Method 'POST' -Status $st -Ms $sw.ElapsedMilliseconds -Retries ($try - 1) -TenantId $tid -Failed:(-not (($hard -and $try -le 4) -or ($soft -and $try -le 1) -or ($st -eq 401 -and -not $reauth)))
                 if ($st -eq 401 -and -not $reauth) {
                     $reauth = $true; (Get-AsoAuthState).Tokens.Remove("Ipps|$tid|$(if ($exo) { 'exo' } else { 'ipps' })")
                     $tok = Get-AsoIppsToken $Tenant $(if ($exo) { 'exo' } else { 'ipps' }); if ($tok) { $h.Authorization = "Bearer $($tok.AccessToken)"; continue }

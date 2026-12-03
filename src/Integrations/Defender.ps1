@@ -26,9 +26,10 @@ function Invoke-AsoMde {
         try {
             $p = @{ Method = $Method; Uri = $uri; Headers = $h; TimeoutSec = 120; ErrorAction = 'Stop' }
             if ($null -ne $json) { $p.Body = [Text.Encoding]::UTF8.GetBytes($json); $p.ContentType = 'application/json; charset=utf-8' }
-            return Invoke-RestMethod @p
+            $sw = [Diagnostics.Stopwatch]::StartNew(); $res = Invoke-RestMethod @p; Add-AsoApiMetric -Uri $uri -Method $Method -Status 200 -Ms $sw.ElapsedMilliseconds -Retries ($try - 1) -TenantId ([string]$Tenant.TenantId); return $res
         } catch {
             $sc = 0; try { $sc = [int]$_.Exception.Response.StatusCode } catch { }
+            Add-AsoApiMetric -Uri $uri -Method $Method -Status $sc -Ms $(if ($sw) { $sw.ElapsedMilliseconds } else { 0 }) -Retries ($try - 1) -TenantId ([string]$Tenant.TenantId) -Failed:(-not ($sc -in 429, 500, 502, 503, 504 -and $try -lt 5))
             $detail = ''; try { $detail = [string]$_.ErrorDetails.Message } catch { }
             if (($sc -eq 0 -or $sc -eq 404 -and $detail -notmatch 'indicator') -and $hostIdx -lt $script:AsoMdeHosts.Count - 1 -and $Path -notmatch '^https://') { $hostIdx++; continue }
             if ($sc -in 429, 500, 502, 503, 504 -and $try -lt 5) { $wait = 5 * $try; try { $ra = [int]$_.Exception.Response.Headers.RetryAfter.Delta.TotalSeconds; if ($ra -gt 0) { $wait = [math]::Min(60, $ra) } } catch { }; Start-Sleep -Seconds $wait; continue }

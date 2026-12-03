@@ -1003,4 +1003,34 @@ foreach ($f in @($apSave2.Keys)) { Set-Item "function:$f" -Value $apSave2[$f].Sc
 $c4b = $apX.Outcome -eq 'Failed' -and $apX.Created.name -eq 'P1' -and $apX.Detail -match 'Undo removes it' -and $apX2Err -match 'bad parameter'
 Write-Host ("API audit C1-C4: display-name injection blocked={0}; Purview write retries (New 5xx->checked, New 429->retried, Get 5xx->retried, Set 5xx->not re-sent, New 5xx not there->failed)={1}/{2}/{3}/{4}/{5}; removal copy before every remove={6}; deploy rule/label steps={7}; partly created policy recorded={8}" -f $c1Ok, $c2a, $c2b, $c2c, $c2d, $c2e, $c3Ok, $c4a, $c4b)
 if (-not ($c1Ok -and $c2Ok -and $c3Ok -and $c4a -and $c4b)) { Write-Host '  API audit C1-C4 check FAILED' -ForegroundColor Red; $fail++ }
+# ---- API audit 1.1.11 (H7, M1, M2, M3): token renewal on 401, network retry for reads only, throttled batch items together, API metrics ----
+$hxOrigH = $script:AsoHttpHandler; $script:AsoHttpHandler = $null; $hxTokOrig = Get-Item function:Get-AsoToken
+$script:hxN = @{}; $script:hxSleep = @(); $script:hxTok = 0
+function Get-AsoToken { param($Tenant, $Resource) $script:hxTok++; "tok$($script:hxTok)" }
+function Start-Sleep { param([double]$Seconds) $script:hxSleep += $Seconds }
+function Invoke-WebRequest {
+    param($Method, $Uri, $Headers, $UseBasicParsing, $ErrorAction, $TimeoutSec, $Body, $ContentType)
+    $k = ($Uri -split '\?')[0] -replace '.*/', ''; $script:hxN[$k] = 1 + [int]$script:hxN[$k]; $n = $script:hxN[$k]
+    if ($k -eq 'net' -and $n -le 2) { throw [Net.Http.HttpRequestException]::new('No such host is known.') }
+    if ($k -eq 'netpost') { throw [Net.Http.HttpRequestException]::new('The operation was canceled.') }
+    if ($k -eq 'auth401' -and $Headers.Authorization -eq 'Bearer tok1') { $m = [Net.Http.HttpResponseMessage]::new([Net.HttpStatusCode]401); [void]$m.Headers.TryAddWithoutValidation('request-id', 'rid-123'); throw [Microsoft.PowerShell.Commands.HttpResponseException]::new('x', $m) }
+    if ($k -eq '$batch') {
+        $ids = @(($Body | ConvertFrom-Json).requests | ForEach-Object { $_.id })
+        $resp = @($ids | ForEach-Object { if ($n -eq 1 -and $_ -in 'b', 'c') { @{ id = $_; status = 429; headers = @{ 'Retry-After' = $(if ($_ -eq 'b') { '7' } else { '5' }) } } } else { @{ id = $_; status = 200; body = @{ id = $_ } } } })
+        return [pscustomobject]@{ StatusCode = 200; Content = (@{ responses = $resp } | ConvertTo-Json -Depth 6) }
+    }
+    [pscustomobject]@{ StatusCode = 200; Content = '{"value":[{"id":"ok"}]}' }
+}
+$hxT = [pscustomobject]@{ TenantId = $pvT.TenantId; DisplayName = 'PV Test' }
+$m1a = @(Invoke-AsoGraph -Tenant $hxT -Uri 'https://graph.microsoft.com/v1.0/net?$filter=displayName eq ''Secret Name'''); $m1aN = $script:hxN['net']
+$m1bErr = ''; try { [void](Invoke-AsoHttp -Method POST -Uri 'https://graph.microsoft.com/v1.0/netpost' -Body @{}) } catch { $m1bErr = $_.Exception.Message }
+$m1Ok = $m1a.Count -eq 1 -and $m1aN -eq 3 -and $script:hxN['netpost'] -eq 1 -and $m1bErr -match '^HTTP 0 POST'
+$script:hxTok = 0; $h7 = @(Invoke-AsoGraph -Tenant $hxT -Uri '/auth401'); $h7Ok = $h7.Count -eq 1 -and $script:hxN['auth401'] -eq 2 -and $script:hxTok -eq 2
+$script:hxSleep = @(); $m2 = Invoke-AsoGraphBatch -Tenant $hxT -Requests @(@{ id = 'a'; url = '/x/a' }, @{ id = 'b'; url = '/x/b' }, @{ id = 'c'; url = '/x/c' })
+$m2Ok = $script:hxN['$batch'] -eq 2 -and @($script:hxSleep).Count -eq 1 -and $script:hxSleep[0] -eq 7 -and $m2['a'].id -eq 'a' -and $m2['b'].id -eq 'b' -and $m2['c'].id -eq 'c'
+$hxM = Get-AsoApiMetrics; $hxG = @($hxM.services | Where-Object service -eq 'Microsoft Graph')[0]; $hxJson = $hxM | ConvertTo-Json -Depth 5
+$m3Ok = $hxG.calls -ge 8 -and $hxG.network -ge 2 -and $hxG.errors4xx -ge 1 -and $hxG.retried -ge 3 -and $hxJson -notmatch 'Secret Name|tok\d|Bearer|filter' -and @($hxM.tenants | Where-Object tenant -eq 'PV Test').Count -eq 1 -and (Invoke-AsoApi -Method 'GET' -Path 'diagnostics/api' -Body $null -Query @{}).metrics.services.Count -ge 1
+Remove-Item function:Invoke-WebRequest, function:Start-Sleep; Set-Item function:Get-AsoToken -Value $hxTokOrig.ScriptBlock; $script:AsoHttpHandler = $hxOrigH
+Write-Host ("API audit H7/M1/M2/M3: 401 renews token once={0}; network error: GET retried, POST not={1}; throttled batch items re-sent together after one wait={2}; metrics without query/token={3}" -f $h7Ok, $m1Ok, $m2Ok, $m3Ok)
+if (-not ($h7Ok -and $m1Ok -and $m2Ok -and $m3Ok)) { Write-Host ("  API audit H7/M1/M2/M3 check FAILED: n=" + (($script:hxN.Keys | ForEach-Object { "$_=$($script:hxN[$_])" }) -join ',') + " sleep=$($script:hxSleep -join ',') tok=$($script:hxTok) g=$($hxG | ConvertTo-Json -Compress) m1b=$m1bErr") -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }
