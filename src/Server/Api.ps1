@@ -89,10 +89,10 @@ function Invoke-AsoTick {
         if (@($script:ActiveJobs | Where-Object { -not $_.Info.quiet }).Count -eq 0) { $script:Progress.value = 0 }
     }
     Start-AsoQueuedJobs
-    if ($script:ConsoleProc -and $script:ConsoleProc.HasExited) { $script:ConsoleProc = $null; if ($script:ConsoleOnExit) { $cb = $script:ConsoleOnExit; $script:ConsoleOnExit = $null; try { & $cb } catch { Write-AsoLog "Console exit hook: $($_.Exception.Message)" 'WARN' } } }
+    if ($script:ConsoleProc -and $script:ConsoleProc.HasExited) { $script:ConsoleProc = $null; $script:ConsoleCurTitle = $null; if ($script:ConsoleOnExit) { $cb = $script:ConsoleOnExit; $script:ConsoleOnExit = $null; try { & $cb } catch { Write-AsoLog "Console exit hook: $($_.Exception.Message)" 'WARN' } } }
     if (-not $script:ConsoleProc -and $script:ConsoleQueue.Count -gt 0) {
         $task = $script:ConsoleQueue.Dequeue()
-        try { $script:ConsoleProc = & $task.Action; $script:ConsoleOnExit = $task.OnExit; $script:QueueText = "Running: $($task.Title) ($($script:ConsoleQueue.Count) more queued)" }
+        try { $script:ConsoleCurTitle = $task.Title; $script:ConsoleProc = & $task.Action; $script:ConsoleOnExit = $task.OnExit; $script:QueueText = "Running: $($task.Title) ($($script:ConsoleQueue.Count) more queued)" }
         catch { $script:QueueText = "Failed to start $($task.Title): $($_.Exception.Message)"; Write-AsoLog "$($task.Title): $($_.Exception.Message)" 'ERROR' }
     } elseif (-not $script:ConsoleProc -and $script:QueueText -like 'Running*') { $script:QueueText = 'Console queue finished. Import the latest reports to see results on the dashboard.' }
     Invoke-AsoScheduler
@@ -396,7 +396,7 @@ function Invoke-AsoApi {
             $t = Get-AsoTenantsFromBody $Body; if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
             if (-not (Test-AsoConfirmed $Body 'DELETE')) { return New-AsoNeedConfirm -Typed 'DELETE' "Remove $($t.Count) customer(s) from ALSecuro and delete their stored data on this computer? Nothing changes in the tenants." }
             $bad = @(Remove-AsoCustomers -TenantIds @($t | ForEach-Object { $_.TenantId }) -DeleteData)
-            foreach ($c in $t) { if ($script:AsoDashFrag) { $script:AsoDashFrag.Remove([string]$c.TenantId) }; if ($script:AsoRowCache) { $script:AsoRowCache.Remove($c.TenantId) } }
+            foreach ($c in $t) { if ($script:AsoDashFrag) { $script:AsoDashFrag.Remove([string]$c.TenantId) }; if ($script:AsoRowCache) { $script:AsoRowCache.Remove($c.TenantId) }; if ($script:AutoAssessed) { $script:AutoAssessed.Remove($c.TenantId) } }
             $left = @(Get-AsoCustomers | Where-Object { $_.TenantId -in @($t | ForEach-Object { $_.TenantId }) })
             if ($left.Count) { return New-AsoErr "$($left.Count) customer(s) could not be removed (the customer list was busy). Try again." }
             return @{ ok = $true; message = "Removed $($t.Count) customer(s)." + $(if ($bad.Count) { " The stored data of $($bad.Count) could not be fully deleted because a running job still uses it - it is cleaned up automatically next time ALSecuro starts." } else { '' }) }
@@ -588,6 +588,8 @@ function Complete-AsoAzureAudit($Tenant) {
     $script:JobHistory.Insert(0, $info); if ($script:JobHistory.Count -gt 25) { $script:JobHistory.RemoveAt(25) }; Add-AsoJobHistoryPersisted $info
 }
 function Add-AsoAzureAuditTask($Tenant, [string[]]$Subs) {
+    $title = "Azure baseline - $($Tenant.DisplayName)"
+    if ($script:ConsoleCurTitle -eq $title -or @($script:ConsoleQueue | Where-Object { $_.Title -eq $title }).Count) { return }   # already running or waiting: one Azure baseline per customer at a time
     $tt = $Tenant; $s = $Subs
     $sb = { Start-AsoAzureAudit -Tenant $tt -SubscriptionIds $s }.GetNewClosure(); $ex = { Complete-AsoAzureAudit $tt }.GetNewClosure()
     Add-AsoConsoleTask "Azure baseline - $($tt.DisplayName)" $sb $ex
@@ -602,6 +604,18 @@ function Get-AsoPurviewLogInfoFile([string]$File) {
     [pscustomobject]@{ done = ($raw -match '##DONE##'); text = (($raw -replace '##DONE##', '').Trim()) }
 }
 
+function Get-AsoAssessInFlight {
+    # tenant id -> sections that a queued or running assessment job will read (from the job list itself, so nothing can stay 'busy' after a crash)
+    $m = @{}
+    foreach ($j in @($script:ActiveJobs | Where-Object { $_.Name -like 'Assessment*' -and $_.Arguments })) {
+        foreach ($t in @($j.Arguments.Tenants)) {
+            $k = ([string]$t.TenantId).ToLowerInvariant(); if (-not $m[$k]) { $m[$k] = @{} }
+            $s = if ($j.Arguments.IdsBy -and $j.Arguments.IdsBy.ContainsKey($t.TenantId)) { @($j.Arguments.IdsBy[$t.TenantId]) } else { @($j.Arguments.Ids) }
+            foreach ($x in $s) { $m[$k][[string]$x] = $true }
+        }
+    }
+    $m
+}
 function Api-Assess($Body) {
     $targets = @(Get-AsoTenantsFromBody $Body); if (-not $targets.Count) { return New-AsoErr 'Select customers (or choose all).' }
     $ids = @($Body.ids | Where-Object { $_ }); if (-not $ids.Count) { $ids = @(Get-AsoAssessmentCatalog | ForEach-Object { $_.Id }) }
@@ -621,6 +635,15 @@ function Api-Assess($Body) {
         }
         $targets = @($keepT); if (-not $targets.Count) { return @{ ok = $true } }
     }
+    # never assess the same customer + section twice at the same time (sign-in follow-up, new-customer run, auto-refresh and Refresh now used to overlap and ran everything again)
+    $busy = Get-AsoAssessInFlight; $skipped = @()
+    $keep2 = @(); foreach ($t in $targets) {
+        $want = if ($idsBy.ContainsKey($t.TenantId)) { @($idsBy[$t.TenantId]) } else { @($ids) }
+        $run = $busy[([string]$t.TenantId).ToLowerInvariant()]; if ($run) { $want = @($want | Where-Object { -not $run.ContainsKey($_) }) }
+        if ($want.Count) { $idsBy[$t.TenantId] = $want; $keep2 += $t } else { $skipped += $t.DisplayName }
+    }
+    $targets = @($keep2)
+    if (-not $targets.Count) { return @{ ok = $true; message = "Already being assessed: $($skipped -join ', '). The results appear when that run finishes." } }
     if (-not $auto) { $script:Progress.value = 0 }
     [void](Add-AsoWebJob -Quiet:$auto -Name $(if ($auto) { 'Assessment (auto-refresh)' } else { 'Assessment' }) -Arguments @{ Tenants = @($targets); Ids = @($ids); IdsBy = $idsBy; Auto = $auto } -Script {
             $cfg = Get-AsoConfig; $n = @($AsoArgs.Tenants).Count; $i = 0
@@ -656,7 +679,8 @@ function Api-Assess($Body) {
                     # The full 47-control Azure baseline runs hidden in the background for customers with subscriptions and an Azure sign-in (auto runs only when the last report is older than azureAuditHours).
                     if ($t -and [int]$t.AzureSubCount -gt 0 -and (Test-AsoSignedIn -Tenant $t -Client Arm) -and (Test-Path (Join-Path (Get-AsoAzureDir) 'Invoke-AzureSecurityAudit.ps1'))) {
                         $last = Get-ChildItem (Join-Path (Get-AsoTenantDir $t.TenantId) 'azure') -Filter 'AzureSecurityAudit_*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-                        if (-not $pc.auto -or -not $last -or ((Get-Date) - $last.LastWriteTime).TotalHours -ge $hrs) { Add-AsoAzureAuditTask $t @(); $n++ }
+                        $minH = if ($pc.auto) { $hrs } else { 0.5 }   # a manual run after a fresh baseline (e.g. right after the sign-in) does not start the same 47 checks again
+                        if (-not $last -or ((Get-Date) - $last.LastWriteTime).TotalHours -ge $minH) { Add-AsoAzureAuditTask $t @(); $n++ }
                     }
                 }
             }

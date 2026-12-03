@@ -64,11 +64,11 @@ $script:AsoSectionScopes = @{
     Vulnerabilities   = @('ThreatHunting.Read.All')
     UsersInventory    = @('User.Read.All', 'AuditLog.Read.All', 'Reports.Read.All', 'RoleManagement.Read.Directory', 'IdentityRiskyUser.Read.All', 'IdentityRiskEvent.Read.All')
     Guests            = @('User.Read.All', 'AuditLog.Read.All', 'GroupMember.Read.All', 'RoleManagement.Read.Directory')
-    IntuneConfig      = @('DeviceManagementConfiguration.Read.All', 'DeviceManagementApps.Read.All', 'DeviceManagementServiceConfig.Read.All', 'DeviceManagementRBAC.Read.All', 'Group.Read.All')
+    IntuneConfig      = @('DeviceManagementConfiguration.Read.All', 'DeviceManagementApps.Read.All', 'DeviceManagementServiceConfig.Read.All', 'DeviceManagementRBAC.Read.All', 'Group.Read.All', 'DeviceManagementScripts.Read.All')
     Exchange          = @('User.Read.All')   # Exchange itself is read with the Exchange / Purview sign-in
     Purview           = @('User.Read.All')   # read with the Purview sign-in
     Defender          = @('ThreatHunting.Read.All', 'DeviceManagementManagedDevices.Read.All')   # indicators: Defender for Endpoint API (ALSecuro apps v6)
-    InvIntune         = @('DeviceManagementConfiguration.Read.All', 'DeviceManagementApps.Read.All', 'DeviceManagementServiceConfig.Read.All')
+    InvIntune         = @('DeviceManagementConfiguration.Read.All', 'DeviceManagementApps.Read.All', 'DeviceManagementServiceConfig.Read.All', 'DeviceManagementScripts.Read.All')
     InvConditionalAccess = @('Policy.Read.All', 'Application.Read.All')
     PurviewLabels     = @('InformationProtectionPolicy.Read', 'RecordsManagement.Read.All')
     PimPolicy         = @('RoleManagementPolicy.Read.Directory', 'Policy.Read.All')
@@ -77,10 +77,10 @@ $script:AsoSectionScopes = @{
     InvApplications   = @('Application.Read.All')
     InvDevices        = @('Device.Read.All', 'DeviceManagementManagedDevices.Read.All')
     # policy compare / deploy preview (reads what is deployed)
-    PolicyRead        = @('Policy.Read.All', 'Application.Read.All', 'Group.Read.All', 'DeviceManagementConfiguration.Read.All', 'DeviceManagementApps.Read.All', 'DeviceManagementServiceConfig.Read.All')
+    PolicyRead        = @('Policy.Read.All', 'Application.Read.All', 'Group.Read.All', 'DeviceManagementConfiguration.Read.All', 'DeviceManagementApps.Read.All', 'DeviceManagementServiceConfig.Read.All', 'DeviceManagementScripts.Read.All')
     DriftWatch        = @('Policy.Read.All', 'Application.Read.All', 'Group.Read.All', 'DeviceManagementConfiguration.Read.All', 'DeviceManagementServiceConfig.Read.All', 'SharePointTenantSettings.Read.All')
     # configuration backup / golden snapshot: everything Clone & Backup can read (tenant-wide settings, every Intune policy type, scope tags, device categories)
-    BackupRead        = @('Policy.Read.All', 'Application.Read.All', 'Group.Read.All', 'DeviceManagementConfiguration.Read.All', 'DeviceManagementApps.Read.All', 'DeviceManagementServiceConfig.Read.All', 'DeviceManagementRBAC.Read.All', 'DeviceManagementManagedDevices.Read.All', 'SharePointTenantSettings.Read.All', 'RoleManagementPolicy.Read.Directory')
+    BackupRead        = @('Policy.Read.All', 'Application.Read.All', 'Group.Read.All', 'DeviceManagementConfiguration.Read.All', 'DeviceManagementApps.Read.All', 'DeviceManagementServiceConfig.Read.All', 'DeviceManagementRBAC.Read.All', 'DeviceManagementManagedDevices.Read.All', 'SharePointTenantSettings.Read.All', 'RoleManagementPolicy.Read.Directory', 'DeviceManagementScripts.Read.All')
 }
 function Get-AsoAllReadScopes {
     <# Every READ-ONLY scope ALSecuro uses (all assessments, inventory, compare / preview). Asked ONCE at onboarding so no section interrupts the operator later. Never contains a write scope.
@@ -127,8 +127,8 @@ $script:AsoWriteScopeByType = @{
     AutopilotProfile          = @('DeviceManagementServiceConfig.ReadWrite.All')
     EnrollmentConfiguration   = @('DeviceManagementServiceConfig.ReadWrite.All')
     NotificationTemplate      = @('DeviceManagementServiceConfig.ReadWrite.All')
-    PlatformScript            = @('DeviceManagementConfiguration.ReadWrite.All')
-    HealthScript              = @('DeviceManagementConfiguration.ReadWrite.All')
+    PlatformScript            = @('DeviceManagementConfiguration.ReadWrite.All', 'DeviceManagementScripts.ReadWrite.All')
+    HealthScript              = @('DeviceManagementConfiguration.ReadWrite.All', 'DeviceManagementScripts.ReadWrite.All')
     DriverUpdateProfile       = @('DeviceManagementConfiguration.ReadWrite.All')
     UpdateRing                = @('DeviceManagementConfiguration.ReadWrite.All')
     Group                     = @('Group.ReadWrite.All')
@@ -143,7 +143,7 @@ $script:AsoWriteScopeByType = @{
     IntuneIntent              = @('DeviceManagementConfiguration.ReadWrite.All')
     AppProtectionWindows      = @('DeviceManagementApps.ReadWrite.All')
     AppConfigManaged          = @('DeviceManagementApps.ReadWrite.All')
-    MacScript                 = @('DeviceManagementConfiguration.ReadWrite.All')
+    MacScript                 = @('DeviceManagementConfiguration.ReadWrite.All', 'DeviceManagementScripts.ReadWrite.All')
     FeatureUpdateProfile      = @('DeviceManagementConfiguration.ReadWrite.All')
     QualityUpdateProfile      = @('DeviceManagementConfiguration.ReadWrite.All')
     AssignmentFilter          = @('DeviceManagementConfiguration.ReadWrite.All')
@@ -350,6 +350,7 @@ function Invoke-AsoBrowserSignIn {
         throw "Microsoft did not issue the token: $($d.Substring(0, [math]::Min(300, $d.Length)))"
     }
     if (-not $tokRes) { throw 'Microsoft did not issue the token (no answer from the token service).' }
+    $tokRes | Add-Member -NotePropertyName client_id -NotePropertyValue $ClientId -Force   # a refresh token only works with the app that issued it: the session remembers it
     $tokRes
 }
 
@@ -376,7 +377,7 @@ function Connect-AsoTenant {
     $id = ConvertFrom-AsoJwt $tok.id_token
     if (-not $id.tid) { throw 'Sign-in did not return a tenant id.' }
     $tid = $id.tid.ToLowerInvariant()
-    $state.Sessions["Graph|$tid"] = @{ RefreshToken = $tok.refresh_token; Account = [string]$id.preferred_username; HomeTenantId = $tid; Scopes = @(([string]$tok.scope) -split ' ' | Where-Object { $_ -and $_ -notin 'openid', 'profile', 'offline_access', 'email' }) }
+    $state.Sessions["Graph|$tid"] = @{ RefreshToken = $tok.refresh_token; ClientId = [string]$tok.client_id; Account = [string]$id.preferred_username; HomeTenantId = $tid; Scopes = @(([string]$tok.scope) -split ' ' | Where-Object { $_ -and $_ -notin 'openid', 'profile', 'offline_access', 'email' }) }
     $state.Tokens["Graph|$tid|graph"] = @{ AccessToken = $tok.access_token; Expires = (Get-Date).AddSeconds([int]$tok.expires_in - 120) }
     $state.NeedsReauth.Remove("Graph|$tid"); Save-AsoTokenCache
     $org = (Invoke-RestMethod -Uri 'https://graph.microsoft.com/v1.0/organization?$select=id,displayName,verifiedDomains' -Headers @{ Authorization = "Bearer $($tok.access_token)" }).value | Select-Object -First 1
@@ -398,7 +399,7 @@ function Connect-AsoPartner {
     $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Graph') -Scopes $scopes -Authority 'organizations' -LoginHint $LoginHint
     $id = ConvertFrom-AsoJwt $tok.id_token
     $ptid = $id.tid.ToLowerInvariant()
-    $state.Sessions["Graph|$ptid"] = @{ RefreshToken = $tok.refresh_token; Account = [string]$id.preferred_username; HomeTenantId = $ptid }
+    $state.Sessions["Graph|$ptid"] = @{ RefreshToken = $tok.refresh_token; ClientId = [string]$tok.client_id; Account = [string]$id.preferred_username; HomeTenantId = $ptid }
     $state.Tokens["Graph|$ptid|graph"] = @{ AccessToken = $tok.access_token; Expires = (Get-Date).AddSeconds([int]$tok.expires_in - 120) }
     $state.NeedsReauth.Remove("Graph|$ptid"); Save-AsoTokenCache
     $h = @{ Authorization = "Bearer $($tok.access_token)" }
@@ -439,7 +440,7 @@ function Connect-AsoTenantWrite {
     $tid = $TenantId.ToLowerInvariant()
     $granted = @(([string]$tok.scope) -split ' ' | ForEach-Object { $_ -replace '^https://graph\.microsoft\.com/', '' } | Where-Object { $_ -and $_ -notin 'openid', 'profile', 'offline_access', 'email' })
     $prevS = @(); try { $prevS = @($state.Sessions["GraphWrite|$tid"].Scopes) } catch { }
-    $state.Sessions["GraphWrite|$tid"] = @{ RefreshToken = $tok.refresh_token; Account = [string]$id.preferred_username; HomeTenantId = [string]$id.tid; Scopes = @($prevS + $granted | Where-Object { $_ } | Select-Object -Unique) }
+    $state.Sessions["GraphWrite|$tid"] = @{ RefreshToken = $tok.refresh_token; ClientId = [string]$tok.client_id; Account = [string]$id.preferred_username; HomeTenantId = [string]$id.tid; Scopes = @($prevS + $granted | Where-Object { $_ } | Select-Object -Unique) }
     $state.Tokens.Remove("GraphWrite|$tid|graphwrite")   # the next token is redeemed with .default: it carries EVERY permission consented so far
     $grantedL = @($granted | ForEach-Object { $_.ToLowerInvariant() }); $miss = @($want | Where-Object { $_.ToLowerInvariant() -notin $grantedL })
     Write-AsoLog "WRITE sign-in for tenant $tid as $($id.preferred_username); granted: $($granted -join ', ')$(if ($miss.Count) { '; NOT granted: ' + ($miss -join ', ') })" 'WARN'
@@ -467,7 +468,7 @@ function Connect-AsoAzure {
         $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Arm') -Scopes $scopes -Authority $TenantId -LoginHint $LoginHint -Prompt $(if ($LoginHint) { '' } else { 'select_account' })
     }
     $id = ConvertFrom-AsoJwt $tok.id_token
-    $state.Sessions["Arm|$($TenantId.ToLowerInvariant())"] = @{ RefreshToken = $tok.refresh_token; Account = [string]$id.preferred_username; HomeTenantId = [string]$id.tid }
+    $state.Sessions["Arm|$($TenantId.ToLowerInvariant())"] = @{ RefreshToken = $tok.refresh_token; ClientId = [string]$tok.client_id; Account = [string]$id.preferred_username; HomeTenantId = [string]$id.tid }
     $state.Tokens["Arm|$($TenantId.ToLowerInvariant())|arm"] = @{ AccessToken = $tok.access_token; Expires = (Get-Date).AddSeconds([int]$tok.expires_in - 120) }
     Write-AsoLog "Azure sign-in for tenant $TenantId as $($id.preferred_username)"
     $id.preferred_username
@@ -480,7 +481,7 @@ function Connect-AsoPartnerAzure {
     $state = Get-AsoAuthState; $client = if ($Write) { 'ArmWrite' } else { 'Arm' }
     $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId $client) -Scopes @('https://management.azure.com/user_impersonation') -Authority $PartnerTenantId -LoginHint $LoginHint -Prompt $(if ($LoginHint) { '' } else { 'select_account' }) -StepTitle 'Azure connected for your GDAP customers' -StepText 'ALSecuro now checks which customers have Azure subscriptions. You can close this tab.'
     $id = ConvertFrom-AsoJwt $tok.id_token; $ptid = ([string]$id.tid).ToLowerInvariant()
-    $state.Sessions["$client|$ptid"] = @{ RefreshToken = $tok.refresh_token; Account = [string]$id.preferred_username; HomeTenantId = $ptid }
+    $state.Sessions["$client|$ptid"] = @{ RefreshToken = $tok.refresh_token; ClientId = [string]$tok.client_id; Account = [string]$id.preferred_username; HomeTenantId = $ptid }
     $state.Tokens["$client|$ptid|$($client.ToLowerInvariant())"] = @{ AccessToken = $tok.access_token; Expires = (Get-Date).AddSeconds([int]$tok.expires_in - 120) }
     Write-AsoLog "Partner Azure $(if ($Write) { 'WRITE ' })sign-in in tenant $ptid as $($id.preferred_username)"
     $ptid
@@ -504,7 +505,7 @@ function Connect-AsoIpps {
     if (-not $tok) { $tok = Invoke-AsoBrowserSignIn -ClientId $script:AsoIppsClient -Scopes @($script:AsoIppsScope) -Authority $TenantId -LoginHint $LoginHint -Prompt 'select_account' -RedirectNoSlash -StepTitle $StepTitle -StepText $txt }
     $state = Get-AsoAuthState; $tid = $TenantId.ToLowerInvariant()
     $acct = ''; try { $acct = [string](ConvertFrom-AsoJwt $tok.id_token).preferred_username } catch { }
-    $state.Sessions["Ipps|$tid"] = @{ RefreshToken = $tok.refresh_token; Account = $acct; HomeTenantId = $tid }
+    $state.Sessions["Ipps|$tid"] = @{ RefreshToken = $tok.refresh_token; ClientId = [string]$tok.client_id; Account = $acct; HomeTenantId = $tid }
     $state.Tokens["Ipps|$tid|ipps"] = @{ AccessToken = $tok.access_token; Expires = (Get-Date).AddSeconds([int]$tok.expires_in - 120) }
     $state.Remove("IppsSilentWhy|$tid"); Save-AsoTokenCache
     Write-AsoLog "Exchange / Purview (Security & Compliance) sign-in for tenant $TenantId"
@@ -592,14 +593,14 @@ function Get-AsoToken {
     $sessKey = "$client|$tid"
     if (-not $sess -and $Tenant.Via -and $client -in 'Graph', 'Arm', 'ArmWrite') { $k2 = "$client|$(([string]$Tenant.Via).ToLowerInvariant())"; if ($state.Sessions[$k2]) { $sessKey = $k2; $sess = $state.Sessions[$k2] } }
     $fromGraph = $false
-    if (-not $sess -and $client -eq 'Arm') { $gs = Get-AsoArmFallbackSession $Tenant; if ($gs) { $sess = @{ RefreshToken = $gs.RefreshToken; Account = $gs.Account; HomeTenantId = $gs.HomeTenantId }; $fromGraph = $true } }
+    if (-not $sess -and $client -eq 'Arm') { $gs = Get-AsoArmFallbackSession $Tenant; if ($gs) { $sess = @{ RefreshToken = $gs.RefreshToken; Account = $gs.Account; HomeTenantId = $gs.HomeTenantId; ClientId = [string]$gs.ClientId }; $fromGraph = $true } }
     if (-not $sess) { throw $(if ($client -eq 'GraphWrite') { "NotSignedIn: changes are not enabled for '$($Tenant.DisplayName)'. Use 'Enable changes' first." } else { "NotSignedIn: no active $client sign-in for '$($Tenant.DisplayName)'. Use Sign in." }) }
 
     $scope = if ($Resource -in 'arm', 'armwrite') { 'https://management.azure.com/.default' } elseif ($Resource -in 'mde', 'mdewrite') { 'https://api.securitycenter.microsoft.com/.default' } else { 'https://graph.microsoft.com/.default' }
     $ProgressPreference = 'SilentlyContinue'
     try {
-        $r = Invoke-RestMethod -TimeoutSec 30 -Method Post -Uri "https://login.microsoftonline.com/$authority/oauth2/v2.0/token" -Body @{
-            client_id = (Get-AsoClientId $client); grant_type = 'refresh_token'; refresh_token = $sess.RefreshToken; scope = "$scope offline_access" }
+        $r = Invoke-AsoRefreshToken -Session $sess -Client $client -Authority $authority -Scope "$scope offline_access"
+        if ($sessKey -and $state.Sessions[$sessKey] -and -not $state.Sessions[$sessKey].ClientId -and $sess.ClientId) { $state.Sessions[$sessKey].ClientId = $sess.ClientId; if ($client -eq 'Graph') { Save-AsoTokenCache } }
     } catch {
         $detail = ''; try { $detail = [string]$_.ErrorDetails.Message } catch { }
         if ($Resource -in 'mde', 'mdewrite') {
@@ -644,7 +645,7 @@ function Get-AsoToken {
         throw
     }
     if ($r.refresh_token -and $r.refresh_token -ne $sess.RefreshToken) { $sess.RefreshToken = $r.refresh_token; if ($client -eq 'Graph') { Save-AsoTokenCache } }
-    if ($fromGraph) { $state.Sessions["Arm|$tid"] = @{ RefreshToken = $(if ($r.refresh_token) { $r.refresh_token } else { $sess.RefreshToken }); Account = $sess.Account; HomeTenantId = $sess.HomeTenantId }; Write-AsoLog "Azure read access for '$($Tenant.DisplayName)' taken from the customer sign-in (no extra Azure sign-in)" }
+    if ($fromGraph) { $state.Sessions["Arm|$tid"] = @{ RefreshToken = $(if ($r.refresh_token) { $r.refresh_token } else { $sess.RefreshToken }); Account = $sess.Account; HomeTenantId = $sess.HomeTenantId; ClientId = [string]$sess.ClientId }; Write-AsoLog "Azure read access for '$($Tenant.DisplayName)' taken from the customer sign-in (no extra Azure sign-in)" }
     $state.NeedsReauth.Remove($sessKey); $state.NeedsConsent.Remove($tid)
     $state.Tokens[$cacheKey] = @{ AccessToken = $r.access_token; Expires = (Get-Date).AddSeconds([int]$r.expires_in - 120) }
     $r.access_token
@@ -657,7 +658,7 @@ function Test-AsoPartnerSession {
     $c = $script:AsoPartnerCheck[$SessionKey]; if ($c -and ((Get-Date) - $c.at).TotalMinutes -lt 2) { return $c.why }
     $ptid = ($SessionKey -split '\|', 2)[1]; $why = ''
     try {
-        $r = Invoke-RestMethod -TimeoutSec 30 -Method Post -Uri "https://login.microsoftonline.com/$ptid/oauth2/v2.0/token" -Body @{ client_id = (Get-AsoClientId $Client); grant_type = 'refresh_token'; refresh_token = $Session.RefreshToken; scope = 'https://graph.microsoft.com/.default offline_access' }
+        $r = Invoke-RestMethod -TimeoutSec 30 -Method Post -Uri "https://login.microsoftonline.com/$ptid/oauth2/v2.0/token" -Body @{ client_id = $(if ($Session.ClientId) { [string]$Session.ClientId } else { Get-AsoClientId $Client }); grant_type = 'refresh_token'; refresh_token = $Session.RefreshToken; scope = 'https://graph.microsoft.com/.default offline_access' }
         if ($r.refresh_token) { $Session.RefreshToken = $r.refresh_token; Save-AsoTokenCache }
     } catch {
         $d = ''; try { $d = [string]$_.ErrorDetails.Message } catch { }; if (-not $d) { $d = [string]$_.Exception.Message }
@@ -677,6 +678,30 @@ function Remove-AsoTenantSessions {
         foreach ($h in @($s.Sessions, $s.Tokens, $s.NeedsReauth, $s.NeedsConsent)) { if ($null -eq $h) { continue }; foreach ($k in @($h.Keys)) { $p = ([string]$k).Split('|'); $kt = if ($p.Count -ge 2) { $p[1] } else { $p[0] }; if ($kt.ToLowerInvariant() -eq $id) { $h.Remove($k); $n++ } } }
     }
     if ($n) { try { Save-AsoTokenCache } catch { } }
+}
+function Get-AsoRefreshClients([string]$Client) {
+    # app ids a session of this kind can have been issued with: the configured one first, then the ALSecuro apps (even when switched off in config/app.json), then the Microsoft fallback
+    $own = @(); foreach ($n in $(if ($Client -in 'GraphWrite', 'ArmWrite', 'MdeWrite') { 'enforceAppId', 'assessmentAppId' } else { 'assessmentAppId', 'enforceAppId' })) { $v = [string](Get-AsoLocalSetting $n ''); if ($v) { $own += $v }; $e = (Get-AsoConfig).entraApps; if ($e -and $e.PSObject.Properties[$n] -and $e.$n) { $own += [string]$e.$n } }
+    @(@(Get-AsoClientId $Client) + $own + @($script:AsoClients.Graph, $script:AsoClients.Arm) | Where-Object { $_ } | Select-Object -Unique)
+}
+function Invoke-AsoRefreshToken {
+    <# Redeems a refresh token with the app that issued it. A session saved before ALSecuro remembered the app (or after config/app.json changed) does not know it:
+       then the known clients are tried in turn, and the one that works is stored on the session. #>
+    param([Parameter(Mandatory)]$Session, [string]$Client, [string]$Authority, [string]$Scope)
+    $cands = if ($Session.ClientId) { @([string]$Session.ClientId) } else { Get-AsoRefreshClients $Client }
+    $last = $null
+    foreach ($cid in $cands) {
+        try {
+            $r = Invoke-RestMethod -TimeoutSec 30 -Method Post -Uri "https://login.microsoftonline.com/$Authority/oauth2/v2.0/token" -Body @{ client_id = $cid; grant_type = 'refresh_token'; refresh_token = $Session.RefreshToken; scope = $Scope }
+            if (-not $Session.ClientId) { $Session.ClientId = $cid; if ($cid -ne $cands[0]) { Write-AsoLog "Sign-in renewed with app $cid (the app that issued it) - remembered for next time" 'INFO' } }
+            return $r
+        } catch {
+            $last = $_; $d = ''; try { $d = [string]$_.ErrorDetails.Message } catch { }
+            # only 'wrong app for this token' errors try the next client; anything else (expired, MFA, Conditional Access...) is the real answer
+            if ($Session.ClientId -or $d -notmatch 'AADSTS(65001|70000|700016|7000218|70002|50011|90094|650057)|unauthorized_client|invalid_client') { throw }
+        }
+    }
+    throw $last
 }
 function Disconnect-AsoAll { $s = Get-AsoAuthState; $s.Sessions.Clear(); $s.Tokens.Clear(); $s.NeedsReauth.Clear(); $s.NeedsConsent.Clear(); Clear-AsoTokenCache; Write-AsoLog 'All sessions cleared (including remembered sign-ins)' }
 
@@ -710,7 +735,7 @@ function Restore-AsoTokenCache {
     try {
         $sec = ConvertTo-SecureString ([IO.File]::ReadAllText($f).Trim())
         $json = ConvertFrom-SecureString $sec -AsPlainText; $o = $json | ConvertFrom-Json; $st = Get-AsoAuthState; $n = 0
-        foreach ($p in $o.PSObject.Properties) { $st.Sessions[$p.Name] = @{ RefreshToken = [string]$p.Value.RefreshToken; Account = [string]$p.Value.Account; HomeTenantId = [string]$p.Value.HomeTenantId; Scopes = @($p.Value.Scopes | Where-Object { $_ }) }; $n++ }
+        foreach ($p in $o.PSObject.Properties) { $st.Sessions[$p.Name] = @{ RefreshToken = [string]$p.Value.RefreshToken; Account = [string]$p.Value.Account; HomeTenantId = [string]$p.Value.HomeTenantId; Scopes = @($p.Value.Scopes | Where-Object { $_ }); ClientId = [string]$p.Value.ClientId }; $n++ }
         Write-AsoLog "Restored $n remembered sign-in(s)"; $n
     } catch { Write-AsoLog "Remembered sign-ins could not be read (different Windows user or corrupted): $($_.Exception.Message)" 'WARN'; 0 }
 }
@@ -746,7 +771,7 @@ function Grant-AsoConsent {
         # so no customer session is stored that could expire later without a way to renew it.
         $state.Sessions.Remove("Graph|$tid"); $state.NeedsReauth.Remove("Graph|$tid")
     } else {
-        $state.Sessions["$Kind|$tid"] = @{ RefreshToken = $tok.refresh_token; Account = [string]$id.preferred_username; HomeTenantId = [string]$id.tid }
+        $state.Sessions["$Kind|$tid"] = @{ RefreshToken = $tok.refresh_token; ClientId = [string]$tok.client_id; Account = [string]$id.preferred_username; HomeTenantId = [string]$id.tid }
     }
     $state.Tokens["$Kind|$tid|$res"] = @{ AccessToken = $tok.access_token; Expires = (Get-Date).AddSeconds([int]$tok.expires_in - 120) }
     $state.NeedsConsent.Remove($tid); $state.NeedsReauth.Remove("$Kind|$tid"); if ($Kind -eq 'Graph') { Save-AsoTokenCache }
@@ -759,7 +784,7 @@ function Connect-AsoAzureWrite {
     $state = Get-AsoAuthState; $tid = $TenantId.ToLowerInvariant()
     $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'ArmWrite') -Scopes @('https://management.azure.com/user_impersonation') -Authority $TenantId -LoginHint $LoginHint -Prompt $(if ($LoginHint) { '' } else { 'select_account' })
     $id = ConvertFrom-AsoJwt $tok.id_token
-    $state.Sessions["ArmWrite|$tid"] = @{ RefreshToken = $tok.refresh_token; Account = [string]$id.preferred_username; HomeTenantId = [string]$id.tid }
+    $state.Sessions["ArmWrite|$tid"] = @{ RefreshToken = $tok.refresh_token; ClientId = [string]$tok.client_id; Account = [string]$id.preferred_username; HomeTenantId = [string]$id.tid }
     $state.Tokens["ArmWrite|$tid|armwrite"] = @{ AccessToken = $tok.access_token; Expires = (Get-Date).AddSeconds([int]$tok.expires_in - 120) }
     Write-AsoLog "Azure WRITE sign-in for tenant $tid as $($id.preferred_username)" 'WARN'
     $id.preferred_username

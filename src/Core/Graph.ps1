@@ -88,7 +88,8 @@ function Invoke-AsoGraphBatch {
                 continue
             }
             $b = if ([int]$rr.status -ge 200 -and [int]$rr.status -lt 300) { $rr.body } else { $null }
-            if (-not $b -and [int]$rr.status -notin 404, 410) {
+            $segNa = $false; if ([int]$rr.status -eq 400) { try { $segNa = [string]$rr.body.error.message -match 'Resource not found for the segment' } catch { } }   # the object type has no such sub-resource (e.g. installSummary of a web link / store app): nothing to read, not a refusal
+            if (-not $b -and [int]$rr.status -notin 404, 410 -and -not $segNa) {
                 # a refused item (403 role, 401...) must not silently become "nothing there": Add-AsoSafe turns these into a note and a Partial status
                 $em = ''; try { $em = [string]$rr.body.error.message } catch { }
                 if ($null -eq $script:AsoBatchFailures) { $script:AsoBatchFailures = New-Object System.Collections.Generic.List[string] }

@@ -60,6 +60,8 @@ function Merge-AsoAppConfig {
         foreach ($p in $Old.$sec.PSObject.Properties) { if ($p.Name -notlike '_*') { $New.$sec | Add-Member -NotePropertyName $p.Name -NotePropertyValue $p.Value -Force } }
     }
     if ($Old.entraApps -and $Old.entraApps.assessmentAppId -and -not ($New.entraApps -and $New.entraApps.assessmentAppId)) { $New | Add-Member -NotePropertyName entraApps -NotePropertyValue $Old.entraApps -Force }
+    # whether this installation signs in with its own ALSecuro apps is ITS choice: an update must never switch the client (every remembered sign-in would fail with AADSTS65001)
+    if ($Old.entraApps -and $null -ne $Old.entraApps.enabled -and $New.entraApps) { $New.entraApps | Add-Member -NotePropertyName enabled -NotePropertyValue ([bool]$Old.entraApps.enabled) -Force }
     if ($Old.policySources) {
         $ids = @(@($New.policySources) | ForEach-Object { [string]$_.id })
         $extra = @(@($Old.policySources) | Where-Object { $_.id -and [string]$_.id -notin $ids })

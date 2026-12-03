@@ -44,7 +44,7 @@ function Save-AsoAppConfig {
     # writes the IDs into config/app.json of the program folder so the publisher can commit them (best effort)
     param([string]$AssessmentAppId, [string]$EnforceAppId, [string]$TenantId, [int]$Version)
     $f = Join-Path (Get-AsoRoot) 'config/app.json'; $o = Read-AsoJson $f; if (-not $o) { return }
-    $ea = [ordered]@{ _comment = [string]$o.entraApps._comment; assessmentAppId = $AssessmentAppId; enforceAppId = $EnforceAppId; tenantId = $TenantId; appsVersion = $Version }
+    $ea = [ordered]@{ _comment = [string]$o.entraApps._comment; enabled = $(if ($o.entraApps -and $null -ne $o.entraApps.enabled) { [bool]$o.entraApps.enabled } else { $true }); assessmentAppId = $AssessmentAppId; enforceAppId = $EnforceAppId; tenantId = $TenantId; appsVersion = $Version }
     $o | Add-Member -NotePropertyName entraApps -NotePropertyValue ([pscustomobject]$ea) -Force
     try { [IO.File]::WriteAllText($f, ($o | ConvertTo-Json -Depth 12), (New-Object Text.UTF8Encoding($false))) } catch { Write-AsoLog "Could not write the app IDs to config/app.json: $($_.Exception.Message)" 'WARN' }
 }

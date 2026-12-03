@@ -708,6 +708,20 @@ $pwReg = @(Get-AsoTSettingRegistry | Where-Object { $_.path -like '*deviceRegist
 $pwOk = ($pwB.Count -eq 5) -and ($pwB.localAdminPassword.isEnabled -eq $true) -and ($pwB.userDeviceQuota -eq 20) -and ($pwB.azureADJoin.allowedToJoin.'@odata.type' -like '*noDevice*') -and -not $pwB.Contains('id') -and $pwReg -eq 2 -and (Get-AsoCloneType 'DeviceRegistration').Update -eq 'PUT'
 Write-Host ("PUT-only settings: whole body keys={0}, change applied={1}, registry entries={2}, clone PUT={3}" -f $pwB.Count, $pwB.localAdminPassword.isEnabled, $pwReg, (Get-AsoCloneType 'DeviceRegistration').Update)
 if (-not $pwOk) { Write-Host '  PUT-only settings FAILED' -ForegroundColor Red; $fail++ }
+# ---- sign-in renewal uses the app that issued the token (an update that switched the client caused AADSTS65001 for every remembered sign-in) ----
+$rtCalls = New-Object System.Collections.Generic.List[string]; $rtGood = 'aaaaaaaa-1111-4111-8111-00000000a55e'
+Set-AsoLocalSetting 'assessmentAppId' $rtGood
+function Invoke-RestMethod { param($Uri, $Method, $Body, $TimeoutSec) $rtCalls.Add([string]$Body.client_id); if ($Body.client_id -ne $rtGood) { $e = [System.Management.Automation.ErrorRecord]::new([Exception]::new('400'), 'x', 'InvalidOperation', $null); $e.ErrorDetails = [System.Management.Automation.ErrorDetails]::new('{"error":"invalid_client","error_description":"AADSTS65001: The user or administrator has not consented to use the application"}'); throw $e }; [pscustomobject]@{ access_token = 'at'; refresh_token = 'rt2'; expires_in = 3600 } }
+$rtSess = @{ RefreshToken = 'rt1'; Account = 'a'; HomeTenantId = 't' }
+$rtR = Invoke-AsoRefreshToken -Session $rtSess -Client 'Graph' -Authority 't' -Scope 'https://graph.microsoft.com/.default offline_access'
+$rtFirst = @($rtCalls).Count; $rtCalls.Clear()
+$rtR2 = Invoke-AsoRefreshToken -Session $rtSess -Client 'Graph' -Authority 't' -Scope 'x'
+$rtExpired = $false; $rtSess2 = @{ RefreshToken = 'rt1'; ClientId = '14d82eec-204b-4c2f-b7e8-296a70dab67e' }; $rtCalls.Clear(); try { [void](Invoke-AsoRefreshToken -Session $rtSess2 -Client 'Graph' -Authority 't' -Scope 'x') } catch { $rtExpired = $true }
+Remove-Item Function:\Invoke-RestMethod; Set-AsoLocalSetting 'assessmentAppId' ''
+$rtMerge = Merge-AsoAppConfig -Old ([pscustomobject]@{ entraApps = [pscustomobject]@{ enabled = $true; assessmentAppId = '' } }) -New ([pscustomobject]@{ entraApps = [pscustomobject]@{ enabled = $false; assessmentAppId = '' } })
+$rtOk = $rtR.access_token -eq 'at' -and $rtSess.ClientId -eq $rtGood -and $rtFirst -ge 2 -and @($rtCalls).Count -eq 1 -and $rtExpired -and $rtMerge.entraApps.enabled -eq $true
+Write-Host ("Sign-in renewal: right app found after {0} tries, remembered={1}, next renewal 1 try, known app not retried={2}, update keeps own-apps choice={3}" -f $rtFirst, ($rtSess.ClientId -eq $rtGood), $rtExpired, $rtMerge.entraApps.enabled)
+if (-not $rtOk) { Write-Host '  Sign-in renewal FAILED' -ForegroundColor Red; $fail++ }
 # ---- drift watch: approved baseline -> change -> detect -> revert / approve; added + deleted objects ----
 $dwT = @(Get-AsoCustomers | Where-Object DisplayName -like 'Fabrikam*')[0]; Set-AsoDemoTenant $dwT; $script:AsoCurrentTenantId = $dwT.TenantId
 Remove-Item -LiteralPath (Get-AsoDriftBaselineFile $dwT.TenantId) -ErrorAction SilentlyContinue
