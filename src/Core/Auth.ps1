@@ -404,6 +404,15 @@ function Invoke-AsoBrowserSignIn {
     $tokRes
 }
 
+function Get-AsoRenewReason([string]$Detail) {
+    # why a remembered sign-in can no longer be renewed, in words - the AADSTS code stays at the end for support
+    $code = if ($Detail -match '(AADSTS\d+)') { $Matches[1] } else { '' }
+    $tail = if ($code) { " ($code)" } else { '' }
+    if ($Detail -match 'AADSTS(65001|70000|700016|7000218)\b') { return "the ALSecuro sign-in app was removed from this customer (enterprise app deleted) or its permissions were withdrawn - use Re-authenticate$tail" }
+    if ($Detail -match 'AADSTS(70043|700082|50173|700084)\b') { return "the remembered sign-in expired (password change, sign-out everywhere or a long time without use) - use Re-authenticate$tail" }
+    Get-AsoAadstsShort $Detail
+}
+
 function Get-AsoAadstsShort {
     # 'AADSTS70043: The refresh token has expired ...' -> 'AADSTS70043 The refresh token has expired ...' (first sentence, max 180 chars) for the log / UI
     param([string]$Text)
@@ -709,9 +718,10 @@ function Get-AsoToken {
         # GDAP: an MFA / Conditional Access demand of ONE customer must not mark the partner sign-in (and so every GDAP customer) as expired
         if ($viaPartner -and $detail -notmatch 'invalid_grant.*AADSTS(50173|700082|700084)|AADSTS(50173|700082|700084)') { throw "CustomerSignInBlocked: the sign-in to '$($Tenant.DisplayName)' was refused by this customer (for example MFA or Conditional Access of the customer): $(if ($detail.Length -gt 200) { $detail.Substring(0, 200) } else { $detail })" }
         if ($detail -match 'invalid_grant|interaction_required|consent_required|AADSTS(50173|700082|50076|50079|65001|70043|50078)') {
-            $why = Get-AsoAadstsShort $detail
-            $state.NeedsReauth[$sessKey] = $why
-            Write-AsoLog "Sign-in for '$($Tenant.DisplayName)' needs to be renewed ($sessKey): $why" 'WARN'
+            $why = Get-AsoRenewReason $detail
+            # several reads ask at the same time (alerts, dashboard, permission check): the reason is logged once, not once per read
+            $first = $false; [System.Threading.Monitor]::Enter($state.NeedsReauth.SyncRoot); try { $first = $state.NeedsReauth[$sessKey] -ne $why; $state.NeedsReauth[$sessKey] = $why } finally { [System.Threading.Monitor]::Exit($state.NeedsReauth.SyncRoot) }
+            if ($first) { Write-AsoLog "Sign-in for '$($Tenant.DisplayName)' needs to be renewed ($sessKey): $why" 'WARN' }
             throw "NeedsReauth: the sign-in for '$($Tenant.DisplayName)' has expired or was revoked. Use Re-authenticate."
         }
         throw

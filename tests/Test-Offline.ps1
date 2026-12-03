@@ -142,6 +142,21 @@ $helpOk = (Get-AsoAuthErrorHelp 'AADSTS90094: admin consent') -match 'ADMINISTRA
 $azO = @((Get-AsoAzureOutcome -Count 0).Status, (Get-AsoAzureOutcome -Count 3).Status, (Get-AsoAzureOutcome -Text 'AuthorizationFailed: no').Status, (Get-AsoAzureOutcome -Text 'InteractionRequired').Status, (Get-AsoAzureOutcome -Text 'weird failure').Status) -join ','
 Write-Host ("Permissions: {0} read scopes at onboarding (write scopes in set: {1}), authorize URL ~{2} chars; error help ok={3}; Azure outcomes={4}" -f $allRead.Count, $wr.Count, $urlLen, $helpOk, $azO)
 if ($wr.Count -or $urlLen -gt 1900 -or -not $helpOk -or $azO -ne 'NoSubscriptions,Connected,NoAccess,NotConnected,Error') { Write-Host '  permissions model check FAILED' -ForegroundColor Red; $fail++ }
+# ---- renewal failure: one readable WARN for several parallel reads ----
+$rnText = Get-AsoRenewReason "AADSTS65001: The user or administrator has not consented to use the application with ID '14d82eec' named 'Microsoft Graph Command Line Tools'."
+$rnExp = Get-AsoRenewReason 'AADSTS70043: The refresh token has expired'
+$svH = $script:AsoHttpHandler; $script:AsoHttpHandler = $null
+$rnTid = '99999999-0000-4000-8000-00000000abcd'; $rnSt = Get-AsoAuthState; $rnSt.Sessions["Graph|$rnTid"] = @{ RefreshToken = 'x'; Account = 'a@b'; ClientId = '14d82eec-204b-4c2f-b7e8-296a70dab67e' }
+$rnOrig = ${function:Invoke-AsoRefreshToken}
+function Invoke-AsoRefreshToken { $er = New-Object System.Management.Automation.ErrorRecord ([Exception]'400'), 'x', 'InvalidOperation', $null; $er.ErrorDetails = New-Object System.Management.Automation.ErrorDetails '{"error":"invalid_grant","error_description":"AADSTS65001: The user or administrator has not consented to use the application"}'; throw $er }
+$rnTen = [pscustomobject]@{ TenantId = $rnTid; DisplayName = 'Renew Test Customer' }
+$rnErr = @(1..3 | ForEach-Object { try { [void](Get-AsoToken -Tenant $rnTen); 'no error' } catch { $_.Exception.Message } })
+$rnLog = Join-Path (Get-AsoSubDir 'logs') ('aso-{0}.log' -f (Get-Date).ToString('yyyyMMdd'))
+$rnN = @(Get-Content -LiteralPath $rnLog | Where-Object { $_ -match "Renew Test Customer' needs to be renewed" }).Count
+Set-Item Function:\Invoke-AsoRefreshToken $rnOrig; $script:AsoHttpHandler = $svH; $rnSt.Sessions.Remove("Graph|$rnTid"); $rnSt.NeedsReauth.Remove("Graph|$rnTid")
+$rnOk = $rnText -match 'enterprise app deleted' -and $rnText -match '\(AADSTS65001\)' -and $rnExp -match 'expired' -and $rnN -eq 1 -and @($rnErr | Where-Object { $_ -match '^NeedsReauth' }).Count -eq 3
+Write-Host ("Renewal failure: readable reason={0}, WARN lines for 3 reads={1}, all reads told to re-authenticate={2}" -f ($rnText -match 'enterprise app deleted'), $rnN, (@($rnErr | Where-Object { $_ -match '^NeedsReauth' }).Count -eq 3))
+if (-not $rnOk) { Write-Host "  renewal failure check FAILED: $rnText | $rnExp | $($rnErr -join ' / ')" -ForegroundColor Red; $fail++ }
 # ---- Intune deployment fixes: beta for settings catalog / device configuration, OMA read-only properties, default ESP, readable read errors ----
 $oma = [pscustomobject]@{ '@odata.type' = '#microsoft.graph.windows10CustomConfiguration'; displayName = 'x'; omaSettings = @([pscustomobject]@{ '@odata.type' = '#microsoft.graph.omaSettingString'; displayName = 'o'; omaUri = './a'; value = 'v'; isEncrypted = $false; secretReferenceValueId = $null }) }
 $cleanOma = ConvertTo-AsoCleanBody $oma; $omaItem = @($cleanOma['omaSettings'])[0]

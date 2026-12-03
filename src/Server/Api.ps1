@@ -116,7 +116,7 @@ function Invoke-AsoScheduler {
         if ($t.Count) {
             [void](Add-AsoWebJob -Quiet -Name 'Alerts (auto)' -Arguments @{ Tenants = @($t) } -Script {
                     $cfg = Get-AsoConfig
-                    foreach ($t in @($AsoArgs.Tenants)) { try { $x = Update-AsoAlertsIncremental -Tenant $t -Config $cfg; foreach ($n in @($x.New)) { $n } } catch { Write-AsoLog "Alerts poll $($t.DisplayName): $($_.Exception.Message)" 'WARN' } }
+                    foreach ($t in @($AsoArgs.Tenants)) { try { $x = Update-AsoAlertsIncremental -Tenant $t -Config $cfg; foreach ($n in @($x.New)) { $n } } catch { $em = $_.Exception.Message; Write-AsoLog "Alerts poll $($t.DisplayName): $em" $(if ($em -match '^NeedsReauth') { 'DEBUG' } else { 'WARN' }) } }
                 } -OnDone { param($s)
                     foreach ($n in @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['Severity'] })) { $script:NewAlerts.Add($n); $script:AlertSeq++ }
                     while ($script:NewAlerts.Count -gt 50) { $script:NewAlerts.RemoveAt(0) }
@@ -1497,6 +1497,8 @@ function Api-Azure($Body) {
 function Invoke-AsoAfterSignIn([string[]]$TenantIds) {
     # Exchange / Purview reports that said "not signed in" are read again as soon as the Exchange / Purview sign-in exists (server thread, queued like any assessment)
     $t = @($TenantIds | Where-Object { $_ } | Select-Object -Unique | ForEach-Object { Get-AsoCustomer $_ } | Where-Object { $_ -and $_.Source -ne 'Demo' -and (Get-AsoIppsSessionKey $_) } | Where-Object {
+            # a customer never assessed gets Exchange and Purview in its first full (automatic) assessment - reading them here too was double work
+            Test-Path -LiteralPath (Join-Path (Join-Path (Get-AsoSubDir 'tenants') ([string]$_.TenantId).ToLowerInvariant()) 'TenantSettings.json') } | Where-Object {
             $c = $_; @('Exchange', 'Purview' | Where-Object { $r = Get-AsoResult $c.TenantId $_; -not $r -or $r.Status -eq 'Unavailable' }).Count })
     if (-not $t.Count) { return }
     Write-AsoLog "Exchange / Purview connected - reading the Exchange and Purview reports again for: $(($t | ForEach-Object { $_.DisplayName }) -join ', ')"
