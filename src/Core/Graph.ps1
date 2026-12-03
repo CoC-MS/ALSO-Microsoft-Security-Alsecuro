@@ -21,22 +21,50 @@ function Invoke-AsoHttp {
             return ($txt | ConvertFrom-Json)
         }
         catch {
-            $status = 0; $retryAfter = 0
+            $status = 0
             try { $status = [int]$_.Exception.Response.StatusCode } catch { }
-            try { $ra = $_.Exception.Response.Headers | Where-Object { $_.Key -eq 'Retry-After' } | Select-Object -First 1; if ($ra) { $retryAfter = [int]($ra.Value | Select-Object -First 1) } } catch { }
-            if ($status -in 429, 500, 502, 503, 504 -and $attempt -le $MaxRetries) {
-                $delay = if ($retryAfter -gt 0) { $retryAfter } else { [math]::Min(30, [math]::Pow(2, $attempt)) }
+            $raVal = $null; try { $ra = $_.Exception.Response.Headers | Where-Object { $_.Key -eq 'Retry-After' } | Select-Object -First 1; if ($ra) { $raVal = [string]($ra.Value | Select-Object -First 1) } } catch { }
+            if ((Test-AsoHttpRetryable -Method $Method -Status $status -Uri $Uri) -and $attempt -le $MaxRetries) {
+                $delay = Get-AsoRetryDelay -RetryAfter $raVal -Attempt $attempt
                 Write-AsoLog "HTTP $status on $Method $Uri - retry $attempt in ${delay}s" 'DEBUG'
                 Start-Sleep -Seconds $delay
                 continue
             }
             $detail = ''
             try { $detail = $_.ErrorDetails.Message } catch { }
+            if ($Method -eq 'POST' -and $status -in 500, 502, 504 -and -not (Test-AsoHttpRetryable -Method $Method -Status $status -Uri $Uri)) {
+                $detail = "Microsoft returned a server error. The object may have been created anyway - check the tenant before running this again (not retried automatically to avoid duplicates). $detail"
+            }
             $e = New-Object System.Exception("HTTP $status $Method $(($Uri -split '\?')[0]) $detail".Trim(), $_.Exception)
             $e.Data['StatusCode'] = $status
             throw $e
         }
     }
+}
+
+function Test-AsoHttpRetryable {
+    <# Which failures are safe to send again. Reads, PATCH/PUT/DELETE are idempotent; a POST that creates something is only
+       retried when Microsoft certainly did not process it (429 throttled, 503 unavailable) - a 500/502/504 may have created
+       the object already, and sending it again would deploy a duplicate policy. $batch POSTs are reads, so they are retried. #>
+    param([string]$Method, [int]$Status, [string]$Uri)
+    if ($Status -notin 429, 500, 502, 503, 504) { return $false }
+    if ($Method -ne 'POST') { return $true }
+    if ($Status -in 429, 503) { return $true }
+    return [bool](($Uri -split '\?')[0] -match '/\$batch$')
+}
+
+function Get-AsoRetryDelay {
+    <# Retry-After may be seconds or an HTTP date; it is honoured but capped at 120 s, with a little jitter so parallel jobs do not retry in lock-step. #>
+    param([string]$RetryAfter, [int]$Attempt)
+    $sec = 0
+    if ($RetryAfter) {
+        $n = 0; $d = [datetimeoffset]::MinValue
+        if ([int]::TryParse($RetryAfter.Trim(), [ref]$n)) { $sec = $n }
+        elseif ([datetimeoffset]::TryParse($RetryAfter, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$d)) { $sec = [int][math]::Ceiling(($d - [datetimeoffset]::UtcNow).TotalSeconds) }
+    }
+    if ($sec -le 0) { $sec = [int][math]::Min(30, [math]::Pow(2, $Attempt)) }
+    $sec = [math]::Min(120, $sec)
+    [double]$sec + (Get-Random -Minimum 0.0 -Maximum 1.0)
 }
 
 function Get-AsoStatusCode($Err) { try { [int]$Err.Exception.Data['StatusCode'] } catch { 0 } }
@@ -97,7 +125,12 @@ function Invoke-AsoGraphBatch {
             }
             if ($b -and $b.PSObject.Properties['@odata.nextLink'] -and $b.'@odata.nextLink' -and $b.PSObject.Properties['value']) {
                 # more than one page (e.g. a group with more than 100 members): follow the remaining pages
-                try { $more = @(Invoke-AsoGraph -Tenant $Tenant -Uri ([string]$b.'@odata.nextLink')); $b = [pscustomobject]@{ value = @(@($b.value) + $more) } } catch { }
+                try { $more = @(Invoke-AsoGraph -Tenant $Tenant -Uri ([string]$b.'@odata.nextLink')); $b = [pscustomobject]@{ value = @(@($b.value) + $more) } }
+                catch {
+                    # the first page is kept, but the list is incomplete: say so (Partial) instead of a silently low count
+                    if ($null -eq $script:AsoBatchFailures) { $script:AsoBatchFailures = New-Object System.Collections.Generic.List[string] }
+                    [void]$script:AsoBatchFailures.Add("Next page of $([string]$req.url) could not be read: $($_.Exception.Message)")
+                }
             }
             $out[$id] = $b
         }

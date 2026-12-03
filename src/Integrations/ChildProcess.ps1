@@ -58,4 +58,8 @@ function Start-AsoHiddenRun {
     Start-Process @p
 }
 
-function ConvertTo-AsoPsLiteral([string]$s) { "'" + ($s -replace "'", "''") + "'" }
+function ConvertTo-AsoPsLiteral([string]$s) {
+    # PowerShell also ends a single-quoted string at the typographic quotes U+2018..U+201B: double every one of them
+    # (same rule as [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent), so a value can never break out
+    "'" + [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($s) + "'"
+}

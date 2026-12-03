@@ -104,7 +104,7 @@ function Start-AsoAzureRemediation {
     if ([string]$Inputs.logDest -match $arm) { if ([string]$Inputs.logDest -match '/Microsoft\.Storage/storageAccounts/') { $cmd += " -DiagnosticStorageAccountId $(ConvertTo-AsoPsLiteral ([string]$Inputs.logDest))" } else { $cmd += " -LogAnalyticsWorkspaceId $(ConvertTo-AsoPsLiteral ([string]$Inputs.logDest))" } }
     if ([string]$Inputs.la -match $arm) { $cmd += " -LogAnalyticsWorkspaceId $(ConvertTo-AsoPsLiteral ([string]$Inputs.la))" }
     if ([string]$Inputs.flow -match $arm) { $cmd += " -FlowLogStorageAccountId $(ConvertTo-AsoPsLiteral ([string]$Inputs.flow))" }
-    if ([string]$Inputs.email -match '^[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+$') { $cmd += " -SecurityContactEmail $(ConvertTo-AsoPsLiteral ([string]$Inputs.email))" }
+    if ([string]$Inputs.email -match '^[^@\s,;''\u2018-\u201B"`$]+@[^@\s,;''\u2018-\u201B"`$]+\.[^@\s,;''\u2018-\u201B"`$]+$') { $cmd += " -SecurityContactEmail $(ConvertTo-AsoPsLiteral ([string]$Inputs.email))" }
     if ([string]$Inputs.vmPlan -cin 'P1', 'P2') { $cmd += " -DefenderVmSubPlan $([string]$Inputs.vmPlan)" }   # Defender for Servers plan chosen in the app
     if ($ConfirmHighImpact) { $cmd += ' -ConfirmHighImpact' }
     if ($WhatIf) { $cmd += ' -WhatIf' }

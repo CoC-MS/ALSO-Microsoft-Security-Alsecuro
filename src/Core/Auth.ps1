@@ -343,6 +343,13 @@ function Invoke-AsoBrowserSignIn {
             if ($ctx.Request.Url.AbsolutePath -eq '/aso-start') { $ctx.Response.StatusCode = 302; $ctx.Response.RedirectLocation = $authUrl; $ctx.Response.Close(); continue }
             if ($ctx.Request.Url.AbsolutePath -eq '/aso-next') { Send-AsoTabJson $ctx @{ url = $authUrl }; continue }   # the kept tab asks where to go next: this step's Microsoft address
             $qs = $ctx.Request.QueryString
+            if (($qs['code'] -or $qs['error']) -and [string]$qs['state'] -ne $state) {
+                # not the answer to THIS sign-in (another local program or web page calling the loopback port, or a stale tab):
+                # ignore it and keep waiting - it must neither cancel the sign-in nor change which permissions are asked for
+                Write-AsoLog "Sign-in step '$StepTitle': ignored a loopback request without the matching state" 'WARN'
+                try { $ctx.Response.StatusCode = 400; $ctx.Response.Close() } catch { }
+                continue
+            }
             if ($qs['error']) { Write-AsoLog "Sign-in step '$StepTitle': Microsoft answered $([string]$qs['error']) - $(Get-AsoAadstsShort ([string]$qs['error_description']))" 'DEBUG' }
             $ok = [bool]$qs['code']
             $isAuth = $ok -or $qs['error']
