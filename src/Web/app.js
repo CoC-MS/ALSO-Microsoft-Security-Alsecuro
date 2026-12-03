@@ -19,7 +19,8 @@ function el(tag, attrs, kids) {
 }
 function badgeClass(v) {
   v = String(v === null || v === undefined ? '' : v).toLowerCase();
-  if (/^(critical|high|bad|failed|expired|gap|non-compliant|drifted|missing|error|unreadable|sign-in needed|re-auth|partner|no)/.test(v)) { return 'badge b-bad'; }
+  if (/^(notapplicable|not applicable|n\/a)$/.test(v)) { return 'badge'; }
+  if (/^(critical|high|bad|failed|expired|gap|non-compliant|noncompliant|drifted|missing|error|unreadable|sign-in needed|re-auth|partner|no)/.test(v)) { return 'badge b-bad'; }
   if (/^(medium|warn|partial|limited|expiring|stale|inactive|report-only|unsupported|needsmapping|new|inprogress)/.test(v)) { return 'badge b-warn'; }
   if (/^(low|ok|covered|on|compliant|full|indesiredstate|signed in|yes|done|resolved)/.test(v)) { return 'badge b-ok'; }
   return 'badge';
@@ -701,6 +702,346 @@ function dashCustomize(r, rerender) {
   });
   panel.appendChild(el('div', { class: 'toolbar' }, [btn('Reset to default', '', function () { L.hidden = []; L.shown = []; L.pin = []; L.order = {}; save(); }), btn('Save', 'primary', function () { L.seen = keys; saveUi({ dashLayout: L }); panel.style.display = 'none'; rerender(); toast('Dashboard layout saved.'); })]));
 }
+function openAzureCategory(catKey, subId) {
+  var D = view.DF = view.DF || dashState();
+  if (D.cat === 'M365') { D.cat = ''; D.sub = ''; saveUi({ dashFilter: D }); }
+  view.azCat = catKey || 'baseline';
+  view.azSub = subId || '';
+  view.azStatus = '';
+  view.azSev = '';
+  drawDashboard();
+  setTimeout(function () { if (view.azSection) { view.azSection.scrollIntoView({ behavior: 'smooth', block: 'start' }); } }, 40);
+}
+function renderAzureDashboard(sec, cat, r, rows, tids, TL, L, D, sum) {
+  view.azSection = sec;
+  var anyBaseline = rows.some(function (c) { return !!c.azHasBaseline; });
+  var anyMdc = rows.some(function (c) { return !!c.azHasMdc; });
+  var subAgg = {}, totalEval = 0;
+  (cat.subs || []).forEach(function (sb) { subAgg[sb.id] = { evaluated: 0, compliant: 0, nonCompliant: 0, high: 0, notApplicable: 0, total: 0 }; });
+  rows.forEach(function (c) {
+    var ss = c.azSubStats || {};
+    Object.keys(ss).forEach(function (k) {
+      if (!subAgg[k]) { subAgg[k] = { evaluated: 0, compliant: 0, nonCompliant: 0, high: 0, notApplicable: 0, total: 0 }; }
+      var x = ss[k] || {};
+      subAgg[k].evaluated += Number(x.evaluated || 0);
+      subAgg[k].compliant += Number(x.compliant || 0);
+      subAgg[k].nonCompliant += Number(x.nonCompliant || 0);
+      subAgg[k].high += Number(x.high || 0);
+      subAgg[k].notApplicable += Number(x.notApplicable || 0);
+      subAgg[k].total += Number(x.total || 0);
+    });
+    if (!Object.keys(ss).length && c.azSubs) {
+      Object.keys(c.azSubs).forEach(function (k) {
+        if (!subAgg[k]) { subAgg[k] = { evaluated: 0, compliant: 0, nonCompliant: 0, high: 0, notApplicable: 0, total: 0 }; }
+        var n = Number(c.azSubs[k] || 0);
+        subAgg[k].nonCompliant += n;
+        if (n > 0) { subAgg[k].evaluated += n; }
+      });
+    }
+  });
+  Object.keys(subAgg).forEach(function (k) { totalEval += subAgg[k].evaluated; });
+  if (!totalEval && anyBaseline) { totalEval = sum('azEvaluated'); }
+
+  if (D.cat === 'Azure' && D.sub) {
+    view.azCat = 'baseline';
+    view.azSub = D.sub;
+  }
+  if (!view.azAttnTab) { view.azAttnTab = 'baseline'; }
+
+  // 3 main interactive Azure categories
+  var mainDefs = [
+    { key: 'azureFindings', catKey: 'baseline', label: 'ALSO Azure baseline findings', hasData: anyBaseline && totalEval > 0, count: sum('azureNc'), high: sum('azureHigh'), sev: 'warn', hintOpen: 'Showing checks by area - click to hide', hintClosed: 'Click to view checks by area' },
+    { key: 'mdcRecs', catKey: 'mdcrecs', label: 'Microsoft Defender for Cloud recommendations', hasData: anyMdc, count: sum('mdcRecs'), high: sum('mdcHighRecs'), sev: 'warn', hintOpen: 'Showing recommendations - click to hide', hintClosed: 'Click to view individual recommendations' },
+    { key: 'mdcAlerts', catKey: 'mdcalerts', label: 'Microsoft Defender for Cloud Alerts', hasData: anyMdc, count: sum('mdcAlerts'), high: sum('mdcAlerts'), sev: 'bad', hintOpen: 'Showing alerts - click to hide', hintClosed: 'Click to view individual alerts' }
+  ];
+  var byKey = {}; TL.forEach(function (t) { byKey[t.key] = t; });
+  var orderedMain = dashOrdered(mainDefs.filter(function (m) { var t = byKey[m.key]; return !t || (!t.pinned && !t.hidden); }), 'Azure|*', L);
+  var mainGrid = el('div', { class: 'tiles wide az-main-cats' });
+  var detailHost = el('div', { class: 'az-panel-host' });
+
+  function makeAzCatTile(label, value, cls, hint, active, onClick) {
+    var node = el('div', { class: 'tile click ' + (cls || '') + (active ? ' az-cat-active' : ''), tabindex: '0', role: 'button', title: 'Click for details' }, [
+      el('div', { class: 'v', text: String(value) }),
+      el('div', { class: 'l', text: label }),
+      el('div', { class: 'hint', text: hint || 'Click for details' })
+    ]);
+    node.onclick = onClick;
+    node.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick(); } };
+    return node;
+  }
+
+  function openBoxWindow(label, drill, subId, table) {
+    var w = window.open('about:blank', '_blank');
+    api('POST', 'boxreport', { label: label, drill: drill, result: 'AzureBaseline', table: table || '', cat: 'Azure', sub: subId || '', tenantIds: rows.map(function (c) { return c.tenantId; }) }).then(function (res) {
+      if (res && res.ok !== false && res.url) { w.location = res.url + '#theme=' + document.documentElement.getAttribute('data-theme'); }
+      else { try { w.close(); } catch (e) { } toast((res && res.error) || 'No data to export yet.', true); }
+    });
+  }
+
+  function renderMainCards() {
+    mainGrid.textContent = '';
+    orderedMain.forEach(function (m) {
+      var val = m.hasData ? String(m.count) : 'N/A';
+      var cls = !m.hasData ? 'na' : (m.count > 0 ? (m.high > 0 ? 'bad' : m.sev) : 'ok');
+      var active = view.azCat === m.catKey;
+      var hint = !m.hasData ? 'No resources to evaluate - N/A' : (active ? m.hintOpen : m.hintClosed);
+      var tileNode = makeAzCatTile(m.label, val, cls, hint, active, function () {
+        if (view.azCat === m.catKey && !(D.cat === 'Azure' && D.sub)) { view.azCat = ''; view.azSub = ''; }
+        else { view.azCat = m.catKey; view.azSub = (m.catKey === 'baseline' && D.cat === 'Azure' && D.sub) ? D.sub : ''; }
+        view.azStatus = ''; view.azSev = '';
+        renderMainCards(); renderDetail();
+      });
+      var meta = byKey[m.key]; if (meta && meta.isNew) { tileNode.appendChild(el('span', { class: 'badge newb', text: 'New' })); }
+      mainGrid.appendChild(tileNode);
+    });
+    // optional Azure tiles enabled via Customize dashboard boxes
+    dashOrdered(TL.filter(function (t) { return !t.pinned && !t.hidden && t.cat === 'Azure' && t.sub === '*' && ['azureFindings', 'mdcRecs', 'mdcAlerts'].indexOf(t.key) < 0; }), 'Azure|*', L).forEach(function (t) {
+      var n = sum(t.field);
+      mainGrid.appendChild(clickTileMulti(t.label, n, n ? t.sev : 'ok', t.drill || 'cat:Azure|', tids, 'cat:Azure|', t));
+    });
+  }
+
+  function renderDetail() {
+    detailHost.textContent = '';
+    if (!view.azCat) { return; }
+    var panel = el('div', { class: 'card az-panel' });
+    var reqId = (view.azReqId = (view.azReqId || 0) + 1);
+    var inScope = function (tid) { return !tids || tids.indexOf(tid) >= 0; };
+
+    if (view.azCat === 'baseline') {
+      var subTitle = '';
+      if (view.azSub) { var sm = (cat.subs || []).filter(function (x) { return x.id === view.azSub; })[0]; subTitle = sm ? sm.title : view.azSub; }
+      panel.appendChild(el('div', { class: 'detailhead' }, [
+        el('div', {}, [
+          el('h3', { text: 'ALSO Azure baseline findings' + (subTitle ? ' - ' + subTitle : '') }),
+          el('p', { class: 'muted', text: 'Source of ALSecuro Score Cloud. Click a sub-category below to inspect its individual checks.' })
+        ]),
+        el('div', { class: 'toolbar' }, [
+          view.azSub && !D.sub ? btn('All areas', 'sm', function () { view.azSub = ''; view.azStatus = ''; renderDetail(); }) : null,
+          btn('Open in new window', 'sm', function () { openBoxWindow('ALSO Azure baseline checks' + (subTitle ? ' - ' + subTitle : ''), 'azureChecks', view.azSub, 'allchecks'); }),
+          btn('Close', 'sm', function () { view.azCat = ''; view.azSub = ''; renderMainCards(); renderDetail(); })
+        ])
+      ]));
+
+      // Sub-category check cards under ALSO Azure baseline findings
+      var subGrid = el('div', { class: 'tiles wide az-sub-grid' });
+      (cat.subs || []).forEach(function (sub) {
+        if (D.cat === 'Azure' && D.sub && D.sub !== sub.id) { return; }
+        var st = subAgg[sub.id] || { evaluated: 0, compliant: 0, nonCompliant: 0, high: 0, notApplicable: 0, total: 0 };
+        var isNa = !anyBaseline || st.evaluated === 0;
+        var val = isNa ? 'N/A' : String(st.nonCompliant);
+        var cls = isNa ? 'na' : (st.nonCompliant > 0 ? (st.high > 0 ? 'bad' : 'warn') : 'ok');
+        var hint = isNa ? 'No resources to evaluate - N/A' : (st.nonCompliant + ' finding(s) · ' + st.evaluated + ' evaluated');
+        var stNode = el('div', { class: 'tile click small ' + cls + (view.azSub === sub.id ? ' az-cat-active' : ''), tabindex: '0', role: 'button', title: 'Click for individual checks' }, [
+          el('div', { class: 'v', text: val }),
+          el('div', { class: 'l', text: sub.title }),
+          el('div', { class: 'hint', text: hint })
+        ]);
+        var pickSub = function () {
+          view.azSub = (view.azSub === sub.id && !D.sub) ? '' : sub.id;
+          view.azStatus = '';
+          renderDetail();
+        };
+        stNode.onclick = pickSub;
+        stNode.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pickSub(); } };
+        subGrid.appendChild(stNode);
+      });
+      panel.appendChild(subGrid);
+
+      // When Access (IAM / roles) is selected, also show its IAM / PIM role summary tiles
+      if (view.azSub === 'Access') {
+        var iamTiles = dashOrdered(TL.filter(function (t) { return !t.pinned && !t.hidden && t.cat === 'Azure' && t.sub === 'Access'; }), 'Azure|Access', L);
+        if (iamTiles.length) {
+          var iamBlk = el('div', { class: 'catblk' }, [el('h4', { text: 'Access (IAM / roles) - Azure RBAC & PIM' })]);
+          var iamGrid = el('div', { class: 'tiles wide' });
+          iamTiles.forEach(function (t) {
+            var n = sum(t.field);
+            iamGrid.appendChild(clickTileMulti(t.label, n, n ? t.sev : 'ok', t.drill || 'cat:Azure|Access', tids, 'cat:Azure|Access', t));
+          });
+          iamBlk.appendChild(iamGrid);
+          panel.appendChild(iamBlk);
+        }
+      }
+
+      var tblHost = el('div', { class: 'az-checks-host' });
+      var selStats = view.azSub ? (subAgg[view.azSub] || { evaluated: 0, notApplicable: 0 }) : { evaluated: totalEval, notApplicable: 0 };
+      if (!anyBaseline || selStats.evaluated === 0) {
+        tblHost.appendChild(note('No resources to evaluate - N/A' + (subTitle ? ' (' + subTitle + ')' : '') + '. Individual controls checked as Not Applicable are listed below where available.'));
+      }
+      var loading = el('p', { class: 'muted', text: 'Loading individual checks...' });
+      tblHost.appendChild(loading);
+      panel.appendChild(tblHost);
+      detailHost.appendChild(panel);
+
+      api('GET', 'drill?metric=azureChecks' + (view.azSub ? '&sub=' + encodeURIComponent(view.azSub) : '')).then(function (res) {
+        if (view.azReqId !== reqId) { return; }
+        loading.remove();
+        var allRows = (res && res.ok !== false && res.rows ? res.rows : []).filter(function (x) { return inScope(x.tenantId); }).map(function (x, i) { x.k = i; return x; });
+        var ncCnt = allRows.filter(function (x) { return x.Status === 'NonCompliant'; }).length;
+        var okCnt = allRows.filter(function (x) { return x.Status === 'Compliant'; }).length;
+        var naCnt = allRows.filter(function (x) { return x.Status === 'NotApplicable'; }).length;
+        var filterBar = el('div', { class: 'toolbar az-sub-filters' });
+        var listWrap = el('div');
+        function drawChecks() {
+          filterBar.textContent = '';
+          [['', 'All checks (' + allRows.length + ')'], ['NonCompliant', 'Non-compliant (' + ncCnt + ')'], ['Compliant', 'Compliant (' + okCnt + ')'], ['NotApplicable', 'N/A (' + naCnt + ')']].forEach(function (f) {
+            filterBar.appendChild(btn(f[1], 'sm' + ((view.azStatus || '') === f[0] ? ' primary' : ''), function () { view.azStatus = f[0]; drawChecks(); }));
+          });
+          var shown = view.azStatus ? allRows.filter(function (x) { return x.Status === view.azStatus; }) : allRows;
+          listWrap.textContent = '';
+          var cols = [
+            { k: 'tenant', l: 'Customer' }, { k: 'ControlId', l: 'Control' }, { k: 'Status', l: 'Status', t: 'badge' },
+            { k: 'Severity', l: 'Severity', t: 'badge' }, { k: 'Area', l: 'Area' }, { k: 'ControlName', l: 'Check' },
+            { k: 'SubscriptionName', l: 'Subscription' }, { k: 'ResourceName', l: 'Resource' },
+            { k: 'CurrentValue', l: 'Current' }, { k: 'ExpectedValue', l: 'Expected' },
+            { k: 'RemediationHint', l: 'How to fix' }, { k: 'tenantId', l: 'Report', render: reportCell }
+          ];
+          listWrap.appendChild(makeTable({ key: 'k', max: 420, columns: cols, rows: shown, empty: !anyBaseline || selStats.evaluated === 0 ? 'No resources to evaluate - N/A.' : 'No checks match this filter.' }).el);
+        }
+        tblHost.appendChild(filterBar);
+        tblHost.appendChild(listWrap);
+        drawChecks();
+      });
+      return;
+    }
+
+    if (view.azCat === 'mdcrecs') {
+      panel.appendChild(el('div', { class: 'detailhead' }, [
+        el('div', {}, [
+          el('h3', { text: 'Microsoft Defender for Cloud recommendations' }),
+          el('p', { class: 'muted', text: 'Individual Defender for Cloud recommendations across selected customers.' })
+        ]),
+        el('div', { class: 'toolbar' }, [
+          btn('Open in new window', 'sm', function () { openBoxWindow('Microsoft Defender for Cloud recommendations', 'mdcRecs', '', 'mdcrecs'); }),
+          btn('Close', 'sm', function () { view.azCat = ''; renderMainCards(); renderDetail(); })
+        ])
+      ]));
+      if (!anyMdc) {
+        panel.appendChild(note('No resources to evaluate - N/A. Microsoft Defender for Cloud is not enabled or has not reported recommendation data for the selected customer(s).'));
+        detailHost.appendChild(panel);
+        return;
+      }
+      var loadingR = el('p', { class: 'muted', text: 'Loading Microsoft Defender for Cloud recommendations...' });
+      panel.appendChild(loadingR);
+      detailHost.appendChild(panel);
+      api('GET', 'drill?metric=mdcRecs').then(function (res) {
+        if (view.azReqId !== reqId) { return; }
+        loadingR.remove();
+        var allRows = (res && res.ok !== false && res.rows ? res.rows : []).filter(function (x) { return inScope(x.tenantId); }).map(function (x, i) { x.k = i; return x; });
+        var fBar = el('div', { class: 'toolbar az-sub-filters' }), listWrap = el('div');
+        function drawRecs() {
+          fBar.textContent = '';
+          [['', 'All (' + allRows.length + ')'], ['High', 'High (' + allRows.filter(function (x) { return /^(high|critical)$/i.test(x.Severity || ''); }).length + ')'], ['Medium', 'Medium (' + allRows.filter(function (x) { return /^medium$/i.test(x.Severity || ''); }).length + ')'], ['Low', 'Low (' + allRows.filter(function (x) { return /^low$/i.test(x.Severity || ''); }).length + ')']].forEach(function (f) {
+            fBar.appendChild(btn(f[1], 'sm' + ((view.azSev || '') === f[0] ? ' primary' : ''), function () { view.azSev = f[0]; drawRecs(); }));
+          });
+          var shown = !view.azSev ? allRows : allRows.filter(function (x) { return view.azSev === 'High' ? /^(high|critical)$/i.test(x.Severity || '') : String(x.Severity || '').toLowerCase() === view.azSev.toLowerCase(); });
+          listWrap.textContent = '';
+          listWrap.appendChild(makeTable({ key: 'k', max: 420, columns: [{ k: 'tenant', l: 'Customer' }, { k: 'Subscription', l: 'Subscription' }, { k: 'Recommendation', l: 'Recommendation' }, { k: 'Severity', l: 'Severity', t: 'badge' }, { k: 'Unhealthy', l: 'Unhealthy resources', num: true }, { k: 'Healthy', l: 'Healthy resources', num: true }, { k: 'tenantId', l: 'Report', render: reportCell }], rows: shown, empty: 'No Microsoft Defender for Cloud recommendations match this filter.' }).el);
+        }
+        panel.appendChild(fBar); panel.appendChild(listWrap); drawRecs();
+      });
+      return;
+    }
+
+    if (view.azCat === 'mdcalerts') {
+      panel.appendChild(el('div', { class: 'detailhead' }, [
+        el('div', {}, [
+          el('h3', { text: 'Microsoft Defender for Cloud Alerts' }),
+          el('p', { class: 'muted', text: 'Individual Defender for Cloud security alerts across selected customers.' })
+        ]),
+        el('div', { class: 'toolbar' }, [
+          btn('Open in new window', 'sm', function () { openBoxWindow('Microsoft Defender for Cloud Alerts', 'mdcAlerts', '', 'mdcalerts'); }),
+          btn('Close', 'sm', function () { view.azCat = ''; renderMainCards(); renderDetail(); })
+        ])
+      ]));
+      if (!anyMdc) {
+        panel.appendChild(note('No resources to evaluate - N/A. Microsoft Defender for Cloud is not enabled or has not reported alert data for the selected customer(s).'));
+        detailHost.appendChild(panel);
+        return;
+      }
+      var loadingA = el('p', { class: 'muted', text: 'Loading Microsoft Defender for Cloud alerts...' });
+      panel.appendChild(loadingA);
+      detailHost.appendChild(panel);
+      api('GET', 'drill?metric=mdcAlerts').then(function (res) {
+        if (view.azReqId !== reqId) { return; }
+        loadingA.remove();
+        var allRows = (res && res.ok !== false && res.rows ? res.rows : []).filter(function (x) { return inScope(x.tenantId); }).map(function (x, i) { x.k = i; return x; });
+        var fBar = el('div', { class: 'toolbar az-sub-filters' }), listWrap = el('div');
+        function drawAlerts() {
+          fBar.textContent = '';
+          [['', 'All (' + allRows.length + ')'], ['High', 'High (' + allRows.filter(function (x) { return /^(high|critical)$/i.test(x.Severity || ''); }).length + ')'], ['Medium', 'Medium (' + allRows.filter(function (x) { return /^medium$/i.test(x.Severity || ''); }).length + ')'], ['Low', 'Low (' + allRows.filter(function (x) { return /^low$/i.test(x.Severity || ''); }).length + ')']].forEach(function (f) {
+            fBar.appendChild(btn(f[1], 'sm' + ((view.azSev || '') === f[0] ? ' primary' : ''), function () { view.azSev = f[0]; drawAlerts(); }));
+          });
+          var shown = !view.azSev ? allRows : allRows.filter(function (x) { return view.azSev === 'High' ? /^(high|critical)$/i.test(x.Severity || '') : String(x.Severity || '').toLowerCase() === view.azSev.toLowerCase(); });
+          listWrap.textContent = '';
+          listWrap.appendChild(makeTable({ key: 'k', max: 420, columns: [{ k: 'tenant', l: 'Customer' }, { k: 'Subscription', l: 'Subscription' }, { k: 'Alert', l: 'Alert' }, { k: 'Severity', l: 'Severity', t: 'badge' }, { k: 'Status', l: 'Status', t: 'badge' }, { k: 'Time', l: 'Time' }, { k: 'Entity', l: 'Entity' }, { k: 'tenantId', l: 'Report', render: reportCell }], rows: shown, empty: 'No active Microsoft Defender for Cloud alerts.' }).el);
+        }
+        panel.appendChild(fBar); panel.appendChild(listWrap); drawAlerts();
+      });
+    }
+  }
+
+  renderMainCards();
+  if (mainGrid.childNodes.length) { sec.appendChild(mainGrid); }
+  else { sec.appendChild(note('No boxes are shown for Azure: they are all hidden. Customize dashboard boxes > Reset to default shows them again.', 'warn')); }
+  sec.appendChild(detailHost);
+  renderDetail();
+
+  // Below the 3 main Azure categories: Needs attention now (3 tabbed scenarios)
+  var azAttn = r.azureAttention || {};
+  var inScope = function (tid) { return !tids || tids.indexOf(tid) >= 0; };
+  var bh = (azAttn.baselineHigh || []).filter(function (x) { return inScope(x.tenantId) && (!D.sub || x.sub === D.sub); }).map(function (x, i) { x.k = i; return x; });
+  var mr = (azAttn.mdcHighRecs || []).filter(function (x) { return inScope(x.tenantId); }).map(function (x, i) { x.k = i; return x; });
+  var ma = (azAttn.mdcHighAlerts || []).filter(function (x) { return inScope(x.tenantId); }).map(function (x, i) { x.k = i; return x; });
+
+  var attnWrap = el('div', { class: 'az-attn' });
+  attnWrap.appendChild(el('h3', { text: 'Needs attention now' }));
+  var tabsBar = el('div', { class: 'ptabs' });
+  var tabBody = el('div');
+  var TABS = [
+    { id: 'baseline', label: 'High ALSO Azure baseline findings (' + bh.length + ')' },
+    { id: 'mdcrecs', label: 'High MDC recommendations (' + mr.length + ')' },
+    { id: 'mdcalerts', label: 'High MDC security alerts (' + ma.length + ')' }
+  ];
+  function drawAttnTabs() {
+    tabsBar.textContent = '';
+    TABS.forEach(function (tb) {
+      var b = el('button', { class: 'ptab' + (view.azAttnTab === tb.id ? ' on' : ''), type: 'button', text: tb.label });
+      b.onclick = function () { view.azAttnTab = tb.id; drawAttnTabs(); drawAttnBody(); };
+      tabsBar.appendChild(b);
+    });
+  }
+  function drawAttnBody() {
+    tabBody.textContent = '';
+    if (view.azAttnTab === 'baseline') {
+      tabBody.appendChild(makeTable({
+        key: 'k', max: 360,
+        columns: [{ k: 'severity', l: 'Severity', t: 'badge' }, { k: 'tenant', l: 'Customer' }, { k: 'sub', l: 'Sub-category' }, { k: 'controlId', l: 'Control' }, { k: 'controlName', l: 'Check' }, { k: 'subscription', l: 'Subscription' }, { k: 'resource', l: 'Resource' }, { k: 'current', l: 'Current' }, { k: 'expected', l: 'Expected' }, { k: 'hint', l: 'How to fix' }, { k: 'tenantId', l: 'Report', render: reportCell }],
+        rows: bh,
+        empty: anyBaseline ? 'No high-severity ALSO Azure baseline findings.' : 'No resources to evaluate - N/A.'
+      }).el);
+    } else if (view.azAttnTab === 'mdcrecs') {
+      tabBody.appendChild(makeTable({
+        key: 'k', max: 360,
+        columns: [{ k: 'severity', l: 'Severity', t: 'badge' }, { k: 'tenant', l: 'Customer' }, { k: 'subscription', l: 'Subscription' }, { k: 'recommendation', l: 'Recommendation' }, { k: 'unhealthy', l: 'Unhealthy resources', num: true }, { k: 'healthy', l: 'Healthy resources', num: true }, { k: 'tenantId', l: 'Report', render: reportCell }],
+        rows: mr,
+        empty: anyMdc ? 'No high-severity Microsoft Defender for Cloud recommendations.' : 'No resources to evaluate - N/A.'
+      }).el);
+    } else {
+      tabBody.appendChild(makeTable({
+        key: 'k', max: 360,
+        columns: [{ k: 'severity', l: 'Severity', t: 'badge' }, { k: 'tenant', l: 'Customer' }, { k: 'subscription', l: 'Subscription' }, { k: 'alert', l: 'Alert' }, { k: 'status', l: 'Status', t: 'badge' }, { k: 'time', l: 'Time' }, { k: 'entity', l: 'Entity' }, { k: 'tenantId', l: 'Report', render: reportCell }],
+        rows: ma,
+        empty: anyMdc ? 'No high-severity Microsoft Defender for Cloud security alerts.' : 'No resources to evaluate - N/A.'
+      }).el);
+    }
+  }
+  drawAttnTabs();
+  drawAttnBody();
+  attnWrap.appendChild(tabsBar);
+  attnWrap.appendChild(tabBody);
+  sec.appendChild(attnWrap);
+}
 function drawDashboard() {
   try { drawDashboardInner(); } catch (e) { if (view.dsections) { view.dsections.textContent = ''; view.dsections.appendChild(note('The dashboard could not be drawn: ' + (e && e.message ? e.message : e) + ' - press Reset filters, or Customize dashboard boxes > Reset to default.', 'warn')); } if (window.console) { console.error(e); } try { logMessage('error', 'Dashboard', 'Dashboard could not be drawn', String(e && e.message ? e.message : e)); } catch (x) { } }
 }
@@ -719,18 +1060,34 @@ function drawDashboardInner() {
   function tsev(t, v) { if (t.sev === 'first') { return 'first'; } if (t.sev === 'auto') { var a = t.agg === 'avg' ? mean(t.field) : avg; return a === null ? '' : (a >= 70 ? 'ok' : a >= 50 ? 'warn' : 'bad'); } return v ? t.sev : 'ok'; }
   function newBadge(node, t) { if (t.isNew) { node.appendChild(el('span', { class: 'badge newb', text: 'New' })); } return node; }
   view.dtiles.textContent = '';
-  dashOrdered(TL.filter(function (t) { return t.pinned && !t.hidden; }), 'pinned', L).forEach(function (t) { var v = tval(t); view.dtiles.appendChild(newBadge(clickTile(t.label, v, tsev(t, v),   t.drill || ('cat:' + t.cat + '|' + (t.sub || '')), false, t, tids), t)); });
+  dashOrdered(TL.filter(function (t) { return t.pinned && !t.hidden; }), 'pinned', L).forEach(function (t) {
+    var v = tval(t);
+    var node = clickTile(t.label, v, tsev(t, v), t.drill || ('cat:' + t.cat + '|' + (t.sub || '')), false, t, tids);
+    if (t.key === 'cloudScoreAvg') {
+      var goBase = function () { openAzureCategory('baseline', ''); };
+      node.onclick = goBase; node.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); goBase(); } };
+    } else if (t.key === 'mdcSecureScoreAvg') {
+      var goMdc = function () { openAzureCategory('mdcrecs', ''); };
+      node.onclick = goMdc; node.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); goMdc(); } };
+    }
+    view.dtiles.appendChild(newBadge(node, t));
+  });
   // sections
   var box = view.dsections; box.textContent = '';
   (r.categories || []).forEach(function (cat) {
     if (D.cat && D.cat !== cat.id) { return; }
-    var sec = el('div', { class: 'catsec' }); sec.appendChild(el('h2', { class: 'cath', text: cat.title })); var shownAny = false;
+    var sec = el('div', { class: 'catsec' }); sec.appendChild(el('h2', { class: 'cath', text: cat.title }));
+    if (cat.id === 'Azure') {
+      renderAzureDashboard(sec, cat, r, rows, tids, TL, L, D, sum);
+      box.appendChild(sec);
+      return;
+    }
+    var shownAny = false;
     var tiles = TL;
     (cat.subs || []).forEach(function (sub) {
       if (D.sub && D.sub !== sub.id) { return; }
       var blk = el('div', { class: 'catblk' }); blk.appendChild(el('h3', { text: sub.title })); var grid = el('div', { class: 'tiles wide' });
       dashOrdered(tiles.filter(function (t) { return !t.pinned && !t.hidden && t.cat === cat.id && t.sub === sub.id; }), cat.id + '|' + sub.id, L).forEach(function (t) { var n = sum(t.field); grid.appendChild(newBadge(clickTileMulti(t.label, n, n ? t.sev : 'ok', t.drill || ('cat:' + t.cat + '|' + (t.sub || '')), tids, 'cat:' + t.cat + '|' + (t.sub || ''), t), t)); });
-      if (cat.id === 'Azure') { var az = 0; rows.forEach(function (c) { if (c.azSubs && c.azSubs[sub.id]) { az += Number(c.azSubs[sub.id]); } }); if (az || !grid.childNodes.length) { grid.appendChild(clickTileMulti(sub.title + ' - baseline findings', az, az ? 'warn' : 'ok', 'azureFindings|' + sub.id, tids, null, { label: sub.title + ' - baseline findings', drill: 'azureFindings', cat: 'Azure', sub: sub.id, report: { result: 'AzureBaseline', table: 'findings' } })); } }
       if (grid.childNodes.length) { blk.appendChild(grid); sec.appendChild(blk); shownAny = true; }
     });
     if (!D.sub) { var all = dashOrdered(tiles.filter(function (t) { return !t.pinned && !t.hidden && t.cat === cat.id && t.sub === '*'; }), cat.id + '|*', L); if (all.length) { var g2 = el('div', { class: 'tiles wide' }); all.forEach(function (t) { var n = sum(t.field); g2.appendChild(newBadge(clickTileMulti(t.label, n, n ? t.sev : 'ok', t.drill || ('cat:' + t.cat + '|' + (t.sub || '')), tids, 'cat:' + t.cat + '|', t), t)); }); var b2 = el('div', { class: 'catblk' }, [el('h3', { text: cat.title + ' - findings and alerts' }), g2]); sec.insertBefore(b2, sec.childNodes[1] || null); shownAny = true; } }
@@ -742,6 +1099,7 @@ function drawDashboardInner() {
   var names = rows.map(function (c) { return c.name; });
   view.dalertsBox.style.display = D.cat !== 'Azure' && (r.alerts || []).some(function (a) { return names.indexOf(a.tenant) >= 0; }) ? '' : 'none';
   view.dalerts.set((r.alerts || []).filter(function (a) { return names.indexOf(a.tenant) >= 0; }).map(function (x, i) { x.k = i; return x; }));
+  if (view.dattnBox) { view.dattnBox.style.display = D.cat === 'Azure' ? 'none' : ''; }
   function catOf(x) { return x.cat === 'Overview' ? { cat: '', sub: '' } : x; }
   var att = (r.attention || []).filter(function (x) { if (tids && tids.indexOf(x.tenantId) < 0) { return false; } if (D.cat && x.cat !== D.cat && x.cat !== 'Overview') { return false; } if (D.sub && x.sub !== D.sub && x.cat !== 'Overview') { return false; } return true; }).map(function (x, i) { x.k = i; x.catName = x.cat === 'Overview' ? 'Overview' : ((x.cat === 'Azure' ? 'Azure' : 'Microsoft 365') + (x.sub ? ' / ' + x.sub : '')); return x; });
   view.dattn.set(att);
@@ -811,9 +1169,10 @@ var pageBuilders = {
     view.dalertsBox = el('div'); m.appendChild(view.dalertsBox);
     view.dalerts = makeTable({ key: 'k', search: false, max: 240, columns: [{ k: 'severity', l: 'Severity', t: 'badge' }, { k: 'tenant', l: 'Customer' }, { k: 'title', l: 'Alert' }, { k: 'source', l: 'Source' }, { k: 'ageHours', l: 'Age (h)', num: true }, { k: 'status', l: 'Status', t: 'badge' }, { k: 'link', l: 'Defender', t: 'link' }], empty: 'No open high-severity alerts.' });
     view.dalertsBox.appendChild(el('h2', { text: 'Critical and high Defender alerts' })); view.dalertsBox.appendChild(view.dalerts.el);
-    m.appendChild(el('h2', { text: 'Needs attention now - critical first' }));
+    view.dattnBox = el('div'); m.appendChild(view.dattnBox);
+    view.dattnBox.appendChild(el('h2', { text: 'Needs attention now - critical first' }));
     view.dattn = makeTable({ key: 'k', max: 360, columns: [{ k: 'severity', l: 'Severity', t: 'badge' }, { k: 'tenant', l: 'Customer' }, { k: 'catName', l: 'Category' }, { k: 'area', l: 'Area' }, { k: 'title', l: 'Finding' }, { k: 'count', l: 'Items', num: true }, { k: 'detail', l: 'Detail' }, { k: 'rec', l: 'What to do' }, { k: 'tenantId', l: 'Report', render: reportCell }], empty: 'No critical or high findings for this filter. Run an assessment to check again.' });
-    m.appendChild(view.dattn.el);
+    view.dattnBox.appendChild(view.dattn.el);
     m.appendChild(el('h2', { text: 'Customers - highest risk first' }));
     view.dcustBox = el('div'); m.appendChild(view.dcustBox);
   },

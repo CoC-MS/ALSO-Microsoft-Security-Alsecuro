@@ -416,4 +416,22 @@ $badDrill = @($newTiles | Where-Object { $t = $_; $tile = @($catCfg.tiles | Wher
 $rpOk = (-not $rpMissing.Count) -and $extC -ge 2 -and $extN -eq 0 -and $ruleFwd -ge 1 -and $sharedSi -ge 1 -and $mdoNl -eq 3 -and $dlpC -eq 0 -and $dlpN -eq 2 -and $noMfa -gt 0 -and $risky -gt 0 -and $mbxSize -gt 0 -and $gPriv -ge 1 -and $gInv -ge 1 -and $appFail -ge 1 -and $compSt -ge 1 -and $pimRows -ge 1 -and $pimGapN -eq 0 -and $teams -gt 0 -and $unavOk -and -not $badDrill.Count
 Write-Host ("Reports: missing tables={0}; external forwarding Contoso={1} (inbox rules {2}) Northwind={3}; shared sign-in={4}; MDO not licensed rows={5}; DLP Contoso={6} Northwind enforced={7}; users no MFA={8}, risky={9}, mailbox sizes={10}; guests privileged={11}, invited-by={12}; app failures={13}, compliance status rows={14}; PIM rows={15} (Northwind gaps {16}); teams={17}; no sign-in -> Unavailable={18}; tiles without report={19}" -f ($rpMissing -join ','), $extC, $ruleFwd, $extN, $sharedSi, $mdoNl, $dlpC, $dlpN, $noMfa, $risky, $mbxSize, $gPriv, $gInv, $appFail, $compSt, $pimRows, $pimGapN, $teams, $unavOk, ($badDrill -join ','))
 if (-not $rpOk) { Write-Host '  reports check FAILED' -ForegroundColor Red; @(@($exU.Notes) + @($pvU.Notes)) | ForEach-Object { Write-Host "   $_" }; $fail++ }
+# ---- Dashboard overview scores (4 cards) + Azure 3 categories / N/A areas / 3 Needs attention now scenarios ----
+. (Join-Path $root 'src/Server/Api.ps1')
+$script:AsoRowCache = @{}; $script:AsoDashFrag = @{}
+$dash = Api-Dashboard; $secA = Api-SecAssess
+$secMap = @{}; foreach ($sr in @($secA.rows)) { $secMap[$sr.tenantId] = $sr.overallPct }
+$dashScoreOk = $true
+foreach ($dc in @($dash.customers)) {
+    $azR = Get-AsoResult $dc.tenantId 'AzureBaseline'
+    $azK2 = Get-AsoKpiMap $azR
+    if ($null -ne $secMap[$dc.tenantId] -and $dc.m365Score -ne $secMap[$dc.tenantId]) { Write-Host "  m365Score mismatch for $($dc.name): $($dc.m365Score) vs $($secMap[$dc.tenantId])" -ForegroundColor Red; $dashScoreOk = $false }
+    if ($azR -and $dc.azureScore -ne $azK2['score']) { Write-Host "  azureScore mismatch for $($dc.name): $($dc.azureScore) vs $($azK2['score'])" -ForegroundColor Red; $dashScoreOk = $false }
+    if ($azR -and $dc.mdcSecureScore -ne $azK2['mdcSecureScore']) { Write-Host "  mdcSecureScore mismatch for $($dc.name): $($dc.mdcSecureScore) vs $($azK2['mdcSecureScore'])" -ForegroundColor Red; $dashScoreOk = $false }
+}
+$kvNaCust = @($dash.customers | Where-Object { $_.azSubStats -and $_.azSubStats['Key Vault'] -and $_.azSubStats['Key Vault'].evaluated -eq 0 -and $_.azSubStats['Key Vault'].notApplicable -gt 0 })
+$kvDrill = Get-AsoDrillData 'azureChecks' 'Key Vault'
+$azAttnOk = ($dash.azureAttention.baselineHigh.Count -gt 0) -and ($dash.azureAttention.mdcHighRecs.Count -gt 0) -and ($dash.azureAttention.mdcHighAlerts.Count -gt 0)
+Write-Host ("Dashboard scores & Azure: scoresOk={0}; kvNaCustomers={1}; kvChecks={2}; azureAttention(base/recs/alerts)={3}/{4}/{5}" -f $dashScoreOk, $kvNaCust.Count, $kvDrill.rows.Count, $dash.azureAttention.baselineHigh.Count, $dash.azureAttention.mdcHighRecs.Count, $dash.azureAttention.mdcHighAlerts.Count)
+if (-not ($dashScoreOk -and $kvNaCust.Count -gt 0 -and $kvDrill.rows.Count -gt 0 -and $azAttnOk)) { Write-Host '  Dashboard scores / Azure dashboard check FAILED' -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }
