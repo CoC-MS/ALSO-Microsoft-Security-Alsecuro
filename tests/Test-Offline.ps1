@@ -155,7 +155,7 @@ $rnErr = @(1..3 | ForEach-Object { try { [void](Get-AsoToken -Tenant $rnTen); 'n
 $rnLog = Join-Path (Get-AsoSubDir 'logs') ('aso-{0}.log' -f (Get-Date).ToString('yyyyMMdd'))
 $rnN = @(Get-Content -LiteralPath $rnLog | Where-Object { $_ -match "Renew Test Customer' needs to be renewed" }).Count
 Set-Item Function:\Invoke-AsoRefreshToken $rnOrig; $script:AsoHttpHandler = $svH; $rnSt.Sessions.Remove("Graph|$rnTid"); $rnSt.NeedsReauth.Remove("Graph|$rnTid")
-$rnOk = $rnText -match 'enterprise app deleted' -and $rnText -match '\(AADSTS65001\)' -and $rnExp -match 'expired' -and $rnN -eq 1 -and @($rnErr | Where-Object { $_ -match '^NeedsReauth' }).Count -eq 3
+$rnOk = $rnText -match 'enterprise app deleted' -and $rnText -match '\(AADSTS65001\)' -and $rnExp -match 'sign-in frequency' -and $rnExp -match '\(AADSTS70043\)' -and $rnN -eq 1 -and @($rnErr | Where-Object { $_ -match '^NeedsReauth' }).Count -eq 3
 Write-Host ("Renewal failure: readable reason={0}, WARN lines for 3 reads={1}, all reads told to re-authenticate={2}" -f ($rnText -match 'enterprise app deleted'), $rnN, (@($rnErr | Where-Object { $_ -match '^NeedsReauth' }).Count -eq 3))
 if (-not $rnOk) { Write-Host "  renewal failure check FAILED: $rnText | $rnExp | $($rnErr -join ' / ')" -ForegroundColor Red; $fail++ }
 # ---- Intune deployment fixes: beta for settings catalog / device configuration, OMA read-only properties, default ESP, readable read errors ----
@@ -1490,4 +1490,55 @@ $y4Ok = (Format-AsoSupport 'Full') -eq '✅ Full support' -and (Format-AsoSuppor
 $y3Ok = $y3Ok -and $y4Ok
 Write-Host ("Fixes 1.1.21: Azure sign-ins remembered, write sign-ins never, rotated token saved={0}; Purview guide source (no package download)={1}; Purview licence from the repo table (E5 / BP tag, F1 labels only, mixed)={2}; Purview step + deployment use it, fallback without guide, support marks={3}" -f $y1Ok, ($y2Ok -and $true), $y2Ok, $y3Ok)
 if (-not ($y1Ok -and $y2Ok -and $y3Ok)) { Write-Host "  1.1.21 check FAILED (saved=$($y1Saved -join ',') at=$y1At saves=$($script:y1Saves) | $(($y2R.Keys | ForEach-Object { "$($_)=$($y2R[$_].Tier)/$($y2R[$_].Support)/$($y2R[$_].Evidence)/$($y2R[$_].LicenceNote)" }) -join '; ') | F1=$($y3F1.package)/$($y3F1.guide) E3=$($y3E3.package) BP=$($y3BP.package) no=$($y3No.bp)/$($y3No.guide) sup=$($y4Sup -join ',') y4=$y4Ok)"; $fail++ }
+# ---------- 1.1.22: remembered READ sign-ins kept alive (like other MSP tools); clear re-auth reasons; write sign-ins never touched ----------
+$z1St = Get-AsoAuthState; $z1Tid = '22222222-2222-2222-2222-222222222222'; $z1P = '22222222-0000-0000-0000-00000000aaaa'
+$z1Keys = @("Graph|$z1Tid", "Arm|$z1Tid", "Ipps|$z1Tid", "Graph|$z1P", "GraphWrite|$z1Tid", "ArmWrite|$z1Tid")
+foreach ($k in $z1Keys) { $z1St.Sessions[$k] = @{ RefreshToken = "rt-$k"; Account = 'ops@contoso.example'; HomeTenantId = $z1Tid; ClientId = 'c' } }
+$z1St.Sessions["Arm|$z1P"] = @{ RefreshToken = 'rt-fresh'; Account = 'p@x'; HomeTenantId = $z1P; ClientId = 'c'; LastRenewed = (Get-Date).ToUniversalTime().ToString('o') }
+$script:z1Saves = 0; $script:z1Calls = @(); $z1Orig = @{}; foreach ($n in 'Save-AsoTokenCache', 'Invoke-AsoRefreshToken') { $z1Orig[$n] = (Get-Item "Function:\$n").ScriptBlock }
+Set-Item Function:\Save-AsoTokenCache { $script:z1Saves++ }
+Set-Item Function:\Invoke-AsoRefreshToken { param($Session, $Client, $Authority, $Scope) $script:z1Calls += "$Client|$Authority|$Scope"; [pscustomobject]@{ access_token = 'at'; refresh_token = "rot-$Client-$Authority"; expires_in = 3600 } }
+Set-Item Function:\Invoke-RestMethod { param($TimeoutSec, $Method, $Uri, $Body) $script:z1Calls += "Ipps|$Uri|$($Body.scope)"; [pscustomobject]@{ access_token = 'at'; refresh_token = 'rot-ipps'; expires_in = 3600 } }
+$z1R = Invoke-AsoSessionKeepAlive
+$z1Ok = $z1R.Renewed -ge 4 -and $z1St.Sessions["Graph|$z1Tid"].RefreshToken -eq "rot-Graph-$z1Tid" -and $z1St.Sessions["Arm|$z1Tid"].RefreshToken -eq "rot-Arm-$z1Tid" -and $z1St.Sessions["Ipps|$z1Tid"].RefreshToken -eq 'rot-ipps' -and $z1St.Sessions["Graph|$z1P"].RefreshToken -eq "rot-Graph-$z1P" `
+    -and $z1St.Sessions["GraphWrite|$z1Tid"].RefreshToken -eq "rt-GraphWrite|$z1Tid" -and $z1St.Sessions["ArmWrite|$z1Tid"].RefreshToken -eq "rt-ArmWrite|$z1Tid" -and $z1St.Sessions["Arm|$z1P"].RefreshToken -eq 'rt-fresh' `
+    -and $script:z1Saves -eq 1 -and $z1St.Sessions["Graph|$z1Tid"].LastRenewed -and -not @($script:z1Calls | Where-Object { $_ -match 'Write' }).Count `
+    -and @($script:z1Calls | Where-Object { $_ -like "Arm|$z1Tid|https://management.azure.com/.default offline_access" }).Count -eq 1 -and @($script:z1Calls | Where-Object { $_ -like "Ipps|https://login.microsoftonline.com/$z1Tid/*|https://ps.compliance.protection.outlook.com/.default offline_access" }).Count -eq 1
+$z1Ok1 = $z1Ok
+# second round: nothing is due (renewed < 20 h ago); -Force renews again (the fresh partner Azure one too)
+$script:z1Calls = @(); $z1R2 = Invoke-AsoSessionKeepAlive; $z1Ok = $z1Ok -and $z1R2.Renewed -eq 0 -and $script:z1Calls.Count -eq 0
+$z1R3 = Invoke-AsoSessionKeepAlive -Force; $z1Ok = $z1Ok -and $z1R3.Renewed -ge 5 -and $z1St.Sessions["Arm|$z1P"].RefreshToken -eq "rot-Arm-$z1P"
+$z1Ok2 = $z1Ok
+# Microsoft refuses (Conditional Access sign-in frequency): flagged with the reason, dead token never resent; a network error marks nothing
+Set-Item Function:\Invoke-AsoRefreshToken { param($Session, $Client, $Authority, $Scope)
+    if ($Client -eq 'Graph' -and $Authority -ne '22222222-0000-0000-0000-00000000aaaa') { $e = [System.Management.Automation.ErrorRecord]::new([Exception]::new('400'), 'x', 'NotSpecified', $null); $e.ErrorDetails = [System.Management.Automation.ErrorDetails]::new('{"error":"invalid_grant","error_description":"AADSTS70043: The refresh token has expired or is invalid due to sign-in frequency checks by conditional access."}'); throw $e }
+    throw [System.Net.Http.HttpRequestException]::new('No such host is known') }
+Remove-Item Function:\Invoke-RestMethod
+$script:z1Saves = 0; $z1R4 = Invoke-AsoSessionKeepAlive -Force
+$z1Why = [string]$z1St.NeedsReauth["Graph|$z1Tid"]
+$z1Ok = $z1Ok -and $z1Why -match 'sign-in frequency' -and $z1Why -match 'AADSTS70043' -and $z1St.Sessions["Graph|$z1Tid"].DeadToken -eq $z1St.Sessions["Graph|$z1Tid"].RefreshToken -and -not $z1St.NeedsReauth.ContainsKey("Arm|$z1Tid") -and -not $z1St.NeedsReauth.ContainsKey("Graph|$z1P") -and $z1R4.Errors -ge 2 -and $script:z1Saves -eq 1
+$z1Ok3 = $z1Ok
+# the dead customer token is not sent again
+$script:z1Calls = @(); Set-Item Function:\Invoke-AsoRefreshToken { param($Session, $Client, $Authority, $Scope) $script:z1Calls += "$Client|$Authority"; throw [System.Net.Http.HttpRequestException]::new('offline') }
+[void](Invoke-AsoSessionKeepAlive -Force); $z1Ok = $z1Ok -and ($script:z1Calls -notcontains "Graph|$z1Tid") -and ($script:z1Calls -contains "Graph|$z1P")
+# the Security page list never carries a token
+$z1Json = (Invoke-AsoApi -Method 'GET' -Path 'security/sessions' -Body $null) | ConvertTo-Json -Depth 6
+$z1Ok = $z1Ok -and $z1Json -match 'sign-in frequency' -and $z1Json -match 'Azure \(read\)' -and $z1Json -notmatch 'RefreshToken|AccessToken|rot-|rt-' -and $z1Json -notmatch 'Write'
+foreach ($n in $z1Orig.Keys) { Set-Item "Function:\$n" $z1Orig[$n] }
+foreach ($k in @($z1Keys + "Arm|$z1P")) { $z1St.Sessions.Remove($k); $z1St.NeedsReauth.Remove($k) }; foreach ($k in @($z1St.Tokens.Keys | Where-Object { $_ -like "*$z1Tid*" -or $_ -like "*$z1P*" })) { $z1St.Tokens.Remove($k) }
+# reasons in words for each documented code
+$z2Map = @{ 'AADSTS70044' = 'sign-in frequency'; 'AADSTS50173' = 'password'; 'AADSTS50133' = 'password'; 'AADSTS700082' = '90 days'; 'AADSTS50076' = 'multi-factor'; 'AADSTS53003' = 'blocks'; 'AADSTS50057' = 'disabled'; 'AADSTS7000218' = 'app was removed' }
+$z2Bad = @($z2Map.Keys | Where-Object { (Get-AsoRenewReason "invalid_grant $($_): text") -notmatch $z2Map[$_] })
+# scheduler: only with Remember sign-ins on and a remembered sign-in; not in the first minute
+$z2Hold = @{}; foreach ($k in @((Get-AsoTokenCacheSessions).Keys)) { $z2Hold[$k] = $z1St.Sessions[$k]; $z1St.Sessions.Remove($k) }
+$script:KeepAliveStart = (Get-Date).AddMinutes(-5); $script:KeepAliveTick = (Get-Date).AddDays(-1)
+$z2NoSess = Test-AsoKeepAliveDue -Now (Get-Date) -Hours 6
+$z1St.Sessions["Graph|$z1Tid"] = @{ RefreshToken = 'r'; Account = 'a' }
+$z2Due = Test-AsoKeepAliveDue -Now (Get-Date) -Hours 6
+$z2Rem = Get-AsoLocalSetting 'rememberSignIns' $true; Set-AsoLocalSetting 'rememberSignIns' $false; $z2Off = Test-AsoKeepAliveDue -Now (Get-Date) -Hours 6; Set-AsoLocalSetting 'rememberSignIns' $z2Rem
+$script:KeepAliveStart = Get-Date; $z2Early = Test-AsoKeepAliveDue -Now (Get-Date) -Hours 6
+$z1St.Sessions.Remove("Graph|$z1Tid"); foreach ($k in $z2Hold.Keys) { $z1St.Sessions[$k] = $z2Hold[$k] }
+$z2Ok = -not $z2Bad.Count -and -not $z2NoSess -and $z2Due -and -not $z2Off -and -not $z2Early
+Write-Host ("Fixes 1.1.22: read sign-ins kept alive (Graph / Azure / Exchange-Purview, direct + partner; write never; once a day; one save), real refusals flagged with the reason, network errors not, no token on the Security page={0}; reasons per AADSTS code, scheduler only with Remember on={1}" -f $z1Ok, $z2Ok)
+if (-not ($z1Ok -and $z2Ok)) { Write-Host "  1.1.22 check FAILED (steps=$z1Ok1/$z1Ok2/$z1Ok3 r=$($z1R | ConvertTo-Json -Compress) r2=$($z1R2 | ConvertTo-Json -Compress) r3=$($z1R3 | ConvertTo-Json -Compress) r4=$($z1R4 | ConvertTo-Json -Compress) why=$z1Why calls=$($script:z1Calls -join ';') bad=$($z2Bad -join ',') noSess=$z2NoSess due=$z2Due off=$z2Off early=$z2Early json=$z1Json)"; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

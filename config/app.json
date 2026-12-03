@@ -113,7 +113,8 @@
     "assessmentHours": 4,
     "azureAuditHours": 24,
     "alertsSeconds": 90,
-    "signInCheckMinutes": 60
+    "signInCheckMinutes": 60,
+    "keepAliveHours": 6
   },
   "entraApps": {
     "enabled": false,

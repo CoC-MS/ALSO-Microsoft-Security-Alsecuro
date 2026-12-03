@@ -18,7 +18,7 @@ function Initialize-AsoApp {
     [void](Restore-AsoTokenCache)
     try { Complete-AsoPendingDeletes } catch { }
     try { Sync-AsoAppConfig } catch { }
-    $script:SessionCheckTick = (Get-Date).AddMinutes(-9999); $script:AlertsTick = (Get-Date).AddMinutes(-9999); $script:AssessTick = (Get-Date).AddMinutes(-9999)
+    $script:SessionCheckTick = (Get-Date).AddMinutes(-9999); $script:KeepAliveTick = (Get-Date).AddMinutes(-9999); $script:KeepAliveStart = Get-Date; $script:AlertsTick = (Get-Date).AddMinutes(-9999); $script:AssessTick = (Get-Date).AddMinutes(-9999)
     $script:SyncTick = (Get-Date).AddMinutes(-9999)
     if ((Get-AsoConfig).autoSync.checkOnStart -ne $false) { [void](Start-AsoSyncJob $false) }
 }
@@ -142,6 +142,14 @@ function Test-AsoAutoAssessWait {
     # a new customer's first assessment waits for running assessments AND for a sign-in still in progress (Azure, Exchange and Purview connect after the customer is saved)
     [bool]@($script:ActiveJobs | Where-Object { $_.Name -like 'Assessment*' -or $_.Name -match '^(Customer sign-in|Re-authenticate|Partner sign-in)' }).Count
 }
+function Test-AsoKeepAliveDue([datetime]$Now, [double]$Hours = 6) {
+    # only with 'Remember sign-ins' on and at least one remembered read sign-in; never while the previous round still runs
+    if (-not (Get-AsoLocalSetting 'rememberSignIns' $true)) { return $false }
+    if (($Now - $script:KeepAliveStart).TotalSeconds -lt 60) { return $false }
+    if (($Now - $script:KeepAliveTick).TotalHours -lt $Hours) { return $false }
+    if (Test-AsoJobRunning 'Sign-in keep-alive') { return $false }
+    @((Get-AsoTokenCacheSessions).Keys).Count -gt 0
+}
 function Invoke-AsoScheduler {
     $cfg = Get-AsoConfig; $now = Get-Date; $r = $cfg.refresh
     # 1) Defender alerts: incremental pull every N seconds (default 90). Only changed alerts are fetched, so this is cheap.
@@ -173,6 +181,14 @@ function Invoke-AsoScheduler {
                     }
                 } -OnDone { param($s) Save-AsoTokenCache; foreach ($x in @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['PermCheck'] })) { Set-AsoMissingPerms $x.TenantId @($x.Missing) }; '' })
         }
+    }
+    # 2a) Keep the REMEMBERED READ sign-ins alive (Microsoft 365, Azure, Exchange / Purview - direct and GDAP partner), like other MSP tools:
+    # each one is renewed about once a day, so a sign-in in use never runs into Microsoft's inactivity limit and a revoked one shows up early.
+    # Write sign-ins are never renewed in the background. Starts a minute after launch (the restored sign-ins are checked at once), then every N hours.
+    $kh = if ($r.keepAliveHours) { [double]$r.keepAliveHours } else { 6 }; if ($kh -lt 1) { $kh = 1 }
+    if (Test-AsoKeepAliveDue -Now $now -Hours $kh) {
+        $script:KeepAliveTick = $now
+        [void](Add-AsoWebJob -Quiet -Name 'Sign-in keep-alive' -Arguments @{ Force = $false } -Script { Invoke-AsoSessionKeepAlive -Force:([bool]$AsoArgs.Force) } -OnDone { param($s) $x = @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['Renewed'] }) | Select-Object -Last 1; if ($x -and ($x.Renewed -or $x.NeedsReauth)) { Write-AsoLog "Sign-in keep-alive: $($x.Renewed) renewed, $($x.NeedsReauth) need a new sign-in, $($x.Errors) not reached" }; '' })
     }
     # 2b) New customers: assess them as soon as they are signed in (read-only, no deep scan). Once per customer per run; a few at a time.
     # ...but only once the sign-in has finished: the customer is saved at step 1 of 3, and assessing then ran Azure, Exchange and Purview before their sign-ins existed
@@ -359,6 +375,13 @@ function Invoke-AsoApi {
             $g = Read-AsoJson (Join-Path (Get-AsoRoot) 'config/gdap-roles.json')
             return @{ ok = $true; base = (@($script:AsoBaseScopes) -join ', '); onboarding = @(Get-AsoAllReadScopes).Count; read = $read; write = $write; gdap = @($g.rows); gdapNote = [string]$g._comment } }
         'POST security/remember' { Set-AsoLocalSetting 'rememberSignIns' ([bool]$Body.enabled); if ($Body.enabled) { Save-AsoTokenCache } else { Clear-AsoTokenCache }; return @{ ok = $true; message = $(if ($Body.enabled) { 'Sign-ins are remembered (encrypted for your Windows account).' } else { 'Sign-ins are no longer remembered; the stored file was deleted.' }) } }
+        'GET security/sessions' { return @{ ok = $true; sessions = @(Get-AsoRememberedSessions) } }
+        'POST security/keepalive' {
+            # no input is taken from the page: renews the remembered READ sign-ins now (the same work as the daily keep-alive)
+            if (Test-AsoJobRunning 'Sign-in keep-alive') { return @{ ok = $true; message = 'The sign-in check is already running.' } }
+            $script:KeepAliveTick = Get-Date
+            [void](Add-AsoWebJob -Quiet -Immediate -Name 'Sign-in keep-alive' -Arguments @{ Force = $true } -Script { Invoke-AsoSessionKeepAlive -Force:([bool]$AsoArgs.Force) } -OnDone { param($s) $x = @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['Renewed'] }) | Select-Object -Last 1; if ($x) { Write-AsoLog "Sign-in check: $($x.Renewed) renewed, $($x.NeedsReauth) need a new sign-in, $($x.Errors) not reached" }; '' })
+            return @{ ok = $true; message = 'Checking the remembered sign-ins - the table updates in a few seconds.' } }
         'POST security/forget' { if (-not (Test-AsoConfirmed $Body 'DELETE')) { return New-AsoNeedConfirm -Typed 'DELETE' 'Sign out of every customer and delete the remembered sign-ins? You will need to sign in again.' }; Disconnect-AsoAll; return @{ ok = $true; message = 'All sign-ins removed.' } }
         'POST perms/update' {
             # ONE action for every customer that misses permissions (new ALSecuro version, older consent): asks exactly for what is missing, per customer
@@ -590,6 +613,7 @@ function Api-Security {
     )
     @{
         ok = $true; dataDir = $d; remember = $remember; canRemember = [bool]$IsWindows; locations = $locs
+        keepAlive = $(if (-not $IsWindows) { 'Remembering sign-ins needs Windows (DPAPI) - on this system sign-ins last until ALSecuro closes.' } else { 'Like other MSP tools, ALSecuro keeps each remembered READ sign-in alive while it runs: about once a day it is renewed silently with the app that issued it and the same read permission (Microsoft 365, Azure, Exchange / Purview - direct and GDAP partner). You only sign in again when Microsoft says so: the password changed, sessions were revoked, your Conditional Access sign-in frequency or MFA policy asks for it, the account is disabled, the customer removed the ALSecuro app, or the GDAP relationship / roles were removed - the table shows which. A sign-in not used for 90 days expires. Best practice (as CIPP and Microsoft recommend for partners): use Partner sign-in (GDAP) with a dedicated partner admin account protected by phishing-resistant MFA - one sign-in then reaches every customer. ALSecuro never works around Conditional Access or MFA, and write sign-ins (Enable changes) are never remembered or renewed in the background.' })
         memoryOnly = @('Access tokens (about 1 hour, never written to disk)', 'Azure READ access is derived from the remembered read-only customer sign-in when Azure and Microsoft 365 use the same ALSecuro app (Azure grants access by the signed-in user''s Azure roles - there is no separate read-only Azure permission)', 'Write-access sign-ins used to deploy policies or change Azure (never stored, ask again each session)', 'Azure audit window: its short-lived tokens are handed over in a file in the locked data folder\tokens that the window deletes within seconds')
         leaves = @('login.microsoftonline.com - Microsoft sign-in', 'graph.microsoft.com - reading (and, only when you deploy, changing) customer tenant settings', 'management.azure.com - Azure subscriptions and the Azure baseline (only if you run it)', 'github.com / codeload.github.com - one-way download of ALSO policies and licensing guides (nothing is uploaded)', 'raw.githubusercontent.com / api.github.com / codeload.github.com - ALSecuro update check (every 6 hours) and update download (nothing is uploaded)', 'outlook.office365.com / ps.compliance.protection.outlook.com - Exchange Online and Purview settings (reading; changing only when you deploy)', 'api.security.microsoft.com / api.securitycenter.microsoft.com - Defender for Endpoint indicators (only when you import or delete them)', 'DNS queries for the verified domains of your customers - email authentication (SPF / DMARC / DKIM) checks', 'github.com (PowerShell releases) - only if you let the tool install PowerShell 7 for your user (Start.cmd only)')
         network = 'The console listens on 127.0.0.1 only (this computer), on a random port, protected by a one-time secret; it stops after 30 idle minutes.'

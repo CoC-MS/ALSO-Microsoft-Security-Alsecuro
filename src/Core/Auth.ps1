@@ -447,7 +447,13 @@ function Get-AsoRenewReason([string]$Detail) {
     $code = if ($Detail -match '(AADSTS\d+)') { $Matches[1] } else { '' }
     $tail = if ($code) { " ($code)" } else { '' }
     if ($Detail -match 'AADSTS(65001|70000|700016|7000218)\b') { return "the ALSecuro sign-in app was removed from this customer (enterprise app deleted) or its permissions were withdrawn - use Re-authenticate$tail" }
-    if ($Detail -match 'AADSTS(70043|700082|50173|700084)\b') { return "the remembered sign-in expired (password change, sign-out everywhere or a long time without use) - use Re-authenticate$tail" }
+    if ($Detail -match 'AADSTS(70043|70044)\b') { return "a Conditional Access sign-in frequency policy of the signed-in account requires a new sign-in (a policy decision - ALSecuro never works around it) - use Re-authenticate$tail" }
+    if ($Detail -match 'AADSTS(50173|50133|50132)\b') { return "the password of the signed-in account changed or its sessions were revoked - use Re-authenticate$tail" }
+    if ($Detail -match 'AADSTS700082\b') { return "the remembered sign-in was not used for 90 days - use Re-authenticate$tail" }
+    if ($Detail -match 'AADSTS(50076|50079|50078)\b') { return "Conditional Access requires multi-factor authentication again - use Re-authenticate$tail" }
+    if ($Detail -match 'AADSTS53003\b') { return "Conditional Access blocks this sign-in (for example location or device policy) - check the policy, then Re-authenticate$tail" }
+    if ($Detail -match 'AADSTS(50057|50053)\b') { return "the signed-in account is disabled or locked - use another account or unlock it, then Re-authenticate$tail" }
+    if ($Detail -match 'AADSTS700084\b') { return "the remembered sign-in expired - use Re-authenticate$tail" }
     Get-AsoAadstsShort $Detail
 }
 
@@ -917,7 +923,7 @@ function Get-AsoToken {
         }
         if ($r.refresh_token -and $r.refresh_token -ne $sess.RefreshToken) { $sess.RefreshToken = $r.refresh_token; if ($client -in 'Graph', 'Arm' -and -not $fromGraph) { Save-AsoTokenCache } }   # Microsoft rotates refresh tokens: the newest one is what is remembered
         if ($fromGraph) { $state.Sessions["Arm|$tid"] = @{ RefreshToken = $(if ($r.refresh_token) { $r.refresh_token } else { $sess.RefreshToken }); Account = $sess.Account; HomeTenantId = $sess.HomeTenantId; ClientId = [string]$sess.ClientId }; Write-AsoLog "Azure read access for '$($Tenant.DisplayName)' taken from the customer sign-in (no extra Azure sign-in)" ; Save-AsoTokenCache }
-        $state.NeedsReauth.Remove($sessKey); $state.NeedsConsent.Remove($tid); (Get-AsoBlocked).Remove($tid)
+        if (-not $fromGraph) { $sess.LastRenewed = (Get-Date).ToUniversalTime().ToString('o') }; $state.NeedsReauth.Remove($sessKey); $state.NeedsConsent.Remove($tid); (Get-AsoBlocked).Remove($tid)
         $state.Tokens[$cacheKey] = @{ AccessToken = $r.access_token; Expires = (Get-Date).AddSeconds([int]$r.expires_in - 120) }
         $r.access_token
     }
@@ -978,6 +984,68 @@ function Invoke-AsoRefreshToken {
     if ($cands.Count -gt 1) { Write-AsoLog "Sign-in renewal: none of the $($cands.Count) known apps could renew this sign-in (the app may have been removed from the customer) - Re-authenticate is needed" 'WARN' }
     throw $first
 }
+function Invoke-AsoSessionKeepAlive {
+    <# Keeps the REMEMBERED READ sign-ins alive, like other MSP tools do: each Microsoft 365 (Graph), Azure (Arm) and Exchange / Purview (Ipps)
+       sign-in - direct or GDAP partner - is renewed once a day with the app that issued it and the same read permission it already has.
+       Microsoft then hands out a new refresh token, so a sign-in in regular use never reaches its inactivity limit; a revoked one is found early.
+       Write sign-ins ('Enable changes') are never touched. No new permissions are asked for. Tokens are never logged. #>
+    param([switch]$Force, [int]$MinHours = 20)
+    $st = Get-AsoAuthState; $sum = [ordered]@{ Renewed = 0; Skipped = 0; NeedsReauth = 0; Errors = 0 }
+    foreach ($key in @((Get-AsoTokenCacheSessions).Keys)) {
+        $sess = $st.Sessions[$key]; if (-not $sess -or -not $sess.RefreshToken) { continue }
+        $kind, $tid = ([string]$key).Split('|', 2)
+        if ($kind -notin 'Graph', 'Arm', 'Ipps') { continue }   # read sign-ins only (Get-AsoTokenCacheSessions already excludes the write kinds)
+        $last = [datetime]::MinValue; if ($sess.LastRenewed) { try { $last = [datetime]::Parse([string]$sess.LastRenewed, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToLocalTime() } catch { } }
+        if (-not $Force -and ((Get-Date) - $last).TotalHours -lt $MinHours) { $sum.Skipped++; continue }
+        if ($sess.DeadToken -and $sess.DeadToken -eq $sess.RefreshToken) { $sum.NeedsReauth++; continue }   # Microsoft already refused this token: never send it again
+        $scope = switch ($kind) { 'Arm' { 'https://management.azure.com/.default' } 'Ipps' { $script:AsoIppsScope } default { 'https://graph.microsoft.com/.default' } }
+        try {
+            # the same lock a report uses for this sign-in (Get-AsoIppsToken: "Ipps|<session key>", Get-AsoToken: "<kind>|<tenant>|<resource>"), so the two never renew at the same moment
+            $lockName = if ($kind -eq 'Ipps') { "Ipps|$key" } else { "$key|$($kind.ToLowerInvariant())" }
+            Use-AsoRefreshLock $lockName {
+                $r = if ($kind -eq 'Ipps') {
+                    Invoke-RestMethod -TimeoutSec 30 -Method Post -Uri "https://login.microsoftonline.com/$tid/oauth2/v2.0/token" -Body @{ client_id = $(if ($sess.ClientId) { [string]$sess.ClientId } else { $script:AsoIppsClient }); grant_type = 'refresh_token'; refresh_token = $sess.RefreshToken; scope = "$scope offline_access" }
+                } else { Invoke-AsoRefreshToken -Session $sess -Client $kind -Authority $tid -Scope "$scope offline_access" }
+                if ($r.refresh_token) { $sess.RefreshToken = [string]$r.refresh_token }
+                $sess.LastRenewed = (Get-Date).ToUniversalTime().ToString('o')
+                if ($r.access_token -and $r.expires_in) {
+                    $res = switch ($kind) { 'Arm' { 'arm' } 'Ipps' { 'ipps' } default { 'graph' } }
+                    $st.Tokens["$kind|$tid|$res"] = @{ AccessToken = [string]$r.access_token; Expires = (Get-Date).AddSeconds([int]$r.expires_in - 120) }
+                }
+            }
+            $st.NeedsReauth.Remove($key); $sum.Renewed++
+        } catch {
+            $d = ''; try { $d = [string]$_.ErrorDetails.Message } catch { }; if (-not $d) { $d = [string]$_.Exception.Message }
+            if ($d -match 'invalid_grant|interaction_required') {
+                # a real refusal by Microsoft (revoked, password change, Conditional Access, account disabled...): flagged so the operator sees WHY
+                $why = Get-AsoRenewReason $d; $st.NeedsReauth[$key] = $why; $sess.DeadToken = $sess.RefreshToken; $sum.NeedsReauth++
+                Write-AsoLog "Remembered $kind sign-in ($tid, $($sess.Account)) needs to be renewed: $why" 'WARN'
+            } else {
+                # network error, timeout, Microsoft busy: nothing is marked - the next round tries again
+                $sum.Errors++; Write-AsoLog "Keep-alive of the $kind sign-in ($tid) did not reach Microsoft - tried again later: $(Get-AsoAadstsShort $d)" 'INFO'
+            }
+        }
+    }
+    if ($sum.Renewed -or $sum.NeedsReauth) { Save-AsoTokenCache }
+    [pscustomobject]$sum
+}
+function Get-AsoRememberedSessions {
+    <# The remembered read sign-ins for the Security page - never a token: kind, tenant, account, last renewal and state only. #>
+    $st = Get-AsoAuthState; $names = @{}; foreach ($c in @(Get-AsoCustomers)) { $names[([string]$c.TenantId).ToLowerInvariant()] = [string]$c.DisplayName }
+    $vias = @{}; foreach ($c in @(Get-AsoCustomers)) { if ($c.Via) { $v = ([string]$c.Via).ToLowerInvariant(); $vias[$v] = 1 + [int]$vias[$v] } }
+    foreach ($key in @((Get-AsoTokenCacheSessions).Keys | Sort-Object)) {
+        $s0 = $st.Sessions[$key]; $kind, $tid = ([string]$key).Split('|', 2)
+        $why = [string]$st.NeedsReauth[$key]
+        [pscustomobject]@{
+            kind        = $(switch ($kind) { 'Arm' { 'Azure (read)' } 'Ipps' { 'Exchange / Purview (read)' } default { 'Microsoft 365 (read)' } })
+            tenantId    = $tid
+            tenant      = $(if ($vias[$tid]) { "Partner sign-in (GDAP) - reaches $($vias[$tid]) customer(s)" } elseif ($names[$tid]) { $names[$tid] } else { $tid })
+            account     = [string]$s0.Account
+            lastRenewed = [string]$s0.LastRenewed
+            state       = $(if ($why) { "Re-authenticate: $why" } else { 'OK' })
+        }
+    }
+}
 function Disconnect-AsoAll { $s = Get-AsoAuthState; $s.Sessions.Clear(); $s.Tokens.Clear(); $s.NeedsReauth.Clear(); $s.NeedsConsent.Clear(); Clear-AsoTokenCache; Write-AsoLog 'All sessions cleared (including remembered sign-ins)' }
 
 
@@ -987,7 +1055,7 @@ function Disconnect-AsoAll { $s = Get-AsoAuthState; $s.Sessions.Clear(); $s.Toke
 function Get-AsoTokenCacheSessions {
     # the sessions that are remembered (one place, so the test checks exactly what is saved)
     $st = Get-AsoAuthState; $o = [ordered]@{}
-    foreach ($k in @($st.Sessions.Keys)) { if ([string]$k -match '^(Graph|Ipps|Arm)\|') { $s0 = $st.Sessions[$k]; $o[$k] = @{ RefreshToken = [string]$s0.RefreshToken; Account = [string]$s0.Account; HomeTenantId = [string]$s0.HomeTenantId; Scopes = @($s0.Scopes | Where-Object { $_ }); ClientId = [string]$s0.ClientId } } }
+    foreach ($k in @($st.Sessions.Keys)) { if ([string]$k -match '^(Graph|Ipps|Arm)\|') { $s0 = $st.Sessions[$k]; $o[$k] = @{ RefreshToken = [string]$s0.RefreshToken; Account = [string]$s0.Account; HomeTenantId = [string]$s0.HomeTenantId; Scopes = @($s0.Scopes | Where-Object { $_ }); ClientId = [string]$s0.ClientId; LastRenewed = [string]$s0.LastRenewed } } }
     $o
 }
 function Get-AsoTokenCachePath { Join-Path (Get-AsoSubDir 'tokens') 'graph-sessions.dpapi' }
@@ -1016,7 +1084,7 @@ function Restore-AsoTokenCache {
     try {
         $sec = ConvertTo-SecureString ([IO.File]::ReadAllText($f).Trim())
         $json = ConvertFrom-SecureString $sec -AsPlainText; $o = $json | ConvertFrom-Json; $st = Get-AsoAuthState; $n = 0
-        foreach ($p in $o.PSObject.Properties) { $st.Sessions[$p.Name] = @{ RefreshToken = [string]$p.Value.RefreshToken; Account = [string]$p.Value.Account; HomeTenantId = [string]$p.Value.HomeTenantId; Scopes = @($p.Value.Scopes | Where-Object { $_ }); ClientId = [string]$p.Value.ClientId }; $n++ }
+        foreach ($p in $o.PSObject.Properties) { $st.Sessions[$p.Name] = @{ RefreshToken = [string]$p.Value.RefreshToken; Account = [string]$p.Value.Account; HomeTenantId = [string]$p.Value.HomeTenantId; Scopes = @($p.Value.Scopes | Where-Object { $_ }); ClientId = [string]$p.Value.ClientId; LastRenewed = [string]$p.Value.LastRenewed }; $n++ }
         Write-AsoLog "Restored $n remembered sign-in(s)"; $n
     } catch { Write-AsoLog "Remembered sign-ins could not be read (different Windows user or corrupted): $($_.Exception.Message)" 'WARN'; 0 }
 }

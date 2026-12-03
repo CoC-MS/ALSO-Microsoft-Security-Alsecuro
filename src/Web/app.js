@@ -1572,6 +1572,21 @@ var pageRefresh = {
       var rem = check('Remember read-only sign-ins on this PC (encrypted, so you do not have to sign in every time)', r.remember); rem.input.disabled = !r.canRemember;
       rem.input.onchange = function () { var want = rem.input.checked; act('security/remember', { enabled: want }).then(function (x) { if (!x || x.ok === false) { rem.input.checked = !want; } }); };
       c.appendChild(el('div', { class: 'toolbar' }, [rem.el, btn('Forget all sign-ins', 'danger', function () { act('security/forget', {}).then(function () { pageRefresh.security(); }); }), btn('Open data folder', '', function () { api('POST', 'openfolder', { what: 'data' }).then(handle); })]));
+      // remembered READ sign-ins and their health (no tokens are ever sent to the page)
+      c.appendChild(el('h3', { text: 'Remembered sign-ins (read only)' }));
+      c.appendChild(el('p', { class: 'muted', text: r.keepAlive || '' }));
+      var sw = el('div', { class: 'tw' }); c.appendChild(sw);
+      c.appendChild(el('div', { class: 'toolbar' }, [btn('Check sign-ins now', '', function () { act('security/keepalive', {}).then(function () { setTimeout(drawSess, 4000); }); }), btn('Re-authenticate on the Customers page', '', function () { show('customers'); })]));
+      var drawSess = function () {
+        api('GET', 'security/sessions').then(function (q) {
+          sw.textContent = ''; var rows = (q && q.sessions) || [];
+          if (!rows.length) { sw.appendChild(el('p', { class: 'muted', text: r.remember ? 'No sign-in is remembered yet - sign in to a customer (or use Partner sign-in for GDAP) and it appears here.' : 'Remember sign-ins is off - sign-ins are kept in memory until ALSecuro closes.' })); return; }
+          var t2 = el('table', {}); t2.appendChild(el('tr', {}, ['Sign-in', 'Tenant', 'Account', 'Last renewed', 'State'].map(function (h) { return el('th', { text: h }); })));
+          rows.forEach(function (x) { var ok = x.state === 'OK'; t2.appendChild(el('tr', {}, [el('td', { text: x.kind }), el('td', { text: x.tenant }), el('td', { text: x.account || '' }), el('td', { text: x.lastRenewed ? new Date(x.lastRenewed).toLocaleString() : 'not yet (renewed at the next check)' }), el('td', {}, [el('span', { class: ok ? 'badge b-ok' : 'badge b-warn', text: ok ? 'OK' : 'Re-authenticate' }), ok ? null : el('div', { class: 'muted', text: x.state.replace(/^Re-authenticate: /, '') })])])); });
+          sw.appendChild(t2);
+        });
+      };
+      drawSess();
       c.appendChild(el('h3', { text: 'Only in memory (never written to disk)' })); var ul = el('ul'); r.memoryOnly.forEach(function (x) { ul.appendChild(el('li', { text: x })); }); c.appendChild(ul);
       c.appendChild(el('h3', { text: 'What leaves this computer' })); var ul2 = el('ul'); r.leaves.forEach(function (x) { ul2.appendChild(el('li', { text: x })); }); c.appendChild(ul2);
       c.appendChild(el('p', { class: 'muted', text: r.network }));
