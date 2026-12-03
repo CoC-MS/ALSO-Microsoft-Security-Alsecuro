@@ -1937,19 +1937,31 @@ function openGoldenWizard() {
     sh.body.appendChild(el('h4', { text: 'Name and areas' }));
     var nm = el('input', { type: 'text', value: W.name, style: 'width:100%' }); nm.oninput = function () { W.name = nm.value; upd(); }; sh.body.appendChild(nm);
     var box = el('div', { class: 'checks' }); sh.body.appendChild(box);
-    function build() { W.typeList.forEach(function (t) { if (!(t.id in W.types)) { W.types[t.id] = true; } var c = check(t.title, W.types[t.id]); c.input.onchange = function () { W.types[t.id] = c.input.checked; upd(); }; box.appendChild(c.el); }); upd(); }
+    function build() {
+      // grouped like the portals (tenant-wide settings, Conditional Access, Intune), with select all / none per group
+      var groups = {}, order = []; W.typeList.forEach(function (t) { var g = t.group || 'Other'; if (!groups[g]) { groups[g] = []; order.push(g); } groups[g].push(t); });
+      var rank = ['Tenant-wide settings', 'Conditional Access', 'Intune policies']; order.sort(function (a, b) { return (rank.indexOf(a) + 9) % 9 - (rank.indexOf(b) + 9) % 9; });
+      order.forEach(function (g) {
+        var boxes = [], head = el('div', { class: 'toolbar', style: 'flex-basis:100%;width:100%;margin-top:10px' }, [el('b', { text: g + ' ' }), btn('All', 'sm', function () { boxes.forEach(function (c) { c.input.checked = true; c.input.onchange(); }); }), btn('None', 'sm', function () { boxes.forEach(function (c) { c.input.checked = false; c.input.onchange(); }); })]);
+        box.appendChild(head);
+        groups[g].forEach(function (t) { if (!(t.id in W.types)) { W.types[t.id] = true; } var c = check(t.title, W.types[t.id]); c.input.onchange = function () { W.types[t.id] = c.input.checked; upd(); }; boxes.push(c); box.appendChild(c.el); });
+      });
+      upd();
+    }
     var nb = sh.nav(function () { go('customer'); }, function () { go('create'); }, 'Next: create', true);
     function upd() { nb.disabled = !W.name.trim() || !Object.keys(W.types).some(function (k) { return W.types[k]; }); }
     if (W.typeList.length) { build(); } else { api('GET', 'golden').then(function (r) { W.typeList = r.types || []; if (sh.alive()) { build(); } }); }
   }
   function dCreate() {
     sh.body.appendChild(el('h4', { text: 'Creating the snapshot' })); sh.body.appendChild(el('p', { class: 'muted', text: 'Reading ' + wzCustName(W.tenant) + ' (read-only). If Microsoft asks for a sign-in or permission, approve it in the browser window that opens.' })); sh.nav(null, null);
-    wzRun(sh, 'Snapshot golden tenant', 'Snapshot', 'golden/create', { tenantIds: [W.tenant], name: W.name.trim(), types: Object.keys(W.types).filter(function (k) { return W.types[k]; }) }, function (job) { W.result = job; go('result'); }, function () { go('what'); });
+    wzRun(sh, 'Snapshot golden tenant', 'Snapshot', 'golden/create', { tenantIds: [W.tenant], name: W.name.trim(), types: Object.keys(W.types).filter(function (k) { return W.types[k]; }) }, function (job) { W.result = job; applyLog(job).then(function (a) { W.resultRows = a.rows || []; go('result'); }); }, function () { go('what'); });
   }
   function dResult() {
     var j = W.result, bad = j && j.state === 'failed';
     sh.body.appendChild(el('h4', { text: bad ? 'The snapshot failed' : 'Golden snapshot saved' }));
+    var part = (W.resultRows || []).filter(function (x) { return x.outcome === 'Partial'; })[0];
     sh.body.appendChild(note(bad ? (j.error || 'Unknown error') : '"' + W.name + '" is now available. Next: compare other customers with it and apply what is missing.', bad ? 'warn' : 'ok'));
+    if (part) { sh.body.appendChild(note('Some areas could not be read and are not in the snapshot: ' + part.detail, 'warn')); }
     var nb = sh.nav(null, function () { sh.close(); setTimeout(function () { openCompareWizard('golden'); }, 50); }, 'Compare customers with it...'); sh.foot.firstChild.textContent = 'Close'; sh.setStatus('');
     if (bad) { nb.style.display = 'none'; }
   }
@@ -1985,15 +1997,17 @@ function openCompareWizard(mode) {
     sh.body.appendChild(el('h4', { text: 'Comparing' })); sh.body.appendChild(el('p', { class: 'muted', text: 'Reading ' + chosen().length + ' customer(s) (read-only) and comparing with ' + (restore ? 'the backup' : '"' + W.goldenName + '"') + '. Microsoft may ask for a read permission the first time.' })); sh.nav(null, null);
     var body = restore ? { tenantIds: [W.tenant], file: W.backup } : { tenantIds: chosen(), golden: W.golden };
     wzRun(sh, restore ? 'Compare backup with live' : 'Compare with golden', 'Comparing', restore ? 'backup/compare' : 'clone/compare', body, function (job) {
-      api('GET', 'clone').then(function (r) { W.rows = r.rows || []; W.job = job; go('review'); });
+      api('GET', 'clone').then(function (r) { W.rows = r.rows || []; W.cmpErrs = r.errors || []; W.job = job; go('review'); });
     }, function () { go(restore ? 'backup' : 'customers'); });
   }
   function dReview() {
     var diff = W.rows.filter(function (r) { return r.state === 'Missing' || r.state === 'Drifted'; }); if (!W.preview) { sh.setStatus(''); }
     sh.body.appendChild(el('h4', { text: 'Differences found' }));
     if (W.job && W.job.state === 'failed') { sh.body.appendChild(note('The comparison reported an error: ' + W.job.error, 'warn')); }
+    (W.cmpErrs || []).forEach(function (e) { sh.body.appendChild(note(e.tenant + ': ' + e.error, 'warn')); });
+    if (restore) { sh.body.appendChild(note('A restore puts every ticked item back exactly as it was in the backup: changed settings get their saved values, deleted policies are created again (Conditional Access policies in the state they had - on, off or report-only; Intune policies without assignments). Nothing is deleted and a restore point is saved for Undo.', 'info')); }
     var cnt = {}; W.rows.forEach(function (r) { cnt[r.state] = (cnt[r.state] || 0) + 1; });
-    sh.body.appendChild(el('p', { class: 'muted', text: Object.keys(cnt).map(function (k) { return cnt[k] + ' ' + k.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase(); }).join(', ') + '.  Tick what should be ' + (restore ? 'restored' : 'applied') + ' (Missing = not in the customer; Drifted = different). Nothing is deleted. New Conditional Access policies are created off and Intune policies unassigned.' }));
+    sh.body.appendChild(el('p', { class: 'muted', text: Object.keys(cnt).map(function (k) { return cnt[k] + ' ' + k.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase(); }).join(', ') + '.  Tick what should be ' + (restore ? 'restored' : 'applied') + ' (Missing = not in the customer; Drifted = different). Nothing is deleted.' + (restore ? '' : ' New Conditional Access policies are created in report-only mode and Intune policies unassigned.') }));
     var nb; var tb = makeTable({ key: 'id', select: 'multi', max: 380, onChange: function (ids) { if (nb) { nb.disabled = !ids.length; } }, columns: [{ k: 'tenant', l: 'Customer' }, { k: 'state', l: 'State', t: 'badge' }, { k: 'type', l: 'Type' }, { k: 'name', l: 'Resource' }, { k: 'risk', l: 'Risk' }, { k: 'detail', l: 'Detail' }], empty: 'No differences - the customer already matches.' });
     tb.set(W.rows); tb.setSelected(W.sel.length ? W.sel : diff.map(function (r) { return r.id; }));
     sh.body.appendChild(el('div', { class: 'wzscroll' }, [tb.el]));

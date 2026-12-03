@@ -224,7 +224,7 @@ function New-AsoNeedWrite($Tenants, [string[]]$Types = @(), [switch]$SessionOnly
     if ($n.Count) { $miss = @($n | ForEach-Object { Get-AsoMissingScopes -Tenant $_ -Needed $sc -Resource graphwrite } | Select-Object -Unique); @{ ok = $false; needsWrite = $true; tenantIds = @($n | ForEach-Object { $_.TenantId }); names = @($n | ForEach-Object { $_.DisplayName }); scopes = $sc; missing = $miss; error = "Sign in again to allow changes for: $(($n | ForEach-Object { $_.DisplayName }) -join ', ')" } } else { $null }
 }
 function Test-AsoNeedWrite($Tenants) { @($Tenants | Where-Object { $_.Source -ne 'Demo' -and -not (Test-AsoSignedIn -Tenant $_ -Client GraphWrite) } | ForEach-Object { $_.DisplayName }) }
-function Get-AsoSectionTitle([string]$Id) { $c = Get-AsoAssessmentCatalog | Where-Object Id -eq $Id; if ($c) { [string]$c.Title } elseif ($Id -eq 'PolicyRead') { 'Policy compare' } elseif ($Id -eq 'PimPolicy') { 'PIM role settings' } elseif ($Id -like 'Inv*') { "Reading $($Id.Substring(3)) for the Delete window" } else { $Id } }
+function Get-AsoSectionTitle([string]$Id) { $c = Get-AsoAssessmentCatalog | Where-Object Id -eq $Id; if ($c) { [string]$c.Title } elseif ($Id -eq 'PolicyRead') { 'Policy compare' } elseif ($Id -eq 'PimPolicy') { 'PIM role settings' } elseif ($Id -eq 'BackupRead') { 'Configuration backup and golden snapshots' } elseif ($Id -like 'Inv*') { "Reading $($Id.Substring(3)) for the Delete window" } else { $Id } }
 function New-AsoNeedScopes($Tenants, [string[]]$Sections) {
     # Read permissions are asked per section, only when that section is used. Returns $null when everything needed is already granted.
     $need = @(); $scopes = @{}; $secs = @{}
@@ -412,7 +412,7 @@ function Invoke-AsoApi {
         'GET licinfo' { return Api-LicInfo $Query }
         'GET fix/export' { $md = ConvertTo-AsoFixMarkdown @($script:LastFix); Send-AsoBytes $Ctx ([Text.Encoding]::UTF8.GetBytes($md)) 'text/markdown; charset=utf-8' 200 $script:CspApp 'ALSecuro-remediation-plan.md'; return [pscustomobject]@{ __sent = $true } }
         # --- clone / backup ---
-        'GET golden' { return @{ ok = $true; items = @(Get-AsoGoldenSnapshots | ForEach-Object { [pscustomobject]@{ id = [IO.Path]::GetFileName($_.File); name = $_.Name; source = $_.Source; created = $_.Created; resources = $_.Resources } }); types = @(Get-AsoCloneTypes | ForEach-Object { [pscustomobject]@{ id = $_.Id; title = $_.Title } }) } }
+        'GET golden' { return @{ ok = $true; items = @(Get-AsoGoldenSnapshots | ForEach-Object { [pscustomobject]@{ id = [IO.Path]::GetFileName($_.File); name = $_.Name; source = $_.Source; created = $_.Created; resources = $_.Resources } }); types = @(Get-AsoSnapshotTypes 'Portable' | ForEach-Object { [pscustomobject]@{ id = $_.Id; title = $_.Title; group = $(if ($_.Id -ne 'IntuneTenantSettings' -and $_.Id -match '^(Intune|AppProtection|AppConfig|Autopilot|Enrollment(Configuration)?$|NotificationTemplate|PlatformScript|HealthScript|MacScript|DriverUpdate|FeatureUpdate|QualityUpdate|AssignmentFilter|RoleScopeTag|DeviceCategory|TermsAndConditions)') { 'Intune policies' } elseif ($_.Id -eq 'ConditionalAccessPolicy') { 'Conditional Access' } else { 'Tenant-wide settings' }) } }) } }
         'POST golden/create' { return Api-GoldenCreate $Body }
         'POST golden/import' {
             $tmp = Join-Path ([IO.Path]::GetTempPath()) ('aso-import-' + [guid]::NewGuid().ToString('N') + '.json'); [IO.File]::WriteAllText($tmp, [string]$Body.content)
@@ -1220,12 +1220,14 @@ function Api-GoldenCreate($Body) {
     $t = @(Get-AsoTenantsFromBody $Body); if ($t.Count -ne 1) { return New-AsoErr 'Select exactly ONE (properly configured) customer.' }
     $types = @($Body.types | Where-Object { $_ }); if (-not $types.Count) { return New-AsoErr 'Tick at least one configuration area.' }
     $need = Test-AsoNeedSignIn $t; if ($need.Count) { return New-AsoErr "Sign in to $($need -join ', ') first." }
+    $ns = New-AsoNeedScopes $t @('BackupRead'); if ($ns) { return $ns }
     $name = [string]$Body.name; if (-not $name) { $name = "Golden - $($t[0].DisplayName)" }
     [void](Add-AsoWebJob -Name 'Snapshot golden tenant' -Arguments @{ T = $t[0]; Name = $name; Types = @($types) } -Script {
             $t = $AsoArgs.T; if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId }
             $doc = Export-AsoTenantSnapshot -Tenant $t -Types @($AsoArgs.Types) -Mode Portable -Name $AsoArgs.Name -OnProgress { param($m) Send-AsoMessage $m }
             [void](Save-AsoGoldenSnapshot $doc); Stop-AsoDemo; Send-AsoMessage "Golden snapshot saved: $($doc.resources.Count) resources"
-        } -OnDone { param($s) 'Golden snapshot saved.' })
+            [pscustomobject]@{ Tenant = [string]$t.DisplayName; Type = 'Golden snapshot'; Name = [string]$doc.name; Outcome = $(if (@($doc.errors).Count) { 'Partial' } else { 'Created' }); Detail = "$(@($doc.resources).Count) resources saved$(if (@($doc.errors).Count) { '. Not readable: ' + (@($doc.errors) -join ' | ') })" }
+        } -OnDone { param($s) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); $x = @($script:LastApply)[0]; if ($x -and $x.Outcome -eq 'Partial') { 'Golden snapshot saved, but some areas could not be read (see the result).' } else { 'Golden snapshot saved.' } })
     @{ ok = $true }
 }
 
@@ -1247,9 +1249,12 @@ function Api-CloneCompare($Body) {
     [void](Add-AsoWebJob -Name 'Compare with golden' -Arguments @{ Tenants = @($t); Golden = $golden } -Script {
             foreach ($t in @($AsoArgs.Tenants)) {
                 if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
-                $rows = Test-AsoTenantAgainstSnapshot -Tenant $t -Snapshot $AsoArgs.Golden -OnProgress { param($m) Send-AsoMessage $m }
-                [void](Save-AsoCloneStateResult -Tenant $t -Rows $rows -Kind Golden -Name $AsoArgs.Golden.name)
-                [pscustomobject]@{ Tenant = $t; Snapshot = $AsoArgs.Golden; Rows = @($rows) }
+                # one customer failing (sign-in expired, throttled) never stops the comparison of the others: its error is shown in the result
+                try {
+                    $rows = Test-AsoTenantAgainstSnapshot -Tenant $t -Snapshot $AsoArgs.Golden -OnProgress { param($m) Send-AsoMessage $m }
+                    [void](Save-AsoCloneStateResult -Tenant $t -Rows $rows -Kind Golden -Name $AsoArgs.Golden.name)
+                    [pscustomobject]@{ Tenant = $t; Snapshot = $AsoArgs.Golden; Rows = @($rows); Error = '' }
+                } catch { Write-AsoLog "Golden compare failed for $($t.DisplayName): $($_.Exception.Message)" 'ERROR'; [pscustomobject]@{ Tenant = $t; Snapshot = $AsoArgs.Golden; Rows = @(); Error = (Get-AsoErrText $_) } }
             }
             Stop-AsoDemo } -OnDone { param($s) foreach ($set in @($s.Output)) { if ($set.Tenant) { $script:CloneSets[$set.Tenant.TenantId] = $set } }; 'Comparison finished.' })
     @{ ok = $true }
@@ -1257,14 +1262,20 @@ function Api-CloneCompare($Body) {
 
 function Api-BackupCompare($Body) {
     $t = @(Get-AsoTenantsFromBody $Body); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
+    $need = Test-AsoNeedSignIn $t; if ($need.Count) { return New-AsoErr "Sign in first: $($need -join ', ')" }
+    $ns = New-AsoNeedScopes $t @('BackupRead'); if ($ns) { return $ns }
     $script:CloneSets = @{}
     $bf = ''; if ($Body.file) { if ($t.Count -ne 1) { return New-AsoErr 'Choose exactly one customer to restore.' }; $m = @(Get-AsoBackups -Tenant $t[0] | Where-Object { [IO.Path]::GetFileName($_.File) -eq [string]$Body.file } | Select-Object -First 1); if (-not $m.Count) { return New-AsoErr 'That backup file was not found.' }; $bf = [string]$m[0].File }
     [void](Add-AsoWebJob -Name 'Compare backup with live' -Arguments @{ Tenants = @($t); File = $bf } -Script {
             foreach ($t in @($AsoArgs.Tenants)) {
                 if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
-                $f = if ($AsoArgs.File) { $AsoArgs.File } else { (Get-AsoBackups -Tenant $t | Select-Object -First 1).File }; if (-not $f) { continue }
-                $snap = Read-AsoJson $f; $rows = Compare-AsoBackupWithLive -Tenant $t -BackupFile $f -OnProgress { param($m) Send-AsoMessage $m }
-                [pscustomobject]@{ Tenant = $t; Snapshot = $snap; Rows = @($rows) }
+                $f = if ($AsoArgs.File) { $AsoArgs.File } else { (Get-AsoBackups -Tenant $t | Select-Object -First 1).File }
+                if (-not $f) { [pscustomobject]@{ Tenant = $t; Snapshot = $null; Rows = @(); Error = 'No backup exists for this customer yet. Run "Back up now" first.' }; continue }
+                try {
+                    $snap = Read-AsoJson $f; if (-not $snap -or -not $snap.resources) { throw "The backup file $([IO.Path]::GetFileName($f)) is empty or damaged." }
+                    $rows = Compare-AsoBackupWithLive -Tenant $t -BackupFile $f -OnProgress { param($m) Send-AsoMessage $m }
+                    [pscustomobject]@{ Tenant = $t; Snapshot = $snap; Rows = @($rows); Error = '' }
+                } catch { Write-AsoLog "Backup compare failed for $($t.DisplayName): $($_.Exception.Message)" 'ERROR'; [pscustomobject]@{ Tenant = $t; Snapshot = $null; Rows = @(); Error = (Get-AsoErrText $_) } }
             }
             Stop-AsoDemo } -OnDone { param($s) foreach ($set in @($s.Output)) { if ($set.Tenant) { $script:CloneSets[$set.Tenant.TenantId] = $set } }; 'Backup comparison finished.' })
     @{ ok = $true }
@@ -1273,13 +1284,14 @@ function Api-BackupCompare($Body) {
 function Api-Backup($Body) {
     $t = @(Get-AsoTenantsFromBody $Body); if (-not $t.Count) { return New-AsoErr 'Select customers (or choose all).' }
     $t = @($t | Where-Object { $_.Source -eq 'Demo' -or (Test-AsoSignedIn -Tenant $_) }); if (-not $t.Count) { return New-AsoErr 'No signed-in customers to back up.' }
+    $ns = New-AsoNeedScopes $t @('BackupRead'); if ($ns) { return $ns }
     if (Get-AsoBackupBase) { $chk = Test-AsoBackupLocation (Get-AsoBackupBase); if (-not $chk.ok) { return New-AsoErr "The backup location is not available: $($chk.error)" } }
     [void](Add-AsoWebJob -Name 'Configuration backup' -Arguments @{ Tenants = @($t) } -Script {
             foreach ($t in @($AsoArgs.Tenants)) {
                 if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
                 Send-AsoMessage "Backing up $($t.DisplayName)"
                 try { $b = New-AsoTenantBackup -Tenant $t -OnProgress { param($m) Send-AsoMessage $m }; [void](Save-AsoCloneStateResult -Tenant $t -Rows @() -Kind Backup -Name 'backup')
-                    [pscustomobject]@{ Tenant = [string]$t.DisplayName; Type = 'Backup'; Name = [IO.Path]::GetFileName($b.File); Outcome = 'Created'; Detail = "$($b.Resources) resources saved to $([IO.Path]::GetDirectoryName($b.File))$(if (@($b.Errors).Count) { '; ' + @($b.Errors).Count + ' area(s) could not be read' })" }
+                    [pscustomobject]@{ Tenant = [string]$t.DisplayName; Type = 'Backup'; Name = [IO.Path]::GetFileName($b.File); Outcome = $(if (@($b.Errors).Count) { 'Partial' } else { 'Created' }); Detail = "$($b.Resources) resources saved to $([IO.Path]::GetDirectoryName($b.File))$(if (@($b.Errors).Count) { '. Not readable (not in this backup): ' + (@($b.Errors) -join ' | ') })" }
                 } catch { Write-AsoLog "Backup failed for $($t.DisplayName): $($_.Exception.Message)" 'ERROR'; [pscustomobject]@{ Tenant = [string]$t.DisplayName; Type = 'Backup'; Name = ''; Outcome = 'Failed'; Detail = $_.Exception.Message } }
             }
             Stop-AsoDemo } -OnDone { param($s) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); 'Backup finished.' })

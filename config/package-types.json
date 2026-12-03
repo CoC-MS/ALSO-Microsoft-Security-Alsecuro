@@ -1,5 +1,5 @@
 {
-  "_comment": "Folder name inside a package -> Graph resource. beta=true uses the Graph beta endpoint. unsupported=true: listed but not auto-deployed.",
+  "_comment": "Folder name inside a package -> Graph resource. beta=true uses the Graph beta endpoint. unsupported=true: listed but not auto-deployed. backup=true: also read into configuration backups and golden snapshots (expand / filter / readEach say how the full content is read).",
   "types": {
     "Groups": {
       "id": "Group",
@@ -36,7 +36,9 @@
         "displayName",
         "description",
         "isAvailable"
-      ]
+      ],
+      "backup": true,
+      "title": "Conditional Access authentication contexts"
     },
     "CompliancePolicies": {
       "id": "IntuneCompliancePolicy",
@@ -49,7 +51,12 @@
       "key": "name",
       "beta": true,
       "order": 5,
-      "risk": "Medium"
+      "risk": "Medium",
+      "backup": true,
+      "title": "Intune compliance policies (settings catalog)",
+      "settings": true,
+      "update": "PUT",
+      "expand": "scheduledActionRules($expand=scheduledActionConfigurations)"
     },
     "SettingsCatalog": {
       "id": "IntuneSettingsCatalog",
@@ -71,7 +78,9 @@
       "key": "displayName",
       "beta": true,
       "order": 9,
-      "risk": "Medium"
+      "risk": "Medium",
+      "backup": true,
+      "title": "Windows Autopilot deployment profiles"
     },
     "EnrollmentStatusPage": {
       "id": "EnrollmentConfiguration",
@@ -80,7 +89,10 @@
       "key": "displayName",
       "beta": true,
       "order": 9,
-      "risk": "Medium"
+      "risk": "Medium",
+      "backup": true,
+      "title": "Intune enrollment configurations (custom Enrollment Status Pages, restrictions, Windows Hello)",
+      "filter": "[int]$_.priority -gt 0 -and [string]$_.id -notlike '*_Default*'"
     },
     "Notifications": {
       "id": "NotificationTemplate",
@@ -89,7 +101,10 @@
       "key": "displayName",
       "beta": true,
       "order": 9,
-      "risk": "Low"
+      "risk": "Low",
+      "backup": true,
+      "title": "Intune compliance notification templates",
+      "expand": "localizedNotificationMessages"
     },
     "PowerShellScripts": {
       "id": "PlatformScript",
@@ -98,7 +113,10 @@
       "key": "displayName",
       "beta": true,
       "order": 9,
-      "risk": "High"
+      "risk": "High",
+      "backup": true,
+      "title": "Intune platform scripts (Windows PowerShell)",
+      "readEach": true
     },
     "DeviceHealthScripts": {
       "id": "HealthScript",
@@ -107,7 +125,10 @@
       "key": "displayName",
       "beta": true,
       "order": 9,
-      "risk": "Medium"
+      "risk": "Medium",
+      "backup": true,
+      "title": "Intune remediations (detection and remediation scripts)",
+      "readEach": true
     },
     "DriverUpdateProfiles": {
       "id": "DriverUpdateProfile",
@@ -116,7 +137,9 @@
       "key": "displayName",
       "beta": true,
       "order": 9,
-      "risk": "Medium"
+      "risk": "Medium",
+      "backup": true,
+      "title": "Windows driver update profiles"
     },
     "UpdatePolicies": {
       "id": "UpdateRing",
@@ -135,7 +158,7 @@
     "AdministrativeTemplates": {
       "id": "AdminTemplate",
       "unsupported": true,
-      "note": "Group Policy (ADMX) profiles need IntuneManagement or manual import."
+      "note": "Group Policy (ADMX) profiles from packages need IntuneManagement or manual import. Backup / golden copy them (Intune administrative templates)."
     },
     "ADMXFiles": {
       "id": "AdmxFile",

@@ -10,7 +10,7 @@ $script:AsoAppDefs = @(
 $script:AsoGraphAppId = '00000003-0000-0000-c000-000000000000'
 $script:AsoArmAppId = '797f4846-ba00-4fd7-ba43-dac1f8f63013'          # Azure Service Management API
 $script:AsoArmScopeId = '41094075-9dad-400e-a0bd-54e686782033'         # user_impersonation (delegated)
-$script:AsoAppsVersion = 4
+$script:AsoAppsVersion = 5
 
 
 function Get-AsoAppScopesFor([string]$Key) {

@@ -23,16 +23,48 @@ function Get-AsoCloneTypes {
         @{ Id = 'AppManagementPolicy'; Title = 'Application policies (Enterprise applications)'; Kind = 'singleton'; List = '/policies/defaultAppManagementPolicy'; Update = 'PATCH'; Order = 4; Risk = 'Medium'; Keep = 'isEnabled', 'applicationRestrictions', 'servicePrincipalRestrictions' }
         @{ Id = 'EnrollmentRestrictions'; Title = 'Intune enrollment restrictions (default, personally owned devices)'; Kind = 'singleton'; List = '/deviceManagement/deviceEnrollmentConfigurations/{tenantId}_DefaultPlatformRestrictions'; Update = 'PATCH'; Order = 4; Risk = 'Medium'; Keep = '@odata.type', 'iosRestriction', 'androidRestriction', 'androidForWorkRestriction', 'macOSRestriction', 'windowsRestriction' }
         @{ Id = 'PimRoleSettings'; Title = 'PIM: authentication context on role activation'; Kind = 'singleton'; List = 'pim'; Update = 'PATCH'; Order = 11; Risk = 'High'; Keep = 'roles' }
-        @{ Id = 'IntuneCompliancePolicy'; Title = 'Intune compliance policies'; Kind = 'collection'; List = '/deviceManagement/deviceCompliancePolicies'; Key = 'displayName'; Create = '/deviceManagement/deviceCompliancePolicies'; Update = 'PATCH'; Order = 5; Risk = 'Medium' }
+        @{ Id = 'IntuneCompliancePolicy'; Title = 'Intune compliance policies'; Kind = 'collection'; List = '/deviceManagement/deviceCompliancePolicies'; Key = 'displayName'; Create = '/deviceManagement/deviceCompliancePolicies'; Update = 'PATCH'; Order = 5; Risk = 'Medium'
+            Expand = 'scheduledActionsForRule($expand=scheduledActionConfigurations)'; UpdateStrip = 'scheduledActionsForRule' }   # the actions (mark non-compliant, notify) are required to recreate the policy, but cannot be PATCHed
         @{ Id = 'IntuneSettingsCatalog'; Title = 'Intune settings catalog policies'; Kind = 'collection'; List = '/deviceManagement/configurationPolicies'; Key = 'name'; Create = '/deviceManagement/configurationPolicies'; Update = 'PUT'; Settings = $true; Beta = $true; Order = 6; Risk = 'Medium' }
         @{ Id = 'IntuneDeviceConfiguration'; Title = 'Intune device configuration profiles'; Kind = 'collection'; List = '/deviceManagement/deviceConfigurations'; Key = 'displayName'; Create = '/deviceManagement/deviceConfigurations'; Update = 'PATCH'; Beta = $true; Order = 7; Risk = 'Medium' }
-        @{ Id = 'AppProtectionIos'; Title = 'Intune app protection (iOS)'; Kind = 'collection'; List = '/deviceAppManagement/iosManagedAppProtections'; Key = 'displayName'; Create = '/deviceAppManagement/iosManagedAppProtections'; Update = 'PATCH'; Order = 8; Risk = 'Medium' }
-        @{ Id = 'AppProtectionAndroid'; Title = 'Intune app protection (Android)'; Kind = 'collection'; List = '/deviceAppManagement/androidManagedAppProtections'; Key = 'displayName'; Create = '/deviceAppManagement/androidManagedAppProtections'; Update = 'PATCH'; Order = 9; Risk = 'Medium' }
+        @{ Id = 'AppProtectionIos'; Title = 'Intune app protection (iOS)'; Kind = 'collection'; List = '/deviceAppManagement/iosManagedAppProtections'; Key = 'displayName'; Create = '/deviceAppManagement/iosManagedAppProtections'; Update = 'PATCH'; Order = 8; Risk = 'Medium'; Expand = 'apps'; TargetApps = $true }
+        @{ Id = 'AppProtectionAndroid'; Title = 'Intune app protection (Android)'; Kind = 'collection'; List = '/deviceAppManagement/androidManagedAppProtections'; Key = 'displayName'; Create = '/deviceAppManagement/androidManagedAppProtections'; Update = 'PATCH'; Order = 9; Risk = 'Medium'; Expand = 'apps'; TargetApps = $true }
         @{ Id = 'ConditionalAccessPolicy'; Title = 'Conditional Access policies'; Kind = 'collection'; List = '/identity/conditionalAccess/policies'; Key = 'displayName'; Create = '/identity/conditionalAccess/policies'; Update = 'PATCH'; Order = 10; Risk = 'High' }
-    ) | ForEach-Object { [pscustomobject]$_ }
+        # ---- more tenant-wide settings (everything Microsoft Graph can read AND write) ----
+        @{ Id = 'AuthMethodsPolicyRoot'; Title = 'Authentication methods: registration campaign, report suspicious activity, system-preferred MFA'; Kind = 'singleton'; List = '/policies/authenticationMethodsPolicy'; Update = 'PATCH'; Order = 3; Risk = 'Medium'
+            Keep = 'registrationEnforcement', 'reportSuspiciousActivitySettings', 'systemCredentialPreferences' }
+        @{ Id = 'AuthStrength'; Title = 'Custom authentication strengths'; Kind = 'collection'; List = '/policies/authenticationStrengthPolicies'; Filter = '[string]$_.policyType -eq ''custom'''; Key = 'displayName'; Create = '/policies/authenticationStrengthPolicies'; Update = 'PATCH'; Order = 2; Risk = 'Medium'
+            Keep = 'displayName', 'description', 'allowedCombinations' }
+        @{ Id = 'CrossTenantDefault'; Title = 'Cross-tenant access: default settings (B2B collaboration, B2B direct connect, trust)'; Kind = 'singleton'; List = '/policies/crossTenantAccessPolicy/default'; Update = 'PATCH'; Order = 3; Risk = 'High'
+            Keep = 'inboundTrust', 'b2bCollaborationInbound', 'b2bCollaborationOutbound', 'b2bDirectConnectInbound', 'b2bDirectConnectOutbound', 'automaticUserConsentSettings', 'tenantRestrictions' }
+        @{ Id = 'CrossTenantPartner'; Title = 'Cross-tenant access: organisational settings (partner tenants)'; Kind = 'collection'; List = '/policies/crossTenantAccessPolicy/partners'; Key = 'tenantId'; IdProp = 'tenantId'; Create = '/policies/crossTenantAccessPolicy/partners'; Update = 'PATCH'; Order = 3; Risk = 'High'
+            Keep = 'tenantId', 'inboundTrust', 'b2bCollaborationInbound', 'b2bCollaborationOutbound', 'b2bDirectConnectInbound', 'b2bDirectConnectOutbound', 'automaticUserConsentSettings', 'tenantRestrictions'; UpdateStrip = 'tenantId' }
+        @{ Id = 'DirectorySetting'; Title = 'Directory settings (Microsoft 365 group creation and guests, password protection, user consent)'; Kind = 'collection'; List = '/groupSettings'; Key = 'displayName'; Create = '/groupSettings'; Update = 'PATCH'; Order = 3; Risk = 'Medium'
+            Keep = 'templateId', 'values'; UpdateStrip = 'templateId' }
+        @{ Id = 'IntuneTenantSettings'; Title = 'Intune tenant settings (devices without a compliance policy, compliance validity period)'; Kind = 'singleton'; List = '/deviceManagement'; Update = 'PATCH'; Order = 4; Risk = 'Medium'
+            Keep = 'settings'; SubKeep = @{ settings = @('secureByDefault', 'deviceComplianceCheckinThresholdDays', 'isScheduledActionEnabled') } }
+        @{ Id = 'EnrollmentDeviceLimit'; Title = 'Intune enrollment: device limit (default)'; Kind = 'singleton'; List = '/deviceManagement/deviceEnrollmentConfigurations/{tenantId}_DefaultLimit'; Update = 'PATCH'; Order = 4; Risk = 'Low'; Keep = '@odata.type', 'limit' }
+        @{ Id = 'EnrollmentWhfb'; Title = 'Intune enrollment: Windows Hello for Business (default)'; Kind = 'singleton'; List = '/deviceManagement/deviceEnrollmentConfigurations/{tenantId}_DefaultWindowsHelloForBusiness'; Update = 'PATCH'; Order = 4; Risk = 'Medium'
+            Keep = '@odata.type', 'state', 'pinMinimumLength', 'pinMaximumLength', 'pinUppercaseCharactersUsage', 'pinLowercaseCharactersUsage', 'pinSpecialCharactersUsage', 'securityDeviceRequired', 'unlockWithBiometricsEnabled', 'remotePassportEnabled', 'pinPreviousBlockCount', 'pinExpirationInDays', 'enhancedBiometricsState', 'securityKeyForSignIn' }
+        @{ Id = 'EnrollmentEspDefault'; Title = 'Intune enrollment: Enrollment Status Page (default)'; Kind = 'singleton'; List = '/deviceManagement/deviceEnrollmentConfigurations/{tenantId}_DefaultWindows10EnrollmentCompletionPageConfiguration'; Update = 'PATCH'; Order = 4; Risk = 'Medium'
+            Keep = '@odata.type', 'showInstallationProgress', 'blockDeviceSetupRetryByUser', 'allowDeviceResetOnInstallFailure', 'allowLogCollectionOnInstallFailure', 'customErrorMessage', 'installProgressTimeoutInMinutes', 'allowDeviceUseOnInstallFailure', 'trackInstallProgressForAutopilotOnly', 'disableUserStatusTrackingAfterFirstUser' }
+        # ---- more Intune policy types ----
+        @{ Id = 'IntuneGroupPolicy'; Title = 'Intune administrative templates (ADMX / Group Policy)'; Kind = 'collection'; List = '/deviceManagement/groupPolicyConfigurations'; Key = 'displayName'; Create = '/deviceManagement/groupPolicyConfigurations'; Update = 'GPDEF'; GroupPolicy = $true; Beta = $true; Order = 7; Risk = 'Medium' }
+        @{ Id = 'AssignmentFilter'; Title = 'Intune assignment filters'; Kind = 'collection'; List = '/deviceManagement/assignmentFilters'; Key = 'displayName'; Create = '/deviceManagement/assignmentFilters'; Update = 'PATCH'; Beta = $true; Order = 5; Risk = 'Low'; UpdateStrip = 'platform' }
+        @{ Id = 'RoleScopeTag'; Title = 'Intune scope tags'; Kind = 'collection'; List = '/deviceManagement/roleScopeTags'; Filter = '-not $_.isBuiltIn'; Key = 'displayName'; Create = '/deviceManagement/roleScopeTags'; Update = 'PATCH'; Beta = $true; Order = 1; Risk = 'Low'; Keep = 'displayName', 'description' }
+        @{ Id = 'DeviceCategory'; Title = 'Intune device categories'; Kind = 'collection'; List = '/deviceManagement/deviceCategories'; Key = 'displayName'; Create = '/deviceManagement/deviceCategories'; Update = 'PATCH'; Order = 5; Risk = 'Low'; Keep = 'displayName', 'description' }
+        @{ Id = 'TermsAndConditions'; Title = 'Intune terms and conditions'; Kind = 'collection'; List = '/deviceManagement/termsAndConditions'; Key = 'displayName'; Create = '/deviceManagement/termsAndConditions'; Update = 'PATCH'; Order = 9; Risk = 'Low' }
+        @{ Id = 'FeatureUpdateProfile'; Title = 'Windows feature update profiles'; Kind = 'collection'; List = '/deviceManagement/windowsFeatureUpdateProfiles'; Key = 'displayName'; Create = '/deviceManagement/windowsFeatureUpdateProfiles'; Update = 'PATCH'; Beta = $true; Order = 9; Risk = 'Medium' }
+        @{ Id = 'QualityUpdateProfile'; Title = 'Windows quality update profiles (expedited updates)'; Kind = 'collection'; List = '/deviceManagement/windowsQualityUpdateProfiles'; Key = 'displayName'; Create = '/deviceManagement/windowsQualityUpdateProfiles'; Update = 'PATCH'; Beta = $true; Order = 9; Risk = 'Medium' }
+        @{ Id = 'MacScript'; Title = 'macOS shell scripts'; Kind = 'collection'; List = '/deviceManagement/deviceShellScripts'; Key = 'displayName'; Create = '/deviceManagement/deviceShellScripts'; Update = 'PATCH'; ReadEach = $true; Beta = $true; Order = 9; Risk = 'High' }
+        @{ Id = 'AppProtectionWindows'; Title = 'Intune app protection (Windows)'; Kind = 'collection'; List = '/deviceAppManagement/windowsManagedAppProtections'; Key = 'displayName'; Create = '/deviceAppManagement/windowsManagedAppProtections'; Update = 'PATCH'; Beta = $true; Order = 8; Risk = 'Medium'; Expand = 'apps'; TargetApps = $true }
+        @{ Id = 'AppConfigMam'; Title = 'Intune app configuration (managed apps)'; Kind = 'collection'; List = '/deviceAppManagement/targetedManagedAppConfigurations'; Key = 'displayName'; Create = '/deviceAppManagement/targetedManagedAppConfigurations'; Update = 'PATCH'; Beta = $true; Order = 8; Risk = 'Medium'; Expand = 'apps'; TargetApps = $true }
+        @{ Id = 'AppConfigManaged'; Title = 'Intune app configuration (managed devices)'; Kind = 'collection'; List = '/deviceAppManagement/mobileAppConfigurations'; Key = 'displayName'; Create = '/deviceAppManagement/mobileAppConfigurations'; Update = 'PATCH'; Beta = $true; Order = 8; Risk = 'Medium'; NoPortable = $true }   # points at the tenant's own app ids: backup only
+    ) | ForEach-Object { $o = [pscustomobject]$_; if (-not $o.PSObject.Properties['Backup']) { $o | Add-Member -NotePropertyName Backup -NotePropertyValue $true }; $o }
 }
 function Get-AsoAllCloneTypes {
-    # Built-in types + types declared in config/package-types.json (deployable package folders and 'unsupported' placeholders)
+    # Built-in types + types declared in config/package-types.json (deployable package folders and 'unsupported' placeholders). Cached: called per row.
+    if ($script:AsoAllTypesCache -and ((Get-Date) - $script:AsoAllTypesAt).TotalMinutes -lt 5) { return $script:AsoAllTypesCache }
     $all = New-Object System.Collections.Generic.List[object]
     foreach ($t in Get-AsoCloneTypes) { $all.Add($t) }
     $known = @{}; foreach ($t in $all) { $known[$t.Id] = $true }
@@ -41,9 +73,66 @@ function Get-AsoAllCloneTypes {
         $d = $p.Value
         if ($known.ContainsKey([string]$d.id)) { continue }; $known[[string]$d.id] = $true
         if ($d.unsupported) { $all.Add([pscustomobject]@{ Id = [string]$d.id; Title = $p.Name; Kind = 'unsupported'; Unsupported = $true; Note = [string]$d.note; Order = 99; Risk = 'Info' }); continue }
-        $all.Add([pscustomobject]@{ Id = [string]$d.id; Title = $p.Name; Kind = 'collection'; List = [string]$d.list; Key = [string]$d.key; Create = [string]$d.create; Update = 'PATCH'; Beta = [bool]$d.beta; Order = [int]$d.order; Risk = [string]$d.risk; Whitelist = @($d.whitelist); KeepId = [bool]$d.keepId; PackageOnly = $true })
+        $all.Add([pscustomobject]@{ Id = [string]$d.id; Title = $(if ($d.title) { [string]$d.title } else { $p.Name }); Kind = 'collection'; List = [string]$d.list; Key = [string]$d.key; Create = [string]$d.create; Update = $(if ($d.update) { [string]$d.update } else { 'PATCH' }); Beta = [bool]$d.beta; Order = [int]$d.order; Risk = [string]$d.risk
+                Whitelist = @($d.whitelist); KeepId = [bool]$d.keepId; PackageOnly = -not [bool]$d.backup; Backup = [bool]$d.backup; Settings = [bool]$d.settings; Expand = [string]$d.expand; Filter = [string]$d.filter; ReadEach = [bool]$d.readEach })
     }
-    $all.ToArray()
+    $script:AsoAllTypesCache = $all.ToArray(); $script:AsoAllTypesAt = Get-Date
+    $script:AsoAllTypesCache
+}
+function Get-AsoSnapshotTypes([string]$Mode = 'Backup') {
+    # what a backup (everything readable and restorable) or a golden snapshot (only what can be copied to ANOTHER tenant) contains
+    @(Get-AsoAllCloneTypes | Where-Object { -not $_.Unsupported -and $_.Backup -and ($Mode -ne 'Portable' -or -not $_.NoPortable) } | Sort-Object Order, Title)
+}
+function Get-AsoTypeRoot($Type, $Tenant) { (([string]$Type.List).Replace('{tenantId}', [string]$Tenant.TenantId) -split '\?')[0] }
+function Get-AsoTypeIdProp($Type) { if ($Type.IdProp) { [string]$Type.IdProp } else { 'id' } }
+
+# ---------- Intune administrative templates (Group Policy): the values live in definitionValues, written with updateDefinitionValues ----------
+function Test-AsoHasKey($o, [string]$k) { if ($null -eq $o) { return $false }; if ($o -is [System.Collections.IDictionary]) { return $o.Contains($k) }; [bool]$o.PSObject.Properties[$k] }
+function Get-AsoGpoValues($Tenant, [string]$ConfigId) {
+    $vals = @(Invoke-AsoGraph -Tenant $Tenant -Uri "/deviceManagement/groupPolicyConfigurations/$ConfigId/definitionValues?`$expand=definition(`$select=id,displayName,classType,categoryPath),presentationValues(`$expand=presentation(`$select=id,label))" -Beta)
+    @($vals | Where-Object { $_ -and $_.definition } | ForEach-Object {
+            $dv = $_
+            $pvs = @(@($dv.presentationValues) | Where-Object { $_ } | ForEach-Object {
+                    $pv = $_; $o = [ordered]@{ '@odata.type' = [string]$pv.'@odata.type'; presentationId = [string]$pv.presentation.id; label = [string]$pv.presentation.label }
+                    if (Test-AsoHasKey $pv 'values') { $o['values'] = @(ConvertTo-AsoCleanBody $pv.values $false) } elseif (Test-AsoHasKey $pv 'value') { $o['value'] = $pv.value }
+                    [pscustomobject]$o } | Sort-Object presentationId)
+            [pscustomobject][ordered]@{ definitionId = [string]$dv.definition.id; name = "$($dv.definition.categoryPath) > $($dv.definition.displayName) ($($dv.definition.classType))"; enabled = [bool]$dv.enabled; presentationValues = $pvs }
+        } | Sort-Object definitionId)
+}
+function Set-AsoGpoValues($Tenant, [string]$ConfigId, $Values, [switch]$Replace) {
+    # Replace = remove every current value first (restore / update), so the template ends exactly like the saved one
+    $del = @(); if ($Replace) { $del = @(Invoke-AsoGraph -Tenant $Tenant -Uri "/deviceManagement/groupPolicyConfigurations/$ConfigId/definitionValues?`$select=id" -Beta | ForEach-Object { [string]$_.id }) }
+    $g = 'https://graph.microsoft.com/beta/deviceManagement/groupPolicyDefinitions'
+    $added = @(foreach ($v in @($Values)) {
+            if (-not $v) { continue }; $defId = [string]$v.definitionId; if (-not $defId) { continue }
+            $pvs = @(foreach ($p in @($v.presentationValues)) {
+                    if (-not $p) { continue }
+                    $h = @{ '@odata.type' = [string]$p.'@odata.type'; 'presentation@odata.bind' = "$g('$defId')/presentations('$($p.presentationId)')" }
+                    if (Test-AsoHasKey $p 'values') { $h['values'] = @($p.values) } elseif (Test-AsoHasKey $p 'value') { $h['value'] = $p.value }
+                    $h })
+            @{ 'definition@odata.bind' = "$g('$defId')"; enabled = [bool]$v.enabled; presentationValues = $pvs } })
+    [void](Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri "/deviceManagement/groupPolicyConfigurations/$ConfigId/updateDefinitionValues" -Body @{ added = $added; updated = @(); deletedIds = $del } -Write -Beta)
+}
+
+function ConvertTo-AsoSnapshotProps {
+    <# One resource as it is stored in a snapshot (and compared): the same function for the snapshot and for the live tenant, so both have exactly the same shape. #>
+    param($Def, $Item, [string]$Mode, [hashtable]$LocNames)
+    $notes = @(); $needs = $false
+    if ($Def.Id -eq 'ConditionalAccessPolicy' -and $Mode -eq 'Portable') { $t = ConvertTo-AsoPortableCa -Policy $Item -LocationNames $LocNames; return @{ Props = $t.Body; Notes = @($t.Notes); Needs = [bool]$t.NeedsMapping } }
+    if ($Def.GroupPolicy) { $props = [ordered]@{ displayName = [string]$Item.displayName; description = [string]$Item.description; definitionValues = @($Item.definitionValues) } }
+    elseif ($Def.Keep) { $props = [ordered]@{}; foreach ($k in $Def.Keep) { if ($null -ne $Item.$k) { $props[$k] = ConvertTo-AsoCleanBody $Item.$k $false } } }
+    else { $props = ConvertTo-AsoCleanBody $Item; if ($Def.Drop -and $Mode -eq 'Portable') { foreach ($k in $Def.Drop) { $props.Remove($k) } } }
+    if ($Def.SubKeep) { foreach ($k in @($Def.SubKeep.Keys)) { if ($props.Contains($k) -and $props[$k] -is [System.Collections.IDictionary]) { $sub = [ordered]@{}; foreach ($k2 in $Def.SubKeep[$k]) { if ($props[$k].Contains($k2)) { $sub[$k2] = $props[$k][$k2] } }; $props[$k] = $sub } } }
+    if ($Def.TargetApps) { $props['targetApps'] = @(@($Item.apps) | Where-Object { $_ -and $_.mobileAppIdentifier } | ForEach-Object { [ordered]@{ mobileAppIdentifier = (ConvertTo-AsoCleanBody $_.mobileAppIdentifier $false) } } | Sort-Object { $_.mobileAppIdentifier | ConvertTo-Json -Compress }) }
+    if ($Mode -eq 'Portable') {
+        if ($props.Contains('roleScopeTagIds')) { $props['roleScopeTagIds'] = @('0') }   # scope tag ids belong to the source tenant
+        if ($Def.Id -eq 'DirectorySetting' -and $props.Contains('values')) {
+            $guid = '^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$'
+            $drop = @(@($props['values']) | Where-Object { [string]$_['value'] -match $guid })
+            if ($drop.Count) { $props['values'] = @(@($props['values']) | Where-Object { [string]$_['value'] -notmatch $guid }); $notes += "Left out (they point at objects of the source tenant): $((@($drop | ForEach-Object { $_['name'] })) -join ', ')." }
+        }
+    }
+    @{ Props = $props; Notes = $notes; Needs = $needs }
 }
 function Get-AsoInventoryTypes { @((Read-AsoJson (Join-Path (Get-AsoRoot) 'config/tenant-inventory.json')).types) }   # what the Delete window can list and delete
 function Get-AsoInventoryType([string]$Id) { Get-AsoInventoryTypes | Where-Object { $_.id -eq $Id } | Select-Object -First 1 }
@@ -164,11 +253,59 @@ function Get-AsoCloneResources {
         return @(([pscustomobject]@{ id = 'pim'; roles = [pscustomobject]$roles }) | ConvertTo-Json -Depth 6 | ConvertFrom-Json)
     }
     if ($Type.Kind -eq 'singleton') { $r = Invoke-AsoGraph -Tenant $Tenant -Uri ([string]$Type.List).Replace('{tenantId}', [string]$Tenant.TenantId) -Beta:$beta; return @($r) }
-    $uri = $Type.List
+    $uri = [string]$Type.List; $root = Get-AsoTypeRoot $Type $Tenant
     if ($Type.ListProp) { $r = Invoke-AsoGraph -Tenant $Tenant -Uri $uri -Beta:$beta; return @($r.$($Type.ListProp)) }
-    $items = @(Invoke-AsoGraph -Tenant $Tenant -Uri $uri -Beta:$beta)
-    if ($Type.Settings -and -not $NoSettings) { foreach ($i in $items) { $i | Add-Member -NotePropertyName settings -NotePropertyValue @(Invoke-AsoGraph -Tenant $Tenant -Uri "$($Type.List)/$($i.id)/settings" -Beta:$beta) -Force } }
+    $perItemExpand = $false
+    if ($Type.Expand -and -not $Type.ReadEach) {
+        # one call with $expand; a few Intune lists refuse $expand on the collection - then every item is read on its own (same content)
+        try { $items = @(Invoke-AsoGraph -Tenant $Tenant -Uri ($uri + $(if ($uri.Contains('?')) { '&' } else { '?' }) + '$expand=' + $Type.Expand) -Beta:$beta) }
+        catch { if ((Get-AsoStatusCode $_) -ne 400) { throw }; $items = @(Invoke-AsoGraph -Tenant $Tenant -Uri $uri -Beta:$beta); $perItemExpand = $true }
+    } else { $items = @(Invoke-AsoGraph -Tenant $Tenant -Uri $uri -Beta:$beta) }
+    if ($Type.Filter) { $sb = [scriptblock]::Create([string]$Type.Filter); $items = @($items | Where-Object $sb) }
+    if ($Type.ReadEach -or $perItemExpand) {
+        # the list leaves out content (script text, expanded children): read every item on its own
+        $q = if ($Type.Expand) { '?$expand=' + $Type.Expand } else { '' }
+        $items = @(foreach ($i in $items) {
+                if (-not $i) { continue }
+                $full = $null
+                try { $full = Invoke-AsoGraph -Tenant $Tenant -Uri "$root/$($i.id)$q" -Beta:$beta } catch { if (-not $q -or (Get-AsoStatusCode $_) -ne 400) { throw }; $full = Invoke-AsoGraph -Tenant $Tenant -Uri "$root/$($i.id)" -Beta:$beta }
+                if ($full) { $full } else { $i } })
+    }
+    if ($Type.Settings -and -not $NoSettings) { foreach ($i in $items) { $i | Add-Member -NotePropertyName settings -NotePropertyValue @(Invoke-AsoGraph -Tenant $Tenant -Uri "$root/$($i.id)/settings" -Beta:$beta) -Force } }
+    if ($Type.GroupPolicy -and -not $NoSettings) { foreach ($i in $items) { $i | Add-Member -NotePropertyName definitionValues -NotePropertyValue @(Get-AsoGpoValues $Tenant ([string]$i.id)) -Force } }
     $items
+}
+
+function Get-AsoCloneItem {
+    <# One live object of a type, read the same way as Get-AsoCloneResources (expanded children, settings, template values) - for restore points and updates. #>
+    param($Tenant, $Type, [string]$Id)
+    $beta = [bool]$Type.Beta
+    if ($Type.Kind -eq 'singleton') { return Invoke-AsoGraph -Tenant $Tenant -Uri ([string]$Type.List).Replace('{tenantId}', [string]$Tenant.TenantId) -Beta:$beta }
+    $root = if ($Type.UpdatePath) { [string]$Type.UpdatePath } else { Get-AsoTypeRoot $Type $Tenant }
+    $q = if ($Type.Expand) { '?$expand=' + $Type.Expand } else { '' }
+    $it = Invoke-AsoGraph -Tenant $Tenant -Uri "$root/$Id$q" -Beta:$beta
+    if ($it -and $Type.Settings) { $it | Add-Member -NotePropertyName settings -NotePropertyValue @(Invoke-AsoGraph -Tenant $Tenant -Uri "$root/$Id/settings" -Beta:$beta) -Force }
+    if ($it -and $Type.GroupPolicy) { $it | Add-Member -NotePropertyName definitionValues -NotePropertyValue @(Get-AsoGpoValues $Tenant $Id) -Force }
+    $it
+}
+
+function Invoke-AsoCloneWrite {
+    <# Writes one object back (update / undo). Handles the types whose content needs a second call: app lists, authentication-strength combinations, template values. #>
+    param($Tenant, $Type, [string]$Method, [string]$Path, [System.Collections.IDictionary]$Body)
+    $beta = [bool]$Type.Beta
+    $b = [ordered]@{}; foreach ($k in @($Body.Keys)) { $b[$k] = $Body[$k] }
+    foreach ($k in @($Type.UpdateStrip)) { if ($k -and $b.Contains($k)) { $b.Remove($k) } }
+    $apps = $null; if ($Type.TargetApps -and $b.Contains('targetApps')) { $apps = @($b['targetApps']); $b.Remove('targetApps') }
+    if ($Type.GroupPolicy) {
+        $vals = @($b['definitionValues'])
+        [void](Invoke-AsoGraph -Tenant $Tenant -Method PATCH -Uri $Path -Body @{ displayName = [string]$b['displayName']; description = [string]$b['description'] } -Write -Beta)
+        Set-AsoGpoValues -Tenant $Tenant -ConfigId ($Path.Split('/')[-1]) -Values $vals -Replace
+        return
+    }
+    $comb = $null; if ($Type.Id -eq 'AuthStrength' -and $b.Contains('allowedCombinations')) { $comb = @($b['allowedCombinations']); $b.Remove('allowedCombinations') }
+    if ($b.Count) { [void](Invoke-AsoGraph -Tenant $Tenant -Method $Method -Uri $Path -Body $b -Write -Beta:$beta) }
+    if ($null -ne $comb) { [void](Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri "$Path/updateAllowedCombinations" -Body @{ allowedCombinations = $comb } -Write) }
+    if ($null -ne $apps) { [void](Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri "$Path/targetApps" -Body @{ apps = @($apps) } -Write -Beta:$beta) }
 }
 
 function Export-AsoTenantSnapshot {
@@ -177,7 +314,8 @@ function Export-AsoTenantSnapshot {
       Types: ids from Get-AsoCloneTypes (default all). Returns the document (not yet saved).
     #>
     param([Parameter(Mandatory)]$Tenant, [string[]]$Types, [ValidateSet('Portable', 'Backup')][string]$Mode = 'Portable', [string]$Name, [scriptblock]$OnProgress)
-    $defs = Get-AsoCloneTypes | Where-Object { (-not $Types) -or ($Types -contains $_.Id) } | Sort-Object Order
+    # every type that can be read AND written back (built-in tenant settings and policies + the backup-capable package types)
+    $defs = if ($Types) { @(Get-AsoAllCloneTypes | Where-Object { $Types -contains $_.Id -and -not $_.Unsupported -and $_.Backup } | Sort-Object Order) } else { Get-AsoSnapshotTypes $Mode }
     $res = New-Object System.Collections.Generic.List[object]; $errors = New-Object System.Collections.Generic.List[string]
     $locNames = @{}
     foreach ($d in $defs) {
@@ -187,13 +325,10 @@ function Export-AsoTenantSnapshot {
         if ($d.Id -eq 'NamedLocation') { foreach ($l in $items) { $locNames[[string]$l.id] = [string]$l.displayName } }
         foreach ($it in $items) {
             if (-not $it) { continue }
-            $notes = @(); $needs = $false
-            if ($d.Id -eq 'ConditionalAccessPolicy' -and $Mode -eq 'Portable') { $t = ConvertTo-AsoPortableCa -Policy $it -LocationNames $locNames; $props = $t.Body; $notes = $t.Notes; $needs = $t.NeedsMapping }
-            elseif ($d.Keep) { $props = [ordered]@{}; foreach ($k in $d.Keep) { if ($null -ne $it.$k) { $props[$k] = ConvertTo-AsoCleanBody $it.$k $false } } }
-            else { $props = ConvertTo-AsoCleanBody $it; if ($d.Drop -and $Mode -eq 'Portable') { foreach ($k in $d.Drop) { $props.Remove($k) } } }
+            $sp = ConvertTo-AsoSnapshotProps -Def $d -Item $it -Mode $Mode -LocNames $locNames
             $key = if ($d.Kind -eq 'singleton') { $d.Id } else { [string]$it.$($d.Key) }
-            $item = [ordered]@{ name = "$($d.Id)/$key"; type = "ALSO.Tenant/$($d.Id)"; key = $key; properties = $props; needsMapping = $needs; notes = $notes }
-            if ($Mode -eq 'Backup') { $item.sourceId = [string]$it.id }
+            $item = [ordered]@{ name = "$($d.Id)/$key"; type = "ALSO.Tenant/$($d.Id)"; key = $key; properties = $sp.Props; needsMapping = [bool]$sp.Needs; notes = @($sp.Notes) }
+            if ($Mode -eq 'Backup') { $item.sourceId = [string]$it.$(Get-AsoTypeIdProp $d) }
             $res.Add([pscustomobject]$item)
         }
     }
@@ -281,25 +416,29 @@ function Test-AsoTenantAgainstSnapshot {
         $row = [ordered]@{ Tenant = $Tenant.DisplayName; TenantId = $Tenant.TenantId; Type = $d.Id; Name = [string]$r.key; State = ''; Detail = ''; Diff = @(); Risk = $d.Risk; Resource = $r; CurrentId = '' }
         if ($d.Id -eq 'EnrollmentConfiguration') { $pb = @{}; foreach ($pp in $r.properties.PSObject.Properties) { $pb[$pp.Name] = $pp.Value }; if (Test-AsoDefaultEnrollmentPage -Name ([string]$r.key) -Body $pb) { $row.State = 'Unsupported'; $row.Detail = 'The tenant''s built-in default Enrollment Status Page always exists and cannot be created. Change it in Intune > Devices > Enrollment > Windows > Enrollment Status Page > Default.'; $out.Add([pscustomobject]$row); continue } }
         if ($r.needsMapping -and $Snapshot.mode -eq 'Portable') { $row.State = 'NeedsMapping'; $row.Detail = (@($r.notes) -join ' '); $out.Add([pscustomobject]$row); continue }
-        $current = if ($d.Kind -eq 'singleton') { @($cache[$d.Id])[0] } else { @($cache[$d.Id] | Where-Object { [string]$_.$($d.Key) -eq [string]$r.key }) | Select-Object -First 1 }
+        $idp = Get-AsoTypeIdProp $d; $srcId = if ($r.PSObject.Properties['sourceId']) { [string]$r.sourceId } else { '' }
+        $current = if ($d.Kind -eq 'singleton') { @($cache[$d.Id])[0] }
+        else {
+            # a backup matches its own object by id first (a renamed policy is 'changed', not 'deleted' + a duplicate on restore), then by name
+            $m = $null; if ($Snapshot.mode -eq 'Backup' -and $srcId) { $m = @($cache[$d.Id] | Where-Object { [string]$_.$idp -eq $srcId }) | Select-Object -First 1 }
+            if (-not $m) { $m = @($cache[$d.Id] | Where-Object { [string]$_.$($d.Key) -eq [string]$r.key }) | Select-Object -First 1 }
+            $m
+        }
         if (-not $current) { $row.State = 'Missing'; $row.Detail = $(if ($d.NoCreate) { 'Not present and cannot be created' } else { 'Will be created' }); $out.Add([pscustomobject]$row); continue }
-        $row.CurrentId = [string]$current.id
+        $row.CurrentId = [string]$current.$idp
         if ($Snapshot.mode -eq 'Package' -and (-not $Snapshot.compareContent -or $d.Id -in 'Group', 'AuthenticationContext')) { $row.State = 'InDesiredState'; $row.Detail = 'Already in tenant (matched by name)'; $out.Add([pscustomobject]$row); continue }
         # normalise current to the same shape as the snapshot
-        if ($d.Id -eq 'ConditionalAccessPolicy' -and $Snapshot.mode -eq 'Portable') { $cur = (ConvertTo-AsoPortableCa -Policy $current -LocationNames $locNames).Body }
-        elseif ($d.Keep) { $cur = [ordered]@{}; foreach ($k in $d.Keep) { if ($null -ne $current.$k) { $cur[$k] = ConvertTo-AsoCleanBody $current.$k $false } } }
-        else { $cur = ConvertTo-AsoCleanBody $current; if ($d.Drop -and $Snapshot.mode -eq 'Portable') { foreach ($k in $d.Drop) { $cur.Remove($k) } } }
+        $cur = (ConvertTo-AsoSnapshotProps -Def $d -Item $current -Mode ([string]$Snapshot.mode) -LocNames $locNames).Props
         $want = ConvertTo-AsoFlatMap $r.properties; $have = ConvertTo-AsoFlatMap $cur
         $diff = New-Object System.Collections.Generic.List[object]
         foreach ($k in ($want.Keys | Sort-Object)) {
-            if ($d.Id -eq 'ConditionalAccessPolicy' -and $k -eq 'state') { continue }
+            if ($d.Id -eq 'ConditionalAccessPolicy' -and $k -eq 'state' -and $Snapshot.mode -ne 'Backup') { continue }   # a golden config never forces the on/off state; a backup restores it
             if ($Snapshot.mode -eq 'Package' -and $d.Id -eq 'ConditionalAccessPolicy' -and $k -match '^(conditions\.users\.|conditions\.locations\.|grantControls\.authenticationStrength\.)') { continue }   # tenant-specific ids
             if ($Snapshot.mode -eq 'Package' -and $k -match '(^|\.)(id|createdDateTime|modifiedDateTime|lastModifiedDateTime)$') { continue }
-            if ($d.Id -eq 'ConditionalAccessPolicy' -and $Snapshot.mode -eq 'Backup' -and $k -like 'conditions.users.*') { }
             $h = if ($have.ContainsKey($k)) { $have[$k] } else { '(not set)' }
             if ($h -ne $want[$k]) { $diff.Add([pscustomobject]@{ Property = $k; Desired = $want[$k]; Current = $h }) }
         }
-        if ($diff.Count) { $row.State = 'Drifted'; $row.Diff = $diff.ToArray(); $row.Detail = "$($diff.Count) difference(s): " + ((@($diff | Select-Object -First 3 | ForEach-Object { $_.Property }) -join ', ')) }
+        if ($diff.Count) { $row.State = 'Drifted'; $row.Diff = $diff.ToArray(); $row.Detail = "$($diff.Count) difference(s): " + ((@($diff | Select-Object -First 3 | ForEach-Object { $_.Property }) -join ', ')) + $(if ($d.Kind -ne 'singleton' -and [string]$current.$($d.Key) -ne [string]$r.key) { " (renamed, now '$([string]$current.$($d.Key))')" } else { '' }) }
         else { $row.State = 'InDesiredState' }
         $out.Add([pscustomobject]$row)
     }
@@ -379,6 +518,7 @@ function Invoke-AsoCloneApply {
     $targetLoc = @{}
     try { foreach ($l in @(Invoke-AsoGraph -Tenant $Tenant -Uri '/identity/conditionalAccess/namedLocations')) { $targetLoc[[string]$l.displayName] = [string]$l.id } } catch { }
     $isPackage = ($Snapshot.mode -eq 'Package')
+    if ($Snapshot.mode -eq 'Backup') { $RestoreOriginalState = $true }   # a backup restore puts Conditional Access policies back exactly as they were (on / off / report-only)
     $targetMap = @{ Group = @{}; NamedLocation = @{}; AuthenticationContext = @{} }
     if ($isPackage) {
         foreach ($pair in @(@('Group', '/groups?$select=id,displayName&$top=999', 'displayName', $false), @('NamedLocation', '/identity/conditionalAccess/namedLocations', 'displayName', $false), @('AuthenticationContext', '/identity/conditionalAccess/authenticationContextClassReferences', 'displayName', $false))) {
@@ -476,6 +616,10 @@ function Invoke-AsoCloneApply {
                         if ($ExcludeGroupIds) { $body['conditions']['users']['excludeGroups'] = @(@($body['conditions']['users']['excludeGroups']) + $ExcludeGroupIds | Select-Object -Unique) }
                     }
                     $r.Action = "POST $($d.Create)"
+                    $postApps = $null; if ($d.TargetApps -and $body.Contains('targetApps')) { $postApps = @($body['targetApps']); $body.Remove('targetApps') }
+                    $gpVals = $null; if ($d.GroupPolicy) { $gpVals = @($body['definitionValues']); $body.Remove('definitionValues') }
+                    if ($d.Id -eq 'CrossTenantPartner' -and -not $body.Contains('tenantId')) { $body['tenantId'] = [string]$row.Name }
+                    if ($Snapshot.mode -eq 'Portable' -and $body.Contains('roleScopeTagIds')) { $body['roleScopeTagIds'] = @('0') }
                     if ($WhatIf) { $r.Outcome = 'WhatIf'; $r.Detail = 'Would create'; if ($targetMap.ContainsKey($d.Id)) { $targetMap[$d.Id][[string]$row.Name] = 'planned-' + [guid]::NewGuid().ToString() } }
                     else {
                         $new = $null; $try = 0
@@ -497,7 +641,13 @@ function Invoke-AsoCloneApply {
                                 throw
                             }
                         }
-                        $rp.created += [ordered]@{ type = $d.Id; name = $row.Name; id = [string]$new.id; uri = $d.Create; beta = $useBeta }; if ($d.Id -in 'Group', 'NamedLocation', 'AuthenticationContext') { $createdIds.Add([string]$new.id) }
+                        $newId = if ($d.IdProp -and $new) { [string]$new.$($d.IdProp) } elseif ($new) { [string]$new.id } else { '' }
+                        if (-not $newId -and $d.IdProp) { $newId = [string]$body[$d.IdProp] }
+                        $new = [pscustomobject]@{ id = $newId }
+                        $rp.created += [ordered]@{ type = $d.Id; name = $row.Name; id = $newId; uri = $d.Create; beta = $useBeta }
+                        $after = @()
+                        if ($null -ne $postApps) { try { [void](Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri "$($d.Create)/$newId/targetApps" -Body @{ apps = $postApps } -Write -Beta:$useBeta) } catch { $after += "the app list could not be set: $(Get-AsoErrText $_)" } }
+                        if ($null -ne $gpVals) { try { Set-AsoGpoValues -Tenant $Tenant -ConfigId $newId -Values $gpVals } catch { $after += "the template settings could not be set: $(Get-AsoErrText $_)" } }; if ($d.Id -in 'Group', 'NamedLocation', 'AuthenticationContext') { $createdIds.Add([string]$new.id) }
                         if ($d.Id -eq 'NotificationTemplate' -and $locMsgs.Count) {
                             $locFail = @()
                             foreach ($lm in $locMsgs) {
@@ -508,20 +658,23 @@ function Invoke-AsoCloneApply {
                         }
                         if ($d.Id -eq 'NamedLocation') { $targetLoc[[string]$row.Name] = [string]$new.id }
                         if ($targetMap.ContainsKey($d.Id)) { $targetMap[$d.Id][[string]$row.Name] = [string]$new.id }
-                        $r.Id = [string]$new.id; $r.Outcome = 'Created'; $r.Detail = $(if ($d.Id -eq 'ConditionalAccessPolicy' -and $isPackage) { "Created, state: $PackageCaState (review, pilot, then enable)" } elseif ($d.Id -eq 'ConditionalAccessPolicy' -and -not $RestoreOriginalState) { 'Created in REPORT-ONLY mode' } elseif ($d.Id -like 'Intune*' -or $d.Id -like 'AppProtection*') { 'Created without assignments' } else { 'Created' })
+                        $r.Id = [string]$new.id; $r.Outcome = $(if ($after.Count) { 'Partial' } else { 'Created' }); $r.Detail = $(if ($after.Count) { 'Created, but ' + ($after -join '; ') } elseif ($d.Id -eq 'ConditionalAccessPolicy' -and $isPackage) { "Created, state: $PackageCaState (review, pilot, then enable)" } elseif ($d.Id -eq 'ConditionalAccessPolicy' -and -not $RestoreOriginalState) { 'Created in REPORT-ONLY mode' } elseif ($d.Id -like 'Intune*' -or $d.Id -like 'AppProtection*') { 'Created without assignments' } else { 'Created' })
                     }
                 } else {
-                    $cur = if ($d.Id -eq 'PimRoleSettings') { $null } elseif ($d.Kind -eq 'singleton') { Invoke-AsoGraph -Tenant $Tenant -Uri ([string]$d.List).Replace('{tenantId}', [string]$Tenant.TenantId) -Beta:([bool]$d.Beta) } elseif ($d.UpdatePath) { Invoke-AsoGraph -Tenant $Tenant -Uri "$($d.UpdatePath)/$($row.CurrentId)" -Beta:([bool]$d.Beta) } else { Invoke-AsoGraph -Tenant $Tenant -Uri "$($d.List)/$($row.CurrentId)" -Beta:([bool]$d.Beta) }
-                    if ($d.Id -eq 'ConditionalAccessPolicy') { $body.Remove('state'); if ($Snapshot.mode -eq 'Portable') { Merge-AsoCaTenantRefs -Body $body -Current $cur } }
-                    $path = if ($d.UpdatePath) { "$($d.UpdatePath)/$($row.CurrentId)" } elseif ($d.Kind -eq 'singleton') { ([string]$d.List).Replace('{tenantId}', [string]$Tenant.TenantId) } else { "$($d.List)/$($row.CurrentId)" }
+                    $cur = if ($d.Id -eq 'PimRoleSettings') { $null } else { Get-AsoCloneItem -Tenant $Tenant -Type $d -Id ([string]$row.CurrentId) }
+                    if ($d.Id -eq 'ConditionalAccessPolicy') { if ($Snapshot.mode -ne 'Backup') { $body.Remove('state') }; if ($Snapshot.mode -eq 'Portable') { Merge-AsoCaTenantRefs -Body $body -Current $cur } }
+                    if ($d.Id -eq 'IntuneCompliancePolicy' -and $body.Contains('scheduledActionsForRule')) { $body.Remove('scheduledActionsForRule') }   # the actions cannot be changed with PATCH
+                    if ($Snapshot.mode -eq 'Portable' -and $body.Contains('roleScopeTagIds')) { $body.Remove('roleScopeTagIds') }   # keep the target's own scope tags
+                    $path = if ($d.UpdatePath) { "$($d.UpdatePath)/$($row.CurrentId)" } elseif ($d.Kind -eq 'singleton') { ([string]$d.List).Replace('{tenantId}', [string]$Tenant.TenantId) } else { "$(Get-AsoTypeRoot $d $Tenant)/$($row.CurrentId)" }
                     if ($d.Id -eq 'AuthMethodConfig' -and -not $body.Contains('@odata.type') -and $cur.'@odata.type') { $body['@odata.type'] = $cur.'@odata.type' }
                     $r.Action = "$($d.Update) $path"
                     if ($WhatIf) { $r.Outcome = 'WhatIf'; $r.Detail = "Would update $($row.Diff.Count) propert$(if ($row.Diff.Count -eq 1) { 'y' } else { 'ies' })" }
                     else {
-                        $prior = ConvertTo-AsoCleanBody $cur
-                        if ($d.Settings -and $null -eq $prior['settings']) { $prior['settings'] = ConvertTo-AsoCleanBody @(Invoke-AsoGraph -Tenant $Tenant -Uri "$($d.List)/$($row.CurrentId)/settings") $false }
+                        # the prior value in the same shape the write uses (only the managed properties for settings objects), so Undo writes back exactly what was there
+                        $prior = if ($d.Keep -or $d.SubKeep -or $d.GroupPolicy -or $d.TargetApps) { (ConvertTo-AsoSnapshotProps -Def $d -Item $cur -Mode 'Backup').Props } else { ConvertTo-AsoCleanBody $cur }
+                        if ($d.Id -eq 'IntuneCompliancePolicy' -and $prior.Contains('scheduledActionsForRule')) { $prior.Remove('scheduledActionsForRule') }
                         $rp.updated += [ordered]@{ type = $d.Id; name = $row.Name; id = $row.CurrentId; method = $d.Update; path = $path; prior = $prior; beta = [bool]$d.Beta }
-                        [void](Invoke-AsoGraph -Tenant $Tenant -Method $d.Update -Uri $path -Body $body -Write -Beta:([bool]$d.Beta))
+                        Invoke-AsoCloneWrite -Tenant $Tenant -Type $d -Method $(if ($d.GroupPolicy) { 'PATCH' } else { $d.Update }) -Path $path -Body $body
                         $r.Outcome = 'Updated'; $r.Detail = "Updated $($row.Diff.Count) propert$(if ($row.Diff.Count -eq 1) { 'y' } else { 'ies' })"
                     }
                 }
@@ -584,7 +737,10 @@ function Undo-AsoCloneApply {
             if (& $isDone $u) { $o.Outcome = 'Skipped'; $o.Detail = 'Already undone earlier.' }
             elseif ($WhatIf) { $o.Outcome = 'WhatIf' } else {
                 $body = $u.prior | ConvertTo-Json -Depth 40 | ConvertFrom-Json -AsHashtable
-                [void](Invoke-AsoGraph -Tenant $Tenant -Method $u.method -Uri $u.path -Body $body -Write -Beta:([bool]$u.beta)); $o.Outcome = 'Reverted'; & $markDone $u
+                $ut = Get-AsoCloneType ([string]$u.type)
+                if ($ut -and ($ut.GroupPolicy -or $ut.TargetApps -or $ut.Id -eq 'AuthStrength' -or $ut.UpdateStrip)) { Invoke-AsoCloneWrite -Tenant $Tenant -Type $ut -Method $(if ($ut.GroupPolicy) { 'PATCH' } else { [string]$u.method }) -Path ([string]$u.path) -Body $body }
+                else { [void](Invoke-AsoGraph -Tenant $Tenant -Method $u.method -Uri $u.path -Body $body -Write -Beta:([bool]$u.beta)) }
+                $o.Outcome = 'Reverted'; & $markDone $u
             }
         } catch { $o.Outcome = 'Failed'; $o.Detail = $_.Exception.Message }
         $out.Add([pscustomobject]$o)
@@ -659,7 +815,7 @@ function New-AsoTenantBackup {
 function Compare-AsoBackupWithLive {
     param([Parameter(Mandatory)]$Tenant, [string]$BackupFile, [scriptblock]$OnProgress)
     if (-not $BackupFile) { $BackupFile = (Get-AsoBackups -Tenant $Tenant | Select-Object -First 1).File }
-    if (-not $BackupFile) { throw 'No backup exists for this customer yet.' }
+    if (-not $BackupFile) { return , @([pscustomobject]@{ Tenant = $Tenant.DisplayName; TenantId = $Tenant.TenantId; Type = 'Backup'; Name = '(no backup)'; State = 'Unreadable'; Detail = 'No backup exists for this customer yet. Run "Back up now" first.'; Diff = @(); Risk = 'Info'; Resource = $null; CurrentId = '' }) }
     $snap = Read-AsoJson $BackupFile
     $rows = Test-AsoTenantAgainstSnapshot -Tenant $Tenant -Snapshot $snap -OnProgress $OnProgress
     [void](Save-AsoCloneStateResult -Tenant $Tenant -Rows $rows -Kind 'Backup' -Name 'last backup')

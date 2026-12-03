@@ -269,4 +269,43 @@ Remove-Item Function:\Invoke-AsoArm, Function:\Get-AsoPartnerAzureSubscriptions 
 Write-Host "Azure via GDAP: Lighthouse subscription found=$okLh, none -> partner hint=$okNone"
 if (-not ($okLh -and $okNone)) { $fail++ }
 Remove-AsoCustomer -TenantId $rt.TenantId -DeleteData
+# ---- Clone & Backup coverage: every tenant-wide setting / policy type in the backup, restore matches by id, multi-call writes ----
+Initialize-AsoDemo; $bkT = $tenants | Where-Object DisplayName -like 'Northwind*' | Select-Object -First 1; Set-AsoDemoTenant $bkT; $script:AsoCurrentTenantId = $bkT.TenantId
+$bkTypes = @(Get-AsoSnapshotTypes 'Backup' | ForEach-Object Id); $gdTypes = @(Get-AsoSnapshotTypes 'Portable' | ForEach-Object Id)
+$wantTypes = 'AuthMethodsPolicyRoot', 'AuthStrength', 'CrossTenantDefault', 'CrossTenantPartner', 'DirectorySetting', 'IntuneTenantSettings', 'EnrollmentWhfb', 'IntuneGroupPolicy', 'AssignmentFilter', 'RoleScopeTag', 'MacScript', 'PlatformScript', 'HealthScript', 'AutopilotProfile', 'NotificationTemplate', 'IntuneComplianceV2', 'AuthenticationContext', 'AppConfigManaged', 'FeatureUpdateProfile'
+$missT = @($wantTypes | Where-Object { $_ -notin $bkTypes })
+$typesOk = (-not $missT.Count) -and ('AppConfigManaged' -notin $gdTypes) -and ('UpdateRing' -notin $bkTypes) -and ('Group' -notin $bkTypes)
+$bkDoc = Export-AsoTenantSnapshot -Tenant $bkT -Mode Backup
+$bkRows = @(Test-AsoTenantAgainstSnapshot -Tenant $bkT -Snapshot $bkDoc)
+$bkBad = @($bkRows | Where-Object { $_.State -ne 'InDesiredState' })
+# a renamed Conditional Access policy is matched by its id (Drifted + 'renamed'), not reported as deleted
+$caRes = @($bkDoc.resources | Where-Object { $_.type -eq 'ALSO.Tenant/ConditionalAccessPolicy' })[0]
+if (-not $caRes) { Write-Host ("   backup has no CA policy; types: " + ((@($bkDoc.resources | Group-Object type | ForEach-Object { "$($_.Name)=$($_.Count)" })) -join ', ') + ' errors: ' + (@($bkDoc.errors) -join ' | ')) }
+$ren = $caRes | ConvertTo-Json -Depth 40 | ConvertFrom-Json; $ren.key = 'Old name of the policy'; $ren.properties.displayName = 'Old name of the policy'
+$renRow = @(Test-AsoTenantAgainstSnapshot -Tenant $bkT -Snapshot ([pscustomobject]@{ schema = $bkDoc.schema; mode = 'Backup'; name = 'b'; resources = @($ren); types = @('ConditionalAccessPolicy') }))[0]
+$renOk = $renRow.State -eq 'Drifted' -and $renRow.Detail -match 'renamed' -and $renRow.CurrentId -eq $caRes.sourceId
+# backup restore puts the CA state back; a golden never does
+$st = $caRes | ConvertTo-Json -Depth 40 | ConvertFrom-Json; $st.properties.state = $(if ($st.properties.state -eq 'disabled') { 'enabled' } else { 'disabled' })
+$stB = @(Test-AsoTenantAgainstSnapshot -Tenant $bkT -Snapshot ([pscustomobject]@{ schema = $bkDoc.schema; mode = 'Backup'; name = 'b'; resources = @($st); types = @('ConditionalAccessPolicy') }))[0].State
+# snapshot shapes: portable scope tags reset, directory-setting GUID values left out, app lists kept
+$dsP = ConvertTo-AsoSnapshotProps -Def (Get-AsoCloneType 'DirectorySetting') -Item ([pscustomobject]@{ id = 'x'; displayName = 'Group.Unified'; templateId = 't'; values = @([pscustomobject]@{ name = 'GroupCreationAllowedGroupId'; value = '11111111-2222-3333-4444-555555555555' }, [pscustomobject]@{ name = 'EnableGroupCreation'; value = 'false' }) }) -Mode Portable
+$apP = ConvertTo-AsoSnapshotProps -Def (Get-AsoCloneType 'AppProtectionIos') -Item ([pscustomobject]@{ id = 'x'; displayName = 'iOS'; roleScopeTagIds = @('5'); apps = @([pscustomobject]@{ id = 'a'; mobileAppIdentifier = [pscustomobject]@{ '@odata.type' = '#microsoft.graph.iosMobileAppIdentifier'; bundleId = 'com.microsoft.office.outlook' } }) }) -Mode Portable
+$shapeOk = @($dsP.Props['values']).Count -eq 1 -and $dsP.Notes.Count -eq 1 -and @($apP.Props['roleScopeTagIds'])[0] -eq '0' -and @($apP.Props['targetApps']).Count -eq 1 -and -not $apP.Props.Contains('apps')
+# writes that need a second call (stubbed Graph): app list, authentication-strength combinations, administrative template values
+$global:GCalls = New-Object System.Collections.Generic.List[object]
+function global:Invoke-AsoGraph { param($Tenant, [string]$Uri, [string]$Method = 'GET', $Body, [switch]$Beta, [switch]$Write, [switch]$NoPaging, [switch]$Eventual, [int]$MaxItems)
+    $global:GCalls.Add([pscustomobject]@{ M = $Method; U = $Uri; B = $Body }); if ($Method -eq 'GET' -and $Uri -like '*definitionValues*') { return @([pscustomobject]@{ id = 'old1' }) }; $null }
+Invoke-AsoCloneWrite -Tenant $bkT -Type (Get-AsoCloneType 'AppProtectionIos') -Method PATCH -Path '/deviceAppManagement/iosManagedAppProtections/p1' -Body ([ordered]@{ displayName = 'iOS'; targetApps = @(@{ mobileAppIdentifier = @{ bundleId = 'x' } }) })
+Invoke-AsoCloneWrite -Tenant $bkT -Type (Get-AsoCloneType 'AuthStrength') -Method PATCH -Path '/policies/authenticationStrengthPolicies/s1' -Body ([ordered]@{ displayName = 'S'; allowedCombinations = @('fido2') })
+Invoke-AsoCloneWrite -Tenant $bkT -Type (Get-AsoCloneType 'IntuneGroupPolicy') -Method PATCH -Path '/deviceManagement/groupPolicyConfigurations/g1' -Body ([ordered]@{ displayName = 'G'; description = ''; definitionValues = @([pscustomobject]@{ definitionId = 'd1'; enabled = $true; presentationValues = @([pscustomobject]@{ '@odata.type' = '#microsoft.graph.groupPolicyPresentationValueText'; presentationId = 'p1'; value = 'abc' }) }) })
+$gc = $global:GCalls.ToArray()
+$appOk = ($gc | Where-Object { $_.M -eq 'PATCH' -and $_.U -like '*iosManagedAppProtections/p1' -and -not $_.B.Contains('targetApps') }) -and ($gc | Where-Object { $_.M -eq 'POST' -and $_.U -like '*p1/targetApps' })
+$asOk = ($gc | Where-Object { $_.M -eq 'PATCH' -and $_.U -like '*s1' -and -not $_.B.Contains('allowedCombinations') }) -and ($gc | Where-Object { $_.U -like '*s1/updateAllowedCombinations' })
+$gpCall = @($gc | Where-Object { $_.U -like '*g1/updateDefinitionValues' })[0]
+$gpOk = $gpCall -and @($gpCall.B.deletedIds)[0] -eq 'old1' -and ([string]@($gpCall.B.added)[0]['definition@odata.bind'] -like "*groupPolicyDefinitions('d1')") -and ([string]@(@($gpCall.B.added)[0].presentationValues)[0]['presentation@odata.bind'] -like "*presentations('p1')")
+Remove-Item Function:\Invoke-AsoGraph -ErrorAction SilentlyContinue; . (Join-Path $root 'src/Core/Graph.ps1')
+Write-Host ("Clone & Backup: types in backup={0} (missing: {1}), golden excludes app-config-devices={2}; demo backup {3} resources, {4} read errors, not in desired state after backup={5}; renamed matched by id={6}; CA state restored by backup={7}; shapes={8}; app list={9}, auth strength={10}, admin template={11}" -f $bkTypes.Count, ($missT -join ','), ('AppConfigManaged' -notin $gdTypes), @($bkDoc.resources).Count, @($bkDoc.errors).Count, $bkBad.Count, $renOk, ($stB -eq 'Drifted'), $shapeOk, [bool]$appOk, [bool]$asOk, [bool]$gpOk)
+if ($bkBad.Count) { $bkBad | Select-Object -First 5 | ForEach-Object { Write-Host "   $($_.Type) $($_.Name) $($_.State) $($_.Detail)" } }
+if (@($bkDoc.errors).Count) { @($bkDoc.errors) | Select-Object -First 5 | ForEach-Object { Write-Host "   read error: $_" } }
+if (-not ($typesOk -and -not @($bkDoc.errors).Count -and -not $bkBad.Count -and $renOk -and $stB -eq 'Drifted' -and $shapeOk -and $appOk -and $asOk -and $gpOk)) { Write-Host '  Clone & Backup coverage check FAILED' -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

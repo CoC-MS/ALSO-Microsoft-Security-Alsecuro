@@ -29,7 +29,9 @@ function Get-AsoClientId {
 $script:AsoWriteScopes = @(
     'Policy.Read.All', 'Policy.ReadWrite.ConditionalAccess', 'Policy.ReadWrite.Authorization', 'Policy.ReadWrite.AuthenticationMethod', 'Policy.ReadWrite.ConsentRequest',
     'Application.Read.All', 'DeviceManagementConfiguration.ReadWrite.All', 'DeviceManagementApps.ReadWrite.All',
-    'DeviceManagementServiceConfig.ReadWrite.All', 'Group.ReadWrite.All', 'Policy.ReadWrite.DeviceConfiguration', 'SharePointTenantSettings.ReadWrite.All'
+    'DeviceManagementServiceConfig.ReadWrite.All', 'Group.ReadWrite.All', 'Policy.ReadWrite.DeviceConfiguration', 'SharePointTenantSettings.ReadWrite.All',
+    # restore / clone of the remaining tenant-wide settings (cross-tenant access, directory settings, application policies, authentication flows, Intune scope tags and device categories)
+    'Policy.ReadWrite.CrossTenantAccess', 'Directory.ReadWrite.All', 'Policy.ReadWrite.ApplicationConfiguration', 'Policy.ReadWrite.AuthenticationFlows', 'DeviceManagementRBAC.ReadWrite.All', 'DeviceManagementManagedDevices.ReadWrite.All'
 )
 
 # Read-only scopes used by the assessments (least privilege). Stage-1 enforcement uses its own elevated sign-in.
@@ -70,6 +72,8 @@ $script:AsoSectionScopes = @{
     InvDevices        = @('Device.Read.All', 'DeviceManagementManagedDevices.Read.All')
     # policy compare / deploy preview (reads what is deployed)
     PolicyRead        = @('Policy.Read.All', 'Application.Read.All', 'Group.Read.All', 'DeviceManagementConfiguration.Read.All', 'DeviceManagementApps.Read.All', 'DeviceManagementServiceConfig.Read.All')
+    # configuration backup / golden snapshot: everything Clone & Backup can read (tenant-wide settings, every Intune policy type, scope tags, device categories)
+    BackupRead        = @('Policy.Read.All', 'Application.Read.All', 'Group.Read.All', 'DeviceManagementConfiguration.Read.All', 'DeviceManagementApps.Read.All', 'DeviceManagementServiceConfig.Read.All', 'DeviceManagementRBAC.Read.All', 'DeviceManagementManagedDevices.Read.All', 'SharePointTenantSettings.Read.All', 'RoleManagementPolicy.Read.Directory')
 }
 function Get-AsoAllReadScopes {
     <# Every READ-ONLY scope ALSecuro uses (all assessments, inventory, compare / preview). Asked ONCE at onboarding so no section interrupts the operator later. Never contains a write scope. #>
@@ -140,6 +144,18 @@ $script:AsoWriteScopeByType = @{
     PimPolicy                 = @('RoleManagementPolicy.ReadWrite.Directory', 'Policy.Read.All')
     AppManagementPolicy       = @('Policy.Read.All', 'Policy.ReadWrite.ApplicationConfiguration')
     AuthFlowsPolicy           = @('Policy.Read.All', 'Policy.ReadWrite.AuthenticationFlows')
+    AuthMethodsPolicyRoot     = @('Policy.Read.All', 'Policy.ReadWrite.AuthenticationMethod')
+    CrossTenantDefault        = @('Policy.Read.All', 'Policy.ReadWrite.CrossTenantAccess')
+    CrossTenantPartner        = @('Policy.Read.All', 'Policy.ReadWrite.CrossTenantAccess')
+    DirectorySetting          = @('Directory.ReadWrite.All')
+    IntuneTenantSettings      = @('DeviceManagementServiceConfig.ReadWrite.All', 'DeviceManagementConfiguration.ReadWrite.All')
+    EnrollmentDeviceLimit     = @('DeviceManagementServiceConfig.ReadWrite.All')
+    EnrollmentWhfb            = @('DeviceManagementServiceConfig.ReadWrite.All')
+    EnrollmentEspDefault      = @('DeviceManagementServiceConfig.ReadWrite.All')
+    RoleScopeTag              = @('DeviceManagementRBAC.ReadWrite.All')
+    DeviceCategory            = @('DeviceManagementManagedDevices.ReadWrite.All')
+    TermsAndConditions        = @('DeviceManagementServiceConfig.ReadWrite.All')
+    AppConfigMam              = @('DeviceManagementApps.ReadWrite.All')
     TenantSetting             = @('Policy.Read.All', 'Policy.ReadWrite.Authorization', 'Policy.ReadWrite.AuthenticationMethod', 'Policy.ReadWrite.ConsentRequest', 'Policy.ReadWrite.DeviceConfiguration', 'Policy.ReadWrite.ConditionalAccess', 'SharePointTenantSettings.ReadWrite.All', 'LifecyclePolicies-AgentId.ReadWrite.All')
 }
 function Get-AsoWriteTypeForPath([string]$Path) {
