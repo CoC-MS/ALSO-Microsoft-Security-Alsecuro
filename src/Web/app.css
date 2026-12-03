@@ -182,3 +182,13 @@ header.top .wm .wA{color:#4fd18b}header.top .wm .wL{color:#a98bff}header.top .wm
 .toolbar{gap:8px 10px;row-gap:8px}.toolbar .btn,.toolbar .btn.sm{margin:0}.toolbar>span,.toolbar>b{margin-left:6px}
 .mactions{gap:10px}
 .tile.dragging{opacity:.45;outline:2px dashed var(--accent)}.tile[draggable=true]{cursor:grab}.tile[draggable=true]:active{cursor:grabbing}
+/* alignment: same things have the same size everywhere */
+header.top .brand{align-items:center}header.top .brand .by{align-self:flex-end;margin-bottom:5px;line-height:1}header.top .pill{line-height:16px}
+#nav a.navlow{padding-top:8px}
+.tiles.eq{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px}.tiles.eq .tile{max-width:none;min-width:0;min-height:104px;margin:0}
+.tiles+.afbar{margin-top:18px}.afbar .facets:last-child,.card>.facets:last-child{margin-bottom:0}
+.facets .btn.sm{padding:4px 12px;margin:0;font-size:13px;line-height:inherit}
+.bigbtns{grid-template-columns:repeat(auto-fill,minmax(300px,1fr))}.bigbtns .bigbtn{min-height:196px;margin:0}
+select{min-height:32px}
+/* the coloured A L S are plain inline text: one line box and one baseline with "ecuro" in every font (Segoe UI Variable shifted inline-blocks) */
+.brand b.wm{display:inline-block;white-space:nowrap;line-height:1}.wm i{display:inline;vertical-align:baseline;line-height:inherit;font:inherit;padding:0;margin:0}

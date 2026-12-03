@@ -90,6 +90,7 @@ function Update-AsoAlertsIncremental {
     $days = if ($Config.thresholds.alertLookbackDays) { [int]$Config.thresholds.alertLookbackDays } else { 30 }
     $rawPath = Get-AsoAlertsRawPath $Tenant; $prev = Get-AsoResult $Tenant.TenantId 'SecurityAlerts'
     $oldFmt = $false; if (Test-Path $rawPath) { $peek = @(Read-AsoJson $rawPath); if ($peek.Count -and -not $peek[0].PSObject.Properties['detectionSource']) { $oldFmt = $true } }   # stored before the extra Defender fields existed: pull everything again once
+    if (-not (Test-Path $rawPath) -and $prev -and [string]$prev.Status -in 'Unavailable', 'Failed' -and ((Get-Date).ToUniversalTime() - ([datetime]$prev.GeneratedUtc).ToUniversalTime()).TotalMinutes -lt 60) { return [pscustomobject]@{ New = @() } }   # alerts not readable here (licence / role): retry hourly, not every poll
     if (-not (Test-Path $rawPath) -or -not $prev -or $oldFmt) { $r = Invoke-AsoSecurityAlertsAssessment -Tenant $Tenant -Config $Config; Save-AsoResult $r; return [pscustomobject]@{ New = @() } }
     $existing = @(Read-AsoJson $rawPath); $known = @{}; foreach ($a in $existing) { $known[[string]$a.id] = $a }
     # poll stamp kept OUTSIDE the customer folder: a poll that finds nothing new writes nothing there (no cache invalidation, no history noise)
@@ -102,11 +103,15 @@ function Update-AsoAlertsIncremental {
         $raw = ConvertTo-AsoAlertRaw $c
         if ($known.ContainsKey($raw.id) -and (($known[$raw.id] | ConvertTo-Json -Depth 4 -Compress) -eq ($raw | ConvertTo-Json -Depth 4 -Compress))) { continue }   # seen before, unchanged
         $diffN++
-        if (-not $known.ContainsKey($raw.id) -and $raw.status -ne 'resolved' -and $raw.severity -in 'high', 'critical') { $new.Add([pscustomobject]@{ Tenant = $Tenant.DisplayName; TenantId = $Tenant.TenantId; Id = $raw.id; Title = $raw.title; Severity = $raw.severity; Link = $raw.alertWebUrl; Created = $raw.createdDateTime }) }
+        $recent = $false; try { $recent = $raw.createdDateTime -and ([datetime]$raw.createdDateTime).ToUniversalTime() -ge $sinceBase.ToUniversalTime().AddMinutes(-30) } catch { }   # an old alert that was only updated (assigned, commented) is not "new"
+        if ($recent -and -not $known.ContainsKey($raw.id) -and $raw.status -ne 'resolved' -and $raw.severity -in 'high', 'critical') { $new.Add([pscustomobject]@{ Tenant = $Tenant.DisplayName; TenantId = $Tenant.TenantId; Id = $raw.id; Title = $raw.title; Severity = $raw.severity; Link = $raw.alertWebUrl; Created = $raw.createdDateTime }) }
         $known[$raw.id] = $raw
     }
-    $all = @($known.Values)
-    $inc = @(); try { $inc = @(Invoke-AsoGraph -Tenant $Tenant -Uri '/security/incidents?$top=50' -MaxItems 200) } catch { }
+    $cut = (Get-Date).ToUniversalTime().AddDays(-$days)
+    $all = @($known.Values | Where-Object { $k = $true; try { if ($_.createdDateTime) { $k = ([datetime]$_.createdDateTime).ToUniversalTime() -ge $cut } } catch { }; $k })   # same window as the full pull
+    if ($all.Count -lt $known.Count) { $diffN++ }
+    $incSince = $cut.ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $inc = @(); try { $inc = @(Invoke-AsoGraph -Tenant $Tenant -Uri "/security/incidents?`$filter=createdDateTime ge $incSince&`$top=50" -MaxItems 500) } catch { }
     $incSig = (@($inc | ForEach-Object { "$($_.id)|$($_.status)|$($_.lastUpdateDateTime)" } | Sort-Object) -join ';')
     $staleHours = ((Get-Date).ToUniversalTime() - ([datetime]$prev.GeneratedUtc).ToUniversalTime()).TotalHours
     if (-not $diffN -and $st -and [string]$st.incSig -eq $incSig -and $staleHours -lt 1) { Save-AsoJson -Object @{ pollUtc = $pollUtc; incSig = $incSig } -Path $stFile; return [pscustomobject]@{ New = @() } }   # nothing changed (ages are refreshed at least hourly)

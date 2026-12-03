@@ -239,7 +239,8 @@ function Get-AsoConfigDocData {
     $resIntro = { param($R, [string]$Title, [string]$Missing)
         $b.Add(@{ t = 'h1'; x = $Title })
         if (-not $R) { $b.Add(@{ t = 'p'; x = $Missing }); return $false }
-        if ($R.Status -eq 'Unavailable') { $b.Add(@{ t = 'p'; x = ((@($R.Notes) | Select-Object -First 2) -join ' ') }); return $false }
+        if ($R.Status -in 'Unavailable', 'Failed' -or -not @($R.Tables).Count) {   # never print "None" for something that could not be read
+            $why = ((@($R.Notes) | Select-Object -First 2) -join ' '); $b.Add(@{ t = 'p'; x = "Could not be read$(if ($R.Status -eq 'Failed') { ' (the last run failed)' }): $(if ($why) { $why } else { 'run the report again.' })" }); return $false }
         $b.Add(@{ t = 'p'; x = "From the report of $(([datetime]$R.GeneratedUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm'))." }); $true }
     & $say 'Exchange Online and Defender for Office 365...'
     $exR = Get-AsoResult $Tenant.TenantId 'Exchange'
@@ -395,7 +396,7 @@ function Export-AsoConfigDocument {
     param([Parameter(Mandatory)]$Tenant, [scriptblock]$OnProgress)
     $model = Get-AsoConfigDocData -Tenant $Tenant -OnProgress $OnProgress
     $dir = Join-Path (Get-AsoSubDir 'reports') 'docs'; New-Item -ItemType Directory -Path $dir -Force | Out-Null
-    $base = (ConvertTo-AsoSlug $Tenant.DisplayName) + '-configuration-' + (Get-Date).ToString('yyyyMMdd-HHmm')
+    $base = ((ConvertTo-AsoSlug $Tenant.DisplayName) -replace '\.{2,}', '.') + '-' + ([string]$Tenant.TenantId).Substring(0, [Math]::Min(8, ([string]$Tenant.TenantId).Length)) + '-configuration-' + (Get-Date).ToString('yyyyMMdd-HHmmss')   # tenant id: two similar names never overwrite each other
     $docx = Join-Path $dir "$base.docx"; $html = Join-Path $dir "$base.html"
     Save-AsoDocx -Model $model -Path $docx
     Export-Utf8NoBomFile $html (ConvertTo-AsoDocHtml $model)

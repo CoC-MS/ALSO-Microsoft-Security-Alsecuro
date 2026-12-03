@@ -785,7 +785,7 @@ function Api-Dashboard {
             foreach ($f in @($x.Findings)) { if ($f.Severity -in 'Critical', 'High') { $cx1 = Get-AsoCategory $id $(if ($id -eq 'AzureBaseline') { ([string]$f.Title) -replace '^Azure: ', '' } else { '' }); $att.Add([pscustomobject]@{ tenantId = $r.tenantId; tenant = $r.name; resultId = $id; cat = $cx1.Cat; sub = $cx1.Sub; severity = $f.Severity; area = [string]$x.Title; title = $f.Title; detail = [string]$f.Detail; count = [int]$f.Count; rec = [string]$f.Recommendation }) } }
         }
         $tbl = @($res.SecurityAlerts.Tables | Where-Object { $_.Id -eq 'alerts' })[0]
-        foreach ($a in @($tbl.Rows)) { if ($a.Open -and $a.Severity -in 'high', 'critical') { $alerts.Add([pscustomobject]@{ tenant = $r.name; severity = [string]$a.Severity; title = $a.Title; source = $a.Source; ageHours = $a.AgeHours; created = $a.Created; status = $a.Status; link = $a.Link }) } }
+        foreach ($a in @($(if ($tbl) { $tbl.Rows }))) { if ($a.Open -and $a.Severity -in 'high', 'critical') { $alerts.Add([pscustomobject]@{ tenant = $r.name; severity = [string]$a.Severity; title = $a.Title; source = $a.Source; ageHours = $a.AgeHours; created = $a.Created; status = $a.Status; link = $a.Link }) } }
         $script:AsoDashFrag[$r.tenantId] = @{ sig = $fsig; mo = $mo; att = @(if ($att.Count -gt $attStart) { $att.GetRange($attStart, $att.Count - $attStart).ToArray() }); alerts = @(if ($alerts.Count -gt $alStart) { $alerts.GetRange($alStart, $alerts.Count - $alStart).ToArray() }); azBaseHigh = @(if ($azBaseHigh.Count -gt $azBStart) { $azBaseHigh.GetRange($azBStart, $azBaseHigh.Count - $azBStart).ToArray() }); azMdcRecHigh = @(if ($azMdcRecHigh.Count -gt $azRStart) { $azMdcRecHigh.GetRange($azRStart, $azMdcRecHigh.Count - $azRStart).ToArray() }); azMdcAlertHigh = @(if ($azMdcAlertHigh.Count -gt $azAStart) { $azMdcAlertHigh.GetRange($azAStart, $azMdcAlertHigh.Count - $azAStart).ToArray() }) }
     }
     $live = @{}; foreach ($r in $rows) { $live[[string]$r.tenantId] = 1 }; foreach ($k in @($script:AsoDashFrag.Keys)) { if (-not $live.ContainsKey([string]$k)) { $script:AsoDashFrag.Remove($k) } }
@@ -930,16 +930,17 @@ function Api-DocsBuild($Body) {
             foreach ($t in @($AsoArgs.Tenants)) {
                 if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
                 Send-AsoMessage "Documenting $($t.DisplayName)..."
-                Export-AsoConfigDocument -Tenant $t -OnProgress { param($m) Send-AsoMessage $m }
+                try { Export-AsoConfigDocument -Tenant $t -OnProgress { param($m) Send-AsoMessage $m } }
+                catch { Send-AsoMessage "$($t.DisplayName): not documented - $($_.Exception.Message)"; [pscustomobject]@{ DocFailed = [string]$t.DisplayName } }   # one customer's error does not stop the others
             }
-            Stop-AsoDemo } -OnDone { param($s) $n = @($s.Output | Where-Object { $_.PSObject.Properties['Docx'] }).Count; "$n document(s) created - see the Documentation tab." })
+            Stop-AsoDemo } -OnDone { param($s) $n = @($s.Output | Where-Object { $_.PSObject.Properties['Docx'] }).Count; $bad = @($s.Output | Where-Object { $_.PSObject.Properties['DocFailed'] } | ForEach-Object { $_.DocFailed }); "$n document(s) created - see the Documentation tab.$(if ($bad.Count) { " Not documented: $($bad -join ', ') (see the job log)." })" })
     @{ ok = $true }
 }
 
 function Api-DocsList {
     $dir = Join-Path (Get-AsoSubDir 'reports') 'docs'
-    $rows = @(Get-ChildItem $dir -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.docx', '.html' } | Sort-Object LastWriteTime -Descending | Select-Object -First 60 | ForEach-Object {
-            [pscustomobject]@{ name = $_.Name; kind = $(if ($_.Extension -eq '.docx') { 'Word' } else { 'PDF (print view)' }); sizeKB = [int]($_.Length / 1KB); modifiedUtc = $_.LastWriteTimeUtc.ToString('o'); url = "/reports/docs/$($_.Name)" }
+    $rows = @(Get-ChildItem $dir -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.docx', '.html' } | Sort-Object LastWriteTime -Descending | Select-Object -First 5000 | ForEach-Object {
+            [pscustomobject]@{ name = $_.Name; customer = (($_.BaseName -replace '-(?:[0-9a-f]{8}-)?configuration-\d{8}-\d{4,6}$', '') -replace '[-_]+', ' ').Trim(); kind = $(if ($_.Extension -eq '.docx') { 'Word' } else { 'PDF (print view)' }); sizeKB = [int]($_.Length / 1KB); modifiedUtc = $_.LastWriteTimeUtc.ToString('o'); url = "/reports/docs/$($_.Name)" }
         })
     @{ ok = $true; rows = $rows }
 }
@@ -1227,7 +1228,7 @@ function Api-Alerts($Query) {
     $rows = New-Object System.Collections.Generic.List[object]
     foreach ($c in Get-AsoCustomers) {
         $r = Get-AsoResult $c.TenantId 'SecurityAlerts'; if (-not $r) { continue }
-        $tbl = @($r.Tables | Where-Object { $_.Id -eq 'alerts' })[0]
+        $tbl = @($r.Tables | Where-Object { $_.Id -eq 'alerts' })[0]; if (-not $tbl) { continue }   # a failed first run has no table (@($null) would add an empty row)
         foreach ($a in @($tbl.Rows)) {
             $rows.Add([pscustomobject]@{ tenant = $c.DisplayName; tenantId = $c.TenantId; severity = [string]$a.Severity; status = [string]$a.Status; title = [string]$a.Title; source = [string]$a.Source; detectionSource = [string]$a.DetectionSource; category = [string]$a.Category
                     created = [string]$a.Created; ageHours = $a.AgeHours; assignedTo = [string]$a.AssignedTo; classification = [string]$a.Classification; determination = [string]$a.Determination; threat = [string]$a.ThreatName; mitre = [string]$a.Mitre
@@ -1235,7 +1236,7 @@ function Api-Alerts($Query) {
         }
     }
     $mode = [string]$Query['filter']
-    $all = @($rows | Sort-Object @{e = { switch ([string]$_.severity) { 'high' { 0 } 'medium' { 1 } 'low' { 2 } default { 3 } } } }, @{e = { [int]$_.ageHours } })
+    $all = @($rows | Sort-Object @{e = { switch ([string]$_.severity) { 'critical' { 0 } 'high' { 1 } 'medium' { 2 } 'low' { 3 } 'informational' { 4 } default { 5 } } } }, @{e = { [int]$_.ageHours } })
     $f = if ($mode -eq 'open') { @($all | Where-Object { $_.open }) } elseif ($mode -eq 'high') { @($all | Where-Object { $_.open -and $_.severity -in 'high', 'critical' }) } else { $all }
     $hi = @($rows | Where-Object { $_.open -and $_.severity -in 'high', 'critical' }).Count
     @{ ok = $true; rows = @($f | Select-Object -First 5000); open = @($rows | Where-Object open).Count; high = $hi; total = $rows.Count; customers = @($rows | Select-Object -ExpandProperty tenant -Unique).Count }

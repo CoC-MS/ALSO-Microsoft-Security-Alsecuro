@@ -194,6 +194,7 @@ function openLink(href) { return el('a', { href: href, target: '_blank', rel: 'n
 function note(text, cls) { return el('div', { class: 'note ' + (cls || ''), text: text }); }
 
 /* ---------- table component (all cell text via textContent) ---------- */
+var SEVRANK = { critical: 0, high: 1, medium: 2, moderate: 2, low: 3, informational: 4, info: 4, none: 5 };
 function makeTable(o) {
   var st = { sort: null, dir: 1, q: '', sel: {}, rows: [] };
   var wrap = el('div', { class: 'card flush' });
@@ -202,11 +203,11 @@ function makeTable(o) {
   var tw = el('div', { class: 'tw' }); if (o.max && !o.fill) { tw.style.maxHeight = 'max(' + o.max + 'px, 38vh)'; } wrap.appendChild(tw);
   function visible() {
     var r = st.rows.filter(function (x) { if (!st.q) { return true; } return o.columns.some(function (c) { var v = x[c.k]; return v !== null && v !== undefined && String(v).toLowerCase().indexOf(st.q) >= 0; }); });
-    if (st.sort) { var k = st.sort; r = r.slice().sort(function (a, b) { var x = a[k], y = b[k]; if (x === y) { return 0; } if (x === null || x === undefined || x === '') { return 1; } if (y === null || y === undefined || y === '') { return -1; } if (typeof x === 'number' && typeof y === 'number') { return (x - y) * st.dir; } return String(x).localeCompare(String(y)) * st.dir; }); }
+    if (st.sort) { var k = st.sort; r = r.slice().sort(function (a, b) { var x = a[k], y = b[k]; if (x === y) { return 0; } if (x === null || x === undefined || x === '') { return 1; } if (y === null || y === undefined || y === '') { return -1; } if (typeof x === 'number' && typeof y === 'number') { return (x - y) * st.dir; } var rx = SEVRANK[String(x).toLowerCase()], ry = SEVRANK[String(y).toLowerCase()]; if (/sever/i.test(k) && rx !== undefined && ry !== undefined) { return (rx - ry) * st.dir; } return String(x).localeCompare(String(y)) * st.dir; }); }
     return r;
   }
   function draw() {
-    var rows = visible(); tw.textContent = '';
+    var rows = visible(); var sTop = tw.scrollTop, sLeft = tw.scrollLeft; tw.textContent = ''; setTimeout(function () { tw.scrollTop = sTop; tw.scrollLeft = sLeft; }, 0);
     count.textContent = rows.length + ' row(s)' + (o.select ? ' - ' + Object.keys(st.sel).length + ' selected' : '');
     if (!rows.length) { tw.appendChild(el('div', { class: 'empty', text: o.empty || 'Nothing to show yet.' })); return; }
     var t = el('table'); var hr = el('tr');
@@ -306,9 +307,12 @@ function poll() {
     S.first = false; updateChrome();
     if (r.alertSeq !== undefined) {
       if (S.alertSeq !== null && r.alertSeq > S.alertSeq) {
-        (r.newAlerts || []).slice(-3).forEach(function (a) { toast('New ' + a.Severity + ' alert - ' + a.Tenant + ': ' + a.Title, true); try { if (window.Notification && Notification.permission === 'granted') { new Notification('ALSecuro - ' + a.Tenant, { body: a.Title }); } } catch (e) { } });
-        document.title = '(' + (r.alertSeq - S.alertSeq) + ') ' + (S.pageTitle || 'ALSecuro'); if (S.page === 'alerts' || S.page === 'dashboard') { refreshPage(); }
+        var nNew = r.alertSeq - S.alertSeq;   // only the alerts that arrived since the last poll (newAlerts is a rolling list)
+        (r.newAlerts || []).slice(-Math.min(nNew, 3)).forEach(function (a) { toast('New ' + a.Severity + ' alert - ' + a.Tenant + ': ' + a.Title, true); try { if (window.Notification && Notification.permission === 'granted') { var nt = new Notification('ALSecuro - ' + a.Tenant, { body: a.Title, tag: (a.TenantId || a.Tenant) + '|' + (a.Id || a.Title) }); nt.onclick = function () { window.focus(); location.hash = '#alerts'; nt.close(); }; } } catch (e) { } });
+        if (S.page === 'alerts' && !document.hidden) { S.unseenAlerts = 0; } else { S.unseenAlerts = (S.unseenAlerts || 0) + nNew; }
+        setAlertTitle(); if (S.page === 'alerts' || S.page === 'dashboard') { refreshPage(); }
       }
+      if (S.alertSeq === null || r.alertSeq > S.alertSeq) { api('GET', 'alerts?filter=high').then(function (x) { if (x && x.ok !== false && S.cache.alertsHigh !== x.high) { S.cache.alertsHigh = x.high; updateChrome(); } }).catch(function () { }); }
       S.alertSeq = r.alertSeq;
     }
     if (finished || S.page === 'customers' || S.page === 'home') { refreshPage(); }
@@ -320,11 +324,13 @@ function poll() {
 var view = {};
 function show(p) {
   if (!PAGES.some(function (x) { return x[0] === p; })) { p = 'home'; }
-  S.page = p; saveUi({ page: p }); S.pageTitle = (PAGES.filter(function (x) { return x[0] === p; })[0] || [0, 'Home'])[1] + ' - ALSecuro'; document.title = S.pageTitle;   // each browser tab says what it shows
+  S.page = p; saveUi({ page: p }); S.pageTitle = (PAGES.filter(function (x) { return x[0] === p; })[0] || [0, 'Home'])[1] + ' - ALSecuro'; if (p === 'alerts') { S.unseenAlerts = 0; } setAlertTitle();   // each browser tab says what it shows
   Array.prototype.forEach.call(document.querySelectorAll('#nav a'), function (a) { a.classList.toggle('on', a.getAttribute('data-p') === p); });
   var main = $('#main'); main.textContent = ''; view = {}; S.cache.custSig = null; S.cache.repSig = null; S.cache.dsSig = null; S.cache.dsel2 = null; S.cache.cselSig = null; (pageBuilders[p] || pageBuilders.home)(main); refreshPage();
   if (S.autoAlerts) { clearInterval(S.autoAlerts); S.autoAlerts = null; }
 }
+function setAlertTitle() { document.title = (S.unseenAlerts ? '(' + S.unseenAlerts + ') ' : '') + (S.pageTitle || 'ALSecuro'); }
+document.addEventListener('visibilitychange', function () { if (!document.hidden && S.page === 'alerts' && S.unseenAlerts) { S.unseenAlerts = 0; setAlertTitle(); } });
 function refreshPage() { var f = pageRefresh[S.page]; if (f) { try { f(); } catch (e) { console.error(e); } } }
 
 function customerRows() { return (S.state && S.state.customers) || []; }
@@ -1137,11 +1143,11 @@ function drawDashboardInner() {
     var tiles = TL;
     (cat.subs || []).forEach(function (sub) {
       if (D.sub && D.sub !== sub.id) { return; }
-      var blk = el('div', { class: 'catblk' }); blk.appendChild(el('h3', { text: sub.title })); var grid = el('div', { class: 'tiles wide' });
+      var blk = el('div', { class: 'catblk' }); blk.appendChild(el('h3', { text: sub.title })); var grid = el('div', { class: 'tiles wide eq' });
       dashOrdered(tiles.filter(function (t) { return !t.pinned && !t.hidden && t.cat === cat.id && t.sub === sub.id; }), cat.id + '|' + sub.id, L).forEach(function (t) { var n = sum(t.field); grid.appendChild(newBadge(clickTileMulti(t.label, nv(n), ncls(n, t.sev), t.drill || ('cat:' + t.cat + '|' + (t.sub || '')), tids, 'cat:' + t.cat + '|' + (t.sub || ''), t), t)); });
       if (grid.childNodes.length) { blk.appendChild(grid); sec.appendChild(blk); shownAny = true; }
     });
-    if (!D.sub) { var all = dashOrdered(tiles.filter(function (t) { return !t.pinned && !t.hidden && t.cat === cat.id && t.sub === '*'; }), cat.id + '|*', L); if (all.length) { var g2 = el('div', { class: 'tiles wide' }); all.forEach(function (t) { var n = sum(t.field); g2.appendChild(newBadge(clickTileMulti(t.label, nv(n), ncls(n, t.sev), t.drill || ('cat:' + t.cat + '|' + (t.sub || '')), tids, 'cat:' + t.cat + '|', t), t)); }); var b2 = el('div', { class: 'catblk' }, [el('h3', { text: cat.title + ' - findings and alerts' }), g2]); sec.insertBefore(b2, sec.childNodes[1] || null); shownAny = true; } }
+    if (!D.sub) { var all = dashOrdered(tiles.filter(function (t) { return !t.pinned && !t.hidden && t.cat === cat.id && t.sub === '*'; }), cat.id + '|*', L); if (all.length) { var g2 = el('div', { class: 'tiles wide eq' }); all.forEach(function (t) { var n = sum(t.field); g2.appendChild(newBadge(clickTileMulti(t.label, nv(n), ncls(n, t.sev), t.drill || ('cat:' + t.cat + '|' + (t.sub || '')), tids, 'cat:' + t.cat + '|', t), t)); }); var b2 = el('div', { class: 'catblk' }, [el('h3', { text: cat.title + ' - findings and alerts' }), g2]); sec.insertBefore(b2, sec.childNodes[1] || null); shownAny = true; } }
     if (!shownAny && !D.sub) {
       var catT = tiles.filter(function (t) { return t.cat === cat.id; }), nPin = catT.filter(function (t) { return t.pinned && !t.hidden; }).length;
       sec.appendChild(note(nPin && nPin === catT.filter(function (t) { return !t.hidden; }).length ? 'All boxes of ' + cat.title + ' are pinned to the top row. Customize dashboard boxes moves them back here (unpin).' : 'No boxes are shown for ' + cat.title + ': they are all hidden. Customize dashboard boxes > Reset to default shows them again.', 'warn')); shownAny = true;
@@ -1216,7 +1222,7 @@ var pageBuilders = {
     var head = el('div', { class: 'dashhead' }, [heading('OVERVIEW', 'Security posture across your customers', null), el('div', { class: 'toolbar' }, [btn('Refresh now', 'primary', function () { act('assess', { all: true, skipSignedOut: true, limitToGranted: true }).then(function (r) { if (r && r.ok !== false) { toast('Refreshing all signed-in customers in the background - nothing opens, the dashboard updates by itself.'); } }); }), btn('Printable report', '', function () { var w = window.open('about:blank', '_blank'); toast('Building the printable report in the background...'); api('POST', 'dashboard', {}).then(awaitAsync).then(function (r) { if (r && r.ok !== false && r.url) { w.location = r.url; } else { try { w.close(); } catch (e) { } toast((r && r.error) || 'The printable report could not be built.', true); } }); }), btn('Reports folder', '', function () { api('POST', 'openfolder', { what: 'reports' }); })])]);
     m.appendChild(head);
     view.dstamp = el('p', { class: 'muted', text: 'Loading...' }); m.appendChild(view.dstamp);
-    view.dtiles = el('div', { class: 'tiles wide' }); m.appendChild(view.dtiles);
+    view.dtiles = el('div', { class: 'tiles wide eq' }); m.appendChild(view.dtiles);
     view.DF = dashState(); view.dfilter = el('div', { class: 'afbar card' }); m.appendChild(view.dfilter); view.dcustom = el('div', { class: 'card dcpanel', style: 'display:none' }); m.appendChild(view.dcustom);
     view.dsections = el('div'); m.appendChild(view.dsections);
     view.ddetail = el('div', { class: 'card detail' }); m.appendChild(view.ddetail);
@@ -1260,7 +1266,7 @@ var pageBuilders = {
   docs: function (m) {
     m.appendChild(heading('DOCUMENTATION', 'Document customer configuration', 'Create a complete, setting-level document of what is configured in a customer tenant.'));
     view.dsel2 = makeTable({ key: 'tenantId', select: 'multi', max: 220, columns: [{ k: 'name', l: 'Customer' }, { k: 'domain', l: 'Domain' }, { k: 'source', l: 'Source' }], empty: 'No customers yet.' });
-    view.docs = makeTable({ key: 'name', search: false, max: 260, columns: [{ k: 'name', l: 'File' }, { k: 'kind', l: 'Format' }, { k: 'sizeKB', l: 'KB', num: true }, { k: 'modifiedUtc', l: 'Created' }, { k: 'url', l: 'Open', render: function (td, r) { var pdf = r.kind.indexOf('PDF') === 0; td.appendChild(el('a', { href: r.url + (pdf ? '#print' : ''), target: '_blank', rel: 'noopener noreferrer', text: pdf ? 'Open and save as PDF' : 'Download Word file' })); } }], empty: 'No documents yet.' });
+    view.docs = makeTable({ key: 'name', max: 420, columns: [{ k: 'customer', l: 'Customer' }, { k: 'name', l: 'File' }, { k: 'kind', l: 'Format' }, { k: 'sizeKB', l: 'KB', num: true }, { k: 'modifiedUtc', l: 'Created' }, { k: 'url', l: 'Open', render: function (td, r) { var pdf = r.kind.indexOf('PDF') === 0; td.appendChild(el('a', { href: r.url + (pdf ? '#print' : ''), target: '_blank', rel: 'noopener noreferrer', text: pdf ? 'Open and save as PDF' : 'Download Word file' })); } }], empty: 'No documents yet.' });
     m.appendChild(card([el('h2', { text: 'Documentation' }), el('p', { class: 'muted', text: 'Documents the configuration of the ticked customers at setting level: every Conditional Access policy (users, apps, conditions, grant and session controls with names resolved), every Intune / Defender policy (compliance, device configuration, settings catalog and endpoint security with readable setting names and values, app protection) with its assignments, the tenant-wide settings and - for customers with Azure - the Azure settings. Output: a Word file and a print-ready page you can save as PDF. Read-only.' }), view.dsel2.el, el('div', { class: 'toolbar', style: 'margin-top:8px' }, [btn('Create documentation for ticked customers', 'primary', function () { var s = view.dsel2.selected(); if (!s.length) { toast('Tick one or more customers.', true); return; } act('docs/build', { tenantIds: s }).then(function () { setTimeout(function () { pageRefresh.docs(); }, 4000); }); }), btn('Select all', '', function () { view.dsel2.selectAll(); }), btn('Refresh list', '', function () { pageRefresh.docs(); })]), view.docs.el]));
   },
   vulns: function (m) {
@@ -1377,7 +1383,13 @@ var pageRefresh = {
     });
   },
   alerts: function () {
-    api('GET', 'alerts?filter=all').then(function (r) { if (!view.alerts) { return; } S.cache.alertsHigh = r.high; updateChrome(); view.alertRows = r.rows || []; drawAlertFilters(); });
+    api('GET', 'alerts?filter=all').then(function (r) {
+      if (!view.alerts) { return; } S.cache.alertsHigh = r.high; updateChrome();
+      var rows = r.rows || []; var sig = JSON.stringify(rows.map(function (x) { return [x.tenantId, x.link, x.title, x.status, x.severity, x.assignedTo, x.classification, x.determination, Math.floor((x.ageHours || 0) / 6)]; }));
+      if (sig === view.alertSig) { return; }   // unchanged: keep filters, focus and scroll as they are
+      var b = view.afBar; if (b && (b.contains(document.activeElement) && /^(INPUT|SELECT)$/.test(document.activeElement.tagName) || b.querySelector('details[open]'))) { return; }   // the user is filtering right now: the next refresh draws it
+      view.alertSig = sig; view.alertRows = rows; drawAlertFilters();
+    });
   },
   clone: function () {
     api('GET', 'backup/location').then(function (r) { if (view.bkloc && r) { view.bkloc.textContent = 'Backups are stored in: ' + (r.dir ? r.dir + '  (trusted location confirmed)' : 'the ALSecuro data folder on this PC (' + r.effective + ')  - choose a trusted location in "Back up customers".'); } });
