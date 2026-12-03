@@ -62,12 +62,12 @@
    "note": "Needs Entra ID P2 in the customer."
   },
   {
-   "feature": "Purview: sensitivity labels and label policies",
+   "feature": "Purview: sensitivity labels and label policies (also backup, golden copy, restore)",
    "roles": "Information Protection Administrator",
    "note": "Dedicated role for labels. Compliance Administrator also works."
   },
   {
-   "feature": "Purview: DLP, retention, audit log (read, deploy and delete)",
+   "feature": "Purview: DLP, retention, audit log (read, deploy, delete, backup, golden copy, restore)",
    "roles": "Compliance Administrator",
    "note": "Turning ON the unified audit log needs the Audit Logs role in Exchange Online (Exchange Administrator). Reading works with Global Reader."
   },

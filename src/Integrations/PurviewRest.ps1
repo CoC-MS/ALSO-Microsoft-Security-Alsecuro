@@ -84,8 +84,12 @@ function Invoke-AsoComplianceCmd {
             catch {
                 $st = 0; try { $st = [int]$_.Exception.Response.StatusCode } catch { }
                 # HTTP 500 is also how the admin API answers ordinary cmdlet errors ("couldn't be found"): only retry what looks temporary
-                $transient = $st -in 429, 502, 503, 504 -or ($st -eq 500 -and (Get-AsoCcErrText $_) -match '^$|time(d)? ?out|temporar|try again|throttl|busy|unavailable|internal server error|An error has occurred')
-                if ($transient -and $try -le 4) { Start-Sleep -Seconds ([math]::Min(30, 3 * $try)); continue }
+                # a bare 500 ("An error has occurred" / empty) is also how features the customer has no licence for answer: retry it once, quickly - not 4 times (that cost ~30 s per unlicensed area)
+                $et = [string](Get-AsoCcErrText $_)
+                $hard = $st -in 429, 502, 503, 504 -or ($st -eq 500 -and $et -match 'time(d)? ?out|temporar|try again|throttl|busy|unavailable')
+                $soft = $st -eq 500 -and $et -match '^\s*$|internal server error|An error has occurred'
+                if ($hard -and $try -le 4) { $ra = 0; try { $ra = [int]$_.Exception.Response.Headers.RetryAfter.Delta.TotalSeconds } catch { }; Start-Sleep -Seconds ([math]::Min(30, [math]::Max($ra, 2 * $try))); continue }
+                if ($soft -and $try -le 1) { Start-Sleep -Seconds 2; continue }
                 if ($st -eq 401) { (Get-AsoAuthState).Tokens.Remove("Ipps|$tid|$(if ($exo) { 'exo' } else { 'ipps' })") }
                 throw ("$Cmdlet failed: " + (Get-AsoCcErrText $_))
             }

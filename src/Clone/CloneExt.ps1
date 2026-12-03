@@ -57,13 +57,75 @@ function Get-AsoExoCloneTypes {
             Keep = 'Enabled', 'ConnectorType', 'ConnectorSource', 'UseMXRecord', 'SmartHosts', 'RecipientDomains', 'TlsSettings', 'TlsDomain', 'IsTransportRuleScoped', 'RouteAllMessagesViaOnPremises', 'CloudServicesMailEnabled', 'Comment' }
         @{ Id = 'ExoInboundConnector'; Title = 'Exchange: inbound connectors'; Noun = 'InboundConnector'; Order = 26; Risk = 'High'; NoPortable = $true
             Keep = 'Enabled', 'ConnectorType', 'ConnectorSource', 'SenderDomains', 'SenderIPAddresses', 'RestrictDomainsToIPAddresses', 'RestrictDomainsToCertificate', 'RequireTls', 'TlsSenderCertificateName', 'CloudServicesMailEnabled', 'Comment' }
+        # ---- Purview (Security & Compliance, same admin API and sign-in). Several rules per policy (Rules = 'many'); locations are changed with Add-/Remove- parameters.
+        @{ Id = 'PvRetentionLabel'; Title = 'Purview: retention labels'; Noun = 'ComplianceTag'; Order = 30; Risk = 'Medium'; Pv = $true; Filter = '-not $_.Regulatory'
+            Keep = 'Comment', 'Notes', 'RetentionAction', 'RetentionDuration', 'RetentionType', 'IsRecordLabel', 'ReviewerEmail', 'EventType'; PortableDrop = 'ReviewerEmail', 'EventType'; UpdateStrip = 'IsRecordLabel', 'RetentionType' }
+        @{ Id = 'PvSensitivityLabel'; Title = 'Purview: sensitivity labels'; Noun = 'Label'; Order = 31; Risk = 'Medium'; Pv = $true; Special = 'label'; Key = 'ClonePath'; Filter = '-not [string]$_.ParentId'
+            Keep = 'DisplayName', 'Tooltip', 'Comment', 'ContentType', 'Disabled' }
+        @{ Id = 'PvSensitivitySubLabel'; Title = 'Purview: sensitivity sublabels'; Noun = 'Label'; Order = 32; Risk = 'Medium'; Pv = $true; Special = 'label'; Key = 'ClonePath'; Filter = '[string]$_.ParentId'
+            Keep = 'DisplayName', 'Tooltip', 'Comment', 'ContentType', 'Disabled' }
+        @{ Id = 'PvLabelPolicy'; Title = 'Purview: sensitivity label policies (publishing, default label, mandatory labelling)'; Noun = 'LabelPolicy'; Order = 33; Risk = 'High'; Pv = $true; Special = 'labelpolicy'
+            Keep = 'Comment', 'ExchangeLocation', 'ExchangeLocationException', 'ModernGroupLocation', 'ModernGroupLocationException' }
+        @{ Id = 'PvRetentionPolicy'; Title = 'Purview: retention policies (with their rules)'; Noun = 'RetentionCompliancePolicy'; RuleNoun = 'RetentionComplianceRule'; Rules = 'many'; RuleParent = 'Policy', 'ParentPolicyName'; Order = 34; Risk = 'High'; Pv = $true
+            Filter = '-not $_.RestrictiveRetention'
+            Keep = 'Comment', 'Enabled', 'ExchangeLocation', 'ExchangeLocationException', 'SharePointLocation', 'SharePointLocationException', 'OneDriveLocation', 'OneDriveLocationException', 'ModernGroupLocation', 'ModernGroupLocationException', 'TeamsChannelLocation', 'TeamsChannelLocationException', 'TeamsChatLocation', 'TeamsChatLocationException', 'PublicFolderLocation'
+            RuleKeep = 'Comment', 'Disabled', 'RetentionDuration', 'RetentionComplianceAction', 'ExpirationDateOption', 'RetentionDurationDisplayHint', 'ContentMatchQuery', 'PublishComplianceTag', 'ApplyComplianceTag' }
+        @{ Id = 'PvDlpPolicy'; Title = 'Purview: data loss prevention (DLP) policies (with all their rules)'; Noun = 'DlpCompliancePolicy'; RuleNoun = 'DlpComplianceRule'; Rules = 'many'; RuleParent = 'ParentPolicyName', 'Policy'; Order = 35; Risk = 'High'; Pv = $true
+            Keep = 'Comment', 'Mode', 'ExchangeLocation', 'SharePointLocation', 'SharePointLocationException', 'OneDriveLocation', 'OneDriveLocationException', 'TeamsLocation', 'TeamsLocationException', 'EndpointDlpLocation', 'EndpointDlpLocationException', 'OnPremisesScannerDlpLocation', 'ThirdPartyAppDlpLocation', 'PowerBIDlpLocation'
+            RuleKeep = 'Comment', 'Disabled', 'ContentContainsSensitiveInformation', 'ExceptIfContentContainsSensitiveInformation', 'AccessScope', 'ExceptIfAccessScope', 'BlockAccess', 'BlockAccessScope', 'NotifyUser', 'NotifyUserType', 'NotifyPolicyTipCustomText', 'NotifyEmailCustomText', 'NotifyAllowOverride', 'NotifyOverrideRequirements', 'GenerateIncidentReport', 'IncidentReportContent', 'GenerateAlert', 'ReportSeverityLevel', 'ContentPropertyContainsWords', 'ContentExtensionMatchesWords', 'DocumentIsPasswordProtected', 'DocumentIsUnsupported', 'ProcessingLimitExceeded', 'StopPolicyProcessing', 'RecipientDomainIs', 'ExceptIfRecipientDomainIs', 'EndpointDlpRestrictions', 'RestrictBrowserAccess'
+            RuleRaw = 'ContentContainsSensitiveInformation', 'ExceptIfContentContainsSensitiveInformation', 'EndpointDlpRestrictions' }
     ) | ForEach-Object {
-        $h = $_; if (-not $h.Kind) { $h.Kind = 'collection' }; $h.Transport = 'exo'; $h.Key = 'Name'; $h.IdProp = 'Guid'; $h.Update = 'SET'; $h.Backup = $true; $h.Beta = $false
+        $h = $_; if (-not $h.Kind) { $h.Kind = 'collection' }; $h.Transport = 'exo'; if (-not $h.Key) { $h.Key = 'Name' }; $h.IdProp = 'Guid'; $h.Update = 'SET'; $h.Backup = $true; $h.Beta = $false
         [pscustomobject]$h
     }
 }
 
 # ---------- helpers ----------
+$script:AsoPvDefaultName = '^(Default (DLP )?policy\b|Default policy for|DSPM for AI|Microsoft )'
+function Get-AsoPvLocKeys($Def) { @($Def.Keep | Where-Object { $_ -match 'Location(Exception)?$' }) }
+function Get-AsoPvLabelIndex($Tenant) {
+    # every label of the tenant: name / guid / immutable id -> 'Parent/Child' path (paths are what a golden copy stores, the target resolves them to its own labels)
+    $all = @(Invoke-AsoComplianceCmd -Tenant $Tenant -Cmdlet 'Get-Label')
+    $byId = @{}; foreach ($l in $all) { foreach ($k in @($l.Guid, $l.ImmutableId, $l.Name, $l.Identity) | Where-Object { $_ }) { $byId[([string]$k).ToLowerInvariant()] = $l } }
+    $path = @{}; $toPath = @{}
+    foreach ($l in $all) {
+        $dn = if ([string]$l.DisplayName) { [string]$l.DisplayName } else { [string]$l.Name }
+        $pp = ''; if ([string]$l.ParentId) { $par = $byId[([string]$l.ParentId).ToLowerInvariant()]; if ($par) { $pp = $(if ([string]$par.DisplayName) { [string]$par.DisplayName } else { [string]$par.Name }) } }
+        $pth = if ($pp) { "$pp/$dn" } else { $dn }; $path[$l] = $pth
+        foreach ($k in @($l.Guid, $l.ImmutableId, $l.Name, $l.Identity) | Where-Object { $_ }) { $toPath[([string]$k).ToLowerInvariant()] = $pth }
+    }
+    $fromPath = @{}; foreach ($l in $all) { $fromPath[$path[$l].ToLowerInvariant()] = $l }
+    @{ All = $all; ToPath = $toPath; FromPath = $fromPath; Path = $path }
+}
+function ConvertFrom-AsoLabelActions($Item) {
+    # Get-Label returns content marking / encryption as JSON 'LabelActions'; New-Label / Set-Label take them as parameters
+    $p = [ordered]@{}; $notes = @()
+    foreach ($a in @($Item.LabelActions)) {
+        if (-not $a) { continue }
+        $o = $null; try { $o = if ($a -is [string]) { $a | ConvertFrom-Json } else { $a } } catch { continue }
+        $set = @{}; foreach ($x in @($o.Settings)) { if ($x) { $set[([string]$x.Key).ToLowerInvariant()] = [string]$x.Value } }
+        if ($set['disabled'] -eq 'true') { continue }
+        $type = ([string]$o.Type).ToLowerInvariant(); $sub = ([string]$o.SubType).ToLowerInvariant()
+        if ($type -eq 'applycontentmarking' -and $sub -in 'header', 'footer') {
+            $pre = 'ApplyContentMarking' + $(if ($sub -eq 'header') { 'Header' } else { 'Footer' })
+            $p["${pre}Enabled"] = $true
+            foreach ($m in @(@('text', 'Text'), @('fontsize', 'FontSize'), @('fontcolor', 'FontColor'), @('alignment', 'Alignment'), @('margin', 'Margin'))) { if ($set.ContainsKey($m[0])) { $p["$pre$($m[1])"] = $set[$m[0]] } }
+        } elseif ($type -eq 'applywatermarking') {
+            $p['ApplyWaterMarkingEnabled'] = $true
+            foreach ($m in @(@('text', 'Text'), @('fontsize', 'FontSize'), @('fontcolor', 'FontColor'), @('layout', 'Layout'))) { if ($set.ContainsKey($m[0])) { $p["ApplyWaterMarking$($m[1])"] = $set[$m[0]] } }
+        } elseif ($type -eq 'encrypt') {
+            $p['EncryptionEnabled'] = $true
+            $pt = $set['protectiontype']; if ($pt) { $p['EncryptionProtectionType'] = switch ($pt.ToLowerInvariant()) { 'template' { 'Template' } 'userdefined' { 'UserDefined' } 'removeprotection' { 'RemoveProtection' } default { $pt } } }
+            foreach ($m in @(@('contentexpiredondateindaysornever', 'EncryptionContentExpiredOnDateInDaysOrNever'), @('offlineaccessdays', 'EncryptionOfflineAccessDays'), @('donotforward', 'EncryptionDoNotForward'), @('encryptonly', 'EncryptionEncryptOnly'), @('promptuser', 'EncryptionPromptUser'))) { if ($set.ContainsKey($m[0]) -and $set[$m[0]] -ne '') { $v = $set[$m[0]]; if ($v -in 'true', 'false') { $v = ($v -eq 'true') }; $p[$m[1]] = $v } }
+            if ($set['rightsdefinitions']) { try { $p['EncryptionRightsDefinitions'] = @(@($set['rightsdefinitions'] | ConvertFrom-Json) | ForEach-Object { [ordered]@{ Identity = [string]$_.Identity; Rights = [string]$_.Rights } } | Sort-Object { $_.Identity }) } catch { $notes += 'The encryption permissions could not be read; set them in Purview.' } }
+            if ($set['doublekeyencryptionurl']) { $notes += 'Double Key Encryption is not copied.' }
+        } elseif ($type) { $notes += "Label setting '$type' is not copied (set it in Purview)." }
+    }
+    @{ Props = $p; Notes = $notes }
+}
+function ConvertTo-AsoPvRightsString($v) { if ($v -is [string]) { return $v }; (@($v) | ForEach-Object { "$([string]$_['Identity']):$([string]$_['Rights'])" }) -join ';' }
+function ConvertTo-AsoRawValue($v) { if ($null -eq $v) { return $null }; if ($v -is [string] -or $v -is [ValueType]) { return $v }; try { , ($v | ConvertTo-Json -Depth 20 -Compress | ConvertFrom-Json -AsHashtable) } catch { [string]$v } }
+
 function Test-AsoExtType($Type) { $Type -and $Type.PSObject.Properties['Transport'] -and [string]$Type.Transport -in 'exo', 'mde', 'gx' }
 function Get-AsoExoNotAvailable([string]$Text) {
     # Microsoft's answer when the tenant has no licence for the cmdlet (for example no Defender for Office 365)
@@ -90,6 +152,25 @@ function ConvertTo-AsoExoProps {
     $props = [ordered]@{}; $notes = @(); $needs = $false
     foreach ($k in @($Def.Keep)) { if ($Item.PSObject.Properties[$k]) { $v = ConvertTo-AsoExoValue $Item.$k; if ($null -ne $v -and -not ($v -is [array] -and -not $v.Count) -and "$v" -ne '') { $props[$k] = $v } } }
     if ($Item.PSObject.Properties['IsDefault'] -and $Item.IsDefault) { $props['_default'] = $true }
+    if ($Def.Pv -and [string]$Item.Name -match $script:AsoPvDefaultName) { $props['_default'] = $true }   # Microsoft's own default policies: compared, never created
+    if ($Def.Special -eq 'label') {
+        $props['_name'] = [string]$Item.Name
+        if ($Item.PSObject.Properties['_parentPath'] -and $Item._parentPath) { $props['_parent'] = [string]$Item._parentPath }
+        $la = ConvertFrom-AsoLabelActions $Item; foreach ($k in $la.Props.Keys) { $props[$k] = $la.Props[$k] }; $notes += $la.Notes
+    }
+    if ($Def.Special -eq 'labelpolicy' -and $Item.PSObject.Properties['_labelPaths']) {
+        $props['Labels'] = @($Item._labelPaths)
+        if ($Item._settings -and $Item._settings.Count) { $props['AdvancedSettings'] = $Item._settings }
+    }
+    if ($Def.Rules -eq 'many' -and $Item.PSObject.Properties['_rules']) {
+        $rl = New-Object System.Collections.Generic.List[object]
+        foreach ($ru in @($Item._rules | Sort-Object { [string]$_.Name })) {
+            $r = [ordered]@{ Name = [string]$ru.Name }
+            foreach ($k in @($Def.RuleKeep)) { if ($ru.PSObject.Properties[$k]) { $v = if ($k -in @($Def.RuleRaw)) { ConvertTo-AsoRawValue $ru.$k } else { ConvertTo-AsoExoValue $ru.$k }; if ($null -ne $v -and -not ($v -is [array] -and -not $v.Count) -and "$v" -ne '') { $r[$k] = $v } } }
+            $rl.Add($r)
+        }
+        $props['rules'] = $rl.ToArray()
+    }
     if ($Def.RuleNoun -and $Item.PSObject.Properties['_rule'] -and $Item._rule) {
         $r = [ordered]@{ Name = [string]$Item._rule.Name }
         foreach ($k in @($Def.RuleKeep)) { if ($Item._rule.PSObject.Properties[$k]) { $v = ConvertTo-AsoExoValue $Item._rule.$k; if ($null -ne $v -and -not ($v -is [array] -and -not $v.Count) -and "$v" -ne '') { $r[$k] = $v } } }
@@ -101,6 +182,23 @@ function ConvertTo-AsoExoProps {
         if ($Def.IsRule -and $props.Contains('Priority')) { $props.Remove('Priority') }
         foreach ($k in @($Def.PortableDrop | Where-Object { $_ })) { if ($props.Contains($k)) { $props.Remove($k); $notes += "$k left out (refers to the source tenant)." } }
         $tok = if ($Tenant) { Get-AsoTenantDomainTokens $Tenant } else { @{} }
+        if ($Def.Pv) {
+            # locations: 'All' is portable; named mailboxes, sites, groups and devices belong to the source tenant
+            foreach ($k in (Get-AsoPvLocKeys $Def)) {
+                if (-not $props.Contains($k)) { continue }
+                $vals = @($props[$k]); $keep = @($vals | Where-Object { [string]$_ -eq 'All' })
+                if ($k -like '*Exception') { $keep = @() }
+                if ($keep.Count -ne $vals.Count) { $notes += "$k`: specific users / sites / groups of the source tenant left out$(if (-not $keep.Count -and $k -notlike '*Exception') { ' - choose them in Purview after applying' })." }
+                if ($keep.Count) { $props[$k] = $keep } else { $props.Remove($k) }
+            }
+            if ($props.Contains('rules')) {
+                foreach ($r in @($props['rules'])) { foreach ($k in 'NotifyUser', 'GenerateIncidentReport', 'GenerateAlert') { if ($r.Contains($k)) { $all = @($r[$k]); $kp = @($all | Where-Object { [string]$_ -notmatch '@' }); if ($kp.Count -ne $all.Count) { $notes += "Rule '$($r['Name'])': e-mail addresses in $k left out." }; if ($kp.Count) { $r[$k] = $kp } else { $r.Remove($k) } } } }
+            }
+            if ($props.Contains('EncryptionRightsDefinitions')) {
+                $rd = @(); foreach ($e in @($props['EncryptionRightsDefinitions'])) { $id = ([string]$e['Identity']).ToLowerInvariant(); if ($tok.ContainsKey($id)) { $rd += [ordered]@{ Identity = $tok[$id]; Rights = [string]$e['Rights'] } } elseif ($id -match '@') { $notes += "Encryption permission for '$($e['Identity'])' left out (a person or group of the source tenant)." } else { $rd += $e } }
+                if ($rd.Count) { $props['EncryptionRightsDefinitions'] = $rd } else { $props.Remove('EncryptionRightsDefinitions'); if ([string]$props['EncryptionProtectionType'] -eq 'Template') { $needs = $true; $notes += 'Encryption only granted rights to people of the source tenant: choose who gets access in the target before applying.' } }
+            }
+        }
         $fix = {
             param($h, [string[]]$People, [string[]]$Domains)
             $hadPeople = $false
@@ -126,8 +224,24 @@ function ConvertTo-AsoExoProps {
 # ---------- read ----------
 function Get-AsoExoObjects($Tenant, $Def) {
     $items = @(Invoke-AsoComplianceCmd -Tenant $Tenant -Cmdlet "Get-$($Def.Noun)" -Params $(if ($Def.Kind -eq 'singleton' -and $Def.Identity) { @{ Identity = [string]$Def.Identity } } else { @{} }))
+    if ($Def.Special -eq 'label' -or $Def.Special -eq 'labelpolicy') {
+        $ix = Get-AsoPvLabelIndex $Tenant
+        if ($Def.Special -eq 'label') { $items = @($ix.All); foreach ($l in $items) { $pth = $ix.Path[$l]; $l | Add-Member -NotePropertyName ClonePath -NotePropertyValue $pth -Force; $l | Add-Member -NotePropertyName _parentPath -NotePropertyValue $(if ($pth -match '/') { ($pth -split '/', 2)[0] } else { '' }) -Force } }
+        else {
+            foreach ($i in $items) {
+                $lp = @(@($i.Labels) + @($i.ScopedLabels) | Where-Object { $_ } | ForEach-Object { $k = ([string]$_).ToLowerInvariant(); if ($ix.ToPath.ContainsKey($k)) { $ix.ToPath[$k] } else { [string]$_ } } | Select-Object -Unique | Sort-Object)
+                $i | Add-Member -NotePropertyName _labelPaths -NotePropertyValue $lp -Force
+                $st = [ordered]@{}
+                foreach ($sx in @($i.Settings) | Sort-Object) { $m = [regex]::Match([string]$sx, '^\[\s*([^,\]]+)\s*,\s*(.*?)\s*\]$'); if ($m.Success) { $k = $m.Groups[1].Value.Trim(); $v = $m.Groups[2].Value.Trim(); $lk = $v.ToLowerInvariant(); if ($k -match '(?i)defaultlabel' -and $ix.ToPath.ContainsKey($lk)) { $v = 'label:' + $ix.ToPath[$lk] }; $st[$k] = $v } }
+                $i | Add-Member -NotePropertyName _settings -NotePropertyValue $st -Force
+            }
+        }
+    }
     if ($Def.Filter) { $sb = [scriptblock]::Create([string]$Def.Filter); $items = @($items | Where-Object $sb) }
-    if ($Def.RuleNoun) {
+    if ($Def.Rules -eq 'many') {
+        $rules = @(); try { $rules = @(Invoke-AsoComplianceCmd -Tenant $Tenant -Cmdlet "Get-$($Def.RuleNoun)") } catch { if (-not (Get-AsoExoNotAvailable ([string]$_.Exception.Message))) { throw } }
+        foreach ($i in $items) { $ids = @([string]$i.Name, [string]$i.Guid, [string]$i.Identity, [string]$i.ExchangeObjectId) | Where-Object { $_ }; $rs = @($rules | Where-Object { $r = $_; @($Def.RuleParent | Where-Object { [string]$r.$_ -and [string]$r.$_ -in $ids }).Count }); $i | Add-Member -NotePropertyName _rules -NotePropertyValue $rs -Force }
+    } elseif ($Def.RuleNoun) {
         $rules = @(); try { $rules = @(Invoke-AsoComplianceCmd -Tenant $Tenant -Cmdlet "Get-$($Def.RuleNoun)") } catch { if (-not (Get-AsoExoNotAvailable ([string]$_.Exception.Message))) { throw } }
         foreach ($i in $items) { $r = @($rules | Where-Object { [string]$_.($Def.PolicyParam) -eq [string]$i.Name }) | Select-Object -First 1; $i | Add-Member -NotePropertyName _rule -NotePropertyValue $r -Force }
     }
@@ -179,6 +293,7 @@ function Set-AsoExoObject {
     param($Tenant, $Def, [string]$Name, $Props, [switch]$Create)
     $skipped = New-Object System.Collections.Generic.List[string]
     $Props = Resolve-AsoExoDomainTokens $Tenant $Props
+    if ($Def.Pv) { return @(Set-AsoPvObject -Tenant $Tenant -Def $Def -Name $Name -Props $Props -Create:$Create -Skipped $skipped) }
     $p = ConvertTo-AsoExoParams $Props $(if ($Create) { @() } else { @($Def.UpdateStrip | Where-Object { $_ }) })
     $state = if ($Props.Contains('State')) { [string]$Props['State'] } else { '' }
     if ($Def.Kind -eq 'singleton') {
@@ -212,6 +327,53 @@ function Set-AsoExoObject {
     @($skipped)
 }
 
+function Set-AsoPvObject {
+    <# Purview objects: locations through Add-/Remove- parameters, labels by path, several rules per policy. #>
+    param($Tenant, $Def, [string]$Name, $Props, [switch]$Create, [System.Collections.Generic.List[string]]$Skipped)
+    $locKeys = Get-AsoPvLocKeys $Def
+    $p = ConvertTo-AsoExoParams $Props $(if ($Create) { @('Labels', 'AdvancedSettings') } else { @($Def.UpdateStrip | Where-Object { $_ }) + @('Labels', 'AdvancedSettings') + $locKeys })
+    if ($p.Contains('EncryptionRightsDefinitions')) { $p['EncryptionRightsDefinitions'] = ConvertTo-AsoPvRightsString $p['EncryptionRightsDefinitions'] }
+    if ($Def.Noun -eq 'RetentionCompliancePolicy' -and $p.ContainsKey('Enabled') -and $Create) { $en = $p['Enabled']; $p.Remove('Enabled') } else { $en = $null }
+    $ix = $null; if ($Def.Special) { $ix = Get-AsoPvLabelIndex $Tenant }
+    $resolveLabel = { param([string]$pth) $l = $ix.FromPath[$pth.ToLowerInvariant()]; if (-not $l) { throw "Label '$pth' is not in this tenant yet - apply the sensitivity labels first, then this policy." }; $l }
+    if ($Def.Special -eq 'labelpolicy') {
+        if ($Props.Contains('AdvancedSettings') -and $Props['AdvancedSettings']) { $as = @{}; foreach ($k in @($Props['AdvancedSettings'].Keys)) { $v = [string]$Props['AdvancedSettings'][$k]; if ($v -like 'label:*') { $v = [string](& $resolveLabel $v.Substring(6)).Guid }; $as[[string]$k] = $v }; $p['AdvancedSettings'] = $as }
+    }
+    $cur = $null
+    if (-not $Create) { $cur = @(Invoke-AsoComplianceCmd -Tenant $Tenant -Cmdlet "Get-$($Def.Noun)" -Params @{ Identity = $Name }) | Select-Object -First 1 }
+    if ($Create) {
+        if ($Def.Special -eq 'label') { $p['Name'] = $(if ($Props['_name']) { [string]$Props['_name'] } else { $Name }); if ($Props['_parent']) { $p['ParentId'] = [string](& $resolveLabel ([string]$Props['_parent'])).Guid }; if (-not $p['DisplayName']) { $p['DisplayName'] = ($Name -split '/')[-1] }; if (-not $p['Tooltip']) { $p['Tooltip'] = $p['DisplayName'] } }
+        else { $p['Name'] = $Name }
+        if ($Def.Special -eq 'labelpolicy' -and $Props.Contains('Labels')) { $p['Labels'] = @(@($Props['Labels']) | ForEach-Object { [string](& $resolveLabel ([string]$_)).Name }) }
+        [void](Invoke-AsoExoCmd $Tenant "New-$($Def.Noun)" $p $Skipped)
+        if ($null -ne $en -and -not $en) { [void](Invoke-AsoExoCmd $Tenant "Set-$($Def.Noun)" @{ Identity = $Name; Enabled = $false } $Skipped) }
+    } else {
+        $p['Identity'] = $Name
+        foreach ($k in $locKeys) {
+            if (-not $Props.Contains($k) -and $Props.Contains('_noLoc')) { continue }
+            $want = @(@($Props[$k]) | Where-Object { $_ } | ForEach-Object { [string]$_ }); $have = @(@($cur.$k) | Where-Object { $_ } | ForEach-Object { [string](ConvertTo-AsoExoValue $_) })
+            $add = @($want | Where-Object { $_ -notin $have }); $rem = @($have | Where-Object { $_ -notin $want })
+            if ($add.Count) { $p["Add$k"] = $add }; if ($rem.Count -and $Props.Contains($k)) { $p["Remove$k"] = $rem }
+        }
+        if ($Def.Special -eq 'labelpolicy' -and $Props.Contains('Labels')) {
+            $want = @(@($Props['Labels']) | ForEach-Object { [string](& $resolveLabel ([string]$_)).Name })
+            $have = @(@($cur.Labels) | Where-Object { $_ } | ForEach-Object { $k = ([string]$_).ToLowerInvariant(); $l = $null; if ($ix.ToPath.ContainsKey($k)) { $l = $ix.FromPath[$ix.ToPath[$k].ToLowerInvariant()] }; if ($l) { [string]$l.Name } else { [string]$_ } })
+            $add = @($want | Where-Object { $_ -notin $have }); $rem = @($have | Where-Object { $_ -notin $want })
+            if ($add.Count) { $p['AddLabels'] = $add }; if ($rem.Count) { $p['RemoveLabels'] = $rem }
+        }
+        if ($p.Count -gt 1) { [void](Invoke-AsoExoCmd $Tenant "Set-$($Def.Noun)" $p $Skipped) }
+    }
+    if ($Def.Rules -eq 'many' -and $Props.Contains('rules')) {
+        $have = @(); if (-not $Create) { $ids = @($Name, [string]$cur.Guid, [string]$cur.Identity) | Where-Object { $_ }; $have = @(Invoke-AsoComplianceCmd -Tenant $Tenant -Cmdlet "Get-$($Def.RuleNoun)" | Where-Object { $r = $_; @($Def.RuleParent | Where-Object { [string]$r.$_ -and [string]$r.$_ -in $ids }).Count } | ForEach-Object { [string]$_.Name }) }
+        foreach ($r in @($Props['rules'])) {
+            $rn = [string]$r['Name']; $rp = ConvertTo-AsoExoParams $r @('Name')
+            if ($rn -in $have) { $rp['Identity'] = $rn; [void](Invoke-AsoExoCmd $Tenant "Set-$($Def.RuleNoun)" $rp $Skipped) }
+            else { $rp['Name'] = $rn; $rp['Policy'] = $Name; [void](Invoke-AsoExoCmd $Tenant "New-$($Def.RuleNoun)" $rp $Skipped) }
+        }
+    }
+    @($Skipped)
+}
+
 function Invoke-AsoExtApply {
     <# One Missing / Drifted row of an Exchange or Defender for Endpoint type. Returns @{ Outcome; Detail; Action; Id; Created; Updated } (Created / Updated = restore point entries). #>
     param($Tenant, $Def, $Row, $Props, [string]$Mode, [switch]$WhatIf)
@@ -223,14 +385,16 @@ function Invoke-AsoExtApply {
     if ($Row.State -eq 'Missing') {
         if ($Def.NoCreate -or $isDefault -or $Def.Kind -eq 'singleton') {
             $o.Outcome = 'Skipped'
+            if ($Def.Pv -and $isDefault) { $o.Detail = 'Microsoft default policy: Microsoft creates it in the tenant itself (for example when DSPM for AI or device onboarding is turned on). It is compared, never created.'; return $o }
             $o.Detail = if ($Def.Id -in 'ExoPresetEop', 'ExoPresetAtp') { 'The preset security policy has never been turned on in this tenant. Turn it on once in Microsoft Defender > Email & collaboration > Policies > Preset security policies, then apply again.' } elseif ($Def.Id -eq 'ExoDkim') { 'DKIM for this domain needs the two CNAME records in DNS first (Microsoft Defender > Email authentication settings > DKIM).' } else { 'This object exists by default in every tenant and cannot be created.' }
             return $o
         }
         $o.Action = "New-$($Def.Noun)"
         if ($WhatIf) { $o.Outcome = 'WhatIf'; $o.Detail = "Would create$(if ($Def.RuleNoun) { ' (with its rule)' })"; return $o }
         $sk = @(Set-AsoExoObject -Tenant $Tenant -Def $Def -Name $name -Props $Props -Create)
-        $o.Outcome = 'Created'; $o.Detail = "Created$(if ($Def.RuleNoun) { ' with its rule' })$(if ($sk.Count) { '. Not available in this tenant (left out): ' + ($sk -join ', ') })"
-        $o.Created = [ordered]@{ transport = 'exo'; type = $Def.Id; name = $name; id = $name; uri = "exo:$($Def.Noun)" }
+        $o.Outcome = 'Created'; $o.Detail = "Created$(if ($Def.Rules -eq 'many') { ' with ' + @($Props['rules']).Count + ' rule(s)' } elseif ($Def.RuleNoun) { ' with its rule' })$(if ($sk.Count) { '. Not available in this tenant (left out): ' + ($sk -join ', ') })"
+        $cn = if ($Def.Special -eq 'label' -and $Props['_name']) { [string]$Props['_name'] } else { $name }   # a label is created under its own name; the row key is its path
+        $o.Created = [ordered]@{ transport = 'exo'; type = $Def.Id; name = $cn; id = $cn; uri = "exo:$($Def.Noun)" }
         return $o
     }
     $o.Action = "Set-$($Def.Noun)"
@@ -255,7 +419,7 @@ function Undo-AsoExtEntry {
         $prior = $Entry.prior | ConvertTo-Json -Depth 20 | ConvertFrom-Json -AsHashtable
         [void](Set-AsoExoObject -Tenant $Tenant -Def $def -Name ([string]$Entry.name) -Props $prior); return 'Reverted'
     }
-    if ($def.RuleNoun) { try { [void](Invoke-AsoComplianceCmd -Tenant $Tenant -Cmdlet "Remove-$($def.RuleNoun)" -Params @{ Identity = [string]$Entry.name; Confirm = $false }) } catch { if ([string]$_.Exception.Message -notmatch "(?i)couldn't be found|not found") { throw } } }
+    if ($def.RuleNoun -and $def.Rules -ne 'many') { try { [void](Invoke-AsoComplianceCmd -Tenant $Tenant -Cmdlet "Remove-$($def.RuleNoun)" -Params @{ Identity = [string]$Entry.name; Confirm = $false }) } catch { if ([string]$_.Exception.Message -notmatch "(?i)couldn't be found|not found") { throw } } }
     try { [void](Invoke-AsoComplianceCmd -Tenant $Tenant -Cmdlet "Remove-$($def.Noun)" -Params @{ Identity = [string]$Entry.name; Confirm = $false }) }
     catch { if ([string]$_.Exception.Message -match "(?i)couldn't be found|not found") { return 'AlreadyGone' }; throw }
     'Deleted'

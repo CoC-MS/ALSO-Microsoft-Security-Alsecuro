@@ -333,7 +333,7 @@ function Export-AsoTenantSnapshot {
         catch {
             $em = [string]$_.Exception.Message
             if ((Test-AsoExtType $d) -and (Get-AsoExoNotAvailable $em)) { $skipped.Add("$($d.Title): not part of this tenant's licence"); continue }
-            if ((Test-AsoExtType $d) -and $em -match 'NotSignedIn|no Purview sign-in|partner Purview sign-in') { if (-not $exoNote) { $exoNote = $true; $errors.Add('Exchange Online and Defender for Office 365: not signed in to Exchange / Purview for this customer, so these policies are not in the snapshot. Sign in once (Remediation > Purview or Settings) - for GDAP customers one partner sign-in covers all.') }; continue }
+            if ((Test-AsoExtType $d) -and $em -match 'NotSignedIn|no Purview sign-in|partner Purview sign-in') { if (-not $exoNote) { $exoNote = $true; $errors.Add('Exchange Online, Defender for Office 365 and Purview: not signed in to Exchange / Purview for this customer, so these policies are not in the snapshot. Sign in once (Remediation > Purview or Settings) - for GDAP customers one partner sign-in covers all.') }; continue }
             if ((Test-AsoExtType $d) -and $em -match '^(MdeNotAvailable|ApiNotAvailable):') { $skipped.Add("$($d.Title): $($em -replace '^(MdeNotAvailable|ApiNotAvailable):\s*', '')"); continue }
             $sc = Get-AsoStatusCode $_; $errors.Add("$($d.Title): $em"); if ($sc -in 400, 403, 404) { Write-AsoLog "Snapshot: $($d.Title) not readable ($sc)" 'WARN' }; continue
         }

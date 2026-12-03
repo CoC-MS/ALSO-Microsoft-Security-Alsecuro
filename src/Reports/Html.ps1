@@ -279,7 +279,7 @@ var lines=[R.Columns.map(function(c){return esc(c.label);}).join(',')];rows().fo
 var a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['﻿'+lines.join('\r\n')],{type:'text/csv'}));a.download=(R.Title+'').replace(/[^a-z0-9\-_]/gi,'_')+'.csv';document.body.appendChild(a);a.click();document.body.removeChild(a);};
 draw();
 '@
-    $html = Get-AsoHtmlShell -Title $Title -Crumb '' -BodyHtml $body -DataJson $json -Script $js
+    $html = Get-AsoHtmlShell -Title $Title -Crumb '<a data-app="1" href="/#dashboard">&larr; Dashboard</a>' -BodyHtml $body -DataJson $json -Script $js   # opened in the same tab: the way back to the app
     Export-Utf8NoBomFile -Path $Path -Content $html
 }
 

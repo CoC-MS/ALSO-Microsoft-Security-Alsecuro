@@ -485,7 +485,7 @@ function Invoke-AsoApi {
         'GET licinfo' { return Api-LicInfo $Query }
         'GET fix/export' { $md = ConvertTo-AsoFixMarkdown @($script:LastFix); Send-AsoBytes $Ctx ([Text.Encoding]::UTF8.GetBytes($md)) 'text/markdown; charset=utf-8' 200 $script:CspApp 'ALSecuro-remediation-plan.md'; return [pscustomobject]@{ __sent = $true } }
         # --- clone / backup ---
-        'GET golden' { return @{ ok = $true; items = @(Get-AsoGoldenSnapshots | ForEach-Object { [pscustomobject]@{ id = [IO.Path]::GetFileName($_.File); name = $_.Name; source = $_.Source; created = $_.Created; resources = $_.Resources } }); types = @(Get-AsoSnapshotTypes 'Portable' | ForEach-Object { [pscustomobject]@{ id = $_.Id; title = $_.Title; group = $(if ($_.Id -like 'Exo*') { 'Exchange Online and Defender for Office 365' } elseif ($_.Id -like 'Mde*') { 'Defender for Endpoint' } elseif ($_.Id -ne 'IntuneTenantSettings' -and $_.Id -match '^(Intune|AppProtection|AppConfig|Autopilot|Enrollment(Configuration)?$|NotificationTemplate|PlatformScript|HealthScript|MacScript|DriverUpdate|FeatureUpdate|QualityUpdate|AssignmentFilter|RoleScopeTag|DeviceCategory|TermsAndConditions|AdmxUpload)') { 'Intune policies' } elseif ($_.Id -eq 'ConditionalAccessPolicy') { 'Conditional Access' } else { 'Tenant-wide settings' }) } }) } }
+        'GET golden' { return @{ ok = $true; items = @(Get-AsoGoldenSnapshots | ForEach-Object { [pscustomobject]@{ id = [IO.Path]::GetFileName($_.File); name = $_.Name; source = $_.Source; created = $_.Created; resources = $_.Resources } }); types = @(Get-AsoSnapshotTypes 'Portable' | ForEach-Object { [pscustomobject]@{ id = $_.Id; title = $_.Title; group = $(if ($_.Id -like 'Pv*') { 'Purview (compliance)' } elseif ($_.Id -like 'Exo*') { 'Exchange Online and Defender for Office 365' } elseif ($_.Id -like 'Mde*') { 'Defender for Endpoint' } elseif ($_.Id -ne 'IntuneTenantSettings' -and $_.Id -match '^(Intune|AppProtection|AppConfig|Autopilot|Enrollment(Configuration)?$|NotificationTemplate|PlatformScript|HealthScript|MacScript|DriverUpdate|FeatureUpdate|QualityUpdate|AssignmentFilter|RoleScopeTag|DeviceCategory|TermsAndConditions|AdmxUpload)') { 'Intune policies' } elseif ($_.Id -eq 'ConditionalAccessPolicy') { 'Conditional Access' } else { 'Tenant-wide settings' }) } }) } }
         'POST golden/create' { return Api-GoldenCreate $Body }
         'POST golden/import' {
             $tmp = Join-Path ([IO.Path]::GetTempPath()) ('aso-import-' + [guid]::NewGuid().ToString('N') + '.json'); [IO.File]::WriteAllText($tmp, [string]$Body.content)
@@ -1773,7 +1773,7 @@ function Get-AsoPurviewGraphItems($Tenant) {
     # Only used when the read scopes are already granted; the Purview session stays authoritative and replaces these rows when it has read the same kind.
     $out = New-Object System.Collections.Generic.List[object]; $tag = $script:AsoPurviewTag
     $miss = @(Get-AsoMissingScopes -Tenant $Tenant -Needed @('InformationProtectionPolicy.Read', 'RecordsManagement.Read.All'))
-    $mk = { param($kind, $name, $id, $state, $info) [pscustomobject]@{ kind = $kind; name = [string]$name; identity = [string]$id; guid = [string]$id; info = [string]$info; managed = [bool](([string]$info -like "*$tag*") -or ([string]$name -match '^(BP|E5-PS)-ALSO')); state = [string]$state; readonly = $false } }
+    $mk = { param($kind, $name, $id, $state, $info) [pscustomobject]@{ kind = $kind; name = [string]$name; identity = [string]$id; guid = [string]$id; info = [string]$info; managed = [bool](([string]$info).Contains($tag) -or ([string]$name -match '^(BP|E5-PS)-ALSO')); state = [string]$state; readonly = $true; preview = $true } }   # read-only until the Security & Compliance list (authoritative identities) has replaced it
     if ('InformationProtectionPolicy.Read' -notin $miss) { try { foreach ($l in @(Invoke-AsoGraph -Tenant $Tenant -Uri 'security/informationProtection/sensitivityLabels' -Beta)) { $out.Add((& $mk 'Sensitivity label' $l.name $l.id $(if ($l.isActive -eq $false) { 'Disabled' } else { 'Active' }) $l.description)) } } catch { } }
     if ('RecordsManagement.Read.All' -notin $miss) { try { foreach ($l in @(Invoke-AsoGraph -Tenant $Tenant -Uri 'security/labels/retentionLabels' -Beta)) { $out.Add((& $mk 'Retention label' $l.displayName $l.displayName ([string]$l.actionAfterRetentionPeriod) $l.descriptionForAdmins)) } } catch { } }
     $out.ToArray()
@@ -1784,19 +1784,19 @@ function Api-PurviewList($Body) {
     $queued = 0; $lerr = @()
     foreach ($c in $t) {
         if ($c.Source -eq 'Demo') { $script:PurviewStart[$c.TenantId] = Get-Date; $script:PurviewAllMode[$c.TenantId] = [bool]$Body.all; continue }
-        try { $gf = Join-Path (Get-AsoPurviewDir) "inventory-graph-$($c.TenantId).json"; if (Test-Path $gf) { Remove-Item $gf -Force }; $script:PurviewAllMode[$c.TenantId] = [bool]$Body.all; $f = Join-Path (Get-AsoPurviewDir) "inventory-$($c.TenantId).json"; if (Test-Path $f) { Remove-Item $f -Force }; $script:PurviewStart[$c.TenantId] = Get-Date; if ($Body.all) { try { $gi = @(Get-AsoPurviewGraphItems $c); if ($gi.Count) { Save-AsoJson -Object $gi -Path $gf -Depth 4 } } catch { } }; Add-AsoPurviewConsole (New-AsoPurviewListCommand -Tenant $c -OutFile $f -All:([bool]$Body.all)); $queued++ }
+        try { $gf = Join-Path (Get-AsoPurviewDir) "inventory-graph-$($c.TenantId).json"; if (Test-Path $gf) { Remove-Item $gf -Force }; $script:PurviewAllMode[$c.TenantId] = [bool]$Body.all; $f = Join-Path (Get-AsoPurviewDir) "inventory-$($c.TenantId).json"; foreach ($x in $f, "$f.errors") { if (Test-Path -LiteralPath $x) { Remove-Item -LiteralPath $x -Force } }; $script:PurviewStart[$c.TenantId] = Get-Date; if ($Body.all) { try { $gi = @(Get-AsoPurviewGraphItems $c); if ($gi.Count) { Save-AsoJson -Object $gi -Path $gf -Depth 4 } } catch { } }; Add-AsoPurviewConsole (New-AsoPurviewListCommand -Tenant $c -OutFile $f -All:([bool]$Body.all)); $queued++ }
         catch { $lerr += "$($c.DisplayName): $($_.Exception.Message)" }
     }
     if (-not $queued -and $lerr.Count -and -not @($t | Where-Object { $_.Source -eq 'Demo' }).Count) { return New-AsoErr ($lerr -join ' | ') }
     @{ ok = $true; queued = $queued; message = $(if ($queued) { "ALSecuro reads what ALSO deployed in Purview in the background. This list fills in by itself." } else { '' }) + $(if ($lerr.Count) { " Not started: $($lerr -join ' | ')" } else { '' }) }
 }
 function Api-PurviewRows($Query) {
-    $ids = @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' }); $rows = New-Object System.Collections.Generic.List[object]; $pending = @(); $progress = @()
+    $ids = @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' }); $rows = New-Object System.Collections.Generic.List[object]; $pending = @(); $progress = @(); $errors = @()
     foreach ($id in $ids) {
         $c = Get-AsoCustomer $id; if (-not $c) { continue }
         $src = $null
-        if ($c.Source -eq 'Demo') { if ($script:PurviewStart.ContainsKey($id)) { $m = { param($k, $n, $i, $st, $mg, $ro) [pscustomobject]@{ kind = $k; name = $n; identity = $i; info = $(if ($mg) { '[Managed by SMBTool Purview Toolkit]' } else { '' }); managed = $mg; state = $st; readonly = $ro } }
-            $src = @((& $m 'DLP policy' 'BP-ALSO - DLP - Credit Card Numbers (EXO)' 'demo-dlp-1' 'TestWithoutNotifications' $true $false), (& $m 'DLP policy' 'Finance - IBAN protection' 'demo-dlp-2' 'Enable' $false $false), (& $m 'DSPM for AI policy' 'DSPM for AI - Block sensitive info in Copilot' 'demo-ai-1' 'Enable' $false $false), (& $m 'Auto-labeling policy' 'Auto label - Customer data' 'demo-auto-1' 'TestWithoutNotifications' $false $false),
+        if ($c.Source -eq 'Demo') { if ($script:PurviewStart.ContainsKey($id)) { $m = { param($k, $n, $i, $st, $mg, $ro) [pscustomobject]@{ kind = $k; name = $n; identity = $i; info = $(if ($mg) { '[Managed by SMBTool Purview Toolkit]' } else { '' }); managed = $mg; msdefault = (-not $mg -and $n -match '^(Default |DSPM for AI)'); changed = (Get-Date).Date.AddDays(-([math]::Abs($n.GetHashCode()) % 90)).ToUniversalTime().ToString('o'); state = $st; readonly = $ro } }
+            $src = @((& $m 'DLP policy' 'BP-ALSO - DLP - Credit Card Numbers (EXO)' 'demo-dlp-1' 'TestWithoutNotifications' $true $false), (& $m 'DLP policy' 'Finance - IBAN protection' 'demo-dlp-2' 'Enable' $false $false), (& $m 'DLP policy' 'Default policy for devices' 'demo-dlp-3' 'TestWithNotifications' $false $false), (& $m 'DSPM for AI policy' 'DSPM for AI - Block sensitive info in Copilot' 'demo-ai-1' 'Enable' $false $false), (& $m 'Auto-labeling policy' 'Auto label - Customer data' 'demo-auto-1' 'TestWithoutNotifications' $false $false),
                 (& $m 'Label policy' 'BP-ALSO - Default label policy' 'demo-lp-1' 'Published' $true $false), (& $m 'Sensitivity label' 'Confidential' 'demo-lbl-1' 'Active' $true $false), (& $m 'Sensitivity label' 'Internal' 'demo-lbl-2' 'Active' $false $false),
                 (& $m 'Retention policy' 'Mail 7 years' 'demo-ret-1' 'Enabled' $false $false), (& $m 'Retention label' 'Contracts 10 years' 'demo-tag-1' 'KeepAndDelete' $false $false), (& $m 'Insider Risk policy' 'Data theft by departing users' 'demo-ir-1' 'Enabled' $false $false),
                 (& $m 'Audit log status' 'Unified audit log ingestion' 'audit' 'Enabled' $false $true), (& $m 'DSPM for AI status' 'DSPM for AI / Copilot DLP policies' 'dspm' 'Present' $false $true)); if (-not $script:PurviewAllMode[$id]) { $src = @($src | Where-Object { $_.managed }) } } }
@@ -1810,17 +1810,18 @@ function Api-PurviewRows($Query) {
             $g = Read-AsoPurviewJson (Join-Path (Get-AsoPurviewDir) "inventory-graph-$id.json") $script:PurviewStart[$id]
             if ($g) { $have = @(@($src) | Where-Object { $_ } | ForEach-Object { [string]$_.kind } | Select-Object -Unique); $extra = @($g | Where-Object { $_ -and [string]$_.kind -notin $have }); if ($extra.Count) { $src = @(@($src) | Where-Object { $_ }) + $extra } }
         }
+        if ($c.Source -ne 'Demo' -and $script:PurviewStart.ContainsKey($id)) { $ef = Read-AsoPurviewJson (Join-Path (Get-AsoPurviewDir) "inventory-$id.json.errors") $script:PurviewStart[$id]; foreach ($e in @($ef | Where-Object { $_ })) { $errors += "$($c.DisplayName): $e" } }
         if ($null -eq $src) { if ($script:PurviewStart.ContainsKey($id)) { $pending += $c.DisplayName }; continue }
         if ($stillReading) { $pending += $c.DisplayName }
         foreach ($x in @($src | Where-Object { $_ -and $_.name })) {
             $r = [pscustomobject]@{ Tenant = $c.DisplayName; TenantId = $c.TenantId; State = 'Present'; Type = 'Purview'; Name = [string]$x.name; CurrentId = [string]$x.identity; Detail = ''; Family = "$([string]$x.kind)|$([string]$x.identity)"; Tier = ''; Risk = '' }
             $u = Register-AsoRow $r 'purview'
-            $script:PurviewIndex[$u.id] = @{ kind = [string]$x.kind; identity = [string]$x.identity; name = [string]$x.name; tenantId = $c.TenantId; readonly = [bool]$x.readonly }
+            $script:PurviewIndex[$u.id] = @{ kind = [string]$x.kind; identity = [string]$x.identity; guid = [string]$x.guid; parent = [string]$x.parent; name = [string]$x.name; tenantId = $c.TenantId; readonly = [bool]$x.readonly }
             $u | Add-Member -NotePropertyName typeTitle -NotePropertyValue ([string]$x.kind) -Force; $u | Add-Member -NotePropertyName section -NotePropertyValue 'Purview' -Force; $u | Add-Member -NotePropertyName info -NotePropertyValue ([string]$x.info) -Force
-            $u | Add-Member -NotePropertyName source -NotePropertyValue $(if ($x.managed) { 'ALSO template' } else { 'Existing' }) -Force; $u | Add-Member -NotePropertyName modified -NotePropertyValue ([string]$x.state) -Force; $u | Add-Member -NotePropertyName readonly -NotePropertyValue ([bool]$x.readonly) -Force; $rows.Add($u)
+            $u | Add-Member -NotePropertyName source -NotePropertyValue $(if ($x.managed) { 'ALSO template' } elseif ($x.msdefault) { 'Microsoft default' } else { 'Existing' }) -Force; $u | Add-Member -NotePropertyName state -NotePropertyValue ([string]$x.state) -Force; $u | Add-Member -NotePropertyName modified -NotePropertyValue $(if ($x.changed -is [datetime]) { $x.changed.ToUniversalTime().ToString('o') } else { [string]$x.changed }) -Force; $u | Add-Member -NotePropertyName readonly -NotePropertyValue ([bool]$x.readonly) -Force; $rows.Add($u)
         }
     }
-    @{ ok = $true; rows = $rows.ToArray(); pending = $pending; progress = $progress }
+    @{ ok = $true; rows = $rows.ToArray(); pending = $pending; progress = $progress; errors = $errors }
 }
 function Api-PurviewRemove($Body) {
     $sel = @($Body.rowIds | ForEach-Object { $script:PurviewIndex[[string]$_] } | Where-Object { $_ -and -not $_.readonly }); if (-not $sel.Count) { return New-AsoErr 'Select Purview items first.' }
@@ -1834,11 +1835,11 @@ function Api-PurviewRemove($Body) {
     $queued = 0; $names = @()
     foreach ($g in $groups) {
         $c = Get-AsoCustomer $g.Name; $script:PurviewStart[$c.TenantId + '|res'] = Get-Date
-        if ($c.Source -eq 'Demo') { continue }
+        if ($c.Source -eq 'Demo') { if (-not $script:PurviewResSel) { $script:PurviewResSel = @{} }; $script:PurviewResSel[[string]$c.TenantId] = @($g.Group | ForEach-Object { @{ kind = $_.kind; name = $_.name } }); $script:PurviewResWhat = $what; continue }
         try {
             $dir = Get-AsoPurviewDir; $tick = (Get-Date).Ticks; $in = Join-Path $dir "delete-$($c.TenantId)-$tick.json"; $res = Join-Path $dir "result-$($c.TenantId)-$tick.json"   # own files per run: a later preview can never change what a queued removal deletes
             if (-not $script:PurviewResFile) { $script:PurviewResFile = @{} }; $script:PurviewResFile[[string]$c.TenantId] = $res
-            Save-AsoJson -Object @($g.Group | ForEach-Object { @{ kind = $_.kind; name = $_.name; identity = $_.identity } }) -Path $in -Depth 4
+            Save-AsoJson -Object @($g.Group | ForEach-Object { @{ kind = $_.kind; name = $_.name; identity = $_.identity; guid = $_.guid; parent = $_.parent } }) -Path $in -Depth 4
             $bk = Join-Path (Get-AsoBackupDir $c) ("purview-deleted-{0}.json" -f (Get-Date).ToString('yyyyMMdd-HHmmss'))
             Add-AsoPurviewConsole (New-AsoPurviewRemoveCommand -Tenant $c -InFile $in -ResultFile $res -BackupFile $bk -WhatIf $what); $queued++; $names += $c.DisplayName
         } catch { return New-AsoErr $_.Exception.Message }
@@ -1849,7 +1850,7 @@ function Api-PurviewResult($Query) {
     $ids = @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' }); $rows = New-Object System.Collections.Generic.List[object]; $pending = @()
     foreach ($id in $ids) {
         $c = Get-AsoCustomer $id; if (-not $c) { continue }; $k = $id + '|res'; if (-not $script:PurviewStart.ContainsKey($k)) { continue }
-        if ($c.Source -eq 'Demo') { foreach ($x in @($script:PurviewIndex.Values | Where-Object { $_.tenantId -eq $id })) { $rows.Add([pscustomobject]@{ tenant = $c.DisplayName; type = 'Purview'; name = $x.name; outcome = 'Deleted'; detail = 'Demo' }) }; continue }
+        if ($c.Source -eq 'Demo') { foreach ($x in @($(if ($script:PurviewResSel) { $script:PurviewResSel[$id] }) | Where-Object { $_ })) { $rows.Add([pscustomobject]@{ tenant = $c.DisplayName; type = [string]$x.kind; name = $x.name; outcome = $(if ($script:PurviewResWhat) { 'WhatIf' } else { 'Deleted' }); detail = 'Demo' }) }; continue }   # only what was selected in this run
         $r = Read-AsoPurviewJson $(if ($script:PurviewResFile -and $script:PurviewResFile[$id]) { $script:PurviewResFile[$id] } else { Join-Path (Get-AsoPurviewDir) "result-$id.json" }) $script:PurviewStart[$k]
         if ($null -eq $r) { $li = Get-AsoPurviewLogInfo 'remove' $id; if ($li.done) { $rows.Add([pscustomobject]@{ tenant = $c.DisplayName; type = 'Purview'; name = 'Purview removal'; outcome = 'Failed'; detail = $(if ($li.text) { $li.text.Substring([math]::Max(0, $li.text.Length - 1500)) } else { 'The run ended without a result.' }) }) } else { $pending += $c.DisplayName }; continue }
         foreach ($x in @($r | Where-Object { $_ })) { $rows.Add([pscustomobject]@{ tenant = $c.DisplayName; type = [string]$x.Type; name = [string]$x.Name; outcome = [string]$x.Outcome; detail = [string]$x.Detail }) }

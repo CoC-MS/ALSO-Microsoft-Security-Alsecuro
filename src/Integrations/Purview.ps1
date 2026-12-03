@@ -193,12 +193,15 @@ $ErrorActionPreference = 'Stop'
 $all = __ALL__
 # __CONNECT__
 $tag = '__TAG__'
-function Test-Managed($o) { ([string]$o.Comment + ' ' + [string]$o.Description) -like "*$tag*" -or ([string]$o.Name -match '^(BP|E5-PS)-ALSO') }
+function Test-Managed($o) { ([string]$o.Comment + ' ' + [string]$o.Description).Contains($tag) -or ([string]$o.Name -match '^(BP|E5-PS)-ALSO') }
+function Test-MsDefault($o) { -not (Test-Managed $o) -and (([string]$o.Name -match '^(Default (DLP )?policy\b|Default policy for|Default (label|retention) policy|DSPM for AI|Microsoft )') -or [bool]$o.IsDefault -or [string]$o.CreatedBy -match '^(Microsoft|NT AUTHORITY|System)') }
+function Get-When($o) { foreach ($p in 'WhenChangedUTC', 'WhenChanged', 'LastModifiedTime', 'ModificationTimeUtc', 'WhenCreatedUTC') { $v = $o.$p; if ($v) { try { return ([datetime]$v).ToUniversalTime().ToString('o') } catch { return [string]$v } } }; '' }
+$areaErrors = New-Object System.Collections.Generic.List[string]
 function Cut([string]$t, [int]$n = 140) { if ($t.Length -gt $n) { $t.Substring(0, $n) } else { $t } }
 $items = New-Object System.Collections.Generic.List[object]
 function Add-Item($kind, $o, [string]$state = '', [string]$info = '', [bool]$ro = $false, [string]$name = '') {
     $n = if ($name) { $name } else { [string]$o.Name }
-    $items.Add([pscustomobject]@{ kind = $kind; name = $n; identity = $(if ([string]$o.Guid -match '^[0-9a-fA-F\-]{36}$') { [string]$o.Guid } elseif ($o.Identity -is [string]) { [string]$o.Identity } elseif ($o.Name) { [string]$o.Name } else { [string]$o.Identity }); guid = [string]$o.Guid; info = (Cut ($info + ' ' + [string]$o.Comment + [string]$o.Description).Trim()); managed = [bool](Test-Managed $o); state = $state; readonly = $ro })
+    $items.Add([pscustomobject]@{ kind = $kind; name = $n; identity = $(if ([string]$o.Guid -match '^[0-9a-fA-F\-]{36}$') { [string]$o.Guid } elseif ($o.Identity -is [string]) { [string]$o.Identity } elseif ($o.Name) { [string]$o.Name } else { [string]$o.Identity }); guid = [string]$o.Guid; info = (Cut ($info + ' ' + [string]$o.Comment + [string]$o.Description).Trim()); managed = [bool](Test-Managed $o); msdefault = [bool](Test-MsDefault $o); changed = (Get-When $o); parent = [string]$o.ParentId; state = $state; readonly = $ro })
 }
 $st = @{ no = 0 }; $areaTotal = __TOTAL__; $started = Get-Date
 function Save-Out { ConvertTo-Json -InputObject $items.ToArray() -Depth 4 | Set-Content -LiteralPath '__OUT__' -Encoding UTF8 }
@@ -206,14 +209,14 @@ function Read-Area([string]$label, [scriptblock]$sb) {
     $st.no++; $t0 = Get-Date
     Set-Content -LiteralPath '__OUT__.progress' -Value ("Reading {0} ({1}/{2}) - {3} s so far" -f $label, $st.no, $areaTotal, [int]((Get-Date) - $started).TotalSeconds) -Encoding UTF8
     Write-Host ("Reading {0}..." -f $label)
-    try { & $sb } catch { Write-Host ("Could not read {0}: {1}" -f $label, $_.Exception.Message) -ForegroundColor Yellow }
+    try { & $sb } catch { $m = ("Could not read {0}: {1}" -f $label, $_.Exception.Message); $areaErrors.Add($m); Write-Host $m -ForegroundColor Yellow; ConvertTo-Json -InputObject $areaErrors.ToArray() | Set-Content -LiteralPath '__OUT__.errors' -Encoding UTF8 }
     Write-Host ("  {0}: {1} s, {2} object(s) so far" -f $label, [int]((Get-Date) - $t0).TotalSeconds, $items.Count); Save-Out
 }
 Read-Area 'DLP policies' { foreach ($o in @(Get-DlpCompliancePolicy)) { if ($all -or (Test-Managed $o)) { $kind = if ([string]$o.Name -match 'DSPM for AI|Copilot') { 'DSPM for AI policy' } else { 'DLP policy' }; Add-Item $kind $o ([string]$o.Mode) } } }
 Read-Area 'auto-labeling policies' { foreach ($o in @(Get-AutoSensitivityLabelPolicy)) { if ($all -or (Test-Managed $o)) { Add-Item 'Auto-labeling policy' $o ([string]$o.Mode) ([string]$o.ApplySensitivityLabel) } } }
 Read-Area 'label policies' { foreach ($o in @(Get-LabelPolicy)) { if ($all -or (Test-Managed $o)) { Add-Item 'Label policy' $o ([string]$(if ($o.Enabled -eq $false) { 'Disabled' } else { 'Published' })) } } }
 Read-Area 'sensitivity labels' { foreach ($o in @(Get-Label)) { if ($all -or (Test-Managed $o)) { Add-Item 'Sensitivity label' $o ([string]$(if ($o.Disabled) { 'Disabled' } else { 'Active' })) ([string]$o.DisplayName) } } }
-Read-Area 'retention policies' { foreach ($o in @(Get-RetentionCompliancePolicy)) { if ($all -or (Test-Managed $o)) { Add-Item 'Retention policy' $o ([string]$(if ($o.Enabled -eq $false) { 'Disabled' } else { 'Enabled' })) } } }
+Read-Area 'retention policies' { foreach ($o in @(Get-RetentionCompliancePolicy)) { if ($all -or (Test-Managed $o)) { $lock = [bool]$o.RestrictiveRetention; Add-Item 'Retention policy' $o ([string]$(if ($lock) { 'Preservation Lock' } elseif ($o.Enabled -eq $false) { 'Disabled' } else { 'Enabled' })) $(if ($lock) { 'Preservation Lock - Microsoft does not allow this policy to be deleted' } else { '' }) $lock } } }
 if ($all) {
     Read-Area 'retention labels' { foreach ($o in @(Get-ComplianceTag)) { Add-Item 'Retention label' $o ([string]$o.RetentionAction) } }
     Read-Area 'Insider Risk policies' { foreach ($o in @(Get-InsiderRiskPolicy)) { Add-Item 'Insider Risk policy' $o ([string]$(if ($o.Enabled -eq $false) { 'Disabled' } else { 'Enabled' })) ([string]$o.InsiderRiskScenario) } }
@@ -241,27 +244,44 @@ $ErrorActionPreference = 'Stop'
 $whatIf = __WHATIF__
 # __CONNECT__
 $todo = @(Get-Content -LiteralPath '__IN__' -Raw | ConvertFrom-Json)
+$pubHold = @{ v = $null }
+function Get-PubLabels { if ($null -eq $pubHold.v) { $m = @{}; foreach ($lp in @(Get-LabelPolicy -ErrorAction SilentlyContinue)) { foreach ($l in @($lp.Labels)) { $k = ([string]$l).ToLowerInvariant(); if (-not $m.ContainsKey($k)) { $m[$k] = @() }; $m[$k] += [string]$lp.Name } }; $pubHold.v = $m }; $pubHold.v }
+function Wait-Gone([string]$cmd, [string[]]$ids) {
+    # policy removal is asynchronous (PendingDeletion): wait up to 4 minutes so the labels of that policy can be removed in the same run
+    $until = (Get-Date).AddMinutes(4)
+    foreach ($i in $ids) { while ((Get-Date) -lt $until) { $o = $null; try { $o = & $cmd -Identity $i -ErrorAction Stop } catch { $o = $null }; if (-not $o) { break }; Start-Sleep -Seconds 10 } }
+    (Get-Date) -lt $until
+}
+$selPol = @($todo | Where-Object { $_.kind -eq 'Label policy' } | ForEach-Object { [string]$_.name })
+$removedLp = @(); $removedRp = @(); $waitedLp = $false; $waitedRp = $false
 $order = @{ 'DLP policy' = 1; 'DSPM for AI policy' = 1; 'Auto-labeling policy' = 2; 'Label policy' = 3; 'Sensitivity label' = 4; 'Retention policy' = 5; 'Retention label' = 6; 'Insider Risk policy' = 7; 'Communication compliance policy' = 8 }
 $results = New-Object System.Collections.Generic.List[object]; $backup = New-Object System.Collections.Generic.List[object]
-foreach ($t in @($todo | Sort-Object { $order[$_.kind] })) {
+foreach ($t in @($todo | Sort-Object { $order[$_.kind] }, { if ($_.parent) { 0 } else { 1 } })) {
     $r = [ordered]@{ Type = $t.kind; Name = $t.name; Outcome = ''; Detail = '' }
     try {
+        if ($t.kind -eq 'Sensitivity label') {
+            $pub = Get-PubLabels; $in = @(); foreach ($k in @(([string]$t.name), ([string]$t.identity), ([string]$t.guid)) | Where-Object { $_ }) { $in += @($pub[$k.ToLowerInvariant()]) }
+            $other = @($in | Where-Object { $_ -and $_ -notin $selPol } | Select-Object -Unique)
+            if ($other.Count) { $r.Outcome = 'Skipped'; $r.Detail = 'Still published in label policy: ' + ($other -join ', ') + '. Remove it from that policy (or select the policy too), then run again.'; Write-Host ("{0,-9} {1}: {2}" -f $r.Outcome, $t.kind, $t.name); $results.Add([pscustomobject]$r); continue }
+            if (-not $whatIf -and $removedLp.Count -and -not $waitedLp) { $waitedLp = $true; if (-not (Wait-Gone 'Get-LabelPolicy' $removedLp)) { Write-Host 'Label policy deletion is still pending at Microsoft.' } }
+        }
+        if ($t.kind -eq 'Retention label' -and -not $whatIf -and $removedRp.Count -and -not $waitedRp) { $waitedRp = $true; [void](Wait-Gone 'Get-RetentionCompliancePolicy' $removedRp) }
         if ($whatIf) { $r.Outcome = 'WhatIf'; $r.Detail = 'Would remove' }
         else {
             switch ($t.kind) {
-                'DSPM for AI policy' { $backup.Add((Get-DlpCompliancePolicy -Identity $t.identity | Select-Object *)); Remove-DlpCompliancePolicy -Identity $t.identity -Confirm:$false }
+                'DSPM for AI policy' { $backup.Add((Get-DlpCompliancePolicy -Identity $t.identity | Select-Object *)); Get-DlpComplianceRule -Policy $t.identity -ErrorAction SilentlyContinue | ForEach-Object { $backup.Add($_) }; Remove-DlpCompliancePolicy -Identity $t.identity -Confirm:$false }
                 'Auto-labeling policy' { $backup.Add((Get-AutoSensitivityLabelPolicy -Identity $t.identity | Select-Object *)); Get-AutoSensitivityLabelRule -Policy $t.identity -ErrorAction SilentlyContinue | ForEach-Object { $backup.Add($_); Remove-AutoSensitivityLabelRule -Identity $_.Identity -Confirm:$false -ErrorAction SilentlyContinue }; Remove-AutoSensitivityLabelPolicy -Identity $t.identity -Confirm:$false }
                 'Retention label' { $backup.Add((Get-ComplianceTag -Identity $t.identity | Select-Object *)); Remove-ComplianceTag -Identity $t.identity -Confirm:$false }
                 'Insider Risk policy' { $backup.Add((Get-InsiderRiskPolicy -Identity $t.identity | Select-Object *)); Remove-InsiderRiskPolicy -Identity $t.identity -Confirm:$false }
                 'Communication compliance policy' { $backup.Add((Get-SupervisoryReviewPolicyV2 -Identity $t.identity | Select-Object *)); Get-SupervisoryReviewRule -Policy $t.identity -ErrorAction SilentlyContinue | ForEach-Object { $backup.Add($_); Remove-SupervisoryReviewRule -Identity $_.Identity -Confirm:$false -ErrorAction SilentlyContinue }; Remove-SupervisoryReviewPolicyV2 -Identity $t.identity -Confirm:$false }
                 'DLP policy' { $backup.Add((Get-DlpCompliancePolicy -Identity $t.identity | Select-Object *)); Get-DlpComplianceRule -Policy $t.identity -ErrorAction SilentlyContinue | ForEach-Object { $backup.Add($_) }; Remove-DlpCompliancePolicy -Identity $t.identity -Confirm:$false }
-                'Label policy' { $backup.Add((Get-LabelPolicy -Identity $t.identity | Select-Object *)); Remove-LabelPolicy -Identity $t.identity -Confirm:$false }
+                'Label policy' { $backup.Add((Get-LabelPolicy -Identity $t.identity | Select-Object *)); Remove-LabelPolicy -Identity $t.identity -Confirm:$false; $removedLp += [string]$t.identity }
                 'Sensitivity label' { $backup.Add((Get-Label -Identity $t.identity | Select-Object *)); Remove-Label -Identity $t.identity -Confirm:$false }
-                'Retention policy' { $backup.Add((Get-RetentionCompliancePolicy -Identity $t.identity | Select-Object *)); Remove-RetentionCompliancePolicy -Identity $t.identity -ForceDeletion -Confirm:$false }
+                'Retention policy' { $backup.Add((Get-RetentionCompliancePolicy -Identity $t.identity | Select-Object *)); Remove-RetentionCompliancePolicy -Identity $t.identity -ForceDeletion -Confirm:$false; $removedRp += [string]$t.identity }
             }
             $r.Outcome = 'Deleted'; $r.Detail = 'Removed (a JSON copy is saved)'
         }
-    } catch { $r.Outcome = 'Failed'; $r.Detail = $_.Exception.Message }
+    } catch { $r.Outcome = 'Failed'; $r.Detail = $_.Exception.Message; if ($t.kind -in 'Sensitivity label', 'Retention label' -and $r.Detail -match 'publish|in use|pending|policy') { $r.Detail += ' - the policy that published it may still be being deleted at Microsoft; run Delete again in a few minutes.' } }
     Write-Host ("{0,-9} {1}: {2}" -f $r.Outcome, $t.kind, $t.name)
     $results.Add([pscustomobject]$r)
 }

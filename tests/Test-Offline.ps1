@@ -182,14 +182,14 @@ $plMiss = @($plKinds | Where-Object { $plCmd.Command -notlike "*$_*" -or ($_ -ne
 if ($azMissing.Count -or $azK -notcontains 'mdcSecureScore' -or $azK -notcontains 'driftNew' -or 'bycontrol' -notin $azT -or 'mdcrecs' -notin $azT) { Write-Host '  Azure toolkit check FAILED' -ForegroundColor Red; $fail++ }
 # ---- Purview list job: runs against stub cmdlets, writes the JSON per area (no 'Argument types do not match'), IPPS-only connect, worker loop parses ----
 $plStub = @'
-function Get-DlpCompliancePolicy { [pscustomobject]@{ Name = 'BP-ALSO - DLP 1'; Identity = 'd1'; Guid = [guid]::NewGuid(); Mode = 'Enable'; Comment = '[Managed by SMBTool Purview Toolkit]' }; [pscustomobject]@{ Name = 'DSPM for AI - x'; Identity = 'd2'; Guid = [guid]::NewGuid(); Mode = 'Enable'; Comment = $null } }
+function Get-DlpCompliancePolicy { [pscustomobject]@{ Name = 'BP-ALSO - DLP 1'; Identity = 'd1'; Guid = [guid]::NewGuid(); Mode = 'Enable'; Comment = '[Managed by SMBTool Purview Toolkit]' }; [pscustomobject]@{ Name = 'DSPM for AI - x'; Identity = 'd2'; Guid = [guid]::NewGuid(); Mode = 'Enable'; Comment = $null }; [pscustomobject]@{ Name = 'Default policy for devices'; Identity = 'd3'; Guid = [guid]::NewGuid(); Mode = 'TestWithNotifications'; WhenChangedUTC = [datetime]'2026-05-01T10:00:00Z' } }
 function Get-AutoSensitivityLabelPolicy { [pscustomobject]@{ Name = 'auto1'; Identity = 'a1'; Mode = 'TestWithoutNotifications'; ApplySensitivityLabel = 'Confidential'; Comment = 'c' } }
 function Get-LabelPolicy { [pscustomobject]@{ Name = 'lp1'; Identity = 'l1'; Enabled = $true; Comment = @('a', 'b') } }
 function Get-Label { [pscustomobject]@{ Name = 'lab1'; DisplayName = 'Label 1'; Identity = 'lb1'; Disabled = $false; Comment = ('x' * 300) } }
-function Get-RetentionCompliancePolicy { [pscustomobject]@{ Name = 'ret1'; Identity = 'r1'; Enabled = $true } }
+function Get-RetentionCompliancePolicy { [pscustomobject]@{ Name = 'ret1'; Identity = 'r1'; Enabled = $true }; [pscustomobject]@{ Name = 'locked1'; Identity = 'r2'; Enabled = $true; RestrictiveRetention = $true } }
 function Get-ComplianceTag { [pscustomobject]@{ Name = 'tag1'; Identity = 't1'; RetentionAction = 'Keep' } }
 function Get-InsiderRiskPolicy { [pscustomobject]@{ Name = 'ir1'; Identity = 'i1'; Enabled = $true; InsiderRiskScenario = 'DataTheft' } }
-function Get-SupervisoryReviewPolicyV2 { }
+function Get-SupervisoryReviewPolicyV2 { throw 'not licensed' }
 function Get-AdminAuditLogConfig { [pscustomobject]@{ Name = 'Admin'; Identity = 'x'; UnifiedAuditLogIngestionEnabled = $true } }
 '@
 $plOut = Join-Path $pvDir 'stub-list.json'; Remove-Item $plOut -Force -ErrorAction SilentlyContinue
@@ -199,6 +199,30 @@ $plRows = @(); if (Test-Path $plOut) { $plRows = @(Get-Content $plOut -Raw | Con
 $wk = New-AsoPurviewWorkerCommand -Tenant $pvT; $wkParse = $null; [void][Management.Automation.Language.Parser]::ParseInput($wk.Command, [ref]$null, [ref]$wkParse)
 Write-Host ("Purview list job: error='{0}', rows={1}, kinds={2}, IPPS-only={3}, worker script parses={4}" -f $plErr, $plRows.Count, (@($plRows | ForEach-Object { $_.kind } | Select-Object -Unique).Count), (($plJob.Command -like '*Connect-IPPSSession*') -and ($plJob.Command -notlike '*Connect-ExchangeOnline*') -and ($plJob.Command -notlike '*Connect-SPOService*')), (-not $wkParse.Count))
 if ($plErr -or $plRows.Count -lt 8 -or $plJob.Command -notlike '*Connect-IPPSSession*' -or $wkParse.Count) { Write-Host '  Purview list job check FAILED' -ForegroundColor Red; $fail++ }
+# source classification ('[...]' in the tag is a -like character class: it used to mark EVERY object as an ALSO template), real dates, locked retention, read errors reported
+$pr = @{}; foreach ($x in $plRows) { $pr[[string]$x.name] = $x }
+$srcOk = $pr['BP-ALSO - DLP 1'].managed -and -not $pr['auto1'].managed -and -not $pr['lp1'].managed -and $pr['Default policy for devices'].msdefault -and $pr['DSPM for AI - x'].msdefault -and -not $pr['auto1'].msdefault
+$dateOk = ([datetime]$pr['Default policy for devices'].changed).ToUniversalTime() -eq ([datetime]'2026-05-01T10:00:00Z').ToUniversalTime() -and $pr['Default policy for devices'].state -eq 'TestWithNotifications'
+$lockOk = $pr['locked1'].readonly -and -not $pr['ret1'].readonly
+$errF = "$plOut.errors"; $errOk = (Test-Path $errF) -and ((Get-Content $errF -Raw) -match 'communication compliance.*not licensed')
+# removal: a label still published in a policy that is NOT selected is skipped (not a raw Microsoft error); sublabels go before parents; DSPM rules are saved
+$rmIn = Join-Path $pvDir 'stub-rm-in.json'; $rmRes = Join-Path $pvDir 'stub-rm-res.json'; $rmBk = Join-Path $pvDir 'stub-rm-bk.json'; Remove-Item $rmRes, $rmBk -Force -ErrorAction SilentlyContinue
+@(@{ kind = 'Sensitivity label'; name = 'Parent'; identity = 'p1'; guid = 'p1' }, @{ kind = 'Sensitivity label'; name = 'Child'; identity = 'c1'; guid = 'c1'; parent = 'p1' }, @{ kind = 'Sensitivity label'; name = 'Published'; identity = 'pub1'; guid = 'pub1' }, @{ kind = 'DSPM for AI policy'; name = 'ai'; identity = 'ai1' }) | ConvertTo-Json | Set-Content $rmIn
+$rmStub = @'
+$global:rmOrder = @()
+function Get-LabelPolicy { param($Identity, $ErrorAction) if (-not $Identity) { [pscustomobject]@{ Name = 'Other policy'; Labels = @('pub1') } } }
+function Get-Label { param($Identity) [pscustomobject]@{ Name = $Identity } }
+function Remove-Label { param($Identity, $Confirm) $global:rmOrder += $Identity }
+function Get-DlpCompliancePolicy { param($Identity) [pscustomobject]@{ Name = $Identity } }
+function Get-DlpComplianceRule { param($Policy, $ErrorAction) [pscustomobject]@{ Name = 'ai-rule' } }
+function Remove-DlpCompliancePolicy { param($Identity, $Confirm) }
+'@
+$rmJob = New-AsoPurviewRemoveCommand -Tenant $pvT -InFile $rmIn -ResultFile $rmRes -BackupFile $rmBk -WhatIf $false; $rmErr = ''
+try { & ([scriptblock]::Create($rmStub + "`n" + $rmJob.Body)) *> $null } catch { $rmErr = $_.Exception.Message }
+$rr = @{}; if (Test-Path $rmRes) { foreach ($x in @(Get-Content $rmRes -Raw | ConvertFrom-Json)) { $rr[[string]$x.Name] = $x } }
+$rmOk = -not $rmErr -and $rr['Published'].Outcome -eq 'Skipped' -and $rr['Published'].Detail -like '*Other policy*' -and $rr['Child'].Outcome -eq 'Deleted' -and (($global:rmOrder -join ',') -eq 'c1,p1') -and ((Get-Content $rmBk -Raw) -like '*ai-rule*')
+Write-Host ("Purview delete safety: sources ok={0}, real date + mode={1}, locked retention read-only={2}, read errors reported={3}, removal (published skipped, child first, AI rules saved)={4} {5}" -f $srcOk, $dateOk, $lockOk, $errOk, $rmOk, $rmErr)
+if (-not ($srcOk -and $dateOk -and $lockOk -and $errOk -and $rmOk)) { Write-Host '  Purview delete safety check FAILED' -ForegroundColor Red; $fail++ }
 # ---- configuration documentation: Word file is valid XML with an Azure section and percentage-width tables (no cut-off on the right) ----
 $docR = Export-AsoConfigDocument -Tenant $azDemo
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -601,4 +625,21 @@ $upHe = $null; [void][Management.Automation.Language.Parser]::ParseInput((Get-As
 $upOk = ($upPkg -eq '') -and ($upBad -match 'incomplete|does not parse') -and $upMergeOk -and $upVerOk -and -not @($upHe).Count
 Write-Host ("Update: package ok={0}; broken package refused={1}; config merge={2}; version compare={3}; helper parses={4}" -f ($upPkg -eq ''), [bool]($upBad), $upMergeOk, $upVerOk, (-not @($upHe).Count))
 if (-not $upOk) { Write-Host "  update check FAILED: pkg='$upPkg' bad='$upBad'" -ForegroundColor Red; $fail++ }
+# ---- Purview in Clone & Backup: golden copy (labels + sublabels, label policy, retention, DLP with several rules) -> empty tenant -> in desired state -> undo; backup round trip ----
+$pvG = @(Get-AsoCustomers) | Where-Object DisplayName -like 'Northwind*'; $pvTg = @(Get-AsoCustomers) | Where-Object DisplayName -like 'Contoso*'
+Set-AsoDemoTenant $pvG; $script:AsoCurrentTenantId = $pvG.TenantId
+$pvDoc = Export-AsoTenantSnapshot -Tenant $pvG -Mode Portable -Name 'Purview golden' -Types @(Get-AsoAllCloneTypes | Where-Object { $_.Id -like 'Pv*' } | ForEach-Object { $_.Id })
+$pvBk = Export-AsoTenantSnapshot -Tenant $pvG -Mode Backup -Types @(Get-AsoAllCloneTypes | Where-Object { $_.Id -like 'Pv*' } | ForEach-Object { $_.Id })
+$pvBkOk = -not @(Test-AsoTenantAgainstSnapshot -Tenant $pvG -Snapshot $pvBk | Where-Object { $_.State -ne 'InDesiredState' }).Count
+$pvSub = $pvDoc.resources | Where-Object { $_.type -like '*/PvSensitivitySubLabel' } | Select-Object -First 1
+$pvDlp = $pvDoc.resources | Where-Object { $_.key -eq 'ALSO - Financial data' }
+$pvPortOk = $pvSub -and ([string]($pvSub.properties | ConvertTo-Json -Depth 9 -Compress) -notmatch 'cfo@') -and ([string]($pvSub.properties | ConvertTo-Json -Depth 9 -Compress) -match '@default') -and @($pvDlp.properties.rules).Count -eq 2 -and ([string]($pvDlp.properties | ConvertTo-Json -Depth 9 -Compress) -notmatch 'compliance@')
+Set-AsoDemoTenant $pvTg; $script:AsoCurrentTenantId = $pvTg.TenantId
+$pvR1 = @(Test-AsoTenantAgainstSnapshot -Tenant $pvTg -Snapshot $pvDoc); $pvAp = @(Invoke-AsoCloneApply -Tenant $pvTg -Rows $pvR1 -Snapshot $pvDoc)
+$pvR2 = @(Test-AsoTenantAgainstSnapshot -Tenant $pvTg -Snapshot $pvDoc)
+$pvRp = Get-AsoRestorePoints $pvTg | Select-Object -First 1; $pvUn = @(Undo-AsoCloneApply -Tenant $pvTg -RestorePointFile $pvRp.File)
+$pvR3 = @(Test-AsoTenantAgainstSnapshot -Tenant $pvTg -Snapshot $pvDoc)
+$pvOk = $pvBkOk -and $pvPortOk -and $pvDoc.resources.Count -ge 8 -and @($pvAp | Where-Object Outcome -eq 'Failed').Count -eq 0 -and -not @($pvR2 | Where-Object { $_.State -ne 'InDesiredState' }).Count -and -not @($pvUn | Where-Object Outcome -eq 'Failed').Count -and (($pvR1 | ForEach-Object { $_.State }) -join ',') -eq (($pvR3 | ForEach-Object { $_.State }) -join ',')
+Write-Host ("Purview clone: {0} resources, portable (people dropped, own domain tokenised, all DLP rules)={1}, applied={2}, in desired state after apply={3}, undo restores={4}, backup round trip={5}" -f $pvDoc.resources.Count, $pvPortOk, (($pvAp | Group-Object Outcome | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ' '), (-not @($pvR2 | Where-Object { $_.State -ne 'InDesiredState' }).Count), ((($pvR1 | ForEach-Object { $_.State }) -join ',') -eq (($pvR3 | ForEach-Object { $_.State }) -join ',')), $pvBkOk)
+if (-not $pvOk) { @($pvR2 | Where-Object { $_.State -ne 'InDesiredState' }) | ForEach-Object { Write-Host "   $($_.Type) $($_.Name) $($_.State) $($_.Detail)" }; Write-Host '  Purview clone check FAILED' -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

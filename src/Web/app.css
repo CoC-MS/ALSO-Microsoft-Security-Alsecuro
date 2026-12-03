@@ -176,3 +176,8 @@ header.top .wm .wA{color:#4fd18b}header.top .wm .wL{color:#a98bff}header.top .wm
 .upbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 14px;background:color-mix(in srgb,var(--accent) 12%,var(--bg));border-bottom:1px solid color-mix(in srgb,var(--accent) 40%,transparent);font-size:13px}.upbar b{font-weight:600}.upbar .spacer{flex:1}
 #nav a.navlow{margin-top:auto;border-top:1px solid var(--line);padding-top:12px}
 #nav{padding-bottom:40px}
+/* wider wizards and breathing room between toolbar buttons and counters ("0 selected in this tab") */
+.modalbox.wizard{max-width:1480px;width:calc(100% - 64px);padding:26px 30px}
+.modalbox.wide{max-width:1000px}
+.toolbar{gap:8px 10px;row-gap:8px}.toolbar .btn,.toolbar .btn.sm{margin:0}.toolbar>span,.toolbar>b{margin-left:6px}
+.mactions{gap:10px}
