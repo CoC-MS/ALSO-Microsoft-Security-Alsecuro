@@ -2,14 +2,25 @@
 
 function Get-AsoCustomerFile { Join-Path (Get-AsoSubDir 'store') 'customers.json' }
 function Invoke-AsoStoreLocked([scriptblock]$Script) {
-    # the customer list is changed by the server AND by parallel background jobs: one change at a time (named mutex, also across processes), so no update is ever lost
-    $m = New-Object System.Threading.Mutex($false, 'ALSecuro-store-customers'); $got = $false
-    try { try { $got = $m.WaitOne(15000) } catch [System.Threading.AbandonedMutexException] { $got = $true }; & $Script } finally { if ($got) { try { $m.ReleaseMutex() } catch { } }; $m.Dispose() }
+    # the customer list is changed by the server AND by parallel background jobs: one change at a time (named mutex, also across processes), so no update is ever lost.
+    # If the lock cannot be had in 15 s nothing is written (a write without the lock could silently undo another change).
+    Invoke-AsoNamedLock 'store-customers' $Script
 }
 
+$script:AsoCustCache = $null
 function Get-AsoCustomers {
     $f = Get-AsoCustomerFile
     if (-not (Test-Path -LiteralPath $f)) { return @() }
+    # read cache: the list is read for every customer row / lookup; with hundreds of customers re-parsing the file each time made the console slow.
+    # It is keyed on the file's write time + size, so a change by another runspace or process is always seen. Callers get copies, never the cached objects.
+    $fi = $null; try { $fi = [IO.FileInfo]::new($f) } catch { }
+    $key = if ($fi) { "$($fi.LastWriteTimeUtc.Ticks)|$($fi.Length)" } else { '' }
+    if ($key -and $script:AsoCustCache -and $script:AsoCustCache.Key -eq $key) { return @($script:AsoCustCache.Items | ForEach-Object { $_.PSObject.Copy() }) }
+    $items = @(Get-AsoCustomersFromDisk $f)
+    if ($key -and $items.Count) { $script:AsoCustCache = @{ Key = $key; Items = @($items | ForEach-Object { $_.PSObject.Copy() }) } } else { $script:AsoCustCache = $null }
+    $items
+}
+function Get-AsoCustomersFromDisk([string]$f) {
     # an empty list is written as '[]' (older versions wrote an empty file): that is "no customers", NOT a damaged file - the backup must not bring removed customers back
     $txt = $null; try { $txt = [IO.File]::ReadAllText($f) } catch { }
     if ($null -ne $txt -and ($txt.Trim() -eq '' -or $txt.Trim() -eq '[]')) { return @() }
@@ -20,6 +31,7 @@ function Get-AsoCustomers {
 }
 
 function Save-AsoCustomers([object[]]$Customers) {
+    $script:AsoCustCache = $null
     $f = Get-AsoCustomerFile
     if (-not @($Customers).Count) { Save-AsoJson -Object '[]' -Path $f -Raw; return }   # '@() | ConvertTo-Json' is empty text, which looked like a damaged file
     Save-AsoJson -Object @($Customers) -Path $f -Depth 6

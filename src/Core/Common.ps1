@@ -174,17 +174,33 @@ function Get-AsoLocalSetting([string]$Name, $Default = $null) {
     $o = Read-AsoJson (Join-Path (Get-AsoDataDir) 'local-settings.json')
     if ($o -and $o.PSObject.Properties[$Name]) { $o.$Name } else { $Default }
 }
+function Invoke-AsoNamedLock {
+    <# One writer at a time for a small read-modify-write file (named mutex: also across runspaces and processes). Parameter names are unusual on purpose:
+       the script block sees this function's variables, so they must not hide the caller's ($Name, $Value...). #>
+    param([string]$LockName, [scriptblock]$LockScript, [int]$LockTimeoutMs = 15000)
+    $lockM = New-Object System.Threading.Mutex($false, "ALSecuro-$LockName"); $lockGot = $false
+    try {
+        try { $lockGot = $lockM.WaitOne($LockTimeoutMs) } catch [System.Threading.AbandonedMutexException] { $lockGot = $true }
+        if (-not $lockGot) { throw "Another ALSecuro task is still writing '$LockName' - nothing was changed. Please try again." }
+        & $LockScript
+    }
+    finally { if ($lockGot) { try { $lockM.ReleaseMutex() } catch { } }; $lockM.Dispose() }
+}
 function Set-AsoLocalSetting([string]$Name, $Value) {
-    $f = Join-Path (Get-AsoDataDir) 'local-settings.json'; $h = [ordered]@{}
-    $o = Read-AsoJson $f; if ($o) { foreach ($p in $o.PSObject.Properties) { $h[$p.Name] = $p.Value } }
-    $h[$Name] = $Value; Save-AsoJson -Object $h -Path $f -Depth 4
+    Invoke-AsoNamedLock 'local-settings' {
+        $f = Join-Path (Get-AsoDataDir) 'local-settings.json'; $h = [ordered]@{}
+        $o = Read-AsoJson $f; if ($o) { foreach ($p in $o.PSObject.Properties) { $h[$p.Name] = $p.Value } }
+        $h[$Name] = $Value; Save-AsoJson -Object $h -Path $f -Depth 4
+    }
 }
 function Get-AsoUiState { $o = Read-AsoJson (Join-Path (Get-AsoDataDir) 'ui-state.json'); if ($o) { $o } else { [pscustomobject]@{} } }
 function Set-AsoUiState($Patch) {
-    $f = Join-Path (Get-AsoDataDir) 'ui-state.json'; $h = [ordered]@{}
-    $o = Read-AsoJson $f; if ($o) { foreach ($p in $o.PSObject.Properties) { $h[$p.Name] = $p.Value } }
-    foreach ($k in $Patch.Keys) { $h[[string]$k] = $Patch[$k] }
-    Save-AsoJson -Object $h -Path $f -Depth 6
+    Invoke-AsoNamedLock 'ui-state' {
+        $f = Join-Path (Get-AsoDataDir) 'ui-state.json'; $h = [ordered]@{}
+        $o = Read-AsoJson $f; if ($o) { foreach ($p in $o.PSObject.Properties) { $h[$p.Name] = $p.Value } }
+        foreach ($k in $Patch.Keys) { $h[[string]$k] = $Patch[$k] }
+        Save-AsoJson -Object $h -Path $f -Depth 6
+    }
 }
 
 function Protect-AsoFolder([string]$Path) {

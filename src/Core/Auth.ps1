@@ -232,6 +232,7 @@ function ConvertTo-AsoScopeNames([string]$Scope) {
     <# token 'scope' text -> plain permission names (Microsoft may return them with or without the resource prefix) #>
     @($Scope -split ' ' | ForEach-Object { $_ -replace '^https://graph\.microsoft\.com/', '' } | Where-Object { $_ -and $_ -notin 'openid', 'profile', 'offline_access', 'email', '.default' })
 }
+function Get-AsoRefreshLocks { $s = Get-AsoAuthState; if (-not $s.ContainsKey('RefreshLocks') -or $null -eq $s.RefreshLocks) { $s.RefreshLocks = [hashtable]::Synchronized(@{}) }; $s.RefreshLocks }
 function Get-AsoBlocked { $s = Get-AsoAuthState; if (-not $s.ContainsKey('Blocked') -or $null -eq $s.Blocked) { $s.Blocked = [hashtable]::Synchronized(@{}) }; $s.Blocked }
 function Test-AsoTenantBlocked($Tenant, [int]$Minutes = 30) {
     <# a customer refused the partner sign-in (MFA / Conditional Access of the customer): background polls leave it alone for a while instead of retrying every 90 s #>
@@ -815,59 +816,70 @@ function Get-AsoToken {
     if (-not $sess) { throw $(if ($client -eq 'GraphWrite') { "NotSignedIn: changes are not enabled for '$($Tenant.DisplayName)'. Use 'Enable changes' first." } else { "NotSignedIn: no active $client sign-in for '$($Tenant.DisplayName)'. Use Sign in." }) }
 
     $scope = if ($Resource -in 'arm', 'armwrite') { 'https://management.azure.com/.default' } elseif ($Resource -in 'mde', 'mdewrite') { 'https://api.securitycenter.microsoft.com/.default' } else { 'https://graph.microsoft.com/.default' }
-    $ProgressPreference = 'SilentlyContinue'
+    # one renewal per customer + resource at a time: parallel jobs asking at the same moment wait for the first one and reuse its token
+    # (per customer, not per partner sign-in, so hundreds of GDAP customers still renew in parallel)
+    $locks = Get-AsoRefreshLocks; $lk = $locks[$cacheKey]
+    if (-not $lk) { [System.Threading.Monitor]::Enter($locks.SyncRoot); try { $lk = $locks[$cacheKey]; if (-not $lk) { $lk = New-Object object; $locks[$cacheKey] = $lk } } finally { [System.Threading.Monitor]::Exit($locks.SyncRoot) } }
+    $lockTaken = $false
     try {
-        $r = Invoke-AsoRefreshToken -Session $sess -Client $client -Authority $authority -Scope "$scope offline_access"
-        if ($sessKey -and $state.Sessions[$sessKey] -and -not $state.Sessions[$sessKey].ClientId -and $sess.ClientId) { $state.Sessions[$sessKey].ClientId = $sess.ClientId; if ($client -eq 'Graph') { Save-AsoTokenCache } }
-    } catch {
-        $detail = ''; try { $detail = [string]$_.ErrorDetails.Message } catch { }
-        if ($Resource -in 'mde', 'mdewrite') {
-            # Defender for Endpoint is optional: a refusal never marks the Microsoft 365 sign-in as expired or the customer as 'needs consent'
-            $why = if ($detail -match 'AADSTS500011|AADSTS650057') { 'Defender for Endpoint is not set up in this tenant (no Defender for Endpoint / Defender for Business licence, or it was never opened in security.microsoft.com).' }
-            elseif ($detail -match 'AADSTS65001|consent_required|AADSTS90094') { "the ALSecuro app has no Defender for Endpoint permission in this customer yet. ALSecuro asks to update its apps the next time you use this feature (they then ask for 'Ti.ReadWrite'); then sign in to this customer again." }
-            elseif ($detail -match 'invalid_grant|interaction_required|AADSTS(50076|50079|50173|700082)') { 'the sign-in has to be renewed (Re-authenticate).' }
-            else { "Microsoft refused the Defender for Endpoint sign-in ($(if ($detail.Length -gt 160) { $detail.Substring(0, 160) } else { $detail }))." }
-            throw "MdeNotAvailable: $why"
-        }
-        if ($fromGraph) { if (-not $state.ArmFallbackFail) { $state.ArmFallbackFail = [hashtable]::Synchronized(@{}) }; $state.ArmFallbackFail[$tid] = Get-Date; throw "NotSignedIn: Azure is not connected for '$($Tenant.DisplayName)' (the Azure management permission was not approved with the customer sign-in). Press Connect Azure on the Customers page. $(if ($detail.Length -gt 160) { $detail.Substring(0, 160) } else { $detail })" }
-        $viaPartner = ($sessKey -ne "$client|$tid")
-        if (-not $viaPartner -and $Tenant.Via -and $client -eq 'Graph' -and $state.Sessions["Graph|$(([string]$Tenant.Via).ToLowerInvariant())"] -and $detail -match 'invalid_grant|interaction_required') {
-            # an old per-customer GDAP session (from an earlier consent) expired: drop it and read through the partner sign-in again
-            $state.Sessions.Remove($sessKey); $state.NeedsReauth.Remove($sessKey); Save-AsoTokenCache
-            Write-AsoLog "GDAP customer '$($Tenant.DisplayName)': old customer sign-in expired - using the partner sign-in again" 'INFO'
-            return (Get-AsoToken -Tenant $Tenant -Resource $Resource)
-        }
-        if ($viaPartner -and $client -eq 'Graph' -and $detail -match 'invalid_grant|interaction_required' -and $detail -notmatch 'AADSTS(50173|700082|700084)') {
-            # is it the CUSTOMER refusing (its MFA / CA) or the PARTNER sign-in that ran out (sign-in frequency, password change...)? Ask the partner tenant itself (remembered 2 minutes).
-            $pWhy = Test-AsoPartnerSession -SessionKey $sessKey -Session $sess -Client $client
-            if ($pWhy) {
-                $state.NeedsReauth[$sessKey] = $pWhy
-                Write-AsoLog "The partner sign-in needs to be renewed ($sessKey): $pWhy" 'WARN'
-                throw "NeedsReauth: the partner sign-in has expired ($pWhy). Use Partner sign-in to renew it - this covers every GDAP customer."
+        [System.Threading.Monitor]::Enter($lk, [ref]$lockTaken)
+        $c = $state.Tokens[$cacheKey]
+        if ($c -and $c.Expires -gt (Get-Date)) { return $c.AccessToken }
+        $ProgressPreference = 'SilentlyContinue'
+        try {
+            $r = Invoke-AsoRefreshToken -Session $sess -Client $client -Authority $authority -Scope "$scope offline_access"
+            if ($sessKey -and $state.Sessions[$sessKey] -and -not $state.Sessions[$sessKey].ClientId -and $sess.ClientId) { $state.Sessions[$sessKey].ClientId = $sess.ClientId; if ($client -eq 'Graph') { Save-AsoTokenCache } }
+        } catch {
+            $detail = ''; try { $detail = [string]$_.ErrorDetails.Message } catch { }
+            if ($Resource -in 'mde', 'mdewrite') {
+                # Defender for Endpoint is optional: a refusal never marks the Microsoft 365 sign-in as expired or the customer as 'needs consent'
+                $why = if ($detail -match 'AADSTS500011|AADSTS650057') { 'Defender for Endpoint is not set up in this tenant (no Defender for Endpoint / Defender for Business licence, or it was never opened in security.microsoft.com).' }
+                elseif ($detail -match 'AADSTS65001|consent_required|AADSTS90094') { "the ALSecuro app has no Defender for Endpoint permission in this customer yet. ALSecuro asks to update its apps the next time you use this feature (they then ask for 'Ti.ReadWrite'); then sign in to this customer again." }
+                elseif ($detail -match 'invalid_grant|interaction_required|AADSTS(50076|50079|50173|700082)') { 'the sign-in has to be renewed (Re-authenticate).' }
+                else { "Microsoft refused the Defender for Endpoint sign-in ($(if ($detail.Length -gt 160) { $detail.Substring(0, 160) } else { $detail }))." }
+                throw "MdeNotAvailable: $why"
             }
+            if ($fromGraph) { if (-not $state.ArmFallbackFail) { $state.ArmFallbackFail = [hashtable]::Synchronized(@{}) }; $state.ArmFallbackFail[$tid] = Get-Date; throw "NotSignedIn: Azure is not connected for '$($Tenant.DisplayName)' (the Azure management permission was not approved with the customer sign-in). Press Connect Azure on the Customers page. $(if ($detail.Length -gt 160) { $detail.Substring(0, 160) } else { $detail })" }
+            $viaPartner = ($sessKey -ne "$client|$tid")
+            if (-not $viaPartner -and $Tenant.Via -and $client -eq 'Graph' -and $state.Sessions["Graph|$(([string]$Tenant.Via).ToLowerInvariant())"] -and $detail -match 'invalid_grant|interaction_required') {
+                # an old per-customer GDAP session (from an earlier consent) expired: drop it and read through the partner sign-in again
+                $state.Sessions.Remove($sessKey); $state.NeedsReauth.Remove($sessKey); Save-AsoTokenCache
+                Write-AsoLog "GDAP customer '$($Tenant.DisplayName)': old customer sign-in expired - using the partner sign-in again" 'INFO'
+                return (Get-AsoToken -Tenant $Tenant -Resource $Resource)
+            }
+            if ($viaPartner -and $client -eq 'Graph' -and $detail -match 'invalid_grant|interaction_required' -and $detail -notmatch 'AADSTS(50173|700082|700084)') {
+                # is it the CUSTOMER refusing (its MFA / CA) or the PARTNER sign-in that ran out (sign-in frequency, password change...)? Ask the partner tenant itself (remembered 2 minutes).
+                $pWhy = Test-AsoPartnerSession -SessionKey $sessKey -Session $sess -Client $client
+                if ($pWhy) {
+                    $state.NeedsReauth[$sessKey] = $pWhy
+                    Write-AsoLog "The partner sign-in needs to be renewed ($sessKey): $pWhy" 'WARN'
+                    throw "NeedsReauth: the partner sign-in has expired ($pWhy). Use Partner sign-in to renew it - this covers every GDAP customer."
+                }
+            }
+            if ($viaPartner -and $client -in 'Arm', 'ArmWrite' -and $detail -notmatch 'AADSTS(50173|700082|700084)') { throw "NoAccess: the partner Azure sign-in cannot reach '$($Tenant.DisplayName)' ($(if ($detail.Length -gt 200) { $detail.Substring(0, 200) } else { $detail }))" }   # one customer refusing Azure never marks the partner sign-in
+            if ($viaPartner -and $detail -match 'consent_required|AADSTS(65001|650052|90094|500011|70011)') {
+                $state.NeedsConsent[$tid] = $(if ($detail.Length -gt 200) { $detail.Substring(0, 200) } else { $detail })
+                Write-AsoLog "Customer '$($Tenant.DisplayName)' has not approved the ALSecuro app yet" 'WARN'
+                throw "ConsentRequired: '$($Tenant.DisplayName)' has not approved the ALSecuro app yet. Use Grant access."
+            }
+            # GDAP: an MFA / Conditional Access demand of ONE customer must not mark the partner sign-in (and so every GDAP customer) as expired
+            if ($viaPartner -and $detail -notmatch 'invalid_grant.*AADSTS(50173|700082|700084)|AADSTS(50173|700082|700084)') { (Get-AsoBlocked)[$tid] = @{ Reason = (Get-AsoAadstsShort $detail); Since = Get-Date }; throw "CustomerSignInBlocked: the sign-in to '$($Tenant.DisplayName)' was refused by this customer (for example MFA or Conditional Access of the customer): $(if ($detail.Length -gt 200) { $detail.Substring(0, 200) } else { $detail })" }
+            if ($detail -match 'invalid_grant|interaction_required|consent_required|AADSTS(50173|700082|50076|50079|65001|70043|50078)') {
+                $why = Get-AsoRenewReason $detail
+                # several reads ask at the same time (alerts, dashboard, permission check): the reason is logged once, not once per read
+                $first = $false; [System.Threading.Monitor]::Enter($state.NeedsReauth.SyncRoot); try { $first = $state.NeedsReauth[$sessKey] -ne $why; $state.NeedsReauth[$sessKey] = $why } finally { [System.Threading.Monitor]::Exit($state.NeedsReauth.SyncRoot) }
+                if ($first) { Write-AsoLog "Sign-in for '$($Tenant.DisplayName)' needs to be renewed ($sessKey): $why" 'WARN' }
+                throw "NeedsReauth: the sign-in for '$($Tenant.DisplayName)' has expired or was revoked. Use Re-authenticate."
+            }
+            throw
         }
-        if ($viaPartner -and $client -in 'Arm', 'ArmWrite' -and $detail -notmatch 'AADSTS(50173|700082|700084)') { throw "NoAccess: the partner Azure sign-in cannot reach '$($Tenant.DisplayName)' ($(if ($detail.Length -gt 200) { $detail.Substring(0, 200) } else { $detail }))" }   # one customer refusing Azure never marks the partner sign-in
-        if ($viaPartner -and $detail -match 'consent_required|AADSTS(65001|650052|90094|500011|70011)') {
-            $state.NeedsConsent[$tid] = $(if ($detail.Length -gt 200) { $detail.Substring(0, 200) } else { $detail })
-            Write-AsoLog "Customer '$($Tenant.DisplayName)' has not approved the ALSecuro app yet" 'WARN'
-            throw "ConsentRequired: '$($Tenant.DisplayName)' has not approved the ALSecuro app yet. Use Grant access."
-        }
-        # GDAP: an MFA / Conditional Access demand of ONE customer must not mark the partner sign-in (and so every GDAP customer) as expired
-        if ($viaPartner -and $detail -notmatch 'invalid_grant.*AADSTS(50173|700082|700084)|AADSTS(50173|700082|700084)') { (Get-AsoBlocked)[$tid] = @{ Reason = (Get-AsoAadstsShort $detail); Since = Get-Date }; throw "CustomerSignInBlocked: the sign-in to '$($Tenant.DisplayName)' was refused by this customer (for example MFA or Conditional Access of the customer): $(if ($detail.Length -gt 200) { $detail.Substring(0, 200) } else { $detail })" }
-        if ($detail -match 'invalid_grant|interaction_required|consent_required|AADSTS(50173|700082|50076|50079|65001|70043|50078)') {
-            $why = Get-AsoRenewReason $detail
-            # several reads ask at the same time (alerts, dashboard, permission check): the reason is logged once, not once per read
-            $first = $false; [System.Threading.Monitor]::Enter($state.NeedsReauth.SyncRoot); try { $first = $state.NeedsReauth[$sessKey] -ne $why; $state.NeedsReauth[$sessKey] = $why } finally { [System.Threading.Monitor]::Exit($state.NeedsReauth.SyncRoot) }
-            if ($first) { Write-AsoLog "Sign-in for '$($Tenant.DisplayName)' needs to be renewed ($sessKey): $why" 'WARN' }
-            throw "NeedsReauth: the sign-in for '$($Tenant.DisplayName)' has expired or was revoked. Use Re-authenticate."
-        }
-        throw
+        if ($r.refresh_token -and $r.refresh_token -ne $sess.RefreshToken) { $sess.RefreshToken = $r.refresh_token; if ($client -eq 'Graph') { Save-AsoTokenCache } }
+        if ($fromGraph) { $state.Sessions["Arm|$tid"] = @{ RefreshToken = $(if ($r.refresh_token) { $r.refresh_token } else { $sess.RefreshToken }); Account = $sess.Account; HomeTenantId = $sess.HomeTenantId; ClientId = [string]$sess.ClientId }; Write-AsoLog "Azure read access for '$($Tenant.DisplayName)' taken from the customer sign-in (no extra Azure sign-in)" }
+        $state.NeedsReauth.Remove($sessKey); $state.NeedsConsent.Remove($tid); (Get-AsoBlocked).Remove($tid)
+        $state.Tokens[$cacheKey] = @{ AccessToken = $r.access_token; Expires = (Get-Date).AddSeconds([int]$r.expires_in - 120) }
+        $r.access_token
     }
-    if ($r.refresh_token -and $r.refresh_token -ne $sess.RefreshToken) { $sess.RefreshToken = $r.refresh_token; if ($client -eq 'Graph') { Save-AsoTokenCache } }
-    if ($fromGraph) { $state.Sessions["Arm|$tid"] = @{ RefreshToken = $(if ($r.refresh_token) { $r.refresh_token } else { $sess.RefreshToken }); Account = $sess.Account; HomeTenantId = $sess.HomeTenantId; ClientId = [string]$sess.ClientId }; Write-AsoLog "Azure read access for '$($Tenant.DisplayName)' taken from the customer sign-in (no extra Azure sign-in)" }
-    $state.NeedsReauth.Remove($sessKey); $state.NeedsConsent.Remove($tid); (Get-AsoBlocked).Remove($tid)
-    $state.Tokens[$cacheKey] = @{ AccessToken = $r.access_token; Expires = (Get-Date).AddSeconds([int]$r.expires_in - 120) }
-    $r.access_token
+    finally { if ($lockTaken) { [System.Threading.Monitor]::Exit($lk) } }
 }
 
 function Test-AsoPartnerSession {

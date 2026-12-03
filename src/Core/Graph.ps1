@@ -86,7 +86,10 @@ function Invoke-AsoGraph {
         if ($r.PSObject.Properties['value'] -and $Method -eq 'GET') {
             foreach ($i in @($r.value)) { $items.Add($i) }
             $next = if ($NoPaging) { $null } else { [string]$r.'@odata.nextLink' }
-            if ($MaxItems -gt 0 -and $items.Count -ge $MaxItems) { break }
+            if ($MaxItems -gt 0 -and $items.Count -ge $MaxItems) {
+                if ($next) { Write-AsoLog "List capped at $MaxItems items, more exist: $(($Uri -split '\?')[0]) ($($Tenant.DisplayName))" 'WARN' }   # never a silent cut
+                break
+            }
         } else { return $r }
     }
     $items.ToArray()

@@ -113,11 +113,11 @@ function Invoke-AsoScheduler {
     # 1) Defender alerts: incremental pull every N seconds (default 90). Only changed alerts are fetched, so this is cheap.
     $as = if ($r.alertsSeconds) { [int]$r.alertsSeconds } else { 90 }; if ($as -lt 30) { $as = 30 }
     if (($now - $script:AlertsTick).TotalSeconds -ge $as -and -not (Test-AsoJobRunning 'Alerts (auto)')) {
-        $script:AlertsTick = $now; $t = @(Get-AsoLiveTenants | Where-Object { $_.Source -eq 'Demo' -or -not @(Get-AsoMissingScopes -Tenant $_ -Needed (Get-AsoReadScopesFor @('SecurityAlerts'))).Count })
+        $script:AlertsTick = $now; $t = @(Get-AsoLiveTenants)   # the permission check (may renew a token = network call) runs inside the job, never on the console thread
         if ($t.Count) {
             [void](Add-AsoWebJob -Quiet -Name 'Alerts (auto)' -Arguments @{ Tenants = @($t) } -Script {
                     $cfg = Get-AsoConfig
-                    foreach ($t in @($AsoArgs.Tenants)) { try { $x = Update-AsoAlertsIncremental -Tenant $t -Config $cfg; foreach ($n in @($x.New)) { $n } } catch { $em = $_.Exception.Message; Write-AsoLog "Alerts poll $($t.DisplayName): $em" $(if ($em -match '^NeedsReauth') { 'DEBUG' } else { 'WARN' }) } }
+                    foreach ($t in @($AsoArgs.Tenants)) { if ($t.Source -ne 'Demo') { try { if (@(Get-AsoMissingScopes -Tenant $t -Needed (Get-AsoReadScopesFor @('SecurityAlerts'))).Count) { continue } } catch { continue } }; try { $x = Update-AsoAlertsIncremental -Tenant $t -Config $cfg; foreach ($n in @($x.New)) { $n } } catch { $em = $_.Exception.Message; Write-AsoLog "Alerts poll $($t.DisplayName): $em" $(if ($em -match '^NeedsReauth') { 'DEBUG' } else { 'WARN' }) } }
                 } -OnDone { param($s)
                     foreach ($n in @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['Severity'] })) { $script:NewAlerts.Add($n); $script:AlertSeq++ }
                     while ($script:NewAlerts.Count -gt 50) { $script:NewAlerts.RemoveAt(0) }
@@ -1750,6 +1750,7 @@ function Api-TenantInventory($Body) {
                         continue
                     }
                     try { $items = @(Invoke-AsoGraph -Tenant $t -Uri $d.list -Beta:([bool]$d.beta) -MaxItems 1500) } catch { if ($t.Source -ne 'Demo') { [pscustomobject]@{ ReadError = "$($d.title) in $($t.DisplayName): $(Get-AsoErrText $_)" } }; continue }
+                    if ($items.Count -ge 1500) { [pscustomobject]@{ ReadError = "$($d.title) in $($t.DisplayName): 1500 or more exist - only the first 1500 are listed here. Delete in smaller steps or use the Microsoft portal for the rest." } }
                     if ($d.filter) { $flt = [scriptblock]::Create([string]$d.filter); $items = @($items | Where-Object $flt) }
                     foreach ($i in $items) {
                         $nm = [string]$i.($d.key); if (-not $nm) { $nm = [string]$i.displayName }; if (-not $nm) { $nm = [string]$i.name }; if (-not $nm) { $nm = [string]$i.id }
