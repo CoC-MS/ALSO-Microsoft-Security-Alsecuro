@@ -192,9 +192,9 @@ $azRes = Get-AsoResult $azDemo.TenantId 'AzureBaseline'; $azK = @($azRes.Kpis | 
 $azT = @($azRes.Tables | ForEach-Object { $_.Id })
 $azSnip = ''; try { $azSnip = New-AsoAzAuthSnippet -Tenant (Get-AsoCustomer $azDemo.TenantId) } catch { $azSnip = "ERR $($_.Exception.Message)" }
 $plCmd = New-AsoPurviewListCommand -Tenant $pvT -OutFile (Join-Path $pvDir 'x-all.json') -All; $prCmd = New-AsoPurviewRemoveCommand -Tenant $pvT -InFile 'a.json' -ResultFile 'b.json' -BackupFile 'c.json' -WhatIf $true
-$plKinds = 'Auto-labeling policy', 'DSPM for AI policy', 'Insider Risk policy', 'Retention label', 'Audit log status', 'Communication compliance policy'
+$plKinds = 'Auto-labeling policy', 'DSPM for AI policy', 'Insider Risk policy', 'Retention label', 'Communication compliance policy'
 Write-Host ("Azure toolkit: files missing={0}; KPIs defender/drift={1}/{2}; tables={3}" -f $azMissing.Count, (($azK -contains 'mdcSecureScore') -and ($azK -contains 'mdcAlerts')), (($azK -contains 'driftNew') -and ($azK -contains 'driftFixed')), ($azT -join ','))
-$plMiss = @($plKinds | Where-Object { $plCmd.Command -notlike "*$_*" -or ($_ -ne 'Audit log status' -and $prCmd.Command -notlike "*$_*") }); if ($plMiss.Count) { Write-Host ("  Purview inventory kinds missing: $($plMiss -join ', ')") -ForegroundColor Red; $fail++ }
+$plMiss = @($plKinds | Where-Object { $plCmd.Command -notlike "*$_*" -or $prCmd.Command -notlike "*$_*" }); if ($plCmd.Body -like '*Get-AdminAuditLogConfig*') { $plMiss += 'audit log must not be read by the Purview delete list' }; if ($plMiss.Count) { Write-Host ("  Purview inventory kinds missing: $($plMiss -join ', ')") -ForegroundColor Red; $fail++ }
 if ($azMissing.Count -or $azK -notcontains 'mdcSecureScore' -or $azK -notcontains 'driftNew' -or 'bycontrol' -notin $azT -or 'mdcrecs' -notin $azT) { Write-Host '  Azure toolkit check FAILED' -ForegroundColor Red; $fail++ }
 # ---- Purview list job: runs against stub cmdlets, writes the JSON per area (no 'Argument types do not match'), IPPS-only connect, worker loop parses ----
 $plStub = @'
@@ -1141,4 +1141,85 @@ $dtSt.SignInWait = @{ url = 'http://localhost:51234/aso-start'; step = 'x'; sinc
 $dtWait = $dtW1.url -eq 'http://localhost:51234/aso-start' -and $null -eq $dtW2 -and (Get-AsoApiState).PSObject -ne $null
 Write-Host ("Sign-in fix: refused refresh token sent once (calls={0})={1}; new sign-in renews={2}; waiting sign-in page shown to the GUI={3}" -f $script:dtN, $dtOnce, $dtAgain, $dtWait)
 if (-not ($dtOnce -and $dtAgain -and $dtWait)) { Write-Host '  dead token / sign-in wait check FAILED' -ForegroundColor Red; $fail++ }
+# ---- 1.1.14: Purview delete runs visibly (one line per item, progress file), a timed-out removal is checked instead of reported as failed; audit log not in the Purview list ----
+$fx = { param($n, $f) $a = ([Management.Automation.Language.Parser]::ParseFile($f, [ref]$null, [ref]$null)).Find({ param($x) $x -is [Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq $n }, $true); . ([scriptblock]::Create($a.Extent.Text.Replace('function ', 'function global:'))) }
+$prF = Join-Path $root 'src/Integrations/PurviewRest.ps1'
+foreach ($n in 'Invoke-AsoComplianceCmd', 'Test-AsoCcRemoved', 'Find-AsoCcCreated') { & $fx $n $prF }
+$v4Save = @{}; foreach ($f in 'Get-AsoIppsToken', 'Get-AsoComplianceHost', 'Get-AsoInitialDomain', 'Start-Sleep', 'Write-AsoLog') { $v4Save[$f] = (Get-Item "function:$f" -ErrorAction SilentlyContinue) }
+function global:Get-AsoIppsToken { [pscustomobject]@{ AccessToken = 'tok' } }; function global:Get-AsoComplianceHost { 'eur.ps.compliance.protection.outlook.com' }; function global:Get-AsoInitialDomain { 'x.onmicrosoft.com' }; function global:Start-Sleep { }
+$global:v4Log = New-Object System.Collections.Generic.List[string]; function global:Write-AsoLog { param($Message, $Level) $global:v4Log.Add([string]$Message) }
+$global:v4Calls = New-Object System.Collections.Generic.List[string]; $global:v4Plan = @{}; $global:v4Get = $null; $global:v4Tmo = @{}
+function global:Invoke-RestMethod {
+    param($Method, $Uri, $Headers, $Body, $ContentType, $TimeoutSec, $ErrorAction)
+    $n = ([Text.Encoding]::UTF8.GetString($Body) | ConvertFrom-Json).CmdletInput.CmdletName; $global:v4Calls.Add($n); $global:v4Tmo[$n] = $TimeoutSec
+    $q = $global:v4Plan[$n]; if ($q -and $q.Count) { $st = $q[0]; $global:v4Plan[$n] = @($q | Select-Object -Skip 1); if ($st -gt 0) { throw [Microsoft.PowerShell.Commands.HttpResponseException]::new("Response status code $st", [Net.Http.HttpResponseMessage]::new([Net.HttpStatusCode]$st)) } }
+    if ($n -like 'Get-*') { return [pscustomobject]@{ value = @($global:v4Get) } }
+    [pscustomobject]@{ value = @() }
+}
+$v4T = [pscustomobject]@{ TenantId = '99999999-aaaa-4aaa-8aaa-00000000000d'; DisplayName = 'V4 Test'; Source = 'Direct' }
+# a) timed out, Microsoft shows PendingDeletion -> 'PendingDeletion:' (never sent again)
+$global:v4Calls.Clear(); $global:v4Plan = @{ 'Remove-DlpCompliancePolicy' = @(502) }; $global:v4Get = [pscustomobject]@{ Name = 'P'; Mode = 'PendingDeletion' }
+$v4a = ''; try { Invoke-AsoComplianceCmd -Tenant $v4T -Cmdlet 'Remove-DlpCompliancePolicy' -Params @{ Identity = 'P' } } catch { $v4a = $_.Exception.Message }
+$v4aOk = $v4a -match '^PendingDeletion' -and ($global:v4Calls -join ',') -eq 'Remove-DlpCompliancePolicy,Get-DlpCompliancePolicy' -and $global:v4Tmo['Remove-DlpCompliancePolicy'] -eq 90 -and $global:v4Tmo['Get-DlpCompliancePolicy'] -eq 180
+# b) timed out, the object is gone (404) -> success, logged
+$global:v4Calls.Clear(); $global:v4Log.Clear(); $global:v4Plan = @{ 'Remove-DlpCompliancePolicy' = @(502); 'Get-DlpCompliancePolicy' = @(404) }
+$v4b = ''; try { Invoke-AsoComplianceCmd -Tenant $v4T -Cmdlet 'Remove-DlpCompliancePolicy' -Params @{ Identity = 'P' } } catch { $v4b = $_.Exception.Message }
+$v4bOk = -not $v4b -and ($global:v4Log -join ' ') -match 'treated as removed' -and @($global:v4Calls | Where-Object { $_ -eq 'Remove-DlpCompliancePolicy' }).Count -eq 1
+# c) timed out, still there (not pending) -> the 'may still have been carried out' error after 3 checks, removal not repeated
+$global:v4Calls.Clear(); $global:v4Plan = @{ 'Remove-DlpCompliancePolicy' = @(502) }; $global:v4Get = [pscustomobject]@{ Name = 'P'; Mode = 'Enable' }
+$v4c = ''; try { Invoke-AsoComplianceCmd -Tenant $v4T -Cmdlet 'Remove-DlpCompliancePolicy' -Params @{ Identity = 'P' } } catch { $v4c = $_.Exception.Message }
+$v4cOk = $v4c -match 'may still have been carried out' -and @($global:v4Calls | Where-Object { $_ -eq 'Get-DlpCompliancePolicy' }).Count -eq 3 -and @($global:v4Calls | Where-Object { $_ -eq 'Remove-DlpCompliancePolicy' }).Count -eq 1
+Remove-Item function:Invoke-RestMethod -ErrorAction SilentlyContinue
+# d) the removal script: every item announced before it is sent (log + progress file), PendingDeletion -> 'Deleting', progress file gone at the end
+$v4In = Join-Path $pvDir 'v4-in.json'; $v4Res = Join-Path $pvDir 'v4-res.json'; $v4Bk = Join-Path $pvDir 'v4-bk.json'; Remove-Item $v4Res, "$v4Res.progress", $v4Bk -Force -ErrorAction SilentlyContinue
+Set-Content -LiteralPath $v4In -Value (ConvertTo-Json -Depth 4 -InputObject @(@{ kind = 'DLP policy'; name = 'P1'; identity = 'P1' }, @{ kind = 'DLP policy'; name = 'P2'; identity = 'P2' })) -Encoding UTF8
+$global:v4Prog = @()
+$v4Stub = @'
+function Get-DlpCompliancePolicy { param($Identity) $global:v4Prog += [string](Get-Content -LiteralPath ($global:v4ResPath + '.progress') -Raw -ErrorAction SilentlyContinue); [pscustomobject]@{ Name = $Identity } }
+function Get-DlpComplianceRule { param($Policy, $ErrorAction) }
+function Remove-DlpCompliancePolicy { param($Identity, $Confirm) if ($Identity -eq 'P1') { throw 'PendingDeletion: Microsoft accepted the deletion and is still processing it (the request answered HTTP 0).' } }
+'@
+$global:v4ResPath = $v4Res; $global:v4Log.Clear()
+$v4Job = New-AsoPurviewRemoveCommand -Tenant $pvT -InFile $v4In -ResultFile $v4Res -BackupFile $v4Bk -WhatIf $false; $v4dErr = ''
+try { & ([scriptblock]::Create($v4Stub + "`n" + $v4Job.Body)) *> $null } catch { $v4dErr = $_.Exception.Message }
+$v4r = @{}; if (Test-Path $v4Res) { foreach ($x in @(Get-Content $v4Res -Raw | ConvertFrom-Json)) { $v4r[[string]$x.Name] = $x } }
+$v4dOk = -not $v4dErr -and $v4r['P1'].Outcome -eq 'Deleting' -and $v4r['P2'].Outcome -eq 'Deleted' -and -not (Test-Path "$v4Res.progress") -and ($global:v4Prog -join '|') -match 'Removing DLP policy: P1 \(1 of 2\)' -and ($global:v4Prog -join '|') -match 'P2 \(2 of 2\)' -and ($global:v4Log -join '|') -match 'Purview .*Removing DLP policy: P2 \(2 of 2\)'
+foreach ($f in @($v4Save.Keys)) { Remove-Item "function:global:$f" -ErrorAction SilentlyContinue; Remove-Item "function:$f" -ErrorAction SilentlyContinue; if ($v4Save[$f]) { Set-Item "function:global:$f" -Value $v4Save[$f].ScriptBlock } }
+$v4List = New-AsoPurviewListCommand -Tenant $pvT -OutFile (Join-Path $pvDir 'v4-list.json') -All
+$v4eOk = $v4List.Body -notmatch 'AdminAuditLogConfig|audit log status' -and $v4List.Body -match '\$areaTotal = 8\b'
+$v4Ui = Get-Content (Join-Path $root 'src/Web/app.js') -Raw
+$v4fOk = $v4Ui -match 'pvRunText\(pend, prog, t1\)' -and $v4Ui -match 'W\.pvReading' -and $v4Ui -match "filter\(function \(r\) \{ return !r\.preview; \}\)" -and (Get-Content (Join-Path $root 'src/Server/Api.ps1') -Raw) -match 'progress = @\(\$progress\)'
+Write-Host ("Purview delete 1.1.14: timeout + PendingDeletion -> pending (90 s removal timeout)={0}; timeout + gone -> removed={1}; timeout + still there -> error, not re-sent={2}; script shows each item + Deleting outcome={3} {4}; audit log not listed={5}; UI progress / no early 'Nothing found'={6}" -f $v4aOk, $v4bOk, $v4cOk, $v4dOk, $v4dErr, $v4eOk, $v4fOk)
+if (-not ($v4aOk -and $v4bOk -and $v4cOk -and $v4dOk -and $v4eOk -and $v4fOk)) { Write-Host '  Purview delete 1.1.14 check FAILED' -ForegroundColor Red; $fail++ }
+# ---- 1.1.14: Exchange Online and Defender for Office 365 are two sections; Exchange sign-in asked before reading; Defender for Endpoint approval ----
+$v5Inv = @(Get-AsoInventoryTypes)
+$v5Exo = @($v5Inv | Where-Object section -eq 'Exchange' | ForEach-Object id) | Sort-Object; $v5Mdo = @($v5Inv | Where-Object section -eq 'MDO' | ForEach-Object id) | Sort-Object
+$v5aOk = ($v5Exo -join ',') -eq 'ExoInboundConnector,ExoOutboundConnector,ExoRemoteDomain,ExoTransportRule' -and $v5Mdo.Count -eq 7 -and @($v5Inv | Where-Object { $_.id -like 'AppProtection*' -and $_.section -ne 'Intune' }).Count -eq 0 -and
+    @($v5Inv | Where-Object { $_.id -like 'Exo*' } | Where-Object { (Get-AsoExoArea $_.id) -ne $(if ($_.section -eq 'MDO') { 'Defender for Office 365' } else { 'Exchange Online' }) }).Count -eq 0 -and (Get-AsoExoArea 'ExoDkim') -eq 'Defender for Office 365' -and (Get-AsoExoArea 'ExoOrganization') -eq 'Exchange Online'
+$v5bOk = $v4Ui -match "\['Exchange', 'Exchange Online'\], \['MDO', 'Defender for Office 365'\]" -and $v4Ui -notmatch "Exchange / Defender for Office 365'\]" -and $v4Ui -match "\['Intune', 'Intune \(all categories\)'\]"
+$v5h1 = Get-AsoErrText ([pscustomobject]@{ Exception = [Exception]::new("NotSignedIn: there is no Purview sign-in for 'X'.") }); $v5h2 = Get-AsoErrText ([pscustomobject]@{ Exception = [Exception]::new("NotSignedIn: Azure is not connected for 'X'.") })
+$v5cOk = $v5h1 -match 'Exchange / Purview sign-in' -and $v5h1 -notmatch 'Hint: deploy again' -and $v5h2 -match 'sign in when asked'
+$apiF = Join-Path $root 'src/Server/Api.ps1'; $script:ExoAsked = @{}; & $fx 'New-AsoNeedExoSignIn' $apiF
+$v5Save = Get-Item function:Get-AsoIppsToken -ErrorAction SilentlyContinue; function global:Get-AsoIppsToken { param($Tenant, $Resource) $null }
+$v5T = [pscustomobject]@{ TenantId = '99999999-aaaa-4aaa-8aaa-00000000000e'; DisplayName = 'V5 Test'; Source = 'Direct' }; $v5D = [pscustomobject]@{ TenantId = '99999999-aaaa-4aaa-8aaa-00000000000f'; DisplayName = 'Demo'; Source = 'Demo' }
+$v5n1 = New-AsoNeedExoSignIn @($v5T, $v5D); $v5n2 = New-AsoNeedExoSignIn @($v5T)
+Remove-Item function:global:Get-AsoIppsToken -ErrorAction SilentlyContinue; if ($v5Save) { Set-Item function:global:Get-AsoIppsToken -Value $v5Save.ScriptBlock }
+$v5dOk = $v5n1.needsPurviewSignIn -and @($v5n1.tenantIds).Count -eq 1 -and $v5n1.tenantIds[0] -eq $v5T.TenantId -and $null -eq $v5n2
+# MDE approval: Microsoft's consent screen (prompt=consent) for the read app, then the change app, Ti.ReadWrite only; cached Defender tokens dropped
+$v5Sv = @{}; foreach ($f in 'Invoke-AsoBrowserSignIn', 'Close-AsoBrowserTab', 'ConvertFrom-AsoJwt', 'Write-AsoLog') { $v5Sv[$f] = Get-Item "function:$f" -ErrorAction SilentlyContinue }
+$global:v5Si = New-Object System.Collections.Generic.List[object]
+function global:Invoke-AsoBrowserSignIn { param($ClientId, $Scopes, $Authority, $LoginHint, $Prompt, $StepTitle, $StepText, [switch]$HoldTab, [switch]$UseTab) $global:v5Si.Add([pscustomobject]@{ C = $ClientId; S = ($Scopes -join ' '); P = $Prompt; A = $Authority; H = [bool]$HoldTab; U = [bool]$UseTab }); @{ id_token = 'x' } }
+function global:Close-AsoBrowserTab { param($Title, $Lines, $Text) }; function global:ConvertFrom-AsoJwt { param($t) [pscustomobject]@{ preferred_username = 'admin@v5.test' } }; function global:Write-AsoLog { param($Message, $Level) }
+$v5st = Get-AsoAuthState; $v5tid = $v5T.TenantId; $v5st.Tokens["Graph|$v5tid|mde"] = @{ AccessToken = 'old' }; $v5st.Tokens["GraphWrite|$v5tid|mdewrite"] = @{ AccessToken = 'old' }; $v5st.Tokens["Graph|$v5tid|graph"] = @{ AccessToken = 'keep' }
+$v5who = Grant-AsoMdeConsent -Tenant $v5T
+foreach ($f in @($v5Sv.Keys)) { Remove-Item "function:global:$f" -ErrorAction SilentlyContinue; if ($v5Sv[$f]) { Set-Item "function:global:$f" -Value $v5Sv[$f].ScriptBlock } }
+$v5eOk = $global:v5Si.Count -eq 2 -and @($global:v5Si | Where-Object { $_.P -ne 'consent' -or $_.S -ne 'https://api.securitycenter.microsoft.com/Ti.ReadWrite' -or $_.A -ne $v5tid }).Count -eq 0 -and $global:v5Si[0].C -eq (Get-AsoClientId 'Graph') -and $global:v5Si[1].C -eq (Get-AsoClientId 'GraphWrite') -and $global:v5Si[0].H -and $global:v5Si[1].U -and
+    -not $v5st.Tokens.ContainsKey("Graph|$v5tid|mde") -and -not $v5st.Tokens.ContainsKey("GraphWrite|$v5tid|mdewrite") -and $v5st.Tokens.ContainsKey("Graph|$v5tid|graph") -and $v5who -eq 'admin@v5.test'
+$v5st.Tokens.Remove("Graph|$v5tid|graph")
+# the GUI button appears for both Defender for Endpoint permission messages (the JS pattern is checked against the server texts)
+$v5rx = [regex]::Match($v4Ui, 'var MDE_CONSENT_RX = /([^\n]+)/;').Groups[1].Value
+$v5m1 = [regex]::Match((Get-Content (Join-Path $root 'src/Core/Auth.ps1') -Raw), 'AADSTS65001\|consent_required\|AADSTS90094''\) \{ "([^"]+)"').Groups[1].Value; $v5m2 = [regex]::Match((Get-Content (Join-Path $root 'src/Integrations/Defender.ps1') -Raw), 'access denied by Defender for Endpoint \(403\)[^"]+').Value
+$v5fOk = $v5rx -and $v5m1 -match $v5rx -and $v5m2 -match $v5rx -and $v5m1 -match 'Approve Defender for Endpoint access' -and $v4Ui -match "api\('POST', 'mde/consent'" -and (Get-Content $apiF -Raw) -match "'POST mde/consent' \{ return Api-MdeConsent"
+Write-Host ("Sections 1.1.14: Exchange Online / Defender for Office 365 split (app protection stays in Intune)={0}; GUI tabs={1}; Exchange sign-in hint={2}; Exchange sign-in asked before reading, once={3}; Defender for Endpoint consent (2 steps, consent screen, Ti.ReadWrite, tokens dropped)={4}; button shown for the permission texts={5}" -f $v5aOk, $v5bOk, $v5cOk, $v5dOk, $v5eOk, $v5fOk)
+if (-not ($v5aOk -and $v5bOk -and $v5cOk -and $v5dOk -and $v5eOk -and $v5fOk)) { Write-Host '  sections 1.1.14 check FAILED' -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

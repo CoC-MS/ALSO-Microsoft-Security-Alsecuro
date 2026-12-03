@@ -136,6 +136,10 @@ function ConvertFrom-AsoLabelActions($Item) {
 function ConvertTo-AsoPvRightsString($v) { if ($v -is [string]) { return $v }; (@($v) | ForEach-Object { "$([string]$_['Identity']):$([string]$_['Rights'])" }) -join ';' }
 function ConvertTo-AsoRawValue($v) { if ($null -eq $v) { return $null }; if ($v -is [string] -or $v -is [ValueType]) { return $v }; try { , ($v | ConvertTo-Json -Depth 20 -Compress | ConvertFrom-Json -AsHashtable) } catch { [string]$v } }
 
+function Get-AsoExoArea([string]$Id) {
+    # Exchange (Exo*) types belong to two products: email threat protection (anti-spam / phish / malware, Safe Links / Attachments, quarantine, presets, DKIM) is Defender for Office 365; the rest is Exchange Online
+    if ($Id -match '^Exo(Default)?(AntiSpam|OutboundSpam|AntiPhish|AntiMalware|Malware|SafeLinks|SafeAttachment|Quarantine|AtpGlobal|Preset|ConnectionFilter|Dkim)') { 'Defender for Office 365' } else { 'Exchange Online' }
+}
 function Test-AsoExtType($Type) { $Type -and $Type.PSObject.Properties['Transport'] -and [string]$Type.Transport -in 'exo', 'mde', 'gx' }
 function Get-AsoExoNotAvailable([string]$Text) {
     # Microsoft's answer when the tenant has no licence for the cmdlet (for example no Defender for Office 365)

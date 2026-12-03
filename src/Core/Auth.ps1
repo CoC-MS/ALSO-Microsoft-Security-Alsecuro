@@ -872,7 +872,7 @@ function Get-AsoToken {
             if ($Resource -in 'mde', 'mdewrite') {
                 # Defender for Endpoint is optional: a refusal never marks the Microsoft 365 sign-in as expired or the customer as 'needs consent'
                 $why = if ($detail -match 'AADSTS500011|AADSTS650057') { 'Defender for Endpoint is not set up in this tenant (no Defender for Endpoint / Defender for Business licence, or it was never opened in security.microsoft.com).' }
-                elseif ($detail -match 'AADSTS65001|consent_required|AADSTS90094') { "the ALSecuro app has no Defender for Endpoint permission in this customer yet. ALSecuro asks to update its apps the next time you use this feature (they then ask for 'Ti.ReadWrite'); then sign in to this customer again." }
+                elseif ($detail -match 'AADSTS65001|consent_required|AADSTS90094') { "Defender for Endpoint has not been approved for ALSecuro in this customer yet. Press 'Approve Defender for Endpoint access' - an administrator of the customer approves 'Ti.ReadWrite' (custom indicators) on Microsoft's consent screen - then press Read again." }
                 elseif ($detail -match 'invalid_grant|interaction_required|AADSTS(50076|50079|50173|700082)') { 'the sign-in has to be renewed (Re-authenticate).' }
                 else { "Microsoft refused the Defender for Endpoint sign-in ($(if ($detail.Length -gt 160) { $detail.Substring(0, 160) } else { $detail }))." }
                 throw "MdeNotAvailable: $why"
@@ -1050,6 +1050,26 @@ function Grant-AsoConsent {
     $state.Tokens["$Kind|$tid|$res"] = @{ AccessToken = $tok.access_token; Expires = (Get-Date).AddSeconds([int]$tok.expires_in - 120) }
     $state.NeedsConsent.Remove($tid); $state.NeedsReauth.Remove("$Kind|$tid"); if ($Kind -eq 'Graph') { Save-AsoTokenCache }
     Write-AsoLog "Access granted for tenant $tid ($Kind) by $($id.preferred_username)"
+}
+
+$script:AsoMdeConsentScope = 'https://api.securitycenter.microsoft.com/Ti.ReadWrite'   # Defender for Endpoint delegated permission for custom indicators (list, create, delete)
+function Grant-AsoMdeConsent {
+    <# Microsoft's own consent screen, in the browser, for Defender for Endpoint custom indicators ('Ti.ReadWrite') - for ALSecuro's read app and then its
+       change app, in ONE browser tab. An administrator of the customer must approve it; nothing is approved without that screen. Afterwards the Defender
+       tokens are requested again with the existing sign-in. Returns the account that approved. #>
+    param([Parameter(Mandatory)]$Tenant)
+    $state = Get-AsoAuthState; $tid = ([string]$Tenant.TenantId).ToLowerInvariant(); $who = ''
+    try {
+        $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Graph') -Scopes @($script:AsoMdeConsentScope) -Authority $tid -LoginHint ([string]$Tenant.SignedInAs) -Prompt 'consent' -HoldTab -StepTitle 'Step 1 of 2 done' -StepText 'Defender for Endpoint approved for reading. Continue with step 2 (making changes) in this tab.'
+        $id = ConvertFrom-AsoJwt $tok.id_token; $who = [string]$id.preferred_username
+        [void](Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'GraphWrite') -Scopes @($script:AsoMdeConsentScope) -Authority $tid -LoginHint $who -Prompt 'consent' -UseTab)
+        Close-AsoBrowserTab -Title 'Defender for Endpoint approved' -Text 'Go back to ALSecuro and press Read again: custom indicators can now be read, imported and deleted for this customer.'
+    } catch { Close-AsoBrowserTab -Title 'Defender for Endpoint was not approved' -Text 'Go back to ALSecuro. Nothing was changed.'; throw }
+    # forget the Defender tokens and refusals of this customer: the next call asks Microsoft again and gets the approved permission
+    foreach ($k in @($state.Tokens.Keys | Where-Object { $_ -match "^(Graph|GraphWrite)\|$([regex]::Escape($tid))\|mde" })) { $state.Tokens.Remove($k) }
+    if ($script:AsoTokFail) { foreach ($k in @($script:AsoTokFail.Keys | Where-Object { $_ -like "$tid|mde*" })) { $script:AsoTokFail.Remove($k) } }
+    Write-AsoLog "Defender for Endpoint (custom indicators) approved for tenant $tid by $who" 'INFO'
+    $who
 }
 
 function Connect-AsoAzureWrite {

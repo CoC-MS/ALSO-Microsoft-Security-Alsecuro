@@ -65,6 +65,23 @@ function Find-AsoCcCreated {
     try { $o = @(Invoke-AsoComplianceCmd -Tenant $Tenant -Cmdlet "Get-$($Matches[1])" -Params @{ Identity = $name }); if ($o.Count) { return $o[0] } } catch { }
     $null
 }
+function Test-AsoCcRemoved {
+    <# After a timeout / server error on Remove-X -Identity I: asks Get-X -Identity I (up to 3 times, 15 s apart).
+       'gone' = it no longer exists; 'pending' = Microsoft shows it as PendingDeletion; '' = still there or unknown (then the caller reports the error). Never re-sends the removal. #>
+    param($Tenant, [string]$Cmdlet, [hashtable]$Params)
+    if ($Cmdlet -notmatch '^Remove-(.+)$') { return '' }
+    $get = "Get-$($Matches[1])"; $id = if ($Params -and $Params.ContainsKey('Identity')) { [string]$Params['Identity'] } else { '' }
+    if (-not $id) { return '' }
+    foreach ($i in 1..3) {
+        $o = $null
+        try { $o = @(Invoke-AsoComplianceCmd -Tenant $Tenant -Cmdlet $get -Params @{ Identity = $id }) }
+        catch { if ([string]$_.Exception.Message -match "couldn't be found|could not be found|not found|doesn't exist|does not exist|ManagementObjectNotFound") { return 'gone' }; return '' }
+        if (-not $o.Count) { return 'gone' }
+        if (@($o[0].Mode, $o[0].DistributionStatus) | Where-Object { [string]$_ -match 'PendingDeletion' }) { return 'pending' }
+        if ($i -lt 3) { Start-Sleep -Seconds 15 }
+    }
+    ''
+}
 function Invoke-AsoComplianceCmd {
     <# Runs ONE cmdlet through the admin API and returns its output objects (all pages). Throws Microsoft's error text. #>
     param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)][string]$Cmdlet, [hashtable]$Params = @{})
@@ -87,12 +104,14 @@ function Invoke-AsoComplianceCmd {
     $ProgressPreference = 'SilentlyContinue'
     # reads may be retried freely; a create / change / delete is only re-sent when Microsoft says it did NOT process it (429 = throttled, 401 = token refused)
     $isRead = Test-AsoCcReadCmdlet $Cmdlet; $reauth = $false
+    # a removal that takes longer than 90 s is checked with a read instead of waiting the full 3 minutes (Microsoft finishes it in the background)
+    $tmo = if ($Cmdlet -like 'Remove-*') { 90 } else { 180 }
     while ($uri) {
         $r = $null; $try = 0
         while ($true) {
             $try++
             $sw = [Diagnostics.Stopwatch]::StartNew()
-            try { $r = Invoke-RestMethod -Method Post -Uri $uri -Headers $h -Body ([Text.Encoding]::UTF8.GetBytes($body)) -ContentType 'application/json; charset=utf-8' -TimeoutSec 180 -ErrorAction Stop; Add-AsoApiMetric -Uri "$uri/$Cmdlet" -Method 'POST' -Status 200 -Ms $sw.ElapsedMilliseconds -Retries ($try - 1) -TenantId $tid; if ($sw.Elapsed.TotalSeconds -gt 20) { Write-AsoLog "Slow admin API call: $Cmdlet took $([int]$sw.Elapsed.TotalSeconds) s for $($Tenant.DisplayName)" 'INFO' }; break }
+            try { $r = Invoke-RestMethod -Method Post -Uri $uri -Headers $h -Body ([Text.Encoding]::UTF8.GetBytes($body)) -ContentType 'application/json; charset=utf-8' -TimeoutSec $tmo -ErrorAction Stop; Add-AsoApiMetric -Uri "$uri/$Cmdlet" -Method 'POST' -Status 200 -Ms $sw.ElapsedMilliseconds -Retries ($try - 1) -TenantId $tid; if ($sw.Elapsed.TotalSeconds -gt 20) { Write-AsoLog "Slow admin API call: $Cmdlet took $([int]$sw.Elapsed.TotalSeconds) s for $($Tenant.DisplayName)" 'INFO' }; break }
             catch {
                 $st = 0; try { $st = [int]$_.Exception.Response.StatusCode } catch { }
                 # HTTP 500 is also how the admin API answers ordinary cmdlet errors ("couldn't be found"): only retry what looks temporary
@@ -111,11 +130,14 @@ function Invoke-AsoComplianceCmd {
                 if ($st -eq 401) { (Get-AsoAuthState).Tokens.Remove("Ipps|$tid|$(if ($exo) { 'exo' } else { 'ipps' })") }
                 if (-not $isRead -and ($st -eq 0 -or $st -ge 500)) {
                     # the request may have been carried out before the error: a New-* is checked by name, so a created object is reported (and recorded for Undo), never re-created
+                    $gone = Test-AsoCcRemoved -Tenant $Tenant -Cmdlet $Cmdlet -Params $Params
+                    if ($gone -eq 'gone') { Write-AsoLog "$Cmdlet answered HTTP $st for $($Tenant.DisplayName), but a check shows the object is gone - treated as removed." 'WARN'; return }
+                    if ($gone -eq 'pending') { Write-AsoLog "$Cmdlet answered HTTP $st for $($Tenant.DisplayName); Microsoft shows the object as PendingDeletion." 'WARN'; throw "PendingDeletion: Microsoft accepted the deletion and is still processing it (the request answered HTTP $st)." }
                     $found = Find-AsoCcCreated -Tenant $Tenant -Cmdlet $Cmdlet -Params $Params
                     if ($found) { Write-AsoLog "$Cmdlet answered HTTP $st for $($Tenant.DisplayName), but the object exists - treated as created." 'WARN'; return $found }
                     throw ("$Cmdlet failed (HTTP $st): " + (Get-AsoCcErrText $_) + ' The change may still have been carried out - check before running it again.')
                 }
-                throw ("$Cmdlet failed: " + (Get-AsoCcErrText $_))
+                throw ("$Cmdlet failed$(if ($st -eq 404) { ' (HTTP 404 - not found)' }): " + (Get-AsoCcErrText $_))
             }
         }
         if ($null -eq $r) { break }

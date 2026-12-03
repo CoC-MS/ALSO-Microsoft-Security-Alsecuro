@@ -225,7 +225,6 @@ if ($all) {
     Read-Area 'retention labels' { foreach ($o in @(Get-ComplianceTag)) { Add-Item 'Retention label' $o ([string]$o.RetentionAction) } }
     Read-Area 'Insider Risk policies' { foreach ($o in @(Get-InsiderRiskPolicy)) { Add-Item 'Insider Risk policy' $o ([string]$(if ($o.Enabled -eq $false) { 'Disabled' } else { 'Enabled' })) ([string]$o.InsiderRiskScenario) } }
     Read-Area 'communication compliance policies' { foreach ($o in @(Get-SupervisoryReviewPolicyV2)) { Add-Item 'Communication compliance policy' $o ([string]$(if ($o.Enabled -eq $false) { 'Disabled' } else { 'Enabled' })) } }
-    Read-Area 'audit log status' { $c = Get-AdminAuditLogConfig; $on = [bool]$c.UnifiedAuditLogIngestionEnabled; Add-Item 'Audit log status' $c ([string]$(if ($on) { 'Enabled' } else { 'DISABLED' })) ('Unified audit log ingestion is ' + $(if ($on) { 'on' } else { 'OFF - turn it on in Purview > Audit' })) $true 'Unified audit log ingestion' }
     $ai = @($items | Where-Object { $_.kind -eq 'DSPM for AI policy' }).Count
     $items.Add([pscustomobject]@{ kind = 'DSPM for AI status'; name = 'DSPM for AI / Copilot DLP policies'; identity = ''; guid = ''; info = ($ai.ToString() + ' policy/policies found'); managed = $false; state = $(if ($ai) { 'Present' } else { 'None' }); readonly = $true })
 }
@@ -233,7 +232,7 @@ Save-Out
 Remove-Item -LiteralPath '__OUT__.progress' -Force -ErrorAction SilentlyContinue
 Write-Host ("Found {0} object(s). ALSecuro reads this list now." -f $items.Count) -ForegroundColor Green
 '@
-    $body = $body.Replace('__ALL__', $(if ($All) { '$true' } else { '$false' })).Replace('__TOTAL__', $(if ($All) { '9' } else { '5' })).Replace('__TAG__', $script:AsoPurviewTag).Replace('__OUT__', (ConvertTo-AsoPsQuotedContent $OutFile))
+    $body = $body.Replace('__ALL__', $(if ($All) { '$true' } else { '$false' })).Replace('__TOTAL__', $(if ($All) { '8' } else { '5' })).Replace('__TAG__', $script:AsoPurviewTag).Replace('__OUT__', (ConvertTo-AsoPsQuotedContent $OutFile))
     $body = (($body -split "`r?`n") -join "`n")
     $conn = Get-AsoPurviewSessionConnect $Tenant $upn
     [pscustomobject]@{ Title = "ALSecuro - Purview: read $(if ($All) { 'everything that exists' } else { 'what ALSO deployed' }) - $($Tenant.DisplayName)"; Body = $body.Replace('# __CONNECT__', ''); Command = (@($pre.Lines) + $body.Replace('# __CONNECT__', $conn)) -join "`n"; WorkingDirectory = $root; Log = (Get-AsoPurviewLogFile 'list' $Tenant.TenantId); Kind = 'list'; Tenant = $Tenant }
@@ -262,8 +261,16 @@ $order = @{ 'DLP policy' = 1; 'DSPM for AI policy' = 1; 'Auto-labeling policy' =
 $results = New-Object System.Collections.Generic.List[object]; $backup = New-Object System.Collections.Generic.List[object]
 # the JSON copy is written BEFORE every removal (not only at the end): a run that stops part-way still has the copy of everything it removed
 function Save-Backup { if ($backup.Count) { ConvertTo-Json -InputObject $backup.ToArray() -Depth 6 | Set-Content -LiteralPath '__BACKUP__' -Encoding UTF8 } }
-foreach ($t in @($todo | Sort-Object { $order[$_.kind] }, { if ($_.parent) { 0 } else { 1 } })) {
+$sorted = @($todo | Sort-Object { $order[$_.kind] }, { if ($_.parent) { 0 } else { 1 } }); $stepNo = 0; $runStart = Get-Date
+function Show-Step([string]$text) {
+    # every item is announced BEFORE Microsoft is asked: the Delete window and the activity log show what is being worked on, even when one call takes minutes
+    try { Set-Content -LiteralPath '__RES__.progress' -Value ("{0} - {1} s so far" -f $text, [int]((Get-Date) - $runStart).TotalSeconds) -Encoding UTF8 } catch { }
+    Write-Host $text
+    if (Get-Command Write-AsoLog -ErrorAction SilentlyContinue) { Write-AsoLog ('Purview __TENANT__: ' + $text) 'INFO' }
+}
+foreach ($t in $sorted) {
     $r = [ordered]@{ Type = $t.kind; Name = $t.name; Outcome = ''; Detail = '' }
+    $stepNo++; Show-Step ("{0} {1}: {2} ({3} of {4})" -f $(if ($whatIf) { 'Checking' } else { 'Removing' }), $t.kind, $t.name, $stepNo, $sorted.Count)
     try {
         if ($t.kind -eq 'Sensitivity label') {
             $pub = Get-PubLabels; $in = @(); foreach ($k in @(([string]$t.name), ([string]$t.identity), ([string]$t.guid)) | Where-Object { $_ }) { $in += @($pub[$k.ToLowerInvariant()]) }
@@ -287,16 +294,21 @@ foreach ($t in @($todo | Sort-Object { $order[$_.kind] }, { if ($_.parent) { 0 }
             }
             $r.Outcome = 'Deleted'; $r.Detail = 'Removed (a JSON copy is saved to __BACKUP__)'
         }
-    } catch { $r.Outcome = 'Failed'; $r.Detail = $_.Exception.Message; if ($t.kind -in 'Sensitivity label', 'Retention label' -and $r.Detail -match 'publish|in use|pending|policy') { $r.Detail += ' - the policy that published it may still be being deleted at Microsoft; run Delete again in a few minutes.' } }
+    } catch {
+        $r.Outcome = 'Failed'; $r.Detail = $_.Exception.Message
+        # the request timed out but Microsoft shows the object as being deleted: not a failure, and never sent again
+        if ($r.Detail -match '^PendingDeletion') { $r.Outcome = 'Deleting'; $r.Detail = 'Microsoft accepted the deletion and is still processing it (the request itself timed out). It disappears from Purview by itself - check again in a few minutes; do not delete it again.' }
+        elseif ($t.kind -in 'Sensitivity label', 'Retention label' -and $r.Detail -match 'publish|in use|pending|policy') { $r.Detail += ' - the policy that published it may still be being deleted at Microsoft; run Delete again in a few minutes.' } }
     Write-Host ("{0,-9} {1}: {2}" -f $r.Outcome, $t.kind, $t.name)
     $results.Add([pscustomobject]$r)
 }
 if ($backup.Count) { ConvertTo-Json -InputObject $backup.ToArray() -Depth 6 | Set-Content -LiteralPath '__BACKUP__' -Encoding UTF8 }
 ConvertTo-Json -InputObject $results.ToArray() -Depth 4 | Set-Content -LiteralPath '__RES__' -Encoding UTF8
+Remove-Item -LiteralPath '__RES__.progress' -Force -ErrorAction SilentlyContinue
 Write-Host 'Done - ALSecuro reads the result now. Note: labels that are still published or in use cannot be removed until their policy is gone.' -ForegroundColor Green
 '@
     $conn = Get-AsoPurviewSessionConnect $Tenant $upn
-    $body = $body.Replace('__WHATIF__', $(if ($WhatIf) { '$true' } else { '$false' })).Replace('__IN__', (ConvertTo-AsoPsQuotedContent $InFile)).Replace('__RES__', (ConvertTo-AsoPsQuotedContent $ResultFile)).Replace('__BACKUP__', (ConvertTo-AsoPsQuotedContent $BackupFile))
+    $body = $body.Replace('__WHATIF__', $(if ($WhatIf) { '$true' } else { '$false' })).Replace('__IN__', (ConvertTo-AsoPsQuotedContent $InFile)).Replace('__RES__', (ConvertTo-AsoPsQuotedContent $ResultFile)).Replace('__BACKUP__', (ConvertTo-AsoPsQuotedContent $BackupFile)).Replace('__TENANT__', (ConvertTo-AsoPsQuotedContent ([string]$Tenant.DisplayName -replace '[<>&"'']', '')))
     [pscustomobject]@{ Title = "ALSecuro - Purview $(if ($WhatIf) { 'removal preview' } else { 'removal' }) - $($Tenant.DisplayName)"; Body = $body.Replace('# __CONNECT__', ''); Command = (@($pre.Lines) + $body.Replace('# __CONNECT__', $conn)) -join "`n"; WorkingDirectory = $root; Log = (Get-AsoPurviewLogFile 'remove' $Tenant.TenantId); Kind = 'remove'; Tenant = $Tenant }
 }
 

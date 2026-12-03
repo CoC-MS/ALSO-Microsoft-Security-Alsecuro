@@ -34,7 +34,7 @@ function Invoke-AsoMde {
             if (($sc -eq 0 -or $sc -eq 404 -and $detail -notmatch 'indicator') -and $hostIdx -lt $script:AsoMdeHosts.Count - 1 -and $Path -notmatch '^https://') { $hostIdx++; continue }
             if ($sc -in 429, 500, 502, 503, 504 -and $try -lt 5) { $wait = 5 * $try; try { $ra = [int]$_.Exception.Response.Headers.RetryAfter.Delta.TotalSeconds; if ($ra -gt 0) { $wait = [math]::Min(60, $ra) } } catch { }; Start-Sleep -Seconds $wait; continue }
             if ($sc -eq 401 -or ($sc -eq 403 -and $detail -match '(?i)not.*onboard|no.*license|tenant.*not.*(found|provisioned)|InvalidTenant')) { throw "MdeNotAvailable: Defender for Endpoint is not available in this tenant ($sc - no Defender for Endpoint / Defender for Business licence, or it was never set up)." }
-            if ($sc -eq 403) { throw "MdeNotAvailable: access denied by Defender for Endpoint (403). The signed-in admin needs the Security Administrator role (GDAP) and the ALSecuro apps need the Defender for Endpoint permission (ALSecuro asks to update its apps the next time you use this feature)." }
+            if ($sc -eq 403) { throw "MdeNotAvailable: access denied by Defender for Endpoint (403). The signed-in admin needs the Security Administrator role (GDAP), and the ALSecuro apps need the Defender for Endpoint permission (press 'Approve Defender for Endpoint access' - an administrator of the customer approves it on Microsoft's consent screen - then try again)." }
             $msg = $detail; try { $e = $detail | ConvertFrom-Json; if ($e.error.message) { $msg = [string]$e.error.message } } catch { }
             throw "Defender for Endpoint API $Method $Path failed ($sc): $(if ($msg) { $msg } else { $_.Exception.Message })"
         }
