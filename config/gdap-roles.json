@@ -52,9 +52,9 @@
    "note": "Microsoft requires this role to change the authorization policy; there is no narrower role."
   },
   {
-   "feature": "Break-glass accounts (Global Administrator assignment, restricted admin unit)",
+   "feature": "Break-glass accounts (Global Administrator assignment)",
    "roles": "Privileged Role Administrator + User Administrator",
-   "note": "User Administrator creates the accounts; assigning Global Administrator and creating a restricted-management admin unit always needs Privileged Role Administrator."
+   "note": "User Administrator creates the accounts; assigning Global Administrator always needs Privileged Role Administrator."
   },
   {
    "feature": "PIM: authentication context and settings on role activation",

@@ -108,7 +108,9 @@
     Subscription RBAC roles notified for MDC-02 (Owner, Contributor, ServiceAdmin, AccountAdmin).
 
 .PARAMETER DefenderVmSubPlan
-    Sub-plan when enabling Defender for Servers via MDC-01: 'P1' or 'P2'.
+    Sub-plan when enabling Defender for Servers via MDC-01: 'P1' or 'P2'. When it is not given, the
+    interactive run asks for each subscription; -NonInteractive uses defenderVmSubPlan from config/remediation.json.
+    A sub-plan the subscription already has is always kept.
 
 .PARAMETER DefenderStorageSubPlan
     Sub-plan when enabling Defender for Storage via MDC-01: 'DefenderForStorageV2' (default; the classic
@@ -892,6 +894,17 @@ for ($idx = 0; $idx -lt $total; $idx++) {
                 Write-UiLine '  Confirmation not provided; reconfiguration cancelled.' -ForegroundColor DarkYellow
                 $proceed = $false
             }
+        }
+
+        if ($proceed -and -not $NonInteractive -and $ctrl -eq 'MDC-01' -and [string]$finding.ResourceId -match '/pricings/VirtualMachines$' -and -not $PSBoundParameters.ContainsKey('DefenderVmSubPlan')) {
+            # Defender for Servers has two paid plans: the operator chooses (asked per subscription; -DefenderVmSubPlan skips the question)
+            Write-UiLine '  Defender for Servers plan:' -ForegroundColor Cyan
+            Write-UiLine '    [1] Plan 1 - Defender for Endpoint integration, basic protection (lower cost)' -ForegroundColor Gray
+            Write-UiLine '    [2] Plan 2 - Plan 1 plus vulnerability assessment, file integrity monitoring, just-in-time VM access, 500 MB/day Log Analytics allowance' -ForegroundColor Gray
+            Write-UiLine '    A plan this subscription already has is kept.' -ForegroundColor Gray
+            $vmAns = Read-MenuChoice -Prompt '  Choose [1] Plan 1  [2] Plan 2  [C] Cancel' -ValidChoices @('1', '2', 'C')
+            if ($vmAns -eq 'C') { Write-UiLine '  Reconfiguration cancelled.' -ForegroundColor DarkYellow; $proceed = $false }
+            else { $remContext.Options.DefenderVmSubPlan = "P$vmAns" }
         }
 
         if ($proceed) {

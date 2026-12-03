@@ -4,7 +4,7 @@
   "TS-BG": {
    "auto": "breakglass",
    "steps": [
-    "Remediation / Deployment > Guided deployment / remediation > choose the customer > Break-glass accounts: creates the two emergency accounts (svr_ea_01 / svr_ea_02), the exclusion group and a restricted admin unit.",
+    "Remediation / Deployment > Guided deployment / remediation > choose the customer > Break-glass accounts: creates the two emergency accounts (svr_ea_01 / svr_ea_02), the exclusion group ALSO-CA-BreakGlass-Exclude, and assigns Global Administrator permanently.",
     "Store the passwords offline in two separate places and register a FIDO2 key for at least one account."
    ],
    "links": [
@@ -31,7 +31,7 @@
    "steps": [
     "Entra admin center > Enterprise applications > Consent and permissions > Admin consent settings.",
     "Set 'Users can request admin consent to apps they are unable to consent to' to Yes.",
-    "Choose the reviewers (users, groups or roles - for example a small 'App consent reviewers' group), keep e-mail notifications on and let requests expire after 30 days. Save."
+    "Choose the reviewers (users, groups or roles - for example a small 'App consent reviewers' group), keep email notifications on and let requests expire after 30 days. Save."
    ],
    "links": [
     [
@@ -235,7 +235,7 @@
   "TS-XT-IN": {
    "steps": [
     "Entra admin center > External Identities > Cross-tenant access settings > Default settings > Inbound access settings > Edit.",
-    "B2B collaboration: allow only the users / groups and applications you need, or block by default and add the partner organisations under 'Organizational settings'."
+    "B2B collaboration: allow only the users / groups and applications you need, or block by default and add the partner organizations under 'Organizational settings'."
    ],
    "links": [
     [
@@ -246,7 +246,7 @@
   },
   "TS-XT-MFA": {
    "steps": [
-    "Entra admin center > External Identities > Cross-tenant access settings > Organizational settings > add the partner organisation.",
+    "Entra admin center > External Identities > Cross-tenant access settings > Organizational settings > add the partner organization.",
     "Inbound access > Trust settings: tick 'Trust multifactor authentication from Microsoft Entra tenants' only for partners you trust (avoid it in the default settings)."
    ],
    "links": [

@@ -21,9 +21,9 @@ function Get-AsoPackagePolicyPreview {
     $rec = Resolve-AsoPackageTier -Family $f -Profile $profile
     if (-not $rec.Eligible -or -not $rec.Tier) { return [pscustomobject]@{ Available = $false; Tier = ''; Names = @(); Note = "Not covered by this tenant's licence ($($rec.Reason))." } }
     $key = "$($f.id)|$($rec.Tier)|$($rec.Reason)"
-    if (-not $script:AsoPkgDocCache.ContainsKey($key)) { try { $script:AsoPkgDocCache[$key] = New-AsoPackageSnapshot -Family $f -Tier $rec.Tier -ServerTag $(if ($f.serverTag -and $rec.Reason -in 'MDBS', 'MDES', 'DFS') { $rec.Reason } else { '' }) } catch { $script:AsoPkgDocCache[$key] = $null; $err = $_.Exception.Message } }
+    if (-not $script:AsoPkgDocCache.ContainsKey($key)) { try { $script:AsoPkgDocCache[$key] = New-AsoPackageSnapshot -Family $f -Tier $rec.Tier -ServerTag $(if ($f.serverTag -and $rec.Reason -in 'MDBS', 'MDES', 'DFS') { $rec.Reason } else { '' }) } catch { $err = $_.Exception.Message } }   # a failure is not remembered: the next look (after the policy sync) tries again
     $doc = $script:AsoPkgDocCache[$key]
-    if (-not $doc) { return [pscustomobject]@{ Available = $false; Tier = $rec.Tier; Names = @(); Note = "Package not available: $err" } }
+    if (-not $doc) { if (-not $err) { $err = 'the policy repository is not downloaded yet' } return [pscustomobject]@{ Available = $false; Tier = $rec.Tier; Names = @(); Note = "Package not available: $err" } }
     $types = @($Action.types | Where-Object { $_ })
     $names = @($doc.resources | Where-Object {
             $t = ([string]$_.type).Split('/')[-1]
@@ -98,7 +98,6 @@ function Select-AsoPackageRows {
     <# From a package plan, pick the Missing rows matched by the actions, plus the groups / locations / auth contexts they depend on. #>
     param($Rows, $Doc, [object[]]$Actions)
     $picked = New-Object System.Collections.Generic.HashSet[string]
-    $byName = @{}; foreach ($r in $Rows) { $byName["$($r.Type)|$($r.Name -replace '^.*?/', '')"] = $r }
     foreach ($a in $Actions) {
         foreach ($r in $Rows) {
             if ($r.State -ne 'Missing') { continue }
@@ -113,7 +112,7 @@ function Select-AsoPackageRows {
     foreach ($r in $Rows) {
         if ($r.Type -ne 'ConditionalAccessPolicy' -or -not $picked.Contains("$($r.Type)|$($r.Name)")) { continue }
         $json = $r.Resource.properties | ConvertTo-Json -Depth 30
-        foreach ($o in @($Doc.migration)) { if ($o.Id -and $json -like "*$($o.Id)*") { $dep = $Rows | Where-Object { $_.Type -eq [string]$o.Type -and $_.State -eq 'Missing' -and ($_.Name -replace '^.*?/', '') -eq [string]$o.DisplayName } | Select-Object -First 1; if ($dep) { [void]$picked.Add("$($dep.Type)|$($dep.Name)") } } }
+        foreach ($o in @($Doc.migration)) { if ($o.Id -and $json -like "*$($o.Id)*") { $dep = $Rows | Where-Object { $_.Type -eq [string]$o.Type -and $_.State -eq 'Missing' -and [string]$_.Name -eq [string]$o.DisplayName } | Select-Object -First 1; if ($dep) { [void]$picked.Add("$($dep.Type)|$($dep.Name)") } } }
     }
     @($Rows | Where-Object { $picked.Contains("$($_.Type)|$($_.Name)") })
 }
@@ -135,7 +134,9 @@ function Invoke-AsoRemediationPackages {
         $plan = Get-AsoPackagePlan -Tenant $Tenant -Profile $profile -Families @($grp.Name) -OnlyApplicable $false -OnProgress $OnProgress
         $doc = $plan.Docs[$grp.Name]; if (-not $doc) { $results.Add([pscustomobject]@{ Type = $grp.Name; Name = '(package)'; Action = ''; Outcome = 'Failed'; Detail = 'Package not available for this tenant (licence not eligible or repo not synced).' }); continue }
         $rows = Select-AsoPackageRows -Rows $plan.Rows -Doc $doc -Actions @($grp.Group)
-        if (-not $rows.Count) { $results.Add([pscustomobject]@{ Type = $grp.Name; Name = '(nothing to deploy)'; Action = ''; Outcome = 'AlreadyPresent'; Detail = 'All matching policies already exist in the tenant.' }); continue }
+        $bad = @($plan.Rows | Where-Object { $_.State -in 'Unreadable', 'Error' })
+        if ($bad.Count -and -not $rows.Count) { $results.Add([pscustomobject]@{ Type = $grp.Name; Name = '(package)'; Action = ''; Outcome = 'Failed'; Detail = 'The customer could not be compared: ' + [string]($bad | Select-Object -First 1).Detail }); continue }   # a read error is never "already there"
+        if (-not $rows.Count) { $results.Add([pscustomobject]@{ Type = $grp.Name; Name = '(nothing to deploy)'; Action = ''; Outcome = 'AlreadyPresent'; Detail = 'No missing policy matched (existing or differing ones are not changed here).' }); continue }
         foreach ($r in (Invoke-AsoCloneApply -Tenant $Tenant -Rows $rows -Snapshot $doc -ExcludeGroupIds $ExcludeGroupIds -WhatIf:$WhatIf -OnProgress $OnProgress)) { $results.Add($r) }
     }
     $results.ToArray()

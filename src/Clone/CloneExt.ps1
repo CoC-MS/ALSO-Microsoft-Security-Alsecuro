@@ -248,6 +248,7 @@ function Get-AsoExoObjects($Tenant, $Def) {
         }
     }
     if ($Def.Filter) { $sb = [scriptblock]::Create([string]$Def.Filter); $items = @($items | Where-Object $sb) }
+    if ($Def.Noun -eq 'RemoteDomain') { foreach ($i in $items) { if (([string]$i.DomainName -eq '*' -or [string]$i.Name -eq 'Default') -and -not $i.IsDefault) { $i | Add-Member -NotePropertyName IsDefault -NotePropertyValue $true -Force } } }   # the built-in '*' remote domain: compared, never created, never listed for deletion
     if ($Def.Rules -eq 'many') {
         $rules = @(); try { $rules = @(Invoke-AsoComplianceCmd -Tenant $Tenant -Cmdlet "Get-$($Def.RuleNoun)") } catch { if (-not (Get-AsoExoNotAvailable ([string]$_.Exception.Message))) { throw } }
         foreach ($i in $items) { $ids = @([string]$i.Name, [string]$i.Guid, [string]$i.Identity, [string]$i.ExchangeObjectId) | Where-Object { $_ }; $rs = @($rules | Where-Object { $r = $_; @($Def.RuleParent | Where-Object { [string]$r.$_ -and [string]$r.$_ -in $ids }).Count }); $i | Add-Member -NotePropertyName _rules -NotePropertyValue $rs -Force }
@@ -314,13 +315,20 @@ function Set-AsoExoObject {
     if ($Create) {
         $p['Name'] = $Name; if ($Def.IsRule) { $p.Remove('Priority') }   # a new rule goes last; its priority is set by the next compare / apply
         if ($Def.IsRule -and $state) { $p['Enabled'] = ($state -eq 'Enabled') }
-        [void](Invoke-AsoExoCmd $Tenant "New-$($Def.Noun)" $p $skipped)
+        if ($Def.CreateParams) {
+            # New-<Noun> only takes a few parameters (New-RemoteDomain: Name, DomainName): create with those (CreateParams = cmdlet parameter -> stored property), set the rest afterwards
+            $np = @{ Name = $Name }; foreach ($k in @($Def.CreateParams.Keys)) { $src = [string]$Def.CreateParams[$k]; if ($p.ContainsKey($src)) { $np[[string]$k] = $p[$src] } }
+            [void](Invoke-AsoExoCmd $Tenant "New-$($Def.Noun)" $np $skipped)
+            $sp = @{ Identity = $Name }; foreach ($k in @($p.Keys)) { if ($k -ne 'Name' -and $k -notin @($Def.CreateParams.Values) -and $k -notin @($Def.UpdateStrip)) { $sp[$k] = $p[$k] } }
+            if ($sp.Count -gt 1) { [void](Invoke-AsoExoCmd $Tenant "Set-$($Def.Noun)" $sp $skipped) }
+        } else { [void](Invoke-AsoExoCmd $Tenant "New-$($Def.Noun)" $p $skipped) }
     } else {
         $p['Identity'] = $Name
         if ($p.Count -gt 1) { [void](Invoke-AsoExoCmd $Tenant "Set-$($Def.Noun)" $p $skipped) }
         if ($Def.IsRule -and $state) { [void](Invoke-AsoExoCmd $Tenant "$(if ($state -eq 'Enabled') { 'Enable' } else { 'Disable' })-$($Def.Noun)" @{ Identity = $Name } $skipped) }
     }
     if ($Def.RuleNoun -and $Props.Contains('rule') -and $Props['rule']) {
+      try {
         $r = $Props['rule']; $rn = if ($r['Name']) { [string]$r['Name'] } else { $Name }
         $rp = ConvertTo-AsoExoParams $r @('Name')
         $exists = $false
@@ -333,6 +341,14 @@ function Set-AsoExoObject {
         if ($exists) { $rp['Identity'] = $rn; [void](Invoke-AsoExoCmd $Tenant "Set-$($Def.RuleNoun)" $rp $skipped) }
         else { $rp.Remove('Priority'); $rp['Name'] = $rn; $rp[$Def.PolicyParam] = $Name; if ($r['State']) { $rp['Enabled'] = ([string]$r['State'] -eq 'Enabled') }; [void](Invoke-AsoExoCmd $Tenant "New-$($Def.RuleNoun)" $rp $skipped) }
         if ($exists -and $r['State']) { [void](Invoke-AsoExoCmd $Tenant "$(if ([string]$r['State'] -eq 'Enabled') { 'Enable' } else { 'Disable' })-$($Def.RuleNoun)" @{ Identity = $rn } $skipped) }
+      } catch {
+        # the policy was created a moment ago but its rule failed: remove the policy again, so no orphan is left behind that no restore point knows about
+        if (-not $Create) { throw }
+        $err = [string]$_.Exception.Message
+        try { [void](Invoke-AsoComplianceCmd -Tenant $Tenant -Cmdlet "Remove-$($Def.Noun)" -Params @{ Identity = $Name; Confirm = $false }) }
+        catch { throw "The policy '$Name' was created but its rule could not be ($err), and the policy could not be removed again ($($_.Exception.Message)): remove it by hand in the portal." }
+        throw "The rule could not be created, so the new policy '$Name' was removed again: $err"
+      }
     }
     @($skipped)
 }
@@ -405,6 +421,7 @@ function Invoke-AsoExtApply {
         $o.Outcome = 'Created'; $o.Detail = "Created$(if ($Def.Rules -eq 'many') { ' with ' + @($Props['rules']).Count + ' rule(s)' } elseif ($Def.RuleNoun) { ' with its rule' })$(if ($sk.Count) { '. Not available in this tenant (left out): ' + ($sk -join ', ') })"
         $cn = if ($Def.Special -eq 'label' -and $Props['_name']) { [string]$Props['_name'] } else { $name }   # a label is created under its own name; the row key is its path
         $o.Created = [ordered]@{ transport = 'exo'; type = $Def.Id; name = $cn; id = $cn; uri = "exo:$($Def.Noun)" }
+        if ($Def.RuleNoun -and $Def.Rules -ne 'many' -and $Props.Contains('rule') -and $Props['rule']) { $o.Created['rule'] = $(if ($Props['rule']['Name']) { [string]$Props['rule']['Name'] } else { $name }) }   # Undo removes the rule by ITS name (it can differ from the policy's)
         return $o
     }
     $o.Action = "Set-$($Def.Noun)"
@@ -429,8 +446,18 @@ function Undo-AsoExtEntry {
         $prior = $Entry.prior | ConvertTo-Json -Depth 20 | ConvertFrom-Json -AsHashtable
         [void](Set-AsoExoObject -Tenant $Tenant -Def $def -Name ([string]$Entry.name) -Props $prior); return 'Reverted'
     }
-    if ($def.RuleNoun -and $def.Rules -ne 'many') { try { [void](Invoke-AsoComplianceCmd -Tenant $Tenant -Cmdlet "Remove-$($def.RuleNoun)" -Params @{ Identity = [string]$Entry.name; Confirm = $false }) } catch { if ([string]$_.Exception.Message -notmatch "(?i)couldn't be found|not found") { throw } } }
+    $ruleGone = @()
+    if ($def.RuleNoun -and $def.Rules -ne 'many') {
+        # the rule's own name: remembered in the entry, else the rule that points at this policy (portal-made rules are often named differently), else the policy name
+        $rns = @(); if ($Entry.PSObject.Properties['rule'] -and $Entry.rule) { $rns = @([string]$Entry.rule) }
+        else { try { $rns = @(Invoke-AsoComplianceCmd -Tenant $Tenant -Cmdlet "Get-$($def.RuleNoun)" | Where-Object { [string]$_.($def.PolicyParam) -eq [string]$Entry.name } | ForEach-Object { [string]$_.Name } | Where-Object { $_ }) } catch { }; if (-not $rns.Count) { $rns = @([string]$Entry.name) } }
+        foreach ($rn in $rns) { try { [void](Invoke-AsoComplianceCmd -Tenant $Tenant -Cmdlet "Remove-$($def.RuleNoun)" -Params @{ Identity = $rn; Confirm = $false }); $ruleGone += $rn } catch { if ([string]$_.Exception.Message -notmatch "(?i)couldn't be found|not found") { throw } } }
+    }
     try { [void](Invoke-AsoComplianceCmd -Tenant $Tenant -Cmdlet "Remove-$($def.Noun)" -Params @{ Identity = [string]$Entry.name; Confirm = $false }) }
-    catch { if ([string]$_.Exception.Message -match "(?i)couldn't be found|not found") { return 'AlreadyGone' }; throw }
+    catch {
+        if ([string]$_.Exception.Message -match "(?i)couldn't be found|not found") { return 'AlreadyGone' }
+        if ($ruleGone.Count) { throw "PartialRemove: the rule '$($ruleGone -join ', ')' was removed, but the policy '$($Entry.name)' could not be: $($_.Exception.Message)" }   # the caller keeps its saved copy
+        throw
+    }
     'Deleted'
 }

@@ -134,7 +134,7 @@
   {
    "id": "TS-EMAIL-JOIN",
    "area": "Users",
-   "title": "Email-verified users can join the organisation",
+   "title": "Email-verified users can join the organization",
    "key": "TS-EMAIL-JOIN",
    "path": "/policies/authorizationPolicy",
    "options": {
@@ -234,7 +234,7 @@
    "path": "/policies/authorizationPolicy",
    "options": {
     "recommended": {
-     "label": "Allow user consent for apps from verified publishers, for selected permissions (Recommended)",
+     "label": "Allow user consent for apps from verified publishers, for selected permissions",
      "body": {
       "permissionGrantPolicyIdsAssignedToDefaultUserRole": [
        "ManagePermissionGrantsForSelf.microsoft-user-default-low"
@@ -250,7 +250,7 @@
    },
    "portal": "User consent for applications",
    "other": {
-    "ManagePermissionGrantsForSelf.microsoft-user-default-low": "Allow user consent for apps from verified publishers, for selected permissions (Recommended)",
+    "ManagePermissionGrantsForSelf.microsoft-user-default-low": "Allow user consent for apps from verified publishers, for selected permissions",
     "ManagePermissionGrantsForSelf.microsoft-user-default-legacy": "Allow user consent for apps",
     "Users cannot consent to apps": "Do not allow user consent"
    }
@@ -325,7 +325,9 @@
      }
     }
    },
-   "portal": "SMS authentication method"
+   "portal": "SMS authentication method",
+   "note": "Users who only registered SMS lose that sign-in method - check the authentication methods registration report first.",
+   "highImpact": true
   },
   {
    "id": "TS-VOICE",
@@ -349,7 +351,9 @@
      }
     }
    },
-   "portal": "Voice call authentication method"
+   "portal": "Voice call authentication method",
+   "note": "Users who only registered voice calls lose that sign-in method - check the authentication methods registration report first.",
+   "highImpact": true
   },
   {
    "id": "TS-SECDEF",
@@ -371,7 +375,9 @@
      }
     }
    },
-   "portal": "Security defaults"
+   "portal": "Security defaults",
+   "note": "Turn security defaults off only for customers whose ALSO Conditional Access policies are switched ON. ALSecuro skips this change while no Conditional Access policy is enabled, so a tenant is never left without MFA.",
+   "highImpact": true
   },
   {
    "id": "TS-DEVMFA",
@@ -532,8 +538,8 @@
   {
    "id": "TS-GUEST-LEAVE",
    "area": "External collaboration",
-   "title": "Allow external users to remove themselves from your organization (recommended)",
-   "portal": "Allow external users to remove themselves from your organization (recommended)",
+   "title": "Allow external users to remove themselves from your organization",
+   "portal": "Allow external users to remove themselves from your organization",
    "key": "TS-GUEST-LEAVE",
    "path": "/policies/authorizationPolicy",
    "options": {
@@ -628,7 +634,9 @@
       }
      }
     }
-   }
+   },
+   "note": "Personal devices can no longer enroll in Intune (existing devices stay). Only for customers that use company-owned devices.",
+   "highImpact": true
   },
   {
    "id": "TS-APP-PWADD",
@@ -1072,25 +1080,27 @@
   {
    "id": "TS-EXO-SMTPAUTH",
    "area": "Exchange Online",
-   "title": "SMTP AUTH for the organisation",
+   "title": "SMTP AUTH for the organization",
    "key": "TS-EXO-SMTPAUTH",
    "path": "exo:TransportConfig",
    "exo": "ExoTransportConfig",
    "options": {
     "recommended": {
-     "label": "Off",
+     "label": "Turned off (blocked)",
      "body": {
       "SmtpClientAuthenticationDisabled": true
      }
     },
     "alternative": {
-     "label": "On",
+     "label": "Allowed",
      "body": {
       "SmtpClientAuthenticationDisabled": false
      }
     }
    },
-   "portal": "Turn off SMTP AUTH protocol for your organization (Exchange admin center > Settings > Mail flow)"
+   "portal": "SMTP AUTH protocol for the organization (Exchange admin center > Settings > Mail flow)",
+   "note": "Printers, scanners and apps that send mail with SMTP AUTH stop working - move them to another sending method first (a mailbox can still be allowed individually).",
+   "highImpact": true
   },
   {
    "id": "TS-EXO-EXTTAG",
@@ -1113,12 +1123,12 @@
      }
     }
    },
-   "portal": "Identify external e-mail in Outlook (\"External\" tag)"
+   "portal": "Identify external email in Outlook (\"External\" tag)"
   },
   {
    "id": "TS-EXO-AUDIT",
    "area": "Exchange Online",
-   "title": "Mailbox auditing for the organisation",
+   "title": "Mailbox auditing for the organization",
    "key": "TS-EXO-AUDIT",
    "path": "exo:OrganizationConfig",
    "exo": "ExoOrganization",
@@ -1136,7 +1146,7 @@
      }
     }
    },
-   "portal": "Mailbox auditing on by default (organisation)"
+   "portal": "Mailbox auditing on by default (organization)"
   },
   {
    "id": "TS-EXO-MODERNAUTH",
@@ -1285,7 +1295,7 @@
      }
     }
    },
-   "portal": "Anti-spam outbound policy (Default): automatic forwarding rules to external addresses"
+   "portal": "Anti-spam outbound policy (Default): automatic forwarding to external addresses (all forwarding methods)"
   },
   {
    "id": "TS-MDO-PHISH",
@@ -1296,7 +1306,7 @@
    "exo": "ExoDefaultAntiPhish",
    "options": {
     "recommended": {
-     "label": "On: spoof intelligence, first contact safety tip, unauthenticated sender (?) and \"via\" tag, honor DMARC",
+     "label": "On: spoof intelligence, first contact safety tip, unauthenticated-sender question mark and \"via\" tag, honor DMARC",
      "body": {
       "EnableSpoofIntelligence": true,
       "EnableFirstContactSafetyTips": true,
@@ -1327,7 +1337,7 @@
    "exo": "ExoDefaultAntiPhish",
    "options": {
     "recommended": {
-     "label": "On: mailbox intelligence protection (move to Junk), organisation domains protection, impersonation safety tips",
+     "label": "On: mailbox intelligence protection (move to Junk), organization domains protection, impersonation safety tips",
      "body": {
       "EnableMailboxIntelligence": true,
       "EnableMailboxIntelligenceProtection": true,
@@ -1383,7 +1393,7 @@
    "exoName": "ALSO Safe Links",
    "options": {
     "recommended": {
-     "label": "Create \"ALSO Safe Links\" (e-mail, Teams and Office apps; URLs scanned before delivery; no click-through)",
+     "label": "Create \"ALSO Safe Links\" (email, Teams and Office apps; URLs scanned before delivery; no click-through)",
      "body": {
       "EnableSafeLinksForEmail": true,
       "EnableSafeLinksForTeams": true,
@@ -1471,7 +1481,7 @@
      }
     }
    },
-   "portal": "Remote domains > Default: allow automatic forwarding"
+   "portal": "Remote domains > Default: automatic forwarding (Outlook rules and mailbox forwarding) to any external domain"
   },
   {
    "id": "TS-AUTH-DISPLAY",
@@ -1556,7 +1566,8 @@
     }
    },
    "note": "Users who only have a third-party authenticator app (Google Authenticator and similar) lose that method - check the authentication methods registration report first.",
-   "portal": "Third-party software OATH tokens authentication method"
+   "portal": "Third-party software OATH tokens authentication method",
+   "highImpact": true
   },
   {
    "id": "TS-BITLOCKER-SELF",
@@ -1566,7 +1577,7 @@
    "path": "/policies/authorizationPolicy",
    "options": {
     "recommended": {
-     "label": "No",
+     "label": "Yes (users cannot read the key themselves)",
      "body": {
       "defaultUserRolePermissions": {
        "allowedToReadBitlockerKeysForOwnedDevice": false
@@ -1574,7 +1585,7 @@
      }
     },
     "alternative": {
-     "label": "Yes",
+     "label": "No (users can read the key)",
      "body": {
       "defaultUserRolePermissions": {
        "allowedToReadBitlockerKeysForOwnedDevice": true
@@ -1631,7 +1642,9 @@
      }
     }
    },
-   "portal": "Intune compliance policy settings: mark devices with no compliance policy assigned as"
+   "portal": "Intune compliance policy settings: mark devices with no compliance policy assigned as",
+   "note": "Devices without an assigned compliance policy become non-compliant; with a Conditional Access policy that requires compliant devices they are blocked. Assign compliance policies first.",
+   "highImpact": true
   },
   {
    "id": "TS-SPO-ODRETAIN",
@@ -1703,7 +1716,7 @@
   {
    "title": "Defender for Office 365 preset security policies",
    "area": "Email",
-   "how": "Defender portal > Email and collaboration > Policies and rules > Threat policies > Preset security policies: turn on Standard (or Strict) protection for all recipients once. After that ALSecuro backs it up and copies its state and recipients with Clone & Backup (golden apply / restore), together with the anti-spam, anti-phishing, anti-malware, Safe Links and Safe Attachments policies."
+   "how": "Defender portal > Email & collaboration > Policies & rules > Threat policies > Preset security policies: turn on Standard (or Strict) protection for all recipients once. After that ALSecuro backs it up and copies its state and recipients with Clone & Backup (golden apply / restore), together with the anti-spam, anti-phishing, anti-malware, Safe Links and Safe Attachments policies."
   },
   {
    "title": "Defender XDR / Defender for Endpoint advanced settings",

@@ -279,7 +279,7 @@ foreach ($t in @($todo | Sort-Object { $order[$_.kind] }, { if ($_.parent) { 0 }
                 'Sensitivity label' { $backup.Add((Get-Label -Identity $t.identity | Select-Object *)); Remove-Label -Identity $t.identity -Confirm:$false }
                 'Retention policy' { $backup.Add((Get-RetentionCompliancePolicy -Identity $t.identity | Select-Object *)); Remove-RetentionCompliancePolicy -Identity $t.identity -ForceDeletion -Confirm:$false; $removedRp += [string]$t.identity }
             }
-            $r.Outcome = 'Deleted'; $r.Detail = 'Removed (a JSON copy is saved)'
+            $r.Outcome = 'Deleted'; $r.Detail = 'Removed (a JSON copy is saved to __BACKUP__)'
         }
     } catch { $r.Outcome = 'Failed'; $r.Detail = $_.Exception.Message; if ($t.kind -in 'Sensitivity label', 'Retention label' -and $r.Detail -match 'publish|in use|pending|policy') { $r.Detail += ' - the policy that published it may still be being deleted at Microsoft; run Delete again in a few minutes.' } }
     Write-Host ("{0,-9} {1}: {2}" -f $r.Outcome, $t.kind, $t.name)

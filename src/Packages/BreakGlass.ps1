@@ -42,8 +42,9 @@ function Invoke-AsoBreakGlassSetup {
     $rp = [ordered]@{ schema = 'alsecuro.restore-point/1'; tenantId = $Tenant.TenantId; tenantName = $Tenant.DisplayName; createdUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); snapshot = 'Break-glass accounts'; whatIf = [bool]$WhatIf; created = @(); updated = @() }
     $mk = { param($Type, $Name, $Outcome, $Detail) [pscustomobject]@{ Type = $Type; Name = $Name; Action = ''; Outcome = $Outcome; Detail = $Detail; Tenant = [string]$Tenant.DisplayName; TenantId = [string]$Tenant.TenantId; Id = '' } }
     $pre = Get-AsoBgPrefix; $st = Get-AsoBreakGlassState -Tenant $Tenant
-    $domain = [string]$Tenant.DefaultDomain
-    if (-not $domain) { try { $dm = @(Invoke-AsoGraph -Tenant $Tenant -Uri '/domains'); $d1 = $dm | Where-Object { $_.isDefault } | Select-Object -First 1; if (-not $d1) { $d1 = $dm | Where-Object { $_.isInitial } | Select-Object -First 1 }; if (-not $d1) { $d1 = $dm | Select-Object -First 1 }; $domain = [string]$d1.id } catch { } }
+    # the accounts go on the initial *.onmicrosoft.com domain (never federated, never removed), as Microsoft recommends for emergency access
+    $domain = ''; try { $dm = @(Invoke-AsoGraph -Tenant $Tenant -Uri '/domains'); $d1 = $dm | Where-Object { $_.isInitial } | Select-Object -First 1; if (-not $d1) { $d1 = $dm | Where-Object { $_.isDefault } | Select-Object -First 1 }; if ($d1) { $domain = [string]$d1.id } } catch { }
+    if (-not $domain) { $domain = [string]$Tenant.DefaultDomain }
     $rows = New-Object System.Collections.Generic.List[object]
     if ($st.ReadError) { $rows.Add((& $mk 'BreakGlass' 'Break-glass setup' 'Failed' "$($st.ReadError) Nothing was created, so no duplicate group or account can appear - try again.")); return $rows.ToArray() }
     try {
@@ -62,7 +63,8 @@ function Invoke-AsoBreakGlassSetup {
             if (-not $domain) { throw 'The tenant default domain could not be determined.' }
             foreach ($i in 1..$Accounts) {
                 $upn = ('{0}{1:00}@{2}' -f $pre, $i, $domain); $name = ('Emergency Access {0:00}' -f $i)
-                $exists = @($st.Accounts | Where-Object { $_ -ieq $upn }).Count -gt 0
+                # an account with this number on ANY domain counts (older versions used the default domain): never a second set of Global Administrators
+                $have = @($st.Accounts | Where-Object { $_ -like ('{0}{1:00}@*' -f $pre, $i) }) | Select-Object -First 1; $exists = [bool]$have; if ($exists) { $upn = [string]$have }
                 if ($exists -or $WhatIf) {
                     # preview and re-runs list EXACTLY what the deploy does: account, Global Administrator role, group membership (existing accounts get missing role / membership added)
                     $uid = ''; $isGa = $false; $isMember = $false

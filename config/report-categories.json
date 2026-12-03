@@ -774,7 +774,7 @@
     },
     {
       "key": "externalForwarding",
-      "label": "External e-mail forwarding",
+      "label": "External email forwarding",
       "field": "externalForwarding",
       "sev": "bad",
       "cat": "M365",
@@ -783,7 +783,7 @@
     },
     {
       "key": "mdoGaps",
-      "label": "E-mail protection gaps (EOP / Defender for Office 365)",
+      "label": "Email protection gaps (EOP / Defender for Office 365)",
       "field": "mdoGaps",
       "sev": "warn",
       "cat": "M365",

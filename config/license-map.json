@@ -127,8 +127,11 @@
   "DefenderEndpointP2": [
    "WINDEFATP"
   ],
-  "DefenderOffice365P2": [
+  "DefenderOffice365P1": [
    "ATP_ENTERPRISE"
+  ],
+  "DefenderOffice365P2": [
+   "THREAT_INTELLIGENCE"
   ],
   "DefenderIdentity": [
    "ATA"

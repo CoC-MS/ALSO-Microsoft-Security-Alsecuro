@@ -20,7 +20,7 @@ h1{font-size:30px;margin:4px 0 6px;line-height:1.15}h2{font-size:18px;margin:0 0
 .toolbar{display:flex;flex-wrap:wrap;align-items:center;margin-bottom:6px}.toolbar label{margin-right:14px;display:inline-flex;align-items:center;gap:6px}
 input[type=text],select,textarea{background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:8px 11px;font:inherit}input[type=text]{min-width:220px}input[type=checkbox]{accent-color:var(--accent);width:16px;height:16px}
 .tablebar{display:flex;gap:10px;align-items:center;padding:10px 12px;border-bottom:1px solid var(--line);flex-wrap:wrap}.tablebar input{flex:1;min-width:180px}
-.tw{max-height:calc(100vh - 330px);min-height:180px;overflow:auto}table{border-collapse:collapse;width:100%}th,td{padding:9px 12px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}th{background:var(--panel2);color:var(--muted);font-size:12px;font-weight:600;position:sticky;top:0;cursor:pointer;white-space:nowrap;z-index:1}tr:hover td{background:var(--panel2)}tr.sel td{background:var(--soft)}td.num,th.num{text-align:right}td.cb,th.cb{width:34px}
+.tw{max-height:calc(100vh - 400px);min-height:180px;overflow:auto}table{border-collapse:collapse;width:100%}th,td{padding:9px 12px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}th{background:var(--panel2);color:var(--muted);font-size:12px;font-weight:600;position:sticky;top:0;cursor:pointer;white-space:nowrap;z-index:1}tr:hover td{background:var(--panel2)}tr.sel td{background:var(--soft)}td.num,th.num{text-align:right}td.cb,th.cb{width:34px}
 .badge{display:inline-block;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:600;background:var(--infobg);color:var(--info);white-space:nowrap}.b-ok{background:var(--okbg);color:var(--ok)}.b-warn{background:var(--warnbg);color:var(--warn)}.b-bad{background:var(--badbg);color:var(--bad)}
 .score{display:inline-grid;place-items:center;width:42px;height:42px;border-radius:50%;border:4px solid var(--info);font-weight:700}.score.ok{border-color:var(--ok)}.score.warn{border-color:var(--warn)}.score.bad{border-color:var(--bad)}
 .empty{padding:26px;text-align:center;color:var(--muted)}.note{background:var(--soft);color:var(--text);border-radius:12px;padding:10px 14px;margin:8px 0;font-size:13px}.note.warn{background:var(--warnbg)}.note.bad{background:var(--badbg)}
@@ -64,7 +64,7 @@ details.ptenant{border:1px solid var(--line);border-radius:14px;padding:6px 12px
 
 .modalbox.wizard{max-width:1040px;width:calc(100% - 40px);max-height:calc(100vh - 40px);display:flex;flex-direction:column}
 .wzsteps{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0 14px}.wzstep{display:flex;align-items:center;gap:6px;padding:5px 11px;border:1px solid var(--line);border-radius:999px;font-size:12.5px;color:var(--muted)}.wzstep.on{background:linear-gradient(135deg,var(--accent),var(--accent2));color:#fff;border-color:transparent;font-weight:600}.wzstep.done{color:var(--ok)}.wzn{font-weight:700}
-.wzbody{overflow:auto;flex:1;min-height:200px;padding-right:4px}.wzbody h4{margin:4px 0 8px;font-size:17px}.wzscroll{max-height:46vh;overflow:auto;border:1px solid var(--line);border-radius:12px;padding:6px;margin-top:6px}
+.wzbody{overflow:auto;flex:1;min-height:200px;padding-right:4px}.wzbody h4{margin:4px 0 8px;font-size:17px}.wzscroll{max-height:max(46vh, calc(100vh - 400px));overflow:auto;border:1px solid var(--line);border-radius:12px;padding:6px;margin-top:6px}
 .wzmodes{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px;margin:8px 0}.wzmode{border:2px solid var(--line);border-radius:14px;padding:12px;cursor:pointer;display:flex;flex-direction:column;gap:4px}.wzmode:hover{border-color:var(--accent)}.wzmode.on{border-color:var(--accent);background:var(--soft)}
 .wzbar{height:10px;background:var(--panel2);border-radius:999px;overflow:hidden;margin:10px 0}.wzfill{height:100%;background:linear-gradient(90deg,var(--accent),var(--accent2));transition:width .5s}
 .wzstatus{min-height:8px;margin-top:8px}.wzstatus .spin{margin-right:8px}.wzpreview{margin-top:10px}
@@ -207,3 +207,4 @@ select{min-height:32px}
 .ditem .dtier{flex-basis:100%;margin-left:26px;max-width:calc(100% - 26px)}
 @media (max-width:600px){.ditems{grid-template-columns:1fr}}
 .tstable{table-layout:fixed}.tstable td{max-width:none;vertical-align:top}.tstable select{width:100%;max-width:100%;text-overflow:ellipsis}
+.tsnote{font-size:12px;line-height:1.4;margin-top:3px}

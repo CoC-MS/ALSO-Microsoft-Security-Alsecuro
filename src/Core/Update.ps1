@@ -57,7 +57,7 @@ function Merge-AsoAppConfig {
     foreach ($sec in 'thresholds', 'refresh', 'autoSync', 'update') {
         if (-not $Old.PSObject.Properties[$sec] -or $null -eq $Old.$sec) { continue }
         if (-not $New.PSObject.Properties[$sec] -or $null -eq $New.$sec) { $New | Add-Member -NotePropertyName $sec -NotePropertyValue $Old.$sec -Force; continue }
-        foreach ($p in $Old.$sec.PSObject.Properties) { if ($p.Name -notlike '_*') { $New.$sec | Add-Member -NotePropertyName $p.Name -NotePropertyValue $p.Value -Force } }
+        foreach ($p in $Old.$sec.PSObject.Properties) { if ($p.Name -notlike '_*' -and -not ($sec -eq 'update' -and $p.Name -in 'repo', 'branch', 'url')) { $New.$sec | Add-Member -NotePropertyName $p.Name -NotePropertyValue $p.Value -Force } }   # the update source comes from the release (the repository may move); the opt-out stays
     }
     if ($Old.entraApps -and $Old.entraApps.assessmentAppId -and -not ($New.entraApps -and $New.entraApps.assessmentAppId)) { $New | Add-Member -NotePropertyName entraApps -NotePropertyValue $Old.entraApps -Force }
     # whether this installation signs in with its own ALSecuro apps is ITS choice: an update must never switch the client (every remembered sign-in would fail with AADSTS65001)

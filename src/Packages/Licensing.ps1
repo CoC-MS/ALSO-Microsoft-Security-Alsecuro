@@ -148,7 +148,7 @@ function Resolve-AsoPackageTier {
     param([Parameter(Mandatory)]$Family, [Parameter(Mandatory)]$Profile)
     $res = [ordered]@{ Family = $Family.id; Tier = ''; Support = ''; Evidence = ''; Reason = ''; Eligible = $true }
     $eff = @(Get-AsoEffectiveAddons $Profile)
-    if ($Family.needsAddon -and ($eff -notcontains $Family.needsAddon)) { $res.Eligible = $false; $res.Reason = "Needs $($Family.needsAddon) (E5-class licence)."; if ($Profile.Base -in 'E5', 'E7') { $res.Eligible = $true } else { return [pscustomobject]$res } }
+    if ($Family.needsAddon -and ($eff -notcontains $Family.needsAddon)) { $res.Eligible = $false; $res.Reason = "Needs $($Family.needsAddon) (E5-class licence)."; if ($Profile.Base -in 'E5', 'E7') { $res.Eligible = $true; $res.Reason = '' } else { return [pscustomobject]$res } }
     if ($Family.serverTag) {
         $res.Tier = 'ALL'; $res.Support = 'Full'
         $sl = Get-AsoServerLicence $Profile ([string]$Family.os)
@@ -183,7 +183,7 @@ function Resolve-AsoPackageTier {
 function Get-AsoDeviceOsCounts($Tenant) {
     $d = Get-AsoResult $Tenant.TenantId 'Devices'; if (-not $d) { return $null }
     $t = @($d.Tables | Where-Object { $_.Id -eq 'intune' })[0]; $c = @{}
-    foreach ($r in @($t.Rows)) { $os = [string]$r.OS; if (-not $c.ContainsKey($os)) { $c[$os] = 0 }; $c[$os]++ }
+    foreach ($r in @($t.Rows)) { $os = [string]$r.OS; if ($os -eq 'iPadOS') { $os = 'iOS' }; if (-not $c.ContainsKey($os)) { $c[$os] = 0 }; $c[$os]++ }
     $c
 }
 

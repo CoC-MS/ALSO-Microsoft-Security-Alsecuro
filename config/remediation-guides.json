@@ -6,7 +6,7 @@
       "steps": [
         "In Microsoft Entra admin center > Users create two cloud-only accounts on the *.onmicrosoft.com domain (ALSO naming: svr_ea_01 and svr_ea_02) with long random passwords stored offline in two separate locations.",
         "Assign the Global Administrator role permanently (not via PIM) to both accounts.",
-        "Add both accounts to one security group (for example SRV-EA-ACCOUNTS) and exclude that group from every Conditional Access policy.",
+        "Add both accounts to one security group (ALSecuro creates and uses ALSO-CA-BreakGlass-Exclude) and exclude that group from every Conditional Access policy.",
         "Register a phishing-resistant method (FIDO2 key) for at least one account and keep it in a safe.",
         "Create an alert on any sign-in by these accounts (Entra > Monitoring > Diagnostic settings + Azure Monitor alert)."
       ],
@@ -317,7 +317,7 @@
       "steps": [
         "Connect to Microsoft Graph PowerShell with Policy.ReadWrite.Authorization.",
         "Run: Update-MgPolicyAuthorizationPolicy -BlockMsolPowerShell:$true",
-        "Make sure no script still depends on the MSOnline module first."
+        "Microsoft has retired the MSOnline module; this setting blocks what is left of legacy MSOnline access."
       ],
       "links": []
     },
@@ -468,7 +468,7 @@
       "steps": [
         "SPF: add one TXT record at the domain root: v=spf1 include:spf.protection.outlook.com -all (merge any other legitimate senders into the same record).",
         "DKIM: Microsoft Defender portal > Email & collaboration > Policies & rules > Threat policies > Email authentication settings > DKIM: select the domain and Enable (publish the two CNAME records selector1/selector2 shown).",
-        "DMARC: add a TXT record at _dmarc.<domain>: v=DMARC1; p=quarantine; rua=mailto:dmarc@<domain>. Start with p=none for a few weeks if senders are unknown, then move to quarantine and reject."
+        "DMARC: add a TXT record at _dmarc.<domain>: v=DMARC1; p=none; rua=mailto:dmarc@<domain>. After a few weeks of clean reports move to p=quarantine, then p=reject."
       ],
       "links": [
         {

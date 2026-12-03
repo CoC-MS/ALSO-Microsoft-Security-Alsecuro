@@ -13,10 +13,11 @@ function Get-AsoCloneTypes {
         @{ Id = 'NamedLocation'; Title = 'Named locations'; Kind = 'collection'; List = '/identity/conditionalAccess/namedLocations'; Key = 'displayName'; Create = '/identity/conditionalAccess/namedLocations'; Update = 'PATCH'; Order = 1; Risk = 'Low' }
         @{ Id = 'AuthorizationPolicy'; Title = 'Tenant user & guest settings'; Kind = 'singleton'; List = '/policies/authorizationPolicy'; Update = 'PATCH'; Order = 2; Risk = 'Medium'
             Keep = 'allowInvitesFrom', 'allowedToSignUpEmailBasedSubscriptions', 'allowedToUseSSPR', 'allowEmailVerifiedUsersToJoinOrganization', 'blockMsolPowerShell', 'guestUserRoleId', 'defaultUserRolePermissions', 'allowExternalIdentitiesToLeave' }
-        @{ Id = 'AuthorizationPolicyBeta'; Title = 'Tenant user settings (preview API): user consent to risky apps'; Kind = 'singleton'; List = '/policies/authorizationPolicy'; Beta = $true; Update = 'PATCH'; Order = 2; Risk = 'Medium'; Keep = 'allowUserConsentForRiskyApps' }
+        @{ Id = 'AuthorizationPolicyBeta'; Title = 'Tenant user settings (preview API): user consent to risky apps'; Kind = 'singleton'; List = '/policies/authorizationPolicy'; Beta = $true; Update = 'PATCH'; Order = 2; Risk = 'Medium'; Keep = 'allowUserConsentForRiskyApps', 'defaultUserRolePermissions'
+            SubKeep = @{ defaultUserRolePermissions = @('allowedToCreateAgentIdentityBlueprints') } }   # agent identity blueprints only exist in the preview API (TS-USERS-AGENTBP)
         @{ Id = 'AuthMethodConfig'; Title = 'Authentication methods policy'; Kind = 'collection'; List = '/policies/authenticationMethodsPolicy'; ListProp = 'authenticationMethodConfigurations'; Key = 'id'; Update = 'PATCH'; UpdatePath = '/policies/authenticationMethodsPolicy/authenticationMethodConfigurations'; NoCreate = $true; Order = 3; Risk = 'Medium'
             Drop = 'includeTargets', 'excludeTargets' }
-        @{ Id = 'AdminConsentRequestPolicy'; Title = 'Admin consent workflow'; Kind = 'singleton'; List = '/policies/adminConsentRequestPolicy'; Update = 'PUT'; Order = 4; Risk = 'Low'; Keep = 'isEnabled', 'notifyReviewers', 'remindersEnabled', 'requestDurationInDays' }
+        @{ Id = 'AdminConsentRequestPolicy'; Title = 'Admin consent workflow'; Kind = 'singleton'; List = '/policies/adminConsentRequestPolicy'; Update = 'PUT'; Order = 4; Risk = 'Low'; Keep = 'isEnabled', 'notifyReviewers', 'remindersEnabled', 'requestDurationInDays', 'reviewers' }   # PUT replaces the whole policy: without reviewers a restore / undo would empty them
         @{ Id = 'AuthFlowsPolicy'; Title = 'Guest self-service sign-up (user flows)'; Kind = 'singleton'; List = '/policies/authenticationFlowsPolicy'; Update = 'PATCH'; Order = 4; Risk = 'Low'; Keep = 'selfServiceSignUp' }
         @{ Id = 'SecurityDefaults'; Title = 'Security defaults'; Kind = 'singleton'; List = '/policies/identitySecurityDefaultsEnforcementPolicy'; Update = 'PATCH'; Order = 4; Risk = 'High'; Keep = 'isEnabled' }
         @{ Id = 'DeviceRegistration'; Title = 'Device settings (MFA to join, Windows LAPS, device limit)'; Kind = 'singleton'; List = '/policies/deviceRegistrationPolicy'; Update = 'PUT'; Order = 4; Risk = 'Medium'; Keep = 'multiFactorAuthConfiguration', 'localAdminPassword', 'userDeviceQuota'
@@ -61,6 +62,8 @@ function Get-AsoCloneTypes {
         @{ Id = 'MacScript'; Title = 'macOS shell scripts'; Kind = 'collection'; List = '/deviceManagement/deviceShellScripts'; Key = 'displayName'; Create = '/deviceManagement/deviceShellScripts'; Update = 'PATCH'; ReadEach = $true; Beta = $true; Order = 9; Risk = 'High' }
         @{ Id = 'AppProtectionWindows'; Title = 'Intune app protection (Windows)'; Kind = 'collection'; List = '/deviceAppManagement/windowsManagedAppProtections'; Key = 'displayName'; Create = '/deviceAppManagement/windowsManagedAppProtections'; Update = 'PATCH'; Beta = $true; Order = 8; Risk = 'Medium'; Expand = 'apps'; TargetApps = $true }
         @{ Id = 'AppConfigMam'; Title = 'Intune app configuration (managed apps)'; Kind = 'collection'; List = '/deviceAppManagement/targetedManagedAppConfigurations'; Key = 'displayName'; Create = '/deviceAppManagement/targetedManagedAppConfigurations'; Update = 'PATCH'; Beta = $true; Order = 8; Risk = 'Medium'; Expand = 'apps'; TargetApps = $true }
+        @{ Id = 'AgentLifecycle'; Title = 'Agent identities: default inactivity lifecycle policy'; Kind = 'collection'; List = '/identityGovernance/lifecycleWorkflows/lifecyclePolicies'; Filter = '[string]$_.displayName -like ''Default Agent Identity Inactivity*'''; Key = 'displayName'; Update = 'PATCH'; NoCreate = $true; Optional = $true; Order = 4; Risk = 'Medium'
+            Keep = '@odata.type', 'isEnabled' }   # same API as Tenant-wide settings TS-AGENT-LIFECYCLE; Microsoft creates the policy itself (preview: not in every tenant yet, so a read error is 'not included', not a backup error)
         @{ Id = 'AppConfigManaged'; Title = 'Intune app configuration (managed devices)'; Kind = 'collection'; List = '/deviceAppManagement/mobileAppConfigurations'; Key = 'displayName'; Create = '/deviceAppManagement/mobileAppConfigurations'; Update = 'PATCH'; Beta = $true; Order = 8; Risk = 'Medium'; NoPortable = $true }   # points at the tenant's own app ids: backup only
     ) | ForEach-Object { $o = [pscustomobject]$_; if (-not $o.PSObject.Properties['Backup']) { $o | Add-Member -NotePropertyName Backup -NotePropertyValue $true }; $o }
 }
@@ -130,11 +133,16 @@ function ConvertTo-AsoSnapshotProps {
     if ($Def.Id -eq 'ConditionalAccessPolicy' -and $Mode -eq 'Portable') { $t = ConvertTo-AsoPortableCa -Policy $Item -LocationNames $LocNames; return @{ Props = $t.Body; Notes = @($t.Notes); Needs = [bool]$t.NeedsMapping } }
     if ($Def.GroupPolicy) { $props = [ordered]@{ displayName = [string]$Item.displayName; description = [string]$Item.description; definitionValues = @($Item.definitionValues) } }
     elseif ($Def.Keep) { $props = [ordered]@{}; foreach ($k in $Def.Keep) { if ($null -ne $Item.$k) { $props[$k] = ConvertTo-AsoCleanBody $Item.$k $false } } }
+    elseif (@($Def.Whitelist | Where-Object { $_ }).Count) { $props = [ordered]@{}; foreach ($k in $Def.Whitelist) { if ($k -and $null -ne $Item.$k) { $props[$k] = ConvertTo-AsoCleanBody $Item.$k $false } } }   # package types (config/package-types.json) that name their writable properties
     else { $props = ConvertTo-AsoCleanBody $Item; if ($Def.Drop -and $Mode -eq 'Portable') { foreach ($k in $Def.Drop) { $props.Remove($k) } } }
     if ($Def.SubKeep) { foreach ($k in @($Def.SubKeep.Keys)) { if ($props.Contains($k) -and $props[$k] -is [System.Collections.IDictionary]) { $sub = [ordered]@{}; foreach ($k2 in $Def.SubKeep[$k]) { if ($props[$k].Contains($k2)) { $sub[$k2] = $props[$k][$k2] } }; $props[$k] = $sub } } }
+    if ($Def.KeepId -and $null -ne $Item.id -and -not $props.Contains('id')) { $props.Insert(0, 'id', [string]$Item.id) }   # authentication contexts c1..c99: the id IS the object (created with PATCH on it)
+    foreach ($oma in @($props['omaSettings'] | Where-Object { $_ })) { if ($Item.omaSettings -and @($Item.omaSettings | Where-Object { $_.isEncrypted -and [string]$_.omaUri -eq [string]$oma['omaUri'] }).Count) { $notes += "OMA-URI '$($oma['omaUri'])' holds an encrypted (secret) value: Microsoft only returns a reference, so the value is NOT in this copy. MANUAL ACTION: enter it again in Intune after applying." } }
     if ($Def.TargetApps) { $props['targetApps'] = @(@($Item.apps) | Where-Object { $_ -and $_.mobileAppIdentifier } | ForEach-Object { [ordered]@{ mobileAppIdentifier = (ConvertTo-AsoCleanBody $_.mobileAppIdentifier $false) } } | Sort-Object { $_.mobileAppIdentifier | ConvertTo-Json -Compress }) }
     if ($Mode -eq 'Portable') {
         if ($props.Contains('roleScopeTagIds')) { $props['roleScopeTagIds'] = @('0') }   # scope tag ids belong to the source tenant
+        if ($Def.Id -in 'AuthMethodConfig', 'AuthMethodsPolicyRoot') { $notes += @(Remove-AsoGroupTargets $props) }   # group targets belong to the source tenant (the target's own targets stay)
+        if ($Def.Id -eq 'AdminConsentRequestPolicy' -and $props.Contains('reviewers')) { $all = @($props['reviewers']); $props['reviewers'] = @($all | Where-Object { -not (Test-AsoTenantReviewer $_) }); if ($props['reviewers'].Count -ne $all.Count) { $notes += 'Reviewers that are users or groups of the source tenant left out (the target keeps its own).' } }
         if ($Def.Id -eq 'DirectorySetting' -and $props.Contains('values')) {
             $guid = '^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$'
             $drop = @(@($props['values']) | Where-Object { [string]$_['value'] -match $guid })
@@ -145,6 +153,31 @@ function ConvertTo-AsoSnapshotProps {
 }
 function Get-AsoInventoryTypes { @((Read-AsoJson (Join-Path (Get-AsoRoot) 'config/tenant-inventory.json')).types) }   # what the Delete window can list and delete
 function Get-AsoInventoryType([string]$Id) { Get-AsoInventoryTypes | Where-Object { $_.id -eq $Id } | Select-Object -First 1 }
+function Get-AsoOwnAppIds {
+    # ALSecuro's own app registrations (Assessment / Enforce) and the clients it signs in with: never offered for deletion (deleting them locks ALSecuro out of the customer)
+    if ($script:AsoOwnAppIds -and ((Get-Date) - $script:AsoOwnAppIdsAt).TotalSeconds -lt 60) { return $script:AsoOwnAppIds }   # cached: the Delete list filters every enterprise app with it
+    $ids = @(); foreach ($k in 'Graph', 'GraphWrite') { try { $ids += @(Get-AsoRefreshClients $k) } catch { } }
+    foreach ($n in 'assessmentAppId', 'enforceAppId') { try { $v = [string](Get-AsoLocalSetting $n ''); if ($v) { $ids += $v } } catch { } }
+    $script:AsoOwnAppIds = @($ids | Where-Object { $_ } | ForEach-Object { ([string]$_).ToLowerInvariant() } | Select-Object -Unique); $script:AsoOwnAppIdsAt = Get-Date
+    $script:AsoOwnAppIds
+}
+function Get-AsoInventoryDeleteBlock($Tenant, $T, $Row) {
+    <# Server-side re-check before the Delete window deletes anything: built-in defaults and ALSecuro's own apps are refused even when a (stale or crafted) row asks for them. Returns the reason, '' = may be deleted. #>
+    $n = [string]$Row.Name; $id = [string]$Row.CurrentId
+    switch ([string]$T.id) {
+        'EnrollmentConfiguration' { if ($id -match '(?i)_Default|^Default' -or $n -match '^(?i)All users and all devices$') { return 'Built-in default enrollment configuration (priority 0): it always exists and cannot be deleted. Change it in Intune instead.' } }
+        'NamedLocation' { if ($n -match '(?i)Compliant Network') { return 'The built-in "All Compliant Network locations" belongs to Global Secure Access and cannot be deleted.' } }
+        'ServicePrincipal' {
+            $sp = $null; try { $sp = Invoke-AsoGraph -Tenant $Tenant -Uri "/servicePrincipals/$id`?`$select=id,appId,displayName,tags,appOwnerOrganizationId" } catch { }
+            $own = Get-AsoOwnAppIds
+            if (($sp -and ([string]$sp.appId).ToLowerInvariant() -in $own) -or ($sp -and @($sp.tags) -contains 'ALSecuro') -or $n -match '^ALSecuro\b') { return 'This is ALSecuro''s own app in the customer tenant: deleting it would lock ALSecuro out. Remove it in Settings (app registration) if you really want to.' }
+            if ($sp -and [string]$sp.appOwnerOrganizationId -in 'f8cdef31-a31e-4b4a-93e4-5f571e91255a', '72f988bf-86f1-41af-91ab-2d7cd011db47') { return 'A Microsoft first-party app cannot be deleted here.' }
+        }
+        'ExoQuarantinePolicy' { if ($n -in 'AdminOnlyAccessPolicy', 'DefaultFullAccessPolicy', 'DefaultFullAccessWithNotificationPolicy', 'NotificationEnabledPolicy', 'DefaultGlobalTag') { return 'Built-in quarantine policy: it cannot be deleted.' } }
+        'ExoRemoteDomain' { if ($n -eq 'Default' -or $id -eq 'Default') { return 'The built-in Default remote domain (*) cannot be deleted. Change it in Tenant-wide settings or the Exchange admin center instead.' } }
+    }
+    ''
+}
 function Get-AsoInventoryBase($T) { ([string]$T.list -split '\?')[0] }
 function New-AsoRestorePointPath($Tenant, [string]$Suffix = '') {
     <# A restore-point file name that is never reused: two applies for the same customer in the same second (for example Conditional Access, then Windows) must not overwrite each other's Undo data. #>
@@ -164,12 +197,28 @@ function Get-AsoCloneType([string]$Id) { Get-AsoAllCloneTypes | Where-Object { $
 
 function Get-AsoPortalUrl([string]$TenantId, [string]$Type, [string]$Id) {
     $e = "https://entra.microsoft.com/$TenantId/#view/"; $i = "https://intune.microsoft.com/$TenantId/#view/"
+    $x = 'https://admin.exchange.microsoft.com/#/'; $sec = 'https://security.microsoft.com/'
     switch -Regex ($Type) {
+        # Exchange Online: Defender for Office 365 threat policies live in the Defender portal, mail flow / organisation settings in the Exchange admin center
+        '^Exo(RemoteDomain|DefaultRemoteDomain)$' { return "${x}remotedomains" }
+        '^Exo(Inbound|Outbound)Connector$' { return "${x}connectors" }
+        '^ExoTransportRule$' { return "${x}transportrules" }
+        '^Exo(Organization|TransportConfig|ExternalInOutlook|OwaDefault)$' { return 'https://admin.exchange.microsoft.com/' }
+        '^ExoAuditLog$' { return 'https://purview.microsoft.com/audit/auditsearch' }
+        '^ExoQuarantinePolicy$' { return "${sec}quarantinePolicies" }
+        '^ExoDkim$' { return "${sec}authentication?viewid=DKIM" }
+        '^ExoPreset' { return "${sec}presetSecurityPolicies" }
+        '^Exo' { return "${sec}threatpolicy" }
+        '^Pv' { return 'https://purview.microsoft.com/' }
+        '^Mde' { return "${sec}indicators" }
         '^ConditionalAccessPolicy$' { if ($Id) { return "${e}Microsoft_AAD_ConditionalAccess/PolicyBlade/policyId/$Id" }; return "${e}Microsoft_AAD_ConditionalAccess/ConditionalAccessBlade/~/Policies" }
         '^NamedLocation$' { return "${e}Microsoft_AAD_ConditionalAccess/NamedLocationsBlade" }
-        '^AuthenticationContext$' { return "${e}Microsoft_AAD_ConditionalAccess/ConditionalAccessBlade/~/Policies" }
+        '^AuthenticationContext$' { return "${e}Microsoft_AAD_ConditionalAccess/ConditionalAccessBlade/~/AuthenticationContext" }
+        '^AuthStrength$' { return "${e}Microsoft_AAD_ConditionalAccess/ConditionalAccessBlade/~/AuthenticationStrength" }
         '^Group$' { if ($Id) { return "${e}Microsoft_AAD_IAM/GroupDetailsMenuBlade/~/Overview/groupId/$Id" }; return "${e}Microsoft_AAD_IAM/GroupsManagementMenuBlade/~/AllGroups" }
-        '^(AuthMethodConfig|AuthorizationPolicy|AdminConsentRequestPolicy)$' { return "${e}Microsoft_AAD_IAM/AuthenticationMethodsMenuBlade/~/AdminAuthMethods" }
+        '^(AuthMethodConfig|AuthMethodsPolicyRoot)$' { return "${e}Microsoft_AAD_IAM/AuthenticationMethodsMenuBlade/~/AdminAuthMethods" }
+        '^AuthorizationPolicy(Beta)?$' { return "${e}Microsoft_AAD_UsersAndTenants/UserManagementMenuBlade/~/UserSettings" }
+        '^AdminConsentRequestPolicy$' { return "${e}Microsoft_AAD_IAM/ConsentPoliciesMenuBlade/~/AdminConsentSettings" }
         'Compliance' { return "${i}Microsoft_Intune_DeviceSettings/DevicesComplianceMenu/~/policies" }
         '^AppProtection|^AppConfig' { return "${i}Microsoft_Intune_DeviceSettings/AppsMenu/~/protection" }
         '^(Autopilot|Enrollment)' { return "${i}Microsoft_Intune_Enrollment/EnrollmentMenu/~/windowsEnrollment" }
@@ -210,7 +259,7 @@ function ConvertTo-AsoCleanBody {
         if ($k -like '*@odata.*' -and $k -ne '@odata.type') { continue }
         if ($k -like '#microsoft.graph.*') { continue }
         if ($Top -and $k -in $dropTop) { continue }
-        if (-not $Top -and $k -eq 'id' -and $ParentKey -notin 'authenticationStrength' -and "$v" -match '^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$') { continue }
+        if (-not $Top -and $k -eq 'id' -and $ParentKey -notin 'authenticationStrength', 'includeTargets', 'excludeTargets', 'includeTarget', 'excludeTarget' -and "$v" -match '^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$') { continue }
         if ($null -eq $v) { continue }
         if ($ParentKey -eq 'omaSettings' -and $k -in 'isEncrypted', 'secretReferenceValueId', 'isReadOnly') { continue }   # read-only properties Intune refuses on create
         $h[$k] = ConvertTo-AsoCleanBody $v $false $k
@@ -218,7 +267,28 @@ function ConvertTo-AsoCleanBody {
     $h
 }
 
-function ConvertTo-AsoFlatMap($Node, [string]$Path = '', [hashtable]$Map = $null) {
+function Test-AsoTenantGuid($v) { "$v" -match '^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$' -and "$v" -ne '00000000-0000-0000-0000-000000000000' }   # the all-zero id = 'nobody' (Microsoft's default exclude target), valid in every tenant
+function Test-AsoTenantReviewer($r) { [string]$(if ($r -is [System.Collections.IDictionary]) { $r['query'] } else { $r.query }) -match '/(users|groups)/[0-9a-fA-F-]{36}' }   # role reviewers (role template ids) are the same in every tenant
+function Remove-AsoGroupTargets($Node, [string]$Path = '') {
+    <# Portable copies of authentication-method settings: include / exclude targets that name a group of the source tenant are taken out (never left as a target without id).
+       A single includeTarget / excludeTarget naming such a group takes its whole feature setting out. Returns the notes. #>
+    $notes = @(); if ($Node -isnot [System.Collections.IDictionary]) { return }
+    foreach ($k in @($Node.Keys)) {
+        $v = $Node[$k]; $p = if ($Path) { "$Path.$k" } else { [string]$k }
+        if ($k -in 'includeTargets', 'excludeTargets' -and $null -ne $v) {
+            $all = @($v); $keep = @($all | Where-Object { -not ($_ -is [System.Collections.IDictionary] -and (Test-AsoTenantGuid $_['id'])) })
+            if ($keep.Count -ne $all.Count) { $notes += "$p`: $($all.Count - $keep.Count) group(s) of the source tenant left out$(if (-not $keep.Count -and $k -eq 'includeTargets') { ' - the target keeps its own' })." }
+            if (-not $keep.Count -and $k -eq 'includeTargets' -and $all.Count) { $Node.Remove($k) } else { $Node[$k] = $keep }
+        } elseif ($v -is [System.Collections.IDictionary]) {
+            $drop = @($v.Keys | Where-Object { $_ -in 'includeTarget', 'excludeTarget' -and $v[$_] -is [System.Collections.IDictionary] -and (Test-AsoTenantGuid $v[$_]['id']) }).Count
+            if ($drop) { $Node.Remove($k); $notes += "$p left out (it is limited to a group of the source tenant)."; continue }
+            $notes += @(Remove-AsoGroupTargets $v $p)
+        } elseif ($v -is [System.Collections.IList]) { foreach ($x in $v) { if ($x -is [System.Collections.IDictionary]) { $notes += @(Remove-AsoGroupTargets $x $p) } } }
+    }
+    $notes
+}
+
+function ConvertTo-AsoFlatMap($Node,[string]$Path = '', [hashtable]$Map = $null) {
     if ($null -eq $Map) { $Map = @{} }
     if ($null -eq $Node) { return $Map }
     if ($Node -is [string] -or $Node -is [ValueType]) { $Map[$Path] = [string]$Node; return $Map }
@@ -321,6 +391,7 @@ function Invoke-AsoCloneWrite {
     $beta = [bool]$Type.Beta
     $b = [ordered]@{}; foreach ($k in @($Body.Keys)) { $b[$k] = $Body[$k] }
     foreach ($k in @($Type.UpdateStrip)) { if ($k -and $b.Contains($k)) { $b.Remove($k) } }
+    if ($Type.KeepId -and $b.Contains('id')) { $b.Remove('id') }   # the id is in the path; it is stored only so the object can be created again
     $apps = $null; if ($Type.TargetApps -and $b.Contains('targetApps')) { $apps = @($b['targetApps']); $b.Remove('targetApps') }
     if ($Type.GroupPolicy) {
         $vals = @($b['definitionValues'])
@@ -352,7 +423,9 @@ function Export-AsoTenantSnapshot {
             if ((Test-AsoExtType $d) -and (Get-AsoExoNotAvailable $em)) { $skipped.Add("$($d.Title): not part of this tenant's licence"); continue }
             if ((Test-AsoExtType $d) -and $em -match 'NotSignedIn|no Purview sign-in|partner Purview sign-in') { if (-not $exoNote) { $exoNote = $true; $errors.Add('Exchange Online, Defender for Office 365 and Purview: not signed in to Exchange / Purview for this customer, so these policies are not in the snapshot. Sign in once (Remediation > Purview or Settings) - for GDAP customers one partner sign-in covers all.') }; continue }
             if ((Test-AsoExtType $d) -and $em -match '^(MdeNotAvailable|ApiNotAvailable):') { $skipped.Add("$($d.Title): $($em -replace '^(MdeNotAvailable|ApiNotAvailable):\s*', '')"); continue }
-            $sc = Get-AsoStatusCode $_; $errors.Add("$($d.Title): $em"); if ($sc -in 400, 403, 404) { Write-AsoLog "Snapshot: $($d.Title) not readable ($sc)" 'WARN' }; continue
+            $sc = Get-AsoStatusCode $_
+            if ($d.Optional) { $skipped.Add("$($d.Title): $(if ($sc -eq 403) { 'not readable with the permissions approved for this customer' } else { 'not available in this tenant (Microsoft preview feature)' })"); Write-AsoLog "Snapshot: $($d.Title) not readable ($sc): $em" 'WARN'; continue }   # preview APIs: missing is normal, not a backup error
+            $errors.Add("$($d.Title): $em"); if ($sc -in 400, 403, 404) { Write-AsoLog "Snapshot: $($d.Title) not readable ($sc)" 'WARN' }; continue
         }
         if ($d.Id -eq 'NamedLocation') { foreach ($l in $items) { $locNames[[string]$l.id] = [string]$l.displayName } }
         foreach ($it in $items) {
@@ -634,12 +707,18 @@ function Invoke-AsoCloneApply {
                     $body['grantControls']['authenticationStrength'] = @{ id = $asId }
                 }
                 if ($d.Id -eq 'PimRoleSettings') {
-                    # only SETS a required authentication context where the source has one; the target needs Entra ID P2, the same context id and an enabled CA policy with a grant control that requires it
+                    # SETS a required authentication context where the source has one; the target needs Entra ID P2, the same context id and an enabled CA policy with a grant control that requires it.
+                    # A backup restore also CLEARS a context the backup did not have (a golden copy never removes the target's protection).
                     $r.Action = 'PIM role settings'; $msgs = New-Object System.Collections.Generic.List[string]; $okN = 0; $badN = 0
                     $info = Get-AsoPimAuthContextInfo -Tenant $Tenant; $want = $body['roles']
                     foreach ($rn in @($want.Keys)) {
-                        $cid = [string]$want[$rn]['authContext']; if (-not $cid) { continue }
+                        $cid = [string]$want[$rn]['authContext']
                         $role = @(Get-AsoPimRoles | Where-Object { $_.name -eq $rn })[0]; if (-not $role) { continue }
+                        if (-not $cid) {
+                            if ($Snapshot.mode -ne 'Backup') { continue }
+                            $x = Clear-AsoPimAuthContext -Tenant $Tenant -RoleName $rn -RoleId $role.id -Dry:([bool]$WhatIf) -Rp $rp; if (-not $x) { continue }
+                            $msgs.Add("$($rn): authentication context removed - $($x.Outcome)$(if ($x.Detail -and $x.Outcome -eq 'Failed') { ' - ' + $x.Detail })"); if ($x.Outcome -in 'Updated', 'WhatIf') { $okN++ } else { $badN++ }; continue
+                        }
                         $cx = @($info.contexts | Where-Object { [string]$_.id -eq $cid })[0]
                         if (-not $info.p2) { $msgs.Add("$($rn): no Entra ID P2"); $badN++; continue }
                         if (-not $cx) { $msgs.Add("$($rn): authentication context $cid does not exist in this tenant"); $badN++; continue }
@@ -651,6 +730,7 @@ function Invoke-AsoCloneApply {
                     $r.Detail = $(if ($msgs.Count) { $msgs -join '; ' } else { 'Nothing to set (the source requires no authentication context)' })
                     $results.Add([pscustomobject]$r); continue
                 }
+                $manual = @(@($row.Resource.notes) | Where-Object { [string]$_ -match 'MANUAL ACTION' })   # e.g. encrypted OMA-URI values: never silently treated as restored
                 if ($body.ContainsKey('omaSettings')) { foreach ($oma in @($body['omaSettings'])) { if ($oma -is [System.Collections.IDictionary]) { foreach ($rk in 'isEncrypted', 'secretReferenceValueId', 'isReadOnly') { if ($oma.Contains($rk)) { $oma.Remove($rk) } } } } }
                 $locMsgs = @(); if ($d.Id -eq 'NotificationTemplate' -and $body.ContainsKey('localizedNotificationMessages')) { $locMsgs = @($body['localizedNotificationMessages']); [void]$body.Remove('localizedNotificationMessages') }   # created one by one after the template
                 if ($d.Id -eq 'EnrollmentConfiguration' -and (Test-AsoDefaultEnrollmentPage -Name $row.Name -Body $body)) {
@@ -681,7 +761,7 @@ function Invoke-AsoCloneApply {
                                 if ($d.Id -eq 'AuthenticationContext') {
                                     # contexts c1..c99 have fixed ids and cannot be POSTed: they are created with PATCH on their id
                                     $cid = [string]$body['id']; if (-not $cid) { throw 'The authentication context has no id (c1 - c99).' }
-                                    $pb = @{ displayName = [string]$body['displayName']; description = [string]$body['description']; isAvailable = $true }
+                                    $pb = @{ displayName = [string]$body['displayName']; description = [string]$body['description']; isAvailable = $(if ($body.Contains('isAvailable')) { [bool]$body['isAvailable'] } else { $true }) }
                                     $new = Invoke-AsoGraph -Tenant $Tenant -Method PATCH -Uri "$($d.Create)/$cid" -Body $pb -Write; if (-not $new) { $new = [pscustomobject]@{ id = $cid } }
                                 } else { $new = Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri $d.Create -Body $body -Write -Beta:$useBeta }
                                 break
@@ -700,17 +780,11 @@ function Invoke-AsoCloneApply {
                         $after = @()
                         if ($null -ne $postApps) { try { [void](Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri "$($d.Create)/$newId/targetApps" -Body @{ apps = $postApps } -Write -Beta:$useBeta) } catch { $after += "the app list could not be set: $(Get-AsoErrText $_)" } }
                         if ($null -ne $gpVals) { try { Set-AsoGpoValues -Tenant $Tenant -ConfigId $newId -Values $gpVals } catch { $after += "the template settings could not be set: $(Get-AsoErrText $_)" } }; if ($d.Id -in 'Group', 'NamedLocation', 'AuthenticationContext') { $createdIds.Add([string]$new.id) }
-                        if ($d.Id -eq 'NotificationTemplate' -and $locMsgs.Count) {
-                            $locFail = @()
-                            foreach ($lm in $locMsgs) {
-                                $lb = [ordered]@{}; foreach ($k in 'locale', 'subject', 'messageTemplate', 'isDefault') { if ($lm -is [System.Collections.IDictionary]) { if ($lm.Contains($k)) { $lb[$k] = $lm[$k] } } elseif ($null -ne $lm.$k) { $lb[$k] = $lm.$k } }
-                                try { [void](Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri "$($d.Create)/$($new.id)/localizedNotificationMessages" -Body $lb -Write -Beta:$useBeta) } catch { $locFail += "$($lb['locale']): $(Get-AsoErrText $_)" }
-                            }
-                            if ($locFail.Count) { $r.Detail = "Template created, but $($locFail.Count) language text(s) failed: $($locFail -join ' | ')" }
-                        }
+                        if ($d.Id -eq 'NotificationTemplate' -and $locMsgs.Count) { $locFail = @(Set-AsoLocalizedMessages -Tenant $Tenant -Path "$($d.Create)/$($new.id)" -Messages $locMsgs -Beta:$useBeta -New); if ($locFail.Count) { $after += "$($locFail.Count) language text(s) failed: $($locFail -join ' | ')" } }
                         if ($d.Id -eq 'NamedLocation') { $targetLoc[[string]$row.Name] = [string]$new.id }
                         if ($targetMap.ContainsKey($d.Id)) { $targetMap[$d.Id][[string]$row.Name] = [string]$new.id }
                         $r.Id = [string]$new.id; $r.Outcome = $(if ($after.Count) { 'Partial' } else { 'Created' }); $r.Detail = $(if ($after.Count) { 'Created, but ' + ($after -join '; ') } elseif ($d.Id -eq 'ConditionalAccessPolicy' -and $isPackage) { "Created, state: $PackageCaState (review, pilot, then enable)" } elseif ($d.Id -eq 'ConditionalAccessPolicy' -and -not $RestoreOriginalState) { 'Created in REPORT-ONLY mode' } elseif ($d.Id -like 'Intune*' -or $d.Id -like 'AppProtection*') { 'Created without assignments' } else { 'Created' })
+                        if ($manual.Count) { $r.Detail += ' | ' + ($manual -join ' ') }
                     }
                 } else {
                     $cur = if ($d.Id -eq 'PimRoleSettings') { $null } else { Get-AsoCloneItem -Tenant $Tenant -Type $d -Id ([string]$row.CurrentId) }
@@ -719,6 +793,7 @@ function Invoke-AsoCloneApply {
                     if ($Snapshot.mode -eq 'Portable' -and $body.Contains('roleScopeTagIds')) { $body.Remove('roleScopeTagIds') }   # keep the target's own scope tags
                     $path = if ($d.UpdatePath) { "$($d.UpdatePath)/$($row.CurrentId)" } elseif ($d.Kind -eq 'singleton') { ([string]$d.List).Replace('{tenantId}', [string]$Tenant.TenantId) } else { "$(Get-AsoTypeRoot $d $Tenant)/$($row.CurrentId)" }
                     if ($d.Id -eq 'AuthMethodConfig' -and -not $body.Contains('@odata.type') -and $cur.'@odata.type') { $body['@odata.type'] = $cur.'@odata.type' }
+                    if ($d.Id -eq 'AdminConsentRequestPolicy' -and $Snapshot.mode -eq 'Portable' -and $cur) { $body['reviewers'] = @(@($body['reviewers'] | Where-Object { $_ }) + @(@(ConvertTo-AsoCleanBody @($cur.reviewers) $false) | Where-Object { $_ -and (Test-AsoTenantReviewer $_) })) }   # PUT: the target's own user / group reviewers stay
                     if ($d.PutWhole) { $body = Get-AsoPutWholeBody -Current $cur -Props $d.PutWhole -Overlay $body }
                     $r.Action = "$($d.Update) $path"
                     if ($WhatIf) { $r.Outcome = 'WhatIf'; $r.Detail = "Would update $($row.Diff.Count) propert$(if ($row.Diff.Count -eq 1) { 'y' } else { 'ies' })" }
@@ -727,9 +802,13 @@ function Invoke-AsoCloneApply {
                         $prior = if ($d.Keep -or $d.SubKeep -or $d.GroupPolicy -or $d.TargetApps) { (ConvertTo-AsoSnapshotProps -Def $d -Item $cur -Mode 'Backup').Props } else { ConvertTo-AsoCleanBody $cur }
                         if ($d.Id -eq 'IntuneCompliancePolicy' -and $prior.Contains('scheduledActionsForRule')) { $prior.Remove('scheduledActionsForRule') }
                         if ($d.PutWhole) { $prior = Get-AsoPutWholeBody -Current $cur -Props $d.PutWhole }
-                        $rp.updated += [ordered]@{ type = $d.Id; name = $row.Name; id = $row.CurrentId; method = $d.Update; path = $path; prior = $prior; beta = [bool]$d.Beta }
+                        # language texts are a navigation property: never PATCHed with the template, kept beside it so Undo can write them back one by one
+                        $priorLoc = $null; if ($d.Id -eq 'NotificationTemplate' -and $prior.Contains('localizedNotificationMessages')) { $priorLoc = @($prior['localizedNotificationMessages']); $prior.Remove('localizedNotificationMessages') }
+                        $rp.updated += [ordered]@{ type = $d.Id; name = $row.Name; id = $row.CurrentId; method = $d.Update; path = $path; prior = $prior; beta = [bool]$d.Beta; localized = $priorLoc }
                         Invoke-AsoCloneWrite -Tenant $Tenant -Type $d -Method $(if ($d.GroupPolicy) { 'PATCH' } else { $d.Update }) -Path $path -Body $body
                         $r.Outcome = 'Updated'; $r.Detail = "Updated $($row.Diff.Count) propert$(if ($row.Diff.Count -eq 1) { 'y' } else { 'ies' })"
+                        if ($d.Id -eq 'NotificationTemplate' -and $locMsgs.Count) { $locFail = @(Set-AsoLocalizedMessages -Tenant $Tenant -Path $path -Messages $locMsgs -Beta:([bool]$d.Beta)); if ($locFail.Count) { $r.Outcome = 'Partial'; $r.Detail += ", but $($locFail.Count) language text(s) failed: $($locFail -join ' | ')" } }
+                        if ($manual.Count) { $r.Detail += ' | ' + ($manual -join ' ') }
                     }
                 }
             } catch {
@@ -746,6 +825,52 @@ function Invoke-AsoCloneApply {
         }
     }
     $results.ToArray()
+}
+
+function Set-AsoLocalizedMessages {
+    <# Intune notification template language texts (a navigation property, never part of the template's own PATCH): an existing locale is PATCHed, a new one POSTed. Returns the failures. #>
+    param($Tenant, [string]$Path, $Messages, [switch]$Beta, [switch]$New)
+    $have = @{}; if (-not $New) { foreach ($x in @(Invoke-AsoGraph -Tenant $Tenant -Uri "$Path/localizedNotificationMessages" -Beta:$Beta)) { if ($x -and $x.locale) { $have[([string]$x.locale).ToLowerInvariant()] = [string]$x.id } } }
+    $fail = @()
+    foreach ($lm in @($Messages | Where-Object { $_ })) {
+        $lb = [ordered]@{}; foreach ($k in 'locale', 'subject', 'messageTemplate', 'isDefault') { if ($lm -is [System.Collections.IDictionary]) { if ($lm.Contains($k)) { $lb[$k] = $lm[$k] } } elseif ($null -ne $lm.$k) { $lb[$k] = $lm.$k } }
+        $loc = ([string]$lb['locale']).ToLowerInvariant()
+        try {
+            if ($have.ContainsKey($loc)) { $lb.Remove('locale'); [void](Invoke-AsoGraph -Tenant $Tenant -Method PATCH -Uri "$Path/localizedNotificationMessages/$($have[$loc])" -Body $lb -Write -Beta:$Beta) }
+            else { [void](Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri "$Path/localizedNotificationMessages" -Body $lb -Write -Beta:$Beta) }
+        } catch { $fail += "$loc`: $(Get-AsoErrText $_)" }
+    }
+    $fail
+}
+
+function Clear-AsoPimAuthContext {
+    <# Backup restore of a role that had NO authentication context on activation: the context requirement is turned off and MFA on activation (PIM's default) is required again,
+       so the role is never left without either. Returns $null when the role has no context now. Prior rules are saved in the restore point. #>
+    param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)][string]$RoleName, [Parameter(Mandatory)][string]$RoleId, [bool]$Dry, $Rp)
+    $pid1 = Get-AsoPimPolicyId $Tenant $RoleId; if (-not $pid1) { return $null }
+    $base = "/policies/roleManagementPolicies/$pid1/rules"
+    $ctxRule = Invoke-AsoGraph -Tenant $Tenant -Uri "$base/AuthenticationContext_EndUser_Assignment"; if (-not ($ctxRule.isEnabled -and $ctxRule.claimValue)) { return $null }
+    $o = [ordered]@{ Outcome = ''; Detail = '' }
+    if ($Dry) { $o.Outcome = 'WhatIf'; return [pscustomobject]$o }
+    try {
+        $enRule = Invoke-AsoGraph -Tenant $Tenant -Uri "$base/Enablement_EndUser_Assignment"
+        $clean = { param($r) $h = $r | ConvertTo-Json -Depth 20 | ConvertFrom-Json -AsHashtable; foreach ($k in @($h.Keys | Where-Object { $_ -like '*@odata.context' })) { $h.Remove($k) }; $h }
+        $priorCtx = & $clean $ctxRule; $priorEn = & $clean $enRule
+        $Rp.updated += [ordered]@{ type = 'PimRoleSetting'; name = "PIM activation of $($RoleName): authentication context (cleared by backup restore)"; id = ''; method = 'PATCH'; path = "$base/AuthenticationContext_EndUser_Assignment"; prior = $priorCtx; beta = $false }
+        $Rp.updated += [ordered]@{ type = 'PimRoleSetting'; name = "PIM activation of $($RoleName): activation requirements (cleared by backup restore)"; id = ''; method = 'PATCH'; path = "$base/Enablement_EndUser_Assignment"; prior = $priorEn; beta = $false }
+        [void](Invoke-AsoGraph -Tenant $Tenant -Method PATCH -Uri "$base/AuthenticationContext_EndUser_Assignment" -Body @{ '@odata.type' = '#microsoft.graph.unifiedRoleManagementPolicyAuthenticationContextRule'; id = 'AuthenticationContext_EndUser_Assignment'; isEnabled = $false; claimValue = ''; target = $priorCtx['target'] } -Write)
+        $en = @(@($priorEn['enabledRules']) | Where-Object { $_ }); if ($en -notcontains 'MultiFactorAuthentication') { $en += 'MultiFactorAuthentication' }
+        try { [void](Invoke-AsoGraph -Tenant $Tenant -Method PATCH -Uri "$base/Enablement_EndUser_Assignment" -Body @{ '@odata.type' = '#microsoft.graph.unifiedRoleManagementPolicyEnablementRule'; id = 'Enablement_EndUser_Assignment'; enabledRules = $en; target = $priorEn['target'] } -Write) }
+        catch {
+            # MFA could not be required: put the context back at once, a role must never be activatable without either
+            $err = Get-AsoErrText $_
+            try { [void](Invoke-AsoGraph -Tenant $Tenant -Method PATCH -Uri "$base/AuthenticationContext_EndUser_Assignment" -Body $priorCtx -Write); $err += ' The authentication context was put back, nothing is changed.'; $Rp.updated = @($Rp.updated | Select-Object -SkipLast 2) }
+            catch { $err += " IMPORTANT: the authentication context could not be put back ($(Get-AsoErrText $_)) - check the PIM settings of '$RoleName' or use Undo." }
+            throw $err
+        }
+        $o.Outcome = 'Updated'; $o.Detail = 'Authentication context turned off, MFA on activation required'
+    } catch { $o.Outcome = 'Failed'; $o.Detail = $(if ($_.Exception.Message -match '^HTTP') { Get-AsoErrText $_ } else { [string]$_.Exception.Message }) }
+    [pscustomobject]$o
 }
 
 function Remove-AsoUserFromRestrictedUnits {
@@ -784,7 +909,7 @@ function Undo-AsoCloneApply {
     # every item remembers when it was undone (undoneUtc), so running Undo again after a partial failure never deletes / recreates the same thing twice
     $markDone = { param($Item) if (-not $WhatIf) { $Item | Add-Member -NotePropertyName undoneUtc -NotePropertyValue (Get-Date).ToUniversalTime().ToString('o') -Force; $script:AsoRpDirty = $true } }
     $isDone = { param($Item) [bool]($Item.PSObject.Properties['undoneUtc'] -and $Item.undoneUtc) }
-    $script:AsoRpDirty = $false
+    $script:AsoRpDirty = $false; $stillUsed = $false
     # newest change first: when several settings changed the same object (e.g. Application policies), the oldest saved value is written last and wins
     $updatedRev = @($rp.updated | Where-Object { $_ }); [array]::Reverse($updatedRev)
     foreach ($u in $updatedRev) {
@@ -795,9 +920,13 @@ function Undo-AsoCloneApply {
                 if ($u.PSObject.Properties['transport'] -and [string]$u.transport -in 'exo', 'mde', 'gx') { $o.Outcome = Undo-AsoExtEntry -Tenant $Tenant -Entry $u -Kind updated; & $markDone $u; $out.Add([pscustomobject]$o); continue }
                 $body = $u.prior | ConvertTo-Json -Depth 40 | ConvertFrom-Json -AsHashtable
                 $ut = Get-AsoCloneType ([string]$u.type)
-                if ($ut -and ($ut.GroupPolicy -or $ut.TargetApps -or $ut.Id -eq 'AuthStrength' -or $ut.UpdateStrip)) { Invoke-AsoCloneWrite -Tenant $Tenant -Type $ut -Method $(if ($ut.GroupPolicy) { 'PATCH' } else { [string]$u.method }) -Path ([string]$u.path) -Body $body }
+                # notification template language texts: written one by one after the template (older restore points still carry them inside the prior value)
+                $loc = $null; if ($u.PSObject.Properties['localized'] -and $u.localized) { $loc = @($u.localized) }; if ([string]$u.type -eq 'NotificationTemplate' -and $body.ContainsKey('localizedNotificationMessages')) { if (-not $loc) { $loc = @($body['localizedNotificationMessages']) }; $body.Remove('localizedNotificationMessages') }
+                if ($ut -and ($ut.GroupPolicy -or $ut.TargetApps -or $ut.Id -eq 'AuthStrength' -or $ut.UpdateStrip -or $ut.KeepId)) { Invoke-AsoCloneWrite -Tenant $Tenant -Type $ut -Method $(if ($ut.GroupPolicy) { 'PATCH' } else { [string]$u.method }) -Path ([string]$u.path) -Body $body }
                 else { [void](Invoke-AsoGraph -Tenant $Tenant -Method $u.method -Uri $u.path -Body $body -Write -Beta:([bool]$u.beta)) }
-                $o.Outcome = 'Reverted'; & $markDone $u
+                $o.Outcome = 'Reverted'
+                if ($loc) { $lf = @(Set-AsoLocalizedMessages -Tenant $Tenant -Path ([string]$u.path) -Messages $loc -Beta:([bool]$u.beta)); if ($lf.Count) { $o.Outcome = 'Failed'; $o.Detail = "The template was reverted, but $($lf.Count) language text(s) were not: $($lf -join ' | ')"; $out.Add([pscustomobject]$o); continue } }
+                & $markDone $u
             }
         } catch { $o.Outcome = 'Failed'; $o.Detail = $_.Exception.Message }
         $out.Add([pscustomobject]$o)
@@ -816,7 +945,7 @@ function Undo-AsoCloneApply {
                     $em = [string]$_.Exception.Message
                     if ((Get-AsoStatusCode $_) -eq 404) { $o.Outcome = 'AlreadyGone'; & $markDone $c }
                     elseif ($em -match 'Deletion of .{0,3}Compliant Network.{0,3} named location is not allowed') { $o.Outcome = 'Skipped'; $o.Detail = 'The built-in "All Compliant Network locations" cannot be deleted (it belongs to Global Secure Access). It was left in place.' }
-                    elseif ($em -match 'cannot be deleted because it is referenced') { $o.Outcome = 'Skipped'; $o.Detail = 'Still used by other policies, so it was left in place.' }
+                    elseif ($em -match 'cannot be deleted because it is referenced') { $o.Outcome = 'Skipped'; $o.Detail = 'Still used by other policies, so it was left in place.'; $stillUsed = $true }   # not done: the restore point stays active, Undo can run again later
                     else { throw }
                 }
             }
@@ -827,16 +956,23 @@ function Undo-AsoCloneApply {
         $o = [ordered]@{ Action = 'Restore deleted'; Type = $dl.type; Name = $dl.name; Outcome = ''; Detail = '' }
         try {
             if (& $isDone $dl) { $o.Outcome = 'Skipped'; $o.Detail = 'Already restored earlier.' }
+            elseif ([string]$dl.restore -eq 'none') { $o.Outcome = 'Skipped'; $o.Detail = 'This kind of object cannot be restored by Undo (only recreated by hand).' }   # before WhatIf: the preview must not promise a restore
             elseif ($WhatIf) { $o.Outcome = 'WhatIf' }
             elseif ($dl.PSObject.Properties['transport'] -and [string]$dl.transport -eq 'mde') { $b = $dl.body | ConvertTo-Json -Depth 20 | ConvertFrom-Json -AsHashtable; $nw = Invoke-AsoMde -Tenant $Tenant -Method POST -Path '/api/indicators' -Body (ConvertTo-AsoMdeBody $b) -Write; $o.Outcome = 'Created'; $o.Detail = "Indicator recreated (new id $($nw.id))"; & $markDone $dl }
-            elseif ($dl.PSObject.Properties['transport'] -and [string]$dl.transport -eq 'exo') { $b = $dl.body | ConvertTo-Json -Depth 20 | ConvertFrom-Json -AsHashtable; $xd = Get-AsoCloneType ([string]$dl.type); if (-not $xd) { throw "Unknown type $($dl.type)." }; $sk = @(Set-AsoExoObject -Tenant $Tenant -Def $xd -Name ([string]$dl.name) -Props $b -Create); $o.Outcome = 'Created'; $o.Detail = "Recreated$(if ($xd.RuleNoun) { ' with its rule' })$(if ($sk.Count) { '. Not available in this tenant (left out): ' + ($sk -join ', ') })"; & $markDone $dl }
-            elseif ([string]$dl.restore -eq 'none') { $o.Outcome = 'Skipped'; $o.Detail = 'This kind of object cannot be restored by Undo (only recreated by hand).' }
+            elseif ($dl.PSObject.Properties['transport'] -and [string]$dl.transport -eq 'exo') {
+                # partial = only the rule was removed (the policy is still there): the policy is updated and its rule created again
+                $b = $dl.body | ConvertTo-Json -Depth 20 | ConvertFrom-Json -AsHashtable; $xd = Get-AsoCloneType ([string]$dl.type); if (-not $xd) { throw "Unknown type $($dl.type)." }; $part = [bool]($dl.PSObject.Properties['partial'] -and $dl.partial)
+                $sk = @(Set-AsoExoObject -Tenant $Tenant -Def $xd -Name ([string]$dl.name) -Props $b -Create:(-not $part)); $o.Outcome = 'Created'; $o.Detail = "$(if ($part) { 'Rule recreated, policy updated' } else { "Recreated$(if ($xd.RuleNoun) { ' with its rule' })" })$(if ($sk.Count) { '. Not available in this tenant (left out): ' + ($sk -join ', ') })"; & $markDone $dl }
             elseif ([string]$dl.restore -eq 'bin') {
                 [void](Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri "/directory/deletedItems/$($dl.id)/restore" -Body @{} -Write); $o.Outcome = 'Created'; $o.Detail = 'Restored from the Entra recycle bin (kept for 30 days)'; & $markDone $dl
                 foreach ($au in @($dl.units | Where-Object { $_ -and $_.id })) {
                     try { [void](Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri "/directory/administrativeUnits/$($au.id)/members/`$ref" -Body @{ '@odata.id' = "https://graph.microsoft.com/v1.0/directoryObjects/$($dl.id)" } -Write -Beta); $o.Detail += "; added back to the restricted administrative unit '$($au.name)'" }
                     catch { $o.Detail += "; could NOT be added back to the restricted administrative unit '$($au.name)': $(Get-AsoErrText $_)" }
                 }
+            } elseif ([string]$dl.type -eq 'AuthenticationContext') {
+                # contexts c1..c99 cannot be POSTed: the same id is made available again with PATCH (as when a backup creates one)
+                $body = $dl.body | ConvertTo-Json -Depth 40 | ConvertFrom-Json -AsHashtable; $cid = [string]$dl.id; if (-not $cid) { throw 'The authentication context has no id (c1 - c99).' }
+                [void](Invoke-AsoGraph -Tenant $Tenant -Method PATCH -Uri "$([string]$dl.create)/$cid" -Body @{ displayName = [string]$body['displayName']; description = [string]$body['description']; isAvailable = $(if ($body -and $body.ContainsKey('isAvailable')) { [bool]$body['isAvailable'] } else { $true }) } -Write); $o.Outcome = 'Created'; $o.Detail = "Authentication context $cid set up again"; & $markDone $dl
             } else {
                 $body = $dl.body | ConvertTo-Json -Depth 40 | ConvertFrom-Json -AsHashtable
                 [void](Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri ([string]$dl.create) -Body $body -Write -Beta:([bool]$dl.beta)); $o.Outcome = 'Created'; $o.Detail = 'Recreated from the saved copy (new object id; assignments and members are not restored)'; & $markDone $dl
@@ -845,7 +981,7 @@ function Undo-AsoCloneApply {
         $out.Add([pscustomobject]$o)
     }
     if (-not $WhatIf) {
-        if (@($out | Where-Object Outcome -eq 'Failed').Count -eq 0) { $rp | Add-Member -NotePropertyName undoneUtc -NotePropertyValue (Get-Date).ToUniversalTime().ToString('o') -Force; $script:AsoRpDirty = $true }
+        if (@($out | Where-Object Outcome -eq 'Failed').Count -eq 0 -and -not $stillUsed) { $rp | Add-Member -NotePropertyName undoneUtc -NotePropertyValue (Get-Date).ToUniversalTime().ToString('o') -Force; $script:AsoRpDirty = $true }
         if ($script:AsoRpDirty) { Save-AsoJson -Object $rp -Path $RestorePointFile -Depth 40 }
     }
     $out.ToArray()
@@ -869,7 +1005,7 @@ function New-AsoTenantBackup {
     $all = @(Get-ChildItem -LiteralPath $bdir -Filter 'backup-*.json' | Sort-Object LastWriteTime -Descending)
     if ($all.Count -gt $Keep) { $all | Select-Object -Skip $Keep | Remove-Item -Force }
     Write-AsoLog "Backup saved for $($Tenant.DisplayName): $($doc.resources.Count) resources"
-    [pscustomobject]@{ File = $f; Resources = @($doc.resources).Count; Errors = @($doc.errors) }
+    [pscustomobject]@{ File = $f; Resources = @($doc.resources).Count; Errors = @($doc.errors); NotIncluded = @($doc.notIncluded) }
 }
 
 function Compare-AsoBackupWithLive {

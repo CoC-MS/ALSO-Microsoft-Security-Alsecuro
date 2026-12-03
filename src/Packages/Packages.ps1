@@ -35,8 +35,8 @@ function New-AsoPackageSnapshot {
     $typeByFolder = @{}; foreach ($p in $pt.types.PSObject.Properties) { $typeByFolder[$p.Name] = $p.Value }
     $allTypes = Get-AsoAllCloneTypes; $tags = 'MDBS', 'MDES', 'DFS'
     $migration = New-Object System.Collections.Generic.List[object]
-    foreach ($m in Get-ChildItem $root -Recurse -Filter 'MigrationTable.json' -File) { try { foreach ($o in @((Read-AsoJsonAuto $m.FullName).Objects)) { $migration.Add($o) } } catch { } }
     $res = New-Object System.Collections.Generic.List[object]; $skipped = New-Object System.Collections.Generic.List[string]
+    foreach ($m in Get-ChildItem $root -Recurse -Filter 'MigrationTable.json' -File) { try { foreach ($o in @((Read-AsoJsonAuto $m.FullName).Objects)) { $migration.Add($o) } } catch { $skipped.Add("$($m.Name): migration table unreadable - groups and locations are not mapped") } }
     $dirs = @(Get-ChildItem $root -Recurse -Directory | Where-Object { $typeByFolder.ContainsKey($_.Name) })
     foreach ($dir in $dirs) {
         $cfg = $typeByFolder[$dir.Name]
@@ -48,7 +48,7 @@ function New-AsoPackageSnapshot {
             }
             try { $j = Read-AsoJsonAuto $f.FullName } catch { $skipped.Add("$($f.Name): not valid JSON"); continue }
             $typeId = [string]$cfg.id
-            if ($cfg.special -eq 'appProtection') { $typeId = if ([string]$j.'@odata.type' -match 'ios') { 'AppProtectionIos' } elseif ([string]$j.'@odata.type' -match 'android') { 'AppProtectionAndroid' } else { $null } }
+            if ($cfg.special -eq 'appProtection') { $typeId = if ([string]$j.'@odata.type' -match 'ios') { 'AppProtectionIos' } elseif ([string]$j.'@odata.type' -match 'android') { 'AppProtectionAndroid' } elseif ([string]$j.'@odata.type' -match 'windowsManagedAppProtection') { 'AppProtectionWindows' } else { $null } }
             if (-not $typeId) { $skipped.Add("$($f.Name): unknown app protection type"); continue }
             $t = $allTypes | Where-Object { $_.Id -eq $typeId } | Select-Object -First 1
             $keyProp = if ($t.Key) { [string]$t.Key } else { 'displayName' }
@@ -78,21 +78,24 @@ function New-AsoPackageSnapshot {
 
 function Get-AsoPackagePlan {
     <# Compare the recommended (or overridden) package of each eligible family with the tenant. Returns rows (Test results) + the snapshot docs by family. #>
-    param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)]$Profile, [string[]]$Families, [hashtable]$TierOverride = @{}, [bool]$OnlyApplicable = $true, [scriptblock]$OnProgress)
+    param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)]$Profile, [string[]]$Families, [hashtable]$TierOverride = @{}, [bool]$OnlyApplicable = $true, [scriptblock]$OnProgress, [bool]$CompareContent = $false)
     $rows = New-Object System.Collections.Generic.List[object]; $docs = @{}
     foreach ($f in Get-AsoPackageFamilies) {
         if ($Families -and $Families -notcontains $f.id) { continue }
         $rec = Resolve-AsoPackageTier -Family $f -Profile $Profile
         $tier = if ($TierOverride.ContainsKey($f.id)) { [string]$TierOverride[$f.id] } else { [string]$rec.Tier }
         $skip = $null
-        if (-not $rec.Eligible -and -not $TierOverride.ContainsKey($f.id)) { $skip = [string]$rec.Reason; if (-not $skip) { $skip = 'Not included in this customer''s licence according to the ALSO licensing guide.' } }
+        # servers: exactly ONE variant (MDBS / MDES / DFS) - the licence decides, or the operator names the variant as the override
+        $sTag = ''; if ($f.serverTag) { if ($tier -in 'MDBS', 'MDES', 'DFS') { $sTag = $tier; $tier = 'ALL' } elseif ($rec.Reason -in 'MDBS', 'MDES', 'DFS') { $sTag = [string]$rec.Reason } elseif ($TierOverride.ContainsKey($f.id)) { $skip = 'No server licence found - choose the server variant (MDBS, MDES or DFS) as the tier.' } }
+        if ($skip) { }
+        elseif (-not $rec.Eligible -and -not $TierOverride.ContainsKey($f.id)) { $skip = [string]$rec.Reason; if (-not $skip) { $skip = 'Not included in this customer''s licence according to the ALSO licensing guide.' } }
         elseif ($f.os -and $Profile.Capabilities -notcontains 'Intune' -and -not $TierOverride.ContainsKey($f.id)) { $skip = 'No Intune licence detected for this customer.' }
         elseif (-not $tier) { $skip = 'No matching tier in the licensing guide.' }
         if ($skip) { $rows.Add([pscustomobject]@{ Tenant = $Tenant.DisplayName; TenantId = $Tenant.TenantId; Type = $f.id; Name = [string]$f.title; State = 'Skipped'; Detail = $skip; Diff = @(); Risk = 'Info'; Resource = $null; CurrentId = ''; Family = $f.id; Tier = '' }); continue }
         if ($OnlyApplicable -and $f.os -and $f.os -notin 'Windows Server', 'Linux') { $osc = Get-AsoDeviceOsCounts $Tenant; if ($osc -and (-not $osc.ContainsKey($f.os) -or $osc[$f.os] -eq 0) -and -not $TierOverride.ContainsKey($f.id)) { continue } }
         if ($OnProgress) { & $OnProgress "Building package $($f.title) ($tier)..." }
         try {
-            $doc = New-AsoPackageSnapshot -Family $f -Tier $tier -ServerTag $(if ($f.serverTag -and $rec.Reason -in 'MDBS', 'MDES', 'DFS') { $rec.Reason } else { '' })
+            $doc = New-AsoPackageSnapshot -CompareContent:$CompareContent -Family $f -Tier $tier -ServerTag $sTag
             $docs[$f.id] = $doc
             foreach ($r in (Test-AsoTenantAgainstSnapshot -Tenant $Tenant -Snapshot $doc -OnProgress $OnProgress)) { $r | Add-Member -NotePropertyName Family -NotePropertyValue $f.id -Force; $r | Add-Member -NotePropertyName Tier -NotePropertyValue $tier -Force; $rows.Add($r) }
         } catch { $rows.Add([pscustomobject]@{ Tenant = $Tenant.DisplayName; TenantId = $Tenant.TenantId; Type = $f.id; Name = "$($f.title) $tier"; State = 'Unreadable'; Detail = $_.Exception.Message; Diff = @(); Risk = 'Info'; Resource = $null; CurrentId = ''; Family = $f.id; Tier = $tier }) }

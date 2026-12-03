@@ -8,6 +8,10 @@
     {"section": "Exchange", "id": "ExoSafeLinksPolicy", "title": "Safe Links policies", "transport": "exo", "key": "Name", "restore": "recreate"},
     {"section": "Exchange", "id": "ExoSafeAttachmentPolicy", "title": "Safe Attachments policies", "transport": "exo", "key": "Name", "restore": "recreate"},
     {"section": "Exchange", "id": "ExoTransportRule", "title": "Mail flow rules", "transport": "exo", "key": "Name", "restore": "recreate"},
+    {"section": "Exchange", "id": "ExoQuarantinePolicy", "title": "Quarantine policies (custom)", "transport": "exo", "key": "Name", "restore": "recreate"},
+    {"section": "Exchange", "id": "ExoRemoteDomain", "title": "Remote domains (not the Default one)", "transport": "exo", "key": "Name", "restore": "recreate"},
+    {"section": "Exchange", "id": "ExoInboundConnector", "title": "Inbound connectors", "transport": "exo", "key": "Name", "restore": "recreate"},
+    {"section": "Exchange", "id": "ExoOutboundConnector", "title": "Outbound connectors", "transport": "exo", "key": "Name", "restore": "recreate"},
     {
       "section": "Intune",
       "id": "IntuneCompliancePolicy",
@@ -29,7 +33,7 @@
       "restore": "recreate",
       "create": "/deviceManagement/compliancePolicies",
       "settings": true,
-      "expand": "scheduledActionsForRule($expand=scheduledActionConfigurations)"
+      "expand": "scheduledActionRules($expand=scheduledActionConfigurations)"
     },
     {
       "section": "Intune",
@@ -128,7 +132,8 @@
       "key": "displayName",
       "beta": true,
       "restore": "none",
-      "create": "/deviceManagement/deviceEnrollmentConfigurations"
+      "create": "/deviceManagement/deviceEnrollmentConfigurations",
+      "filter": "[int]$_.priority -gt 0 -and [string]$_.id -notmatch '(?i)_Default|^Default'"
     },
     {
       "section": "Intune",
@@ -228,7 +233,8 @@
       "key": "displayName",
       "beta": false,
       "restore": "recreate",
-      "create": "/identity/conditionalAccess/namedLocations"
+      "create": "/identity/conditionalAccess/namedLocations",
+      "filter": "[string]$_.displayName -notmatch '(?i)Compliant Network'"
     },
     {
       "section": "Conditional Access",
@@ -283,11 +289,11 @@
       "section": "Applications",
       "id": "ServicePrincipal",
       "title": "Enterprise applications (not Microsoft)",
-      "list": "/servicePrincipals?$select=id,displayName,appOwnerOrganizationId,servicePrincipalType,createdDateTime&$top=999",
+      "list": "/servicePrincipals?$select=id,appId,displayName,appOwnerOrganizationId,servicePrincipalType,tags,createdDateTime&$top=999",
       "key": "displayName",
       "beta": false,
       "restore": "none",
-      "filter": "[string]$_.servicePrincipalType -eq 'Application' -and [string]$_.appOwnerOrganizationId -notin 'f8cdef31-a31e-4b4a-93e4-5f571e91255a','72f988bf-86f1-41af-91ab-2d7cd011db47'"
+      "filter": "[string]$_.servicePrincipalType -eq 'Application' -and [string]$_.appOwnerOrganizationId -notin 'f8cdef31-a31e-4b4a-93e4-5f571e91255a','72f988bf-86f1-41af-91ab-2d7cd011db47' -and @($_.tags) -notcontains 'ALSecuro' -and ([string]$_.appId).ToLowerInvariant() -notin @(Get-AsoOwnAppIds)"
     },
     {
       "section": "Devices",
