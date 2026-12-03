@@ -181,3 +181,4 @@ header.top .wm .wA{color:#4fd18b}header.top .wm .wL{color:#a98bff}header.top .wm
 .modalbox.wide{max-width:1000px}
 .toolbar{gap:8px 10px;row-gap:8px}.toolbar .btn,.toolbar .btn.sm{margin:0}.toolbar>span,.toolbar>b{margin-left:6px}
 .mactions{gap:10px}
+.tile.dragging{opacity:.45;outline:2px dashed var(--accent)}.tile[draggable=true]{cursor:grab}.tile[draggable=true]:active{cursor:grabbing}

@@ -187,5 +187,37 @@
    }
   ]
  },
- "version": 3
+ "version": 4,
+ "servers": {
+  "_comment": "Server licences (servers are never covered by user licences). Checked in order; the first matching entry wins for a SKU. MDBS = Microsoft Defender for Business Servers (needs Defender for Business / Business Premium). MDES = Microsoft Defender for Endpoint for Servers (needs E3/E5/E7; Linux also F3). DFS = Microsoft Defender for Servers P1/P2 is an Azure plan (Defender for Cloud), read from the Azure subscriptions, not from these SKUs.",
+  "skus": [
+   {
+    "id": "MDBS",
+    "label": "Microsoft Defender for Business Servers",
+    "skuPatterns": [
+     "*MDE_SMB*SERVER*",
+     "*DEFENDER*BUSINESS*SERVER*",
+     "*MDB*SERVER*",
+     "*SMB*SERVER*"
+    ],
+    "servicePlansAny": [
+     "MDE_SMB_SERVER*",
+     "*SMB*SERVER*"
+    ],
+    "_note": "Not in Microsoft's public SKU list yet: matched by name patterns. If a customer's SKU is listed as 'not recognised', add it here or set MDBS in the customer's licence override."
+   },
+   {
+    "id": "MDES",
+    "label": "Microsoft Defender for Endpoint for Servers",
+    "skuPatterns": [
+     "MDATP_Server",
+     "MDATP_SERVER*",
+     "*MDATP*SERVER*",
+     "*DEFENDER*ENDPOINT*SERVER*",
+     "*MDE*SERVER*"
+    ],
+    "_note": "MDATP_Server is Microsoft's SKU 'Microsoft Defender for Endpoint Server' (509e8ab6-0274-4cda-bcbd-bd164fd562c4). Its service plan WINDEFATP is the same as the client licence, so only the SKU name identifies it."
+   }
+  ]
+ }
 }

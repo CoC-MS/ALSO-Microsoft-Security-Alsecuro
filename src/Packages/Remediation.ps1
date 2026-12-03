@@ -21,7 +21,7 @@ function Get-AsoPackagePolicyPreview {
     $rec = Resolve-AsoPackageTier -Family $f -Profile $profile
     if (-not $rec.Eligible -or -not $rec.Tier) { return [pscustomobject]@{ Available = $false; Tier = ''; Names = @(); Note = "Not covered by this tenant's licence ($($rec.Reason))." } }
     $key = "$($f.id)|$($rec.Tier)|$($rec.Reason)"
-    if (-not $script:AsoPkgDocCache.ContainsKey($key)) { try { $script:AsoPkgDocCache[$key] = New-AsoPackageSnapshot -Family $f -Tier $rec.Tier -ServerTag $(if ($f.serverTag) { $rec.Reason } else { '' }) } catch { $script:AsoPkgDocCache[$key] = $null; $err = $_.Exception.Message } }
+    if (-not $script:AsoPkgDocCache.ContainsKey($key)) { try { $script:AsoPkgDocCache[$key] = New-AsoPackageSnapshot -Family $f -Tier $rec.Tier -ServerTag $(if ($f.serverTag -and $rec.Reason -in 'MDBS', 'MDES', 'DFS') { $rec.Reason } else { '' }) } catch { $script:AsoPkgDocCache[$key] = $null; $err = $_.Exception.Message } }
     $doc = $script:AsoPkgDocCache[$key]
     if (-not $doc) { return [pscustomobject]@{ Available = $false; Tier = $rec.Tier; Names = @(); Note = "Package not available: $err" } }
     $types = @($Action.types | Where-Object { $_ })

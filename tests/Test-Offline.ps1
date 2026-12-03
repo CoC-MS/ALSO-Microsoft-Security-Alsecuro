@@ -642,4 +642,20 @@ $pvR3 = @(Test-AsoTenantAgainstSnapshot -Tenant $pvTg -Snapshot $pvDoc)
 $pvOk = $pvBkOk -and $pvPortOk -and $pvDoc.resources.Count -ge 8 -and @($pvAp | Where-Object Outcome -eq 'Failed').Count -eq 0 -and -not @($pvR2 | Where-Object { $_.State -ne 'InDesiredState' }).Count -and -not @($pvUn | Where-Object Outcome -eq 'Failed').Count -and (($pvR1 | ForEach-Object { $_.State }) -join ',') -eq (($pvR3 | ForEach-Object { $_.State }) -join ',')
 Write-Host ("Purview clone: {0} resources, portable (people dropped, own domain tokenised, all DLP rules)={1}, applied={2}, in desired state after apply={3}, undo restores={4}, backup round trip={5}" -f $pvDoc.resources.Count, $pvPortOk, (($pvAp | Group-Object Outcome | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ' '), (-not @($pvR2 | Where-Object { $_.State -ne 'InDesiredState' }).Count), ((($pvR1 | ForEach-Object { $_.State }) -join ',') -eq (($pvR3 | ForEach-Object { $_.State }) -join ',')), $pvBkOk)
 if (-not $pvOk) { @($pvR2 | Where-Object { $_.State -ne 'InDesiredState' }) | ForEach-Object { Write-Host "   $($_.Type) $($_.Name) $($_.State) $($_.Detail)" }; Write-Host '  Purview clone check FAILED' -ForegroundColor Red; $fail++ }
+# ---- server licences: never from the user plan alone; MDBS / MDES / DFS per the ALSO server guides, mixing reported ----
+$slP = { param($base, $rank, $srv, $dfs, $caps) [pscustomobject]@{ Base = $base; BaseLabel = $base; BaseRank = $rank; Capabilities = @($caps); Servers = @($srv | ForEach-Object { [pscustomobject]@{ Id = $_; Label = $_; Sku = 'x'; Purchased = 1; Assigned = 1 } }); AzureServers = [pscustomobject]@{ State = $dfs; Plans = @('P2'); Subscriptions = @(); Detail = '' } } }
+$sl1 = Get-AsoServerLicence (& $slP 'E5' 5 @() 'Off' @()) 'Windows Server'
+$sl2 = Get-AsoServerLicence (& $slP 'BP' 3 @('MDBS') 'Off' @()) 'Windows Server'
+$sl3 = Get-AsoServerLicence (& $slP 'E3' 4 @('MDES') 'Off' @()) 'Windows Server'
+$sl4 = Get-AsoServerLicence (& $slP 'F3' 2 @('MDES') 'Off' @()) 'Linux'
+$sl5 = Get-AsoServerLicence (& $slP 'F3' 2 @('MDES') 'Off' @()) 'Windows Server'
+$sl6 = Get-AsoServerLicence (& $slP 'BP' 3 @() 'On' @()) 'Windows Server'
+$sl7 = Get-AsoServerLicence (& $slP 'E5' 5 @('MDES') 'On' @()) 'Windows Server'
+$sl8 = Get-AsoServerLicence (& $slP 'E3' 4 @('MDBS') 'Off' @()) 'Windows Server'
+$famW = Get-AsoPackageFamily 'WindowsServer'; $rec1 = Resolve-AsoPackageTier -Family $famW -Profile (& $slP 'E5' 5 @() 'NotConnected' @())
+$slOk = (-not $sl1.Tag) -and $sl2.Tag -eq 'MDBS' -and $sl3.Tag -eq 'MDES' -and $sl4.Tag -eq 'MDES' -and (-not $sl5.Tag) -and $sl6.Tag -eq 'DFS' -and $sl7.Tag -eq 'MDES' -and $sl7.Warn -match 'mixing' -and (-not $sl8.Tag) -and $sl8.Warn -match 'Business Premium' -and -not $rec1.Eligible -and $rec1.Evidence -match 'not covered by user licences'
+$skuMap = (Get-AsoLicMap).servers.skus; $hitSku = { param($sku) foreach ($e in $skuMap) { if (Test-AsoAnyLike $sku $e.skuPatterns) { return $e.id } }; '' }
+$slSku = (& $hitSku 'MDATP_Server') -eq 'MDES' -and (& $hitSku 'MDE_SMB_SERVERS') -eq 'MDBS' -and (& $hitSku 'WIN_DEF_ATP') -eq '' -and (& $hitSku 'MDE_SMB') -eq '' -and (& $hitSku 'MDATP_XPLAT') -eq ''
+Write-Host ("Server licences: E5 alone -> none={0}; BP+MDBS={1}; E3+MDES={2}; Linux F3+MDES={3}; Windows F3+MDES -> none={4}; DFS={5}; mixed warned={6}; MDBS without BP warned={7}; package not offered without a server licence={8}; SKU names (MDATP_Server -> MDES, client SKUs ignored)={9}" -f (-not $sl1.Tag), $sl2.Tag, $sl3.Tag, $sl4.Tag, (-not $sl5.Tag), $sl6.Tag, [bool]($sl7.Warn -match 'mixing'), [bool]($sl8.Warn), (-not $rec1.Eligible), $slSku)
+if (-not ($slOk -and $slSku)) { Write-Host '  server licence check FAILED' -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

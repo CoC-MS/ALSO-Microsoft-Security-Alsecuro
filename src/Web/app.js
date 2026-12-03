@@ -523,7 +523,27 @@ function clickTile(label, value, cls, action, small, tile, tids) {
   action = dashAction(action);
   var t = el('div', { class: 'tile click ' + (small ? 'small ' : '') + (cls || ''), tabindex: '0', role: 'button', title: 'Click for details' }, [el('div', { class: 'v', text: String(value) }), el('div', { class: 'l', text: label }), el('div', { class: 'hint', text: 'Click for details' })]);
   var go = function () { dashOpen(label, tile, tids && tids.length ? tids : null, action, action); }; t.onclick = go; t.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } };
-  return t;
+  return dashDrag(t, tile);
+}
+function dashDrag(node, tile) {
+  // boxes are ordered right on the dashboard: drag a box onto another in the same row/section; the order is saved like the Customize panel's arrows
+  if (!tile || !tile.key) { return node; }
+  var block = dashBlockId(tile); node.draggable = true; node.setAttribute('data-dk', tile.key); node.setAttribute('data-db', block); node.title = 'Click for details - drag to change the order';
+  node.addEventListener('dragstart', function (e) { S.dragTile = node; node.classList.add('dragging'); try { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', tile.key); } catch (x) { } });
+  node.addEventListener('dragover', function (e) {
+    var d = S.dragTile; if (!d || d === node || d.parentNode !== node.parentNode || d.getAttribute('data-db') !== block) { return; }
+    e.preventDefault(); var r = node.getBoundingClientRect(), after = (e.clientX - r.left) > r.width / 2;
+    node.parentNode.insertBefore(d, after ? node.nextSibling : node);
+  });
+  node.addEventListener('drop', function (e) { if (S.dragTile) { e.preventDefault(); } });
+  node.addEventListener('dragend', function () {
+    node.classList.remove('dragging'); var d = S.dragTile; S.dragTile = null; if (!d || d !== node || !node.parentNode) { return; }
+    var keys = Array.prototype.map.call(node.parentNode.querySelectorAll('[data-db="' + block.replace(/"/g, '') + '"]'), function (x) { return x.getAttribute('data-dk'); });
+    var L = dashLayout(); var old = (L.order && L.order[block]) || []; L.order = L.order || {};
+    L.order[block] = keys.concat(old.filter(function (k) { return keys.indexOf(k) < 0; }));   // hidden boxes keep their place at the end
+    saveUi({ dashLayout: L }); clearTimeout(S.uiTimer); var pp = S.uiPatch; S.uiPatch = {}; api('POST', 'uistate', pp);   // saved at once
+  });
+  return node;
 }
 function subChips(cc, cur, pick) {
   // sub-category buttons above a findings list: one click narrows the list to that sub-category
@@ -667,7 +687,7 @@ function dashOpen(label, tile, tids, action, fb) {
 function clickTileMulti(label, value, cls, drill, tids, fb, tile) {
   var t = el('div', { class: 'tile click small ' + (cls || ''), tabindex: '0', role: 'button', title: 'Click for details' }, [el('div', { class: 'v', text: String(value) }), el('div', { class: 'l', text: label }), el('div', { class: 'hint', text: 'Click for details' })]);
   var go = function () { dashOpen(label, tile, tids && tids.length ? tids : null, dashAction(drill), fb); }; t.onclick = go; t.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } };
-  return t;
+  return dashDrag(t, tile);
 }
 function singlePicker(label, options, current, onPick) {
   var cur = options.filter(function (o) { return o[0] === current; })[0] || options[0];
@@ -712,7 +732,7 @@ function dashCustomize(r, rerender) {
   var all = dashTiles(r, L); var keys = all.map(function (t) { return t.key; });
   function save() { saveUi({ dashLayout: L }); rerender(); dashCustomize(r, rerender); }
   panel.appendChild(el('h3', { text: 'Customize dashboard boxes' }));
-  panel.appendChild(el('p', { class: 'muted', text: 'Tick the boxes you want to see, pin the important ones to the top row, and move them up or down. New boxes that come with future reports appear automatically (marked New). Your choices are saved on this PC.' }));
+  panel.appendChild(el('p', { class: 'muted', text: 'Tick the boxes you want to see, pin the important ones to the top row, and move them up or down (or drag a box to another place right on the dashboard). New boxes that come with future reports appear automatically (marked New). Your choices are saved on this PC.' }));
   var blocks = {}, order = [];
   all.forEach(function (t) { var id = dashBlockId(t); if (!blocks[id]) { blocks[id] = []; order.push(id); } blocks[id].push(t); });
   order.sort(function (a, b) { return a === 'pinned' ? -1 : b === 'pinned' ? 1 : 0; });
@@ -1264,8 +1284,17 @@ var pageBuilders = {
     m.appendChild(heading('MONITORING', 'Defender alerts across customers', 'Pulled automatically from every signed-in customer’s Microsoft Defender XDR - new alerts are fetched every ~90 seconds and critical ones pop up here. Filter like in the Defender portal: customer, status, severity, sources, category, classification, assigned to, time range. Read-only.'));
     view.AF = alertState(); view.asum = el('p', { class: 'muted' }); view.afBar = el('div', { class: 'afbar card' });
     view.alerts = makeTable({ key: 'k', max: 560, columns: [{ k: 'severity', l: 'Severity', t: 'badge', f: function (v) { return alertPretty('severity', v); } }, { k: 'tenant', l: 'Customer' }, { k: 'title', l: 'Alert' }, { k: 'status', l: 'Status', t: 'badge', f: function (v) { return alertPretty('status', v); } }, { k: 'source', l: 'Service source', f: function (v) { return alertPretty('source', v); } }, { k: 'detectionSource', l: 'Detection source', f: function (v) { return v ? alertPretty('detectionSource', v) : ''; } }, { k: 'category', l: 'Category' }, { k: 'created', l: 'Created' }, { k: 'ageHours', l: 'Age (h)', num: true }, { k: 'assignedTo', l: 'Assigned to' }, { k: 'classification', l: 'Classification' }, { k: 'determination', l: 'Determination' }, { k: 'threat', l: 'Threat' }, { k: 'assets', l: 'Impacted assets' }, { k: 'incidentId', l: 'Incident' }, { k: 'link', l: 'Defender', t: 'link' }], empty: 'No alerts match the filters (or no alert data yet - it appears within a minute of signing in).' });
-    var nb = btn('Enable desktop notifications', '', function () { if (window.Notification) { Notification.requestPermission().then(function (p) { toast(p === 'granted' ? 'Desktop notifications on for new high alerts.' : 'Notifications were not allowed.'); }); } });
-    m.appendChild(el('div', { class: 'toolbar' }, [btn('Refresh now', 'primary', function () { act('alerts/refresh', { tenantIds: selIds(), all: !selIds().length }); }), btn('Open', 'sm', function () { alertPreset('open'); }), btn('High and critical, open', 'sm', function () { alertPreset('high'); }), btn('Unassigned', 'sm', function () { alertPreset('unassigned'); }), btn('New in 24 h', 'sm', function () { alertPreset('new24'); }), btn('All', 'sm', function () { alertPreset('all'); }), el('span', { style: 'width:12px' }), btn('Export CSV', 'sm', exportAlertsCsv), nb]));
+    // desktop notifications: the button shows the real state and sits on the right of the toolbar (it was cramped against Export CSV)
+    var nState = function () { return !window.Notification ? 'none' : Notification.permission; };
+    var nb = btn('', 'sm', function () {
+      if (nState() === 'none') { toast('This browser does not support desktop notifications.', true); return; }
+      if (nState() === 'denied') { toast('Notifications are blocked for this page in the browser. Allow them in the site settings (lock icon in the address bar), then reload.', true); return; }
+      if (nState() === 'granted') { try { new Notification('ALSecuro', { body: 'Test: desktop notifications work. New high and critical alerts appear like this.' }); } catch (e) { } return; }
+      Notification.requestPermission().then(function (p) { toast(p === 'granted' ? 'Desktop notifications on for new high and critical alerts.' : 'Notifications were not allowed.', p !== 'granted'); upd(); });
+    });
+    function upd() { var st = nState(); nb.textContent = st === 'granted' ? '🔔 Desktop notifications on - send a test' : st === 'denied' ? '🔕 Desktop notifications blocked' : st === 'none' ? 'Desktop notifications not supported' : '🔔 Turn on desktop notifications'; }
+    upd();
+    m.appendChild(el('div', { class: 'toolbar' }, [btn('Refresh now', 'primary', function () { act('alerts/refresh', { tenantIds: selIds(), all: !selIds().length }); }), btn('Open', 'sm', function () { alertPreset('open'); }), btn('High and critical, open', 'sm', function () { alertPreset('high'); }), btn('Unassigned', 'sm', function () { alertPreset('unassigned'); }), btn('New in 24 h', 'sm', function () { alertPreset('new24'); }), btn('All', 'sm', function () { alertPreset('all'); }), btn('Export CSV', 'sm', exportAlertsCsv), el('span', { style: 'flex:1 1 auto' }), nb]));
     m.appendChild(view.afBar); m.appendChild(view.asum); m.appendChild(view.alerts.el);
   },
   clone: function (m) {

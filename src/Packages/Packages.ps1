@@ -70,7 +70,6 @@ function New-AsoPackageSnapshot {
     }
 }
 
-function Get-AsoServerTag($Profile) { if ($Profile.BaseRank -ge 4) { 'MDES' } elseif ($Profile.Base -eq 'BP') { 'MDBS' } else { '' } }
 
 function Get-AsoPackagePlan {
     <# Compare the recommended (or overridden) package of each eligible family with the tenant. Returns rows (Test results) + the snapshot docs by family. #>
@@ -88,7 +87,7 @@ function Get-AsoPackagePlan {
         if ($OnlyApplicable -and $f.os -and $f.os -notin 'Windows Server', 'Linux') { $osc = Get-AsoDeviceOsCounts $Tenant; if ($osc -and (-not $osc.ContainsKey($f.os) -or $osc[$f.os] -eq 0) -and -not $TierOverride.ContainsKey($f.id)) { continue } }
         if ($OnProgress) { & $OnProgress "Building package $($f.title) ($tier)..." }
         try {
-            $doc = New-AsoPackageSnapshot -Family $f -Tier $tier -ServerTag $(if ($f.serverTag) { $rec.Reason } else { '' })
+            $doc = New-AsoPackageSnapshot -Family $f -Tier $tier -ServerTag $(if ($f.serverTag -and $rec.Reason -in 'MDBS', 'MDES', 'DFS') { $rec.Reason } else { '' })
             $docs[$f.id] = $doc
             foreach ($r in (Test-AsoTenantAgainstSnapshot -Tenant $Tenant -Snapshot $doc -OnProgress $OnProgress)) { $r | Add-Member -NotePropertyName Family -NotePropertyValue $f.id -Force; $r | Add-Member -NotePropertyName Tier -NotePropertyValue $tier -Force; $rows.Add($r) }
         } catch { $rows.Add([pscustomobject]@{ Tenant = $Tenant.DisplayName; TenantId = $Tenant.TenantId; Type = $f.id; Name = "$($f.title) $tier"; State = 'Unreadable'; Detail = $_.Exception.Message; Diff = @(); Risk = 'Info'; Resource = $null; CurrentId = ''; Family = $f.id; Tier = $tier }) }

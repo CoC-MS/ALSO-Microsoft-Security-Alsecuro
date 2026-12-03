@@ -280,6 +280,9 @@ function Invoke-AsoDemoHandler {
             $sk = @(@{ skuPartNumber = 'SPB'; capabilityStatus = 'Enabled'; prepaidUnits = @{ enabled = 25 }; consumedUnits = 22; servicePlans = (& $pl 'AAD_PREMIUM', 'INTUNE_A', 'WINDEFATP') })
             if ($q -ge 0.9) { $sk = @(@{ skuPartNumber = 'SPE_E5'; capabilityStatus = 'Enabled'; prepaidUnits = @{ enabled = 40 }; consumedUnits = 33; servicePlans = (& $pl 'AAD_PREMIUM', 'AAD_PREMIUM_P2', 'INTUNE_A', 'WINDEFATP', 'ATP_ENTERPRISE', 'ATA', 'ADALLOM_S_STANDALONE', 'MIP_S_CLP2', 'INSIDER_RISK', 'EQUIVIO_ANALYTICS') }) }
             elseif ($q -ge 0.5) { $sk += @{ skuPartNumber = 'M365_DEFENDER_SUITE'; capabilityStatus = 'Enabled'; prepaidUnits = @{ enabled = 25 }; consumedUnits = 20; servicePlans = (& $pl 'WINDEFATP', 'ATP_ENTERPRISE', 'ATA', 'ADALLOM_S_STANDALONE') } }
+            # server licences are separate products (never part of a user plan)
+            if ($q -ge 0.9) { $sk += @{ skuPartNumber = 'MDATP_Server'; capabilityStatus = 'Enabled'; prepaidUnits = @{ enabled = 6 }; consumedUnits = 5; servicePlans = (& $pl 'WINDEFATP') } }
+            elseif ($q -ge 0.5) { $sk += @{ skuPartNumber = 'MDE_SMB_SERVERS'; capabilityStatus = 'Enabled'; prepaidUnits = @{ enabled = 3 }; consumedUnits = 2; servicePlans = (& $pl 'MDE_SMB_SERVERS') } }
             $out = @{ value = $sk }
         }
         '^/users\?.*startswith' { $n = if ($q -ge 0.9) { 2 } elseif ($q -ge 0.5) { 1 } else { 0 }; $out = @{ value = @(1..$n | Where-Object { $_ -gt 0 } | ForEach-Object { @{ id = [guid]::NewGuid().ToString(); userPrincipalName = "svr_ea_0$_@demo"; accountEnabled = $true } }) } }
