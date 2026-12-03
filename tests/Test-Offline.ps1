@@ -880,7 +880,7 @@ $gOldS = Get-AsoSessionState (Get-AsoCustomer $gOld)
 $gRows = @{}; foreach ($r in @(Get-AsoCustomerRows)) { $gRows[$r.tenantId] = $r }
 $gStatusOk = $gS[1] -eq 'signed-in' -and $gS[2] -eq 'gdap-inactive' -and $gS[3] -eq 'gdap-inactive' -and $gS[4] -eq 'gdap-inactive' -and $gS[5] -eq 'signed-in' -and $gS[6] -eq 'signed-in' -and $gS[7] -eq 'gdap-inactive' -and $gS[8] -eq 'gdap-inactive' -and $gOldS -eq 'signed-in'
 $gTextOk = $gRows[$gC[3]].gdapText -match 'expired' -and $gRows[$gC[2]].gdapText -match 'not approved' -and $gRows[$gC[7]].gdapText -match 'No GDAP relationship' -and $gRows[$gC[4]].action -eq 'gdap' -and $gRows[$gC[6]].gdapDaysLeft -eq 10 -and $gRows[$gC[1]].gdapDaysLeft -ge 298 -and $gRows[$gC[1]].gdapText -eq ''
-$gRolesOk = @((Get-AsoCustomer $gC[5]).GdapRoles) -contains '62e90394-69f5-4237-9190-012177145e10' -and @((Get-AsoCustomer $gC[1]).GdapRoles).Count -eq 1
+$gRolesOk = @((Get-AsoCustomer $gC[5]).GdapRoles) -contains '62e90394-69f5-4237-9190-012177145e10' -and @((Get-AsoCustomer $gC[1]).GdapRoles).Count -eq 1 -and (@($gRows[$gC[1]].gdapMissingRoles) -join ',') -eq 'Global Reader' -and (@($gRows[$gC[1]].gdapRoles) -join ',') -eq 'Security Reader' -and $null -eq $gRows[$gC[5]].gdapMissingRoles -and $null -eq $gRows[$gC[6]].gdapRoles
 $gLive = @(Get-AsoLiveTenants | ForEach-Object { $_.TenantId })
 $gLiveOk = ($gC[1] -in $gLive) -and ($gC[2] -notin $gLive) -and ($gC[3] -notin $gLive) -and ($gC[4] -notin $gLive) -and ($gOld -in $gLive)
 $gNoDelOk = @(1..9 | Where-Object { Get-AsoCustomer $gC[$_] }).Count -eq 9 -and -not (Get-AsoCustomer 'not-a-guid')

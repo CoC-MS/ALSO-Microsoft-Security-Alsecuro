@@ -567,6 +567,20 @@ function Test-AsoGdapUsable($Tenant) {
     (-not $s) -or $s -eq 'active'
 }
 
+function Get-AsoGdapRoleInfo($Tenant) {
+    <# The Entra roles the ACTIVE GDAP relationships give the partner in this customer (by name), and which roles of the read baseline
+       (config/gdap-roles.json readBaseline) are missing. Only known when Partner sign-in read the relationships. NOTE: whether the signed-in
+       partner user is a member of the security group the roles were assigned to is not checked (that needs another permission). #>
+    $ids = @(); try { $ids = @($Tenant.GdapRoles | Where-Object { $_ } | ForEach-Object { ([string]$_).ToLowerInvariant() }) } catch { }
+    if ([string]$Tenant.GdapStatus -ne 'active' -or -not $ids.Count) { return $null }
+    if (-not $script:AsoGdapRoleCfg) { $script:AsoGdapRoleCfg = Read-AsoJson (Join-Path (Get-AsoRoot) 'config/gdap-roles.json') }
+    $byId = @{}; $byName = @{}
+    foreach ($p in @($script:AsoGdapRoleCfg.roleTemplateIds.PSObject.Properties)) { $byId[([string]$p.Value).ToLowerInvariant()] = $p.Name; $byName[$p.Name] = ([string]$p.Value).ToLowerInvariant() }
+    $names = @($ids | ForEach-Object { if ($byId[$_]) { $byId[$_] } else { "role $_" } } | Sort-Object -Unique)
+    $covered = @($script:AsoGdapRoleCfg.readBaseline.coveredBy | Where-Object { $byName[$_] -and $byName[$_] -in $ids }).Count -gt 0
+    $missing = if ($covered) { @() } else { @($script:AsoGdapRoleCfg.readBaseline.roles | Where-Object { -not $byName[$_] -or $byName[$_] -notin $ids }) }
+    [pscustomobject]@{ Granted = $names; Missing = @($missing) }
+}
 function Get-AsoGdapEndDate($Tenant) {
     <# GdapEnds as [datetimeoffset] (customers.json gives it back as text or, after JSON parsing, as a DateTime), $null when unknown #>
     $v = $null; try { $v = $Tenant.GdapEnds } catch { }

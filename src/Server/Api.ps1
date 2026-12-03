@@ -237,6 +237,7 @@ function Get-AsoCustomerRows {
             missingPerms = $(if ($script:MissingPerms[([string]$c.TenantId).ToLowerInvariant()]) { $script:MissingPerms[([string]$c.TenantId).ToLowerInvariant()] } else { $null })
             gdapStatus = [string]$c.GdapStatus; gdapText = $(if ($c.PSObject.Properties['GdapStatus']) { Get-AsoGdapText $c } else { '' })
             gdapDaysLeft = $(if ([string]$c.GdapStatus -eq 'active' -and (Get-AsoGdapEndDate $c)) { [int][math]::Floor(((Get-AsoGdapEndDate $c) - [datetimeoffset]::UtcNow).TotalDays) } else { $null })
+            gdapRoles = $(if ($gri = Get-AsoGdapRoleInfo $c) { @($gri.Granted) } else { $null }); gdapMissingRoles = $(if ($gri -and @($gri.Missing).Count) { @($gri.Missing) } else { $null })
             blocked = $(if (-not $demo -and (Test-AsoTenantBlocked $c)) { [string](Get-AsoBlocked)[([string]$c.TenantId).ToLowerInvariant()].Reason } else { '' })
             reauthReason = $(if ($ss -eq 'reauth') { [string](Get-AsoAuthState).NeedsReauth["Graph|$(([string]$c.TenantId).ToLowerInvariant())"] } elseif ($ss -eq 'partner-reauth' -and $c.Via) { [string](Get-AsoAuthState).NeedsReauth["Graph|$(([string]$c.Via).ToLowerInvariant())"] } else { '' })
         }
