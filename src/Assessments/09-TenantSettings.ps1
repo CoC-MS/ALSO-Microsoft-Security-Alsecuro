@@ -15,7 +15,7 @@ function Invoke-AsoTenantSettingsAssessment {
     param([Parameter(Mandatory)]$Tenant, $Config)
     $res = New-AsoResult -Id 'TenantSettings' -Title 'Tenant-wide settings' -Tenant $Tenant
     $base = Read-AsoJson (Join-Path (Get-AsoRoot) 'config/tenant-baseline.json'); $x = $base.expected
-    $ctx = @{ authzBeta = $null; amp = $null; mdm = @(); authz = $null; sd = $null; consent = $null; dev = $null; xt = $null; org = $null; spo = $null; gs = @(); doms = @(); ca = @(); ea = @(); xfp = $null; enr = @(); appmp = $null }
+    $ctx = @{ authzBeta = $null; amp = $null; mdm = @(); authz = $null; sd = $null; consent = $null; dev = $null; xt = $null; org = $null; spo = $null; gs = @(); doms = @(); ca = @(); ea = @(); xfp = $null; enr = @(); appmp = $null; dm = $null }
     $unavailable = New-Object System.Collections.Generic.List[string]
     $get = { param($key, $uri, [switch]$Beta, [switch]$List)
         try { $ctx[$key] = if ($List) { @(Invoke-AsoGraph -Tenant $Tenant -Uri $uri -Beta:$Beta) } else { Invoke-AsoGraph -Tenant $Tenant -Uri $uri -Beta:$Beta } }
@@ -35,6 +35,7 @@ function Invoke-AsoTenantSettingsAssessment {
     & $get 'xfp' '/policies/authenticationFlowsPolicy'
     & $get 'enr' '/deviceManagement/deviceEnrollmentConfigurations' -List
     & $get 'appmp' '/policies/defaultAppManagementPolicy'
+    & $get 'dm' "/deviceManagement?`$select=settings"
     & $get 'amp' '/policies/authenticationMethodsPolicy'
     & $get 'mdm' '/policies/mobileDeviceManagementPolicies' -List
     & $get 'ea' "/users?`$filter=startswith(userPrincipalName,'$($x.emergencyAccountPrefix)')&`$select=id,userPrincipalName,accountEnabled" -List
@@ -62,6 +63,8 @@ function Invoke-AsoTenantSettingsAssessment {
         if ($a.PSObject.Properties['allowExternalIdentitiesToLeave']) { & $cmp 'External collaboration' 'Allow external users to remove themselves from your organization' $a.allowExternalIdentitiesToLeave $x.allowExternalIdentitiesToLeave 'Low' 'TS-GUEST-LEAVE' 'Guests that no longer need access can remove themselves (GDPR-friendly, keeps the guest list clean).' 'https://entra.microsoft.com/#view/Microsoft_AAD_IAM/AllowlistPolicyBlade' }
         if ($ctx.authzBeta -and $ctx.authzBeta.PSObject.Properties['allowUserConsentForRiskyApps']) { & $cmp 'Applications' 'Users can consent to risky apps' ([bool]$ctx.authzBeta.allowUserConsentForRiskyApps) $false 'Medium' 'TS-RISKY-CONSENT' 'Apps that Microsoft flags as risky should always need an admin to approve them.' 'https://entra.microsoft.com/#view/Microsoft_AAD_IAM/ConsentPoliciesMenuBlade/~/UserSettings' }
         & $cmp 'Users' 'Email-verified users can join the organisation' $a.allowEmailVerifiedUsersToJoinOrganization $x.allowEmailVerifiedUsersToJoinOrganization 'Medium' 'TS-EMAIL-JOIN' 'Prevents self-service joining via email verification.' $ent
+        if ($a.PSObject.Properties['allowedToSignUpEmailBasedSubscriptions']) { & $cmp 'Users' 'Users can sign up for email-based subscriptions' ([bool]$a.allowedToSignUpEmailBasedSubscriptions) $false 'Low' 'TS-EMAIL-SUBS' 'Self-service sign-up creates unmanaged trial subscriptions and shadow IT under your tenant.' $ent }
+        if ($d.PSObject.Properties['allowedToReadBitlockerKeysForOwnedDevice']) { & $cmp 'Devices' 'Users can recover the BitLocker key of their own devices' ([bool]$d.allowedToReadBitlockerKeysForOwnedDevice) $false 'Low' 'TS-BITLOCKER-SELF' 'A stolen account should not be able to unlock the encrypted disk of a stolen laptop; recovery goes through the helpdesk.' 'https://entra.microsoft.com/#view/Microsoft_AAD_Devices/DevicesMenuBlade/~/DeviceSettings/menuId~/null' }
         & $cmp 'Users' 'Legacy MSOnline PowerShell blocked' $a.blockMsolPowerShell $x.blockMsolPowerShell 'Low' 'TS-MSOL' 'The MSOnline module is deprecated and bypasses newer controls.' $ent
         $ids = @($a.permissionGrantPolicyIdsAssignedToDefaultUserRole)
         $cur = if ($ids -contains 'ManagePermissionGrantsForSelf.microsoft-user-default-legacy') { 'Users can consent to any app (legacy)' } elseif ($ids -contains $x.userConsentPolicy) { $x.userConsentPolicy } elseif ($ids.Count -eq 0) { 'Users cannot consent to apps' } else { $ids -join ', ' }
@@ -134,6 +137,8 @@ function Invoke-AsoTenantSettingsAssessment {
         & $cmp 'SharePoint and OneDrive' 'External users can reshare' $sp.isResharingByExternalUsersEnabled $x.resharingByExternalUsers 'Medium' 'TS-SPO-RESHARE' 'Guests re-sharing content defeats owner control.' $spl
         & $cmp 'SharePoint and OneDrive' 'Legacy authentication protocols allowed' $sp.isLegacyAuthProtocolsEnabled $x.legacyAuthProtocols 'High' 'TS-SPO-LEGACY' 'Legacy auth cannot be protected by MFA.' $spl
         & $cmp 'SharePoint and OneDrive' 'Guest must sign in with the invited account' $sp.isRequireAcceptingUserToMatchInvitedUserEnabled $x.requireAcceptingUserToMatchInvitedUser 'Medium' 'TS-SPO-INVITEMATCH' 'Stops invitation links being redeemed by other accounts.' $spl
+        if ($null -ne $sp.deletedUserPersonalSiteRetentionPeriodInDays) { $rd = [int]$sp.deletedUserPersonalSiteRetentionPeriodInDays; & $add 'SharePoint and OneDrive' 'Keep the OneDrive of deleted users' "$rd days" '365 days' $(if ($rd -ge 365) { 'Compliant' } else { 'Drift' }) 'Low' 'TS-SPO-ODRETAIN' 'Files of people who leave stay recoverable for a year (30 days is often too short for a handover or a legal request).' 'https://admin.microsoft.com/sharepoint?page=settings&modern=true' }
+        if ($sp.idleSessionSignOut) { & $cmp 'SharePoint and OneDrive' 'Idle session sign-out on unmanaged devices' ([bool]$sp.idleSessionSignOut.isEnabled) $true 'Low' 'TS-SPO-IDLE' 'A browser left open on a shared or private computer is signed out after an hour of inactivity.' 'https://admin.microsoft.com/sharepoint?page=accessControl&modern=true' }
         & $add 'SharePoint and OneDrive' 'Sharing domain restriction' ([string]$sp.sharingDomainRestrictionMode) 'Info' 'Info' '' 'TS-SPO-DOMAINS' '' $spl
     }
     # --- sign-in methods (tenant authentication methods policy) ---
@@ -143,6 +148,9 @@ function Invoke-AsoTenantSettingsAssessment {
         $amLink = 'https://entra.microsoft.com/#view/Microsoft_AAD_IAM/AuthenticationMethodsMenuBlade/~/AdminAuthMethods'
         if ($cfgs.ContainsKey('Fido2')) { & $cmp 'Sign-in methods' 'Passkeys (FIDO2) enabled' $cfgs['Fido2'] 'enabled' 'Medium' 'TS-FIDO2' 'Phishing-resistant sign-in for admins and high-risk users.' $amLink }
         if ($cfgs.ContainsKey('MicrosoftAuthenticator')) { & $cmp 'Sign-in methods' 'Microsoft Authenticator enabled' $cfgs['MicrosoftAuthenticator'] 'enabled' 'Medium' 'TS-AUTHENTICATOR' 'The recommended MFA method.' $amLink }
+        $ma = @($amp.authenticationMethodConfigurations | Where-Object { [string]$_.id -eq 'MicrosoftAuthenticator' })[0]
+        if ($ma -and [string]$ma.state -eq 'enabled' -and $ma.featureSettings) { $fa = [string]$ma.featureSettings.displayAppInformationRequiredState.state; $fl = [string]$ma.featureSettings.displayLocationInformationRequiredState.state; & $cmp 'Sign-in methods' 'Authenticator shows application name and location' $(if ($fa -eq 'enabled' -and $fl -eq 'enabled') { 'enabled' } elseif ($fa -eq 'disabled' -or $fl -eq 'disabled') { 'disabled' } else { 'default' }) 'enabled' 'Low' 'TS-AUTH-DISPLAY' 'Users see which app asks and where the sign-in comes from, so an MFA-fatigue attack from another country is easy to spot and deny.' $amLink }
+        if ($cfgs.ContainsKey('SoftwareOath')) { & $cmp 'Sign-in methods' 'Third-party software OATH tokens disabled' $cfgs['SoftwareOath'] 'disabled' 'Low' 'TS-SOFTOATH' 'Third-party authenticator codes can be phished; Microsoft Authenticator (number matching) and passkeys are stronger.' $amLink }
         if ($cfgs.ContainsKey('Sms')) { & $cmp 'Sign-in methods' 'SMS sign-in disabled' $cfgs['Sms'] 'disabled' 'Low' 'TS-SMS' 'SMS is phishable and SIM-swappable.' $amLink }
         if ($cfgs.ContainsKey('TemporaryAccessPass')) { & $cmp 'Sign-in methods' 'Temporary Access Pass enabled' $cfgs['TemporaryAccessPass'] 'enabled' 'Low' 'TS-TAP' 'A time-limited pass lets new users and lost-device users register passkeys / Authenticator without a password.' $amLink }
         if ($amp.PSObject.Properties['systemCredentialPreferences'] -and $amp.systemCredentialPreferences) { & $cmp 'Sign-in methods' 'System-preferred multifactor authentication' ([string]$amp.systemCredentialPreferences.state) @('enabled', 'default') 'Low' 'TS-SYSPREF' 'Users are asked for their strongest registered method first instead of SMS or voice.' 'https://entra.microsoft.com/#view/Microsoft_AAD_IAM/AuthenticationMethodsMenuBlade/~/AuthMethodsSettings' }
@@ -151,6 +159,7 @@ function Invoke-AsoTenantSettingsAssessment {
         if ($amp.PSObject.Properties['reportSuspiciousActivitySettings'] -and $amp.reportSuspiciousActivitySettings) { & $cmp 'Sign-in methods' 'Report suspicious activity' ([string]$amp.reportSuspiciousActivitySettings.state) 'enabled' 'Low' 'TS-REPORT-SUSP' 'Users who get an MFA prompt they did not start can report it; the account is marked high risk for Identity Protection.' 'https://entra.microsoft.com/#view/Microsoft_AAD_IAM/AuthenticationMethodsMenuBlade/~/AuthMethodsSettings' }
         if ($cfgs.ContainsKey('Voice')) { & $cmp 'Sign-in methods' 'Voice call disabled' $cfgs['Voice'] 'disabled' 'Low' 'TS-VOICE' 'Voice calls are phishable.' $amLink }
     }
+    if ($ctx.dm -and $ctx.dm.settings -and $null -ne $ctx.dm.settings.secureByDefault) { & $cmp 'Devices' 'Devices with no compliance policy assigned' $(if ($ctx.dm.settings.secureByDefault) { 'Not compliant' } else { 'Compliant' }) 'Not compliant' 'Medium' 'TS-INTUNE-NOPOLICY' 'Otherwise a device that no compliance policy targets counts as compliant and passes "require compliant device" in Conditional Access.' 'https://intune.microsoft.com/#view/Microsoft_Intune_DeviceSettings/DevicesComplianceMenu/~/complianceSettings' }
     # --- Intune automatic enrollment scope ---
     $intune = @($ctx.mdm | Where-Object { $_.id -eq '0000000a-0000-0000-c000-000000000000' -or $_.displayName -match 'Intune' }) | Select-Object -First 1
     if ($intune) { & $cmp 'Devices' 'Intune automatic enrollment (MDM user scope)' ([string]$intune.appliesTo) 'all' 'Medium' 'TS-MDM' 'Without automatic enrollment, devices stay unmanaged.' 'https://intune.microsoft.com/#view/Microsoft_Intune_Enrollment/EnrollmentMenu/~/windows' }

@@ -1214,6 +1214,221 @@
     }
    },
    "portal": "Microsoft Purview: record user and admin activity (unified audit log)"
+  },
+  {
+   "id": "TS-AUTH-DISPLAY",
+   "area": "Sign-in methods",
+   "title": "Microsoft Authenticator: show application name and location",
+   "key": "TS-AUTH-DISPLAY",
+   "path": "/policies/authenticationMethodsPolicy/authenticationMethodConfigurations/MicrosoftAuthenticator",
+   "merge": true,
+   "options": {
+    "recommended": {
+     "label": "Shown (application name and sign-in location)",
+     "body": {
+      "@odata.type": "#microsoft.graph.microsoftAuthenticatorAuthenticationMethodConfiguration",
+      "featureSettings": {
+       "displayAppInformationRequiredState": {
+        "state": "enabled",
+        "includeTarget": {
+         "targetType": "group",
+         "id": "all_users"
+        }
+       },
+       "displayLocationInformationRequiredState": {
+        "state": "enabled",
+        "includeTarget": {
+         "targetType": "group",
+         "id": "all_users"
+        }
+       }
+      }
+     }
+    },
+    "alternative": {
+     "label": "Microsoft managed",
+     "body": {
+      "@odata.type": "#microsoft.graph.microsoftAuthenticatorAuthenticationMethodConfiguration",
+      "featureSettings": {
+       "displayAppInformationRequiredState": {
+        "state": "default",
+        "includeTarget": {
+         "targetType": "group",
+         "id": "all_users"
+        }
+       },
+       "displayLocationInformationRequiredState": {
+        "state": "default",
+        "includeTarget": {
+         "targetType": "group",
+         "id": "all_users"
+        }
+       }
+      }
+     }
+    }
+   },
+   "other": {
+    "enabled": "Shown (application name and sign-in location)",
+    "default": "Microsoft managed",
+    "disabled": "Not shown"
+   },
+   "portal": "Microsoft Authenticator: show application name and geographic location in push notifications"
+  },
+  {
+   "id": "TS-SOFTOATH",
+   "area": "Sign-in methods",
+   "title": "Third-party software OATH tokens",
+   "key": "TS-SOFTOATH",
+   "path": "/policies/authenticationMethodsPolicy/authenticationMethodConfigurations/SoftwareOath",
+   "options": {
+    "recommended": {
+     "label": "Disabled",
+     "body": {
+      "@odata.type": "#microsoft.graph.softwareOathAuthenticationMethodConfiguration",
+      "state": "disabled"
+     }
+    },
+    "alternative": {
+     "label": "Enabled",
+     "body": {
+      "@odata.type": "#microsoft.graph.softwareOathAuthenticationMethodConfiguration",
+      "state": "enabled"
+     }
+    }
+   },
+   "note": "Users who only have a third-party authenticator app (Google Authenticator and similar) lose that method - check the authentication methods registration report first.",
+   "portal": "Third-party software OATH tokens authentication method"
+  },
+  {
+   "id": "TS-BITLOCKER-SELF",
+   "area": "Devices",
+   "title": "Users can recover the BitLocker key of their own devices",
+   "key": "TS-BITLOCKER-SELF",
+   "path": "/policies/authorizationPolicy",
+   "options": {
+    "recommended": {
+     "label": "No",
+     "body": {
+      "defaultUserRolePermissions": {
+       "allowedToReadBitlockerKeysForOwnedDevice": false
+      }
+     }
+    },
+    "alternative": {
+     "label": "Yes",
+     "body": {
+      "defaultUserRolePermissions": {
+       "allowedToReadBitlockerKeysForOwnedDevice": true
+      }
+     }
+    }
+   },
+   "portal": "Restrict users from recovering the BitLocker key(s) for their owned devices"
+  },
+  {
+   "id": "TS-EMAIL-SUBS",
+   "area": "Users",
+   "title": "Users can sign up for email-based subscriptions",
+   "key": "TS-EMAIL-SUBS",
+   "path": "/policies/authorizationPolicy",
+   "options": {
+    "recommended": {
+     "label": "No",
+     "body": {
+      "allowedToSignUpEmailBasedSubscriptions": false
+     }
+    },
+    "alternative": {
+     "label": "Yes",
+     "body": {
+      "allowedToSignUpEmailBasedSubscriptions": true
+     }
+    }
+   },
+   "portal": "Users can sign up for email-based (self-service) subscriptions"
+  },
+  {
+   "id": "TS-INTUNE-NOPOLICY",
+   "area": "Devices",
+   "title": "Devices with no compliance policy assigned",
+   "key": "TS-INTUNE-NOPOLICY",
+   "path": "/deviceManagement",
+   "merge": true,
+   "options": {
+    "recommended": {
+     "label": "Not compliant",
+     "body": {
+      "settings": {
+       "secureByDefault": true
+      }
+     }
+    },
+    "alternative": {
+     "label": "Compliant",
+     "body": {
+      "settings": {
+       "secureByDefault": false
+      }
+     }
+    }
+   },
+   "portal": "Intune compliance policy settings: mark devices with no compliance policy assigned as"
+  },
+  {
+   "id": "TS-SPO-ODRETAIN",
+   "area": "SharePoint and OneDrive",
+   "title": "Keep the OneDrive of deleted users",
+   "key": "TS-SPO-ODRETAIN",
+   "path": "/admin/sharepoint/settings",
+   "options": {
+    "recommended": {
+     "label": "365 days",
+     "body": {
+      "deletedUserPersonalSiteRetentionPeriodInDays": 365
+     }
+    },
+    "alternative": {
+     "label": "30 days (Microsoft default)",
+     "body": {
+      "deletedUserPersonalSiteRetentionPeriodInDays": 30
+     }
+    }
+   },
+   "portal": "OneDrive retention for deleted users (days)"
+  },
+  {
+   "id": "TS-SPO-IDLE",
+   "area": "SharePoint and OneDrive",
+   "title": "Idle session sign-out on unmanaged devices",
+   "key": "TS-SPO-IDLE",
+   "path": "/admin/sharepoint/settings",
+   "merge": true,
+   "options": {
+    "recommended": {
+     "label": "On (sign out after 1 hour, warn 5 minutes before)",
+     "body": {
+      "idleSessionSignOut": {
+       "isEnabled": true,
+       "warnAfterInSeconds": 3300,
+       "signOutAfterInSeconds": 3600
+      }
+     }
+    },
+    "alternative": {
+     "label": "Off",
+     "body": {
+      "idleSessionSignOut": {
+       "isEnabled": false
+      }
+     }
+    }
+   },
+   "other": {
+    "true": "On",
+    "false": "Off"
+   },
+   "portal": "Idle session sign-out (SharePoint and OneDrive on unmanaged devices)"
   }
  ],
  "manual": [
