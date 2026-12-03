@@ -30,7 +30,7 @@ function Add-AsoWebJob {
     # -Immediate is for tiny UI look-ups (Start-AsoAsync) that must not wait behind long runs.
     param([string]$Name, [scriptblock]$Script, [hashtable]$Arguments = @{}, [scriptblock]$OnDone, [switch]$Quiet, [switch]$Immediate)
     $script:JobSeq++
-    $info = [pscustomobject]@{ id = $script:JobSeq; name = $Name; state = 'queued'; summary = ''; error = ''; started = (Get-Date).ToUniversalTime().ToString('o'); finished = ''; quiet = [bool]$Quiet }
+    $info = [pscustomobject]@{ id = $script:JobSeq; name = $Name; state = 'queued'; outcome = ''; summary = ''; error = ''; started = (Get-Date).ToUniversalTime().ToString('o'); finished = ''; quiet = [bool]$Quiet }
     $job = [pscustomobject]@{ Name = $Name; Pending = $true; Script = $Script; Arguments = $Arguments; Immediate = [bool]$Immediate; PowerShell = $null; Handle = $null; Runspace = $null; Started = $null; Reported = $false; OnDone = $OnDone; Info = $info }
     [void]$script:ActiveJobs.Add($job)
     if ($Immediate -or @($script:ActiveJobs | Where-Object { -not $_.Pending -and -not $_.Immediate }).Count -lt (Get-AsoJobCap)) { Start-AsoPendingJob $job }
@@ -59,12 +59,37 @@ function Add-AsoJobHistoryPersisted($Info) {
     # Message center history that survives restarts: job name, outcome, summary and error text only (no tokens), newest first, last 200.
     try {
         $scrub = { param($t) $x = [string]$t; $x = [regex]::Replace($x, 'eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{5,}', '[token removed]'); $x = [regex]::Replace($x, '(?i)(refresh_token|access_token|password|secret)["''\s:=]+[^\s",;]{6,}', '$1=[removed]'); if ($x.Length -gt 4000) { $x.Substring(0, 4000) + '...' } else { $x } }
-        $e = [pscustomobject]@{ id = [int]$Info.id; name = [string]$Info.name; state = [string]$Info.state; summary = (& $scrub $Info.summary); error = (& $scrub $Info.error); started = [string]$Info.started; finished = [string]$Info.finished }
+        $e = [pscustomobject]@{ id = [int]$Info.id; name = [string]$Info.name; state = [string]$Info.state; outcome = [string]$Info.outcome; summary = (& $scrub $Info.summary); error = (& $scrub $Info.error); started = [string]$Info.started; finished = [string]$Info.finished }
         $all = @(@($e) + @(Get-AsoJobHistoryPersisted | Where-Object { -not ([string]$_.started -eq $e.started -and [string]$_.name -eq $e.name) }) | Select-Object -First 200)
         Save-AsoJson -Object $all -Path (Get-AsoJobHistoryFile) -Depth 4
     } catch { }
 }
 
+function Get-AsoJobOutcome($St) {
+    <# success | partial | failed for a finished job, from what it returned - so a run where customers failed never reads as plain success.
+       Per-customer markers (AsoTenantOutcome), per-customer results with an Error, and result rows with an Outcome are counted. #>
+    if ($St.Failed) { return @{ outcome = 'failed'; note = '' } }
+    $out = @($St.Output | Where-Object { $_ -and $_ -isnot [string] })
+    $tm = @($out | Where-Object { $_.PSObject.Properties['AsoTenantOutcome'] })
+    if ($tm.Count) {
+        $bad = @($tm | Where-Object State -eq 'failed'); $part = @($tm | Where-Object State -eq 'partial')
+        $o = if ($bad.Count -eq $tm.Count) { 'failed' } elseif ($bad.Count -or $part.Count) { 'partial' } else { 'success' }
+        $note = ''
+        if ($bad.Count) { $note += "$($bad.Count) of $($tm.Count) customer(s) failed: " + (($bad | Select-Object -First 5 | ForEach-Object { "$($_.AsoTenantOutcome) ($($_.Error))" }) -join '; ') + $(if ($bad.Count -gt 5) { '; ...' } else { '' }) }
+        if ($part.Count) { $note += $(if ($note) { '. ' } else { '' }) + "$($part.Count) customer(s) only partly: " + (($part | Select-Object -First 5 | ForEach-Object { "$($_.AsoTenantOutcome) ($($_.Error))" }) -join '; ') }
+        return @{ outcome = $o; note = $note }
+    }
+    $te = @($out | Where-Object { $_.PSObject.Properties['Tenant'] -and $_.PSObject.Properties['Error'] -and -not $_.PSObject.Properties['Outcome'] })
+    if ($te.Count) { $bad = @($te | Where-Object { $_.Error }).Count; return @{ outcome = $(if (-not $bad) { 'success' } elseif ($bad -eq $te.Count) { 'failed' } else { 'partial' }); note = '' } }
+    $rows = @($out | Where-Object { $_.PSObject.Properties['Outcome'] -and $_.Outcome })
+    if ($rows.Count) {
+        $f = @($rows | Where-Object { $_.Outcome -eq 'Failed' }).Count; $p = @($rows | Where-Object { $_.Outcome -eq 'Partial' }).Count; $okN = @($rows | Where-Object { $_.Outcome -notin 'Failed', 'Partial', 'Skipped' }).Count
+        return @{ outcome = $(if (-not $f -and -not $p) { 'success' } elseif ($f -and -not $okN -and -not $p) { 'failed' } else { 'partial' }); note = '' }
+    }
+    $df = @($out | Where-Object { $_.PSObject.Properties['DocFailed'] }).Count
+    if ($df) { return @{ outcome = $(if (@($out | Where-Object { $_.PSObject.Properties['Docx'] }).Count) { 'partial' } else { 'failed' }); note = '' } }
+    @{ outcome = 'success'; note = '' }
+}
 function Format-AsoOutcomeSummary($Rows, [string]$Prefix) {
     $o = @($Rows | Where-Object { $_.PSObject.Properties['Outcome'] -and $_.Outcome }); $f = @($o | Where-Object Outcome -eq 'Failed')
     "$Prefix " + ((($o | Group-Object Outcome | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', ')) + $(if ($f.Count) { ' | Failures: ' + (($f | Select-Object -First 4 | ForEach-Object { "$($_.Name): $($_.Detail)" }) -join ' || ') } else { '' })
@@ -83,6 +108,7 @@ function Invoke-AsoTick {
         if ($st.Failed) { $j.Info.state = 'failed'; $j.Info.error = [string]$st.Error; Write-AsoLog "$($j.Name) failed: $($st.Error)" 'ERROR' } else { $j.Info.state = 'done' }
         $before = $script:LastApply
         if ($j.OnDone) { try { $sum = & $j.OnDone $st $j; if ($sum) { $j.Info.summary = [string]($sum | Select-Object -Last 1) } } catch { Write-AsoLog "OnDone error ($($j.Name)): $($_.Exception.Message)" 'ERROR' } }
+        try { $oc = Get-AsoJobOutcome $st; $j.Info.outcome = $oc.outcome; if ($oc.note) { $j.Info.summary = ((([string]$j.Info.summary).TrimEnd('.', ' ')) + $(if ($j.Info.summary) { ' - ' } else { '' }) + $oc.note).Trim() } } catch { $j.Info.outcome = '' }
         # results are kept per job: two runs finishing close together never show each other's rows
         if (-not [object]::ReferenceEquals($before, $script:LastApply)) { $script:ApplyById[[string]$j.Info.id] = $script:LastApply; while ($script:ApplyById.Count -gt 30) { $script:ApplyById.RemoveAt(0) } }
         if (-not $j.Info.quiet -or $st.Failed) { Add-AsoJobHistoryPersisted $j.Info; $script:JobHistory.Insert(0, $j.Info); if ($script:JobHistory.Count -gt 25) { $script:JobHistory.RemoveAt(25) } }
@@ -671,7 +697,7 @@ function Api-Assess($Body) {
                 $pre = $null
                 if ($t.Source -ne 'Demo' -and (-not $AsoArgs.Auto -or (Test-AsoSignedIn -Tenant $t -Client Arm))) { $pre = Invoke-AsoAzurePrecheck -Tenant $t -NoPrompt;   # never opens a sign-in window during an assessment (Connect Azure on the Customers page does that)
                     $t = Get-AsoCustomer $t.TenantId }
-                try { $tids = if ($AsoArgs.IdsBy -and $AsoArgs.IdsBy.ContainsKey($t.TenantId)) { @($AsoArgs.IdsBy[$t.TenantId]) } else { @($AsoArgs.Ids) }; [void](Invoke-AsoTenantAssessment -Tenant $t -Assessments $tids -Config $cfg) } catch { Write-AsoLog "Assessment failed for $($t.DisplayName): $($_.Exception.Message)" 'ERROR' }
+                try { $tids = if ($AsoArgs.IdsBy -and $AsoArgs.IdsBy.ContainsKey($t.TenantId)) { @($AsoArgs.IdsBy[$t.TenantId]) } else { @($AsoArgs.Ids) }; New-AsoTenantOutcome $t @(Invoke-AsoTenantAssessment -Tenant $t -Assessments $tids -Config $cfg) } catch { New-AsoTenantOutcome $t @() ([string]$_.Exception.Message); Write-AsoLog "Assessment failed for $($t.DisplayName): $($_.Exception.Message)" 'ERROR' }
                 # Azure: pre-check for subscriptions. None -> skipped silently (re-checked weekly). Some -> baseline queued.
                 if ($t.Source -eq 'Demo') {
                     [void](Set-AsoCustomer -TenantId $t.TenantId -AzureCheckedUtc (Get-Date).ToUniversalTime().ToString('o') -AzureSubCount $(if ((Get-AsoDemoConfig).HasAzure) { 2 } else { 0 }))
@@ -1405,7 +1431,7 @@ function Api-AlertsRefresh($Body) {
             foreach ($t in @($AsoArgs.Tenants)) {
                 if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
                 Send-AsoMessage "Alerts: $($t.DisplayName)"
-                try { [void](Invoke-AsoTenantAssessment -Tenant $t -Assessments @('SecurityAlerts') -Config $cfg) } catch { Write-AsoLog "Alerts failed for $($t.DisplayName): $($_.Exception.Message)" 'ERROR' }
+                try { New-AsoTenantOutcome $t @(Invoke-AsoTenantAssessment -Tenant $t -Assessments @('SecurityAlerts') -Config $cfg) } catch { New-AsoTenantOutcome $t @() ([string]$_.Exception.Message); Write-AsoLog "Alerts failed for $($t.DisplayName): $($_.Exception.Message)" 'ERROR' }
             }
             Stop-AsoDemo } -OnDone { param($s) 'Alerts refreshed.' })
     @{ ok = $true }

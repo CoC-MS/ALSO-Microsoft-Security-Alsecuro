@@ -324,7 +324,7 @@ function poll() {
       if (S.seen[j.id]) { return; } S.seen[j.id] = true;
       if (S.first) { return; }
       finished = true;
-      toast(j.name + ': ' + (j.state === 'failed' ? 'failed - ' + j.error : (j.summary || 'finished')), j.state === 'failed');
+      toast(j.name + ': ' + jobText(j), jobBad(j));
       if (j.state !== 'failed' && /^(Customer sign-in|Partner sign-in)/.test(j.name) && S.page !== 'customers') { modal('Customer onboarded', 'Done. You will find your customers and their sign-in status on the Customers page. The first assessment starts automatically; results appear on the Dashboard.', { ok: 'Open Customers', cancel: 'Stay here' }).then(function (go) { if (go) { location.hash = '#customers'; } }); }
     });
     S.first = false; updateChrome();
@@ -682,7 +682,7 @@ function custFilterLabel(f) { if (CSTAT[f]) { return CSTAT[f].l; } if (f === 'st
 function drawOpsStrip() {
   var box = view.dops; if (!box) { return; }
   var all = withStatus(customerRows()), jobs = (S.state && S.state.jobs) || [], since = Date.now() - 864e5;
-  var failed = jobs.filter(function (j) { var t = Date.parse(j.finished || j.started || ''); return j.state === 'failed' && (isNaN(t) || t >= since); });
+  var failed = jobs.filter(function (j) { var t = Date.parse(j.finished || j.started || ''); return j.finished && jobBad(j) && (isNaN(t) || t >= since); });
   var al = S.cache.alertsHigh, cnt = function (k) { return all.filter(function (c) { return c.statusKey === k; }).length; };
   var sig = JSON.stringify([all.map(function (c) { return [c.tenantId, c.statusKey, isStaleRow(c)]; }), failed.length, al]); if (view.dopsSig === sig) { return; } view.dopsSig = sig;
   box.textContent = '';
@@ -697,7 +697,7 @@ function drawOpsStrip() {
   card('Customers with critical findings', ncr, ncr ? 'bad' : 'ok', ncr ? 'Open the list, then the report of each customer' : 'No critical findings in the assessed customers', function () { setCustFilter('crit'); });
   card('Not assessed or outdated', stale, stale ? 'warn' : 'ok', stale ? 'Never assessed, last refresh failed, or data older than ' + (2 * ((S.state && S.state.refreshHours) || 4)) + ' h' : 'All data is current', function () { setCustFilter('stale'); });
   card('High and critical alerts', al === null || al === undefined ? 'n/a' : al, al === null || al === undefined ? 'na' : (al ? 'bad' : 'ok'), al === null || al === undefined ? 'Not available yet - alerts are read from signed-in customers' : (al ? 'Open Defender alerts across customers' : 'No open high or critical alerts'), function () { location.hash = '#alerts'; });
-  card('Failed operations (24 h)', failed.length, failed.length ? 'warn' : 'ok', failed.length ? failed.slice(0, 3).map(function (j) { return j.name; }).join(', ') + (failed.length > 3 ? '...' : '') : 'Nothing failed since this console started', function () { location.hash = '#settings'; });
+  card('Failed or partly failed operations (24 h)', failed.length, failed.length ? 'warn' : 'ok', failed.length ? failed.slice(0, 3).map(function (j) { return j.name; }).join(', ') + (failed.length > 3 ? '...' : '') : 'Nothing failed since this console started', function () { location.hash = '#settings'; });
   card('Healthy customers', nok + ' / ' + all.length, nok === all.length ? 'ok' : 'info', 'Connected, assessed, no critical or high findings', function () { setCustFilter('ok'); });
 }
 function setCustFilter(f) { saveUi({ custFilter: f || '' }); S.cache.custSig = null; if (S.page !== 'customers') { location.hash = '#customers'; } else { refreshPage(); } }
@@ -2884,11 +2884,19 @@ function msgBadge() {
   if (!$('#msgpanel').classList.contains('hidden')) { msgRefresh(); }
 }
 function msgRefresh() { if (MSG.drawList) { MSG.drawList(false); } else { msgDraw(); } }
+/* a finished job: failed, partly failed (some customers / items) or fine - never plain "finished" when something failed */
+function jobBad(j) { return j.state === 'failed' || j.outcome === 'failed' || j.outcome === 'partial'; }
+function jobText(j) {
+  if (j.state === 'failed') { return 'failed - ' + (j.error || 'unknown error'); }
+  if (j.outcome === 'failed') { return 'failed - ' + (j.summary || 'nothing completed'); }
+  if (j.outcome === 'partial') { return 'partly failed - ' + (j.summary || 'see the result'); }
+  return j.summary || 'finished';
+}
 function msgFromJobs(jobs) {
   (jobs || []).forEach(function (j) {
     if ((j.state === 'running' || j.state === 'queued') || !j.finished) { return; }
-    var key = 'job-' + j.name + '-' + j.started; var bad = j.state === 'failed';
-    logMessage(bad ? 'error' : 'ok', 'job', j.name, bad ? (j.error || 'Failed') : (j.summary || 'Finished'), j.finished, key);
+    var key = 'job-' + j.name + '-' + j.started;
+    logMessage(jobBad(j) ? 'error' : 'ok', 'job', j.name, jobText(j), j.finished, key);
   });
 }
 var msgFilter = 'all', msgQuery = '';

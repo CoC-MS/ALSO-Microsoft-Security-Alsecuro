@@ -61,6 +61,13 @@ function Invoke-AsoTenantAssessment {
     $out.ToArray()
 }
 
+function New-AsoTenantOutcome($Tenant, $Results, [string]$Err = '') {
+    <# One customer's outcome inside a multi-customer job: failed when every check failed (or it threw), partial when some did. #>
+    $rs = @($Results | Where-Object { $_ -and $_.PSObject.Properties['Status'] }); $bad = @($rs | Where-Object { $_.Status -eq 'Failed' })
+    $state = if ($Err) { 'failed' } elseif ($rs.Count -and $bad.Count -eq $rs.Count) { 'failed' } elseif ($bad.Count) { 'partial' } else { 'ok' }
+    if (-not $Err -and $bad.Count) { $first = @($bad[0].Notes | Where-Object { $_ } | Select-Object -First 1); $Err = "$($bad.Count) of $($rs.Count) check(s) failed$(if ($first.Count) { ' - ' + ([string]$first[0] -replace '\s+', ' ').Substring(0, [math]::Min(160, ([string]$first[0] -replace '\s+', ' ').Length)) })" }
+    [pscustomobject]@{ AsoTenantOutcome = [string]$Tenant.DisplayName; TenantId = [string]$Tenant.TenantId; State = $state; Error = $Err }
+}
 # ---------- background jobs (runspaces) ----------
 function New-AsoJobQueue { [hashtable]::Synchronized(@{ Messages = [System.Collections.Concurrent.ConcurrentQueue[string]]::new(); Jobs = [System.Collections.ArrayList]::new() }) }
 

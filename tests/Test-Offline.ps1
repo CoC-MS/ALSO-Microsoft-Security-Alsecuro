@@ -1042,4 +1042,17 @@ $h5Err = @($h5j | ForEach-Object { (Get-AsoJobState $_).Error } | Where-Object {
 $h5Ok = [int]$h5s['H5N'] -eq 1 -and -not $h5Err.Count -and (Get-Content (Join-Path $root 'src/Core/Auth.ps1') -Raw) -match 'Use-AsoRefreshLock "Ipps\|\$key"'
 Write-Host ("API audit H5: renewals under one lock={0} (renewals done={1}{2})" -f $h5Ok, [int]$h5s['H5N'], $(if ($h5Err.Count) { '; errors: ' + ($h5Err -join ' | ') }))
 if (-not $h5Ok) { Write-Host '  API audit H5 check FAILED' -ForegroundColor Red; $fail++ }
+# ---- API audit H1: a job where customers failed is never plain success ----
+$h1A = [pscustomobject]@{ TenantId = 'a'; DisplayName = 'Alpha' }; $h1B = [pscustomobject]@{ TenantId = 'b'; DisplayName = 'Beta' }; $h1C = [pscustomobject]@{ TenantId = 'c'; DisplayName = 'Gamma' }
+$h1ok = [pscustomobject]@{ Status = 'Completed'; Notes = @() }; $h1bad = [pscustomobject]@{ Status = 'Failed'; Notes = @('HTTP 403 Forbidden') }
+$h1m = @((New-AsoTenantOutcome $h1A @($h1ok, $h1ok)), (New-AsoTenantOutcome $h1B @($h1bad, $h1bad)), (New-AsoTenantOutcome $h1C @($h1ok, $h1bad)))
+$h1o = Get-AsoJobOutcome ([pscustomobject]@{ Failed = $false; Output = @($h1m + 'done') })
+$h1all = Get-AsoJobOutcome ([pscustomobject]@{ Failed = $false; Output = @(New-AsoTenantOutcome $h1A @() 'NotSignedIn: no sign-in') })
+$h1good = Get-AsoJobOutcome ([pscustomobject]@{ Failed = $false; Output = @(New-AsoTenantOutcome $h1A @($h1ok)) })
+$h1rows = Get-AsoJobOutcome ([pscustomobject]@{ Failed = $false; Output = @([pscustomobject]@{ Name = 'x'; Outcome = 'Created' }, [pscustomobject]@{ Name = 'y'; Outcome = 'Failed' }) })
+$h1rowsF = Get-AsoJobOutcome ([pscustomobject]@{ Failed = $false; Output = @([pscustomobject]@{ Name = 'y'; Outcome = 'Failed' }, [pscustomobject]@{ Name = 'z'; Outcome = 'Skipped' }) })
+$h1cmp = Get-AsoJobOutcome ([pscustomobject]@{ Failed = $false; Output = @([pscustomobject]@{ Tenant = $h1A; Rows = @(); Error = '' }, [pscustomobject]@{ Tenant = $h1B; Rows = @(); Error = 'HTTP 401' }) })
+$h1Ok = $h1o.outcome -eq 'partial' -and $h1o.note -match '^1 of 3 customer\(s\) failed: Beta \(2 of 2 check\(s\) failed - HTTP 403' -and $h1o.note -match 'Gamma \(1 of 2' -and $h1all.outcome -eq 'failed' -and $h1good.outcome -eq 'success' -and $h1rows.outcome -eq 'partial' -and $h1rowsF.outcome -eq 'failed' -and $h1cmp.outcome -eq 'partial' -and (Get-AsoJobOutcome ([pscustomobject]@{ Failed = $true; Output = @() })).outcome -eq 'failed'
+Write-Host ("API audit H1: job outcome partial/failed/success detected={0} ('{1}')" -f $h1Ok, $h1o.note)
+if (-not $h1Ok) { Write-Host '  API audit H1 check FAILED' -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }
