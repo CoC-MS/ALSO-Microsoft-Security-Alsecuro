@@ -846,21 +846,34 @@ function Invoke-ControlRemediation {
                 try { $prior = Invoke-ArmRestGet -Path $pricingPath } catch { Write-Verbose "Could not read prior pricing for $planName." }
                 $snapKey = "${ctrl}::$subId/$planName"
                 $priorTier = if ($prior -and $prior.properties -and $prior.properties.pricingTier) { $prior.properties.pricingTier } else { 'Free' }
-                Save-SnapshotEntry -Context $Context -Key $snapKey -Entry (New-PreChangeSnapshotEntry -SubscriptionId $subId -ControlId $ctrl -ResourceId $restoreRes -ResourceName "Defender/$planName" -Reversible $true -RestoreMethod 'PUT' -RestorePath $restoreRes -ApiVersion $api -PriorPayload @{ properties = @{ pricingTier = $priorTier } })
+                $priorSub = if ($prior -and $prior.properties -and $prior.properties.subPlan) { [string]$prior.properties.subPlan } else { '' }
+                $priorProps = @{ pricingTier = $priorTier }; if ($priorSub -and $priorTier -ieq 'Standard') { $priorProps['subPlan'] = $priorSub }   # Undo puts back exactly the plan that was there
+                Save-SnapshotEntry -Context $Context -Key $snapKey -Entry (New-PreChangeSnapshotEntry -SubscriptionId $subId -ControlId $ctrl -ResourceId $restoreRes -ResourceName "Defender/$planName" -Reversible $true -RestoreMethod 'PUT' -RestorePath $restoreRes -ApiVersion $api -PriorPayload @{ properties = $priorProps })
 
                 $props = @{ pricingTier = 'Standard' }
-                if ($planName -ieq 'VirtualMachines' -and $opts.DefenderVmSubPlan) {
+                if ($priorSub) {
+                    # the subscription already has a sub-plan for this plan (also a classic one it may keep): never switch it
+                    $props['subPlan'] = $priorSub
+                } elseif ($planName -ieq 'VirtualMachines' -and $opts.DefenderVmSubPlan) {
                     $props['subPlan'] = $opts.DefenderVmSubPlan
                 } elseif ($planName -ieq 'StorageAccounts' -and $opts.DefenderStorageSubPlan) {
                     $props['subPlan'] = $opts.DefenderStorageSubPlan
                 }
 
-                [void](Invoke-ArmRestWrite -Method 'PUT' -Path $pricingPath -Body @{ properties = $props })
+                try { [void](Invoke-ArmRestWrite -Method 'PUT' -Path $pricingPath -Body @{ properties = $props }) }
+                catch {
+                    # Microsoft retired the classic Defender for Storage sub-plans (PerStorageAccount / PerTransaction) for new and re-enabled subscriptions: use the current plan once
+                    if ($planName -ieq 'StorageAccounts' -and [string]$props['subPlan'] -ine 'DefenderForStorageV2' -and [string]$_.Exception.Message -match 'deprecated|no longer available') {
+                        Write-Verbose "Sub-plan '$($props['subPlan'])' is no longer available - enabling Defender for Storage with 'DefenderForStorageV2'."
+                        $props['subPlan'] = 'DefenderForStorageV2'
+                        [void](Invoke-ArmRestWrite -Method 'PUT' -Path $pricingPath -Body @{ properties = $props })
+                    } else { throw }
+                }
                 $v = Test-RemediationConvergence -VerifyPath $pricingPath -MaxAttempts $maxPoll -IntervalSeconds $pollInt -Condition {
                     param($o)
                     $o -and $o.properties -and ($o.properties.pricingTier -ieq 'Standard')
                 }
-                return (& $wrapVerified $action "Enabled Defender for Cloud '$planName' (Standard)." $snapKey $v)
+                return (& $wrapVerified $action "Enabled Defender for Cloud '$planName' (Standard$(if ($props['subPlan']) { ', ' + $props['subPlan'] }))." $snapKey $v)
             }
 
             'MDC-02' {

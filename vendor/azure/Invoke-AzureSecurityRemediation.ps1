@@ -111,7 +111,9 @@
     Sub-plan when enabling Defender for Servers via MDC-01: 'P1' or 'P2'.
 
 .PARAMETER DefenderStorageSubPlan
-    Sub-plan when enabling Defender for Storage via MDC-01: 'PerStorageAccount' or 'PerTransaction'.
+    Sub-plan when enabling Defender for Storage via MDC-01: 'DefenderForStorageV2' (default; the classic
+    'PerStorageAccount' / 'PerTransaction' plans are retired by Microsoft for new or re-enabled subscriptions).
+    A sub-plan the subscription already has is always kept.
 
 .PARAMETER DefaultWaiverExpiryDays
     Default validity window in days when recording a RiskAccepted or FalsePositive waiver (default: 90).
@@ -248,7 +250,7 @@ param(
     [string]$DefenderVmSubPlan = '',
 
     [Parameter()]
-    [ValidateSet('', 'PerStorageAccount', 'PerTransaction')]
+    [ValidateSet('', 'DefenderForStorageV2', 'PerStorageAccount', 'PerTransaction')]
     [string]$DefenderStorageSubPlan = '',
 
     [Parameter()]
@@ -1021,7 +1023,7 @@ $jsonPayload = [ordered]@{
     Results  = $allUpdatedResults
 }
 Export-Utf8NoBomFile -Path $jsonFile -Content ($jsonPayload | ConvertTo-Json -Depth 12)
-$allUpdatedResults | Export-Csv -Path $csvFile -NoTypeInformation -Encoding UTF8 -WhatIf:$false -Confirm:$false
+$allUpdatedResults | Export-Csv -Path $csvFile -Encoding UTF8 -WhatIf:$false -Confirm:$false
 
 if (-not $SkipHtmlReport) {
     Export-BaselineHtmlReport -Results $allUpdatedResults -Summary $summary -Metadata $metadata -OutputPath $htmlFile -ReportMode 'Review'
@@ -1055,17 +1057,17 @@ Write-UiLine (" Non-Scored (excluded from score denominator): N/A={0} | AuditMan
 Write-UiLine "======================================================================" -ForegroundColor DarkCyan
 
 Write-UiLine "`n1. REMEDIATED PARAMETERS ($($remList.Count)):" -ForegroundColor Green
-if ($remList.Count -gt 0) { $remList | Select-Object ControlId, ResourceName, NewStatus, ActionTaken | Format-Table -AutoSize } else { Write-UiLine '   None.' -ForegroundColor Gray }
+if ($remList.Count -gt 0) { Write-UiLine (($remList | Select-Object ControlId, ResourceName, NewStatus, ActionTaken | Format-Table -AutoSize -Wrap | Out-String).TrimEnd()) } else { Write-UiLine '   None.' -ForegroundColor Gray }
 
 Write-UiLine "2. CANNOT BE AUTO-REMEDIATED - MANUAL ACTION REQUIRED ($($manList.Count)):" -ForegroundColor Yellow
-if ($manList.Count -gt 0) { $manList | Select-Object ControlId, ResourceName, PreviousValue, RemediationHint | Format-Table -AutoSize } else { Write-UiLine '   None.' -ForegroundColor Gray }
+if ($manList.Count -gt 0) { Write-UiLine (($manList | Select-Object ControlId, ResourceName, PreviousValue, RemediationHint | Format-Table -AutoSize -Wrap | Out-String).TrimEnd()) } else { Write-UiLine '   None.' -ForegroundColor Gray }
 
 Write-UiLine "3. REVIEWED - RISK ACCEPTED & FALSE POSITIVES ($($acceptList.Count)):" -ForegroundColor Magenta
-if ($acceptList.Count -gt 0) { $acceptList | Select-Object ControlId, ResourceName, NewStatus, WaiverExpiresUtc, WaiverTicketRef, Justification | Format-Table -AutoSize } else { Write-UiLine '   None.' -ForegroundColor Gray }
+if ($acceptList.Count -gt 0) { Write-UiLine (($acceptList | Select-Object ControlId, ResourceName, NewStatus, WaiverExpiresUtc, WaiverTicketRef, Justification | Format-Table -AutoSize -Wrap | Out-String).TrimEnd()) } else { Write-UiLine '   None.' -ForegroundColor Gray }
 
 if ($openList.Count -gt 0) {
     Write-UiLine "4. REMAINING OPEN / FAILED / UNREVIEWED ($($openList.Count)):" -ForegroundColor Red
-    $openList | Select-Object ControlId, ResourceName, NewStatus, Details | Format-Table -AutoSize
+    Write-UiLine (($openList | Select-Object ControlId, ResourceName, NewStatus, Details | Format-Table -AutoSize -Wrap | Out-String).TrimEnd())
 }
 
 Write-UiLine 'Artifacts saved:' -ForegroundColor Cyan

@@ -22,7 +22,7 @@
       "Owner"
     ],
     "defenderVmSubPlan": "P2",
-    "defenderStorageSubPlan": "PerStorageAccount",
+    "defenderStorageSubPlan": "DefenderForStorageV2",
     "defaultWaiverExpiryDays": 90,
     "verifyMaxPollAttempts": 4,
     "verifyPollIntervalSeconds": 5
