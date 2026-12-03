@@ -240,7 +240,8 @@ var T=R.Tables||[];var tabs=document.getElementById('tabs');(function(){var m=/[
 T.forEach(function(t,i){var tc=(R.TableCats||[]).filter(function(x){return x.Id===t.Id;})[0];var b=el('div','tab',t.Title+' ('+(t.Rows||[]).length+')'+(tc&&tc.Path&&tc.Path!==R.CatPath?' - '+tc.Path:''));b.onclick=function(){cur=i;sortKey=null;limit=500;document.getElementById('q').value='';draw();};tabs.appendChild(b);});
 function rows(){var t=T[cur];var q=document.getElementById('q').value.toLowerCase();var r=(t.Rows||[]).filter(function(x){if(!q){return true;}for(var i=0;i<t.Columns.length;i++){var v=x[t.Columns[i].key];if(v!==null&&v!==undefined&&String(v).toLowerCase().indexOf(q)>=0){return true;}}return false;});
 if(sortKey){r=r.slice().sort(function(a,b){var x=a[sortKey],y=b[sortKey];if(x===null||x===undefined||x===''){return 1;}if(y===null||y===undefined||y===''){return -1;}if(typeof x==='number'&&typeof y==='number'){return (x-y)*sortDir;}return String(x).localeCompare(String(y))*sortDir;});}return r;}
-function draw(){var t=T[cur];var tb=document.getElementById('tbl');while(tb.firstChild){tb.removeChild(tb.firstChild);}
+var asoBaseTitle=document.title;
+function draw(){var t=T[cur];try{document.title=(t&&t.Title&&T.length>1?t.Title+' - ':'')+asoBaseTitle;}catch(e){}var tb=document.getElementById('tbl');while(tb.firstChild){tb.removeChild(tb.firstChild);}
 var tabsEl=tabs.childNodes;for(var i=0;i<tabsEl.length;i++){tabsEl[i].className=i===cur?'tab on':'tab';}
 if(!t){return;}var th=el('thead');var hr=el('tr');t.Columns.forEach(function(c){var h=el('th',c.type==='number'?'num':'',c.label+(sortKey===c.key?(sortDir>0?' ▲':' ▼'):''));h.onclick=function(){if(sortKey===c.key){sortDir=-sortDir;}else{sortKey=c.key;sortDir=1;}draw();};hr.appendChild(h);});th.appendChild(hr);tb.appendChild(th);
 var all=rows();var body=el('tbody');all.slice(0,limit).forEach(function(r){var tr=el('tr');t.Columns.forEach(function(c){var v=r[c.key];var td=el('td',c.type==='number'?'num':'');if(v===null||v===undefined||v===''){td.textContent='';}else if(c.type==='badge'){String(v).split(', ').forEach(function(p){td.appendChild(el('span',badgeClass(p),p));td.appendChild(document.createTextNode(' '));});}else if(v===true){td.textContent='Yes';}else if(v===false){td.textContent='No';}else{var sv=String(v);var lk=/^https:\/\/(entra|intune|security|admin|portal)\.(microsoft|azure)\.com\//.exec(sv);if(lk){var lab={entra:'Open in Entra',intune:'Open in Intune',security:'Open in Defender',admin:'Open in Microsoft 365 admin',portal:'Open in Azure'}[lk[1]];var an=el('a','cell-link',lab);an.href=sv;an.target='_blank';an.rel='noopener noreferrer';td.appendChild(an);}else{td.textContent=sv;}}tr.appendChild(td);});body.appendChild(tr);});tb.appendChild(body);
@@ -313,6 +314,7 @@ var catSel=document.getElementById('fcat'),subSel=document.getElementById('fsub'
 function fillCat(){catSel.textContent='';var o=el('option','','All categories');o.value='';catSel.appendChild(o);DATA.Categories.forEach(function(c){var x=el('option','',c.title);x.value=c.id;catSel.appendChild(x);});var ov=el('option','','Overview');ov.value='Overview';catSel.appendChild(ov);catSel.value=F.cat;}
 function fillSub(){subSel.textContent='';var o=el('option','','All sub-categories');o.value='';subSel.appendChild(o);DATA.Categories.forEach(function(c){if(F.cat&&F.cat!==c.id){return;}(c.subs||[]).forEach(function(s){var x=el('option','',(F.cat?'':c.title+' - ')+s.title);x.value=s.id;subSel.appendChild(x);});});subSel.value=F.sub;}
 function keep(a){if(F.cat&&a.Cat!==F.cat){return false;}if(F.sub&&a.Sub!==F.sub){return false;}return true;}
+(function(){var m=/[#&]cat=([^&]+)/.exec(location.hash||'');if(m){try{document.title=decodeURIComponent(m[1])+' - '+document.title;}catch(e){}}})();
 function draw(){var secs=document.getElementById('secs');secs.textContent='';var all=[];
 var groups=DATA.Categories.map(function(c){return {id:c.id,title:c.title,subs:c.subs};});groups.push({id:'Overview',title:'Overview',subs:[{id:'',title:''}]});
 groups.forEach(function(g){var items=DATA.Assessments.filter(function(a){return a.Cat===g.id&&keep(a);});if(!items.length){return;}
@@ -332,7 +334,7 @@ document.getElementById('freset').onclick=function(){F={cat:'',sub:'',sev:'',q:'
 fillCat();fillSub();draw();
 window.addEventListener('hashchange',function(){readHash();fillCat();fillSub();draw();});
 '@
-    $html = Get-AsoHtmlShell -Title $Customer.DisplayName -Crumb '<a data-app="1" href="../../dashboard.html">&larr; Dashboard</a>' -BodyHtml $body -DataJson (ConvertTo-AsoSafeJsonForHtml $data 12) -Script $js -NavHtml (Get-AsoReportNavHtml -TenantId $Customer.TenantId -ActiveHref 'index.html')
+    $html = Get-AsoHtmlShell -Title "Customer overview - $($Customer.DisplayName)" -Crumb '<a data-app="1" href="../../dashboard.html">&larr; Dashboard</a>' -BodyHtml $body -DataJson (ConvertTo-AsoSafeJsonForHtml $data 12) -Script $js -NavHtml (Get-AsoReportNavHtml -TenantId $Customer.TenantId -ActiveHref 'index.html')
     Export-Utf8NoBomFile -Path $Path -Content $html
 }
 

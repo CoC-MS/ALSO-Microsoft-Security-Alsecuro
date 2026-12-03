@@ -1,75 +1,85 @@
 {
- "_comment": "Least-privilege GDAP (Granular Delegated Admin Privileges) roles per ALSecuro feature. Guidance - verify against Microsoft's role documentation for your scenario. The partner admin's GDAP roles AND the Microsoft Graph permissions of the ALSecuro app (approved once per customer) must both allow an action.",
+ "_comment": "Least-privilege GDAP (Granular Delegated Admin Privileges) roles per ALSecuro feature. The first role named is the dedicated, least-privileged role for the job; broader roles are only listed as alternatives. Only Microsoft Entra roles can be used in a GDAP relationship (Intune / Defender / Purview RBAC roles cannot). The partner admin's GDAP roles AND the permissions of the ALSecuro app (approved once per customer) must both allow an action. Use PIM-for-Groups / time-limited access for the write roles.",
  "rows": [
   {
    "feature": "Assessment, dashboard, reports, documentation (read only)",
-   "roles": "Global Reader + Security Reader + Reports Reader",
-   "note": "Global Reader covers Entra, Intune and most settings. Security Reader adds Defender alerts, Secure Score and vulnerabilities (advanced hunting)."
+   "roles": "Global Reader + Security Reader",
+   "note": "Global Reader reads Entra, Intune, Exchange, SharePoint, Teams and the usage reports. Security Reader adds Defender alerts, incidents, Secure Score and vulnerabilities. Reports Reader is only needed if you do not use Global Reader."
   },
   {
-   "feature": "Approve the ALSecuro app in the customer (one time)",
-   "roles": "Cloud Application Administrator (or Application Administrator)",
-   "note": "Needed to grant admin consent to the app's read permissions through GDAP. Privileged permissions (RoleManagement, Policy.ReadWrite.*) may need Privileged Role Administrator / Global Administrator to consent."
+   "feature": "Approve the ALSecuro app in the customer (one time, and when new permissions are added)",
+   "roles": "Cloud Application Administrator",
+   "note": "Grants admin consent to the app's Microsoft Graph permissions. Consent to role-management permissions (RoleManagement.ReadWrite.Directory, used for break-glass and PIM changes) needs Privileged Role Administrator. Global Administrator is never required."
   },
   {
-   "feature": "Conditional Access policies, named locations, authentication contexts and strengths",
-   "roles": "Conditional Access Administrator (+ Security Administrator for authentication strengths)",
-   "note": "Policies are created OFF / report-only."
+   "feature": "Conditional Access policies, named locations, authentication contexts and authentication strengths",
+   "roles": "Conditional Access Administrator",
+   "note": "Dedicated role - covers all four. Policies are created OFF / report-only. Security Administrator also works but is broader."
   },
   {
    "feature": "Intune policies, app protection, enrollment, scripts",
    "roles": "Intune Administrator",
-   "note": "Policies are created unassigned."
+   "note": "The only Entra role for Intune changes (Intune RBAC roles cannot be given through GDAP). Policies are created unassigned."
   },
   {
    "feature": "Groups used by policies",
    "roles": "Groups Administrator",
-   "note": ""
+   "note": "Dedicated role. Not needed when policies only target existing groups."
   },
   {
-   "feature": "Break-glass accounts (Global Administrator assignment, restricted admin unit)",
-   "roles": "Privileged Role Administrator + User Administrator",
-   "note": "Assigning Global Administrator always needs Privileged Role Administrator."
+   "feature": "Tenant-wide settings: sign-in methods (authentication methods policy)",
+   "roles": "Authentication Policy Administrator",
+   "note": "Dedicated role. Guest self-service sign-up user flows: External ID User Flow Administrator."
   },
   {
-   "feature": "Tenant-wide settings: users / guests / consent (authorization policy)",
-   "roles": "Privileged Role Administrator",
-   "note": "Microsoft requires it for the authorization policy."
-  },
-  {
-   "feature": "Tenant-wide settings: sign-in methods, guest self-service sign-up",
-   "roles": "Authentication Policy Administrator (sign-up user flows: External ID User Flow Administrator)",
-   "note": ""
-  },
-  {
-   "feature": "Tenant-wide settings: device settings (MFA to join, LAPS)",
+   "feature": "Tenant-wide settings: device settings (MFA to join, LAPS, device limits)",
    "roles": "Cloud Device Administrator",
-   "note": ""
+   "note": "Dedicated role."
   },
   {
    "feature": "Tenant-wide settings: SharePoint and OneDrive sharing",
    "roles": "SharePoint Administrator",
-   "note": ""
+   "note": "Dedicated role."
   },
   {
-   "feature": "Tenant-wide settings: Application policies, admin consent workflow",
-   "roles": "Cloud Application Administrator (application policies may need Global Administrator)",
-   "note": ""
+   "feature": "Tenant-wide settings: application policies, user consent, admin consent workflow",
+   "roles": "Cloud Application Administrator",
+   "note": "User-consent settings in the authorization policy additionally need Privileged Role Administrator."
   },
   {
-   "feature": "PIM: authentication context on role activation",
+   "feature": "Tenant-wide settings: users and guests (authorization policy, guest access, guest invite settings)",
+   "roles": "Privileged Role Administrator",
+   "note": "Microsoft requires this role to change the authorization policy; there is no narrower role."
+  },
+  {
+   "feature": "Break-glass accounts (Global Administrator assignment, restricted admin unit)",
+   "roles": "Privileged Role Administrator + User Administrator",
+   "note": "User Administrator creates the accounts; assigning Global Administrator and creating a restricted-management admin unit always needs Privileged Role Administrator."
+  },
+  {
+   "feature": "PIM: authentication context and settings on role activation",
    "roles": "Privileged Role Administrator",
    "note": "Needs Entra ID P2 in the customer."
   },
   {
-   "feature": "Purview: read, deploy and delete (labels, label policies, DLP, retention, audit log)",
-   "roles": "Compliance Administrator (+ Exchange Administrator to turn on the audit log)",
-   "note": "Security & Compliance PowerShell session; one sign-in per customer."
+   "feature": "Purview: sensitivity labels and label policies",
+   "roles": "Information Protection Administrator",
+   "note": "Dedicated role for labels. Compliance Administrator also works."
   },
   {
-   "feature": "Exchange Online and Defender for Office 365: backup, golden copy, restore (anti-spam, anti-phishing, anti-malware, Safe Links, Safe Attachments, preset policies, mail flow rules, remote domains, connectors, audit log)",
-   "roles": "Exchange Administrator (reading works with Security Reader / Global Reader; Defender for Office 365 policies can also be changed by Security Administrator)",
-   "note": "Uses the same Exchange / Purview sign-in; for GDAP customers one partner sign-in covers all."
+   "feature": "Purview: DLP, retention, audit log (read, deploy and delete)",
+   "roles": "Compliance Administrator",
+   "note": "Turning ON the unified audit log needs the Audit Logs role in Exchange Online (Exchange Administrator). Reading works with Global Reader."
+  },
+  {
+   "feature": "Defender for Office 365 policies (anti-phishing, anti-spam, anti-malware, Safe Links, Safe Attachments, preset policies)",
+   "roles": "Security Administrator",
+   "note": "Narrower than Exchange Administrator for these policies. Reading works with Security Reader / Global Reader."
+  },
+  {
+   "feature": "Exchange Online: mail flow rules, remote domains, connectors (backup, golden copy, restore)",
+   "roles": "Exchange Administrator",
+   "note": "Uses the Exchange / Purview sign-in; for GDAP customers one partner sign-in covers all of them."
   },
   {
    "feature": "Defender for Endpoint: custom indicators (import, backup, golden copy, delete)",
@@ -84,12 +94,12 @@
   {
    "feature": "Azure assessment (roles, baseline, Defender for Cloud)",
    "roles": "No GDAP role: Azure RBAC Reader on the subscriptions",
-   "note": "GDAP does not give Azure access. Use Azure Lighthouse, or assign Reader to the partner's admin group / users on each subscription (management group)."
+   "note": "GDAP itself does not give Azure access. For Azure plan (CSP) subscriptions the partner's Admin Agents group has access automatically (AOBO). Otherwise assign Reader to the partner's security group / users on the subscriptions (or the management group), or sign in directly to the customer."
   },
   {
    "feature": "Azure remediation and rollback",
-   "roles": "No GDAP role: Azure RBAC Contributor (or Owner / User Access Administrator for role and lock changes)",
-   "note": "Same as above - through Azure Lighthouse or a role assignment on the subscription."
+   "roles": "No GDAP role: Azure RBAC Contributor (+ User Access Administrator only for role-assignment and resource-lock changes)",
+   "note": "Same access paths as above (CSP Admin Agents or a role assignment on the subscription)."
   }
  ]
 }

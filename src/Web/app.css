@@ -174,3 +174,4 @@ header.top .wm .wA{color:#4fd18b}header.top .wm .wL{color:#a98bff}header.top .wm
 .tile.na .v{color:var(--muted)}.tile.na{--rc:var(--muted)}
 /* in-app update banner */
 .upbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 14px;background:color-mix(in srgb,var(--accent) 12%,var(--bg));border-bottom:1px solid color-mix(in srgb,var(--accent) 40%,transparent);font-size:13px}.upbar b{font-weight:600}.upbar .spacer{flex:1}
+#nav a.navlow{margin-top:auto;border-top:1px solid var(--line);padding-top:12px}

@@ -14,8 +14,8 @@ function Get-AsoAzureOutcome {
     <# Turns an Azure sign-in / subscription-listing problem into a status and a plain-language message (never a raw error). #>
     param([string]$Text, [int]$Count = -1, [switch]$Gdap, [string]$Access = '')
     $t = [string]$Text
-    if ($Count -eq 0 -and $Gdap) { return @{ Status = 'NoSubscriptions'; Message = 'No Azure subscription is visible to your partner account for this customer. Azure plan (CSP) subscriptions appear automatically through GDAP (Admin Agents); subscriptions bought elsewhere need Azure Lighthouse or an Azure role for your partner users. Checked again after 7 days, or press Re-check Azure.' } }
-    if ($Count -gt 0 -and $Access -in 'CSP', 'Lighthouse') { return @{ Status = 'Connected'; Message = "$Count Azure subscription(s) found through $(if ($Access -eq 'CSP') { 'the CSP partner access (GDAP / Admin Agents)' } else { 'Azure Lighthouse' })." } }
+    if ($Count -eq 0 -and $Gdap) { return @{ Status = 'NoSubscriptions'; Message = 'No Azure subscription is visible to your partner account for this customer. Azure plan (CSP) subscriptions appear automatically through GDAP (Admin Agents); other subscriptions need an Azure role (Reader, or Contributor for remediation) for your partner security group on the subscription. Checked again after 7 days, or press Re-check Azure.' } }
+    if ($Count -gt 0 -and $Access -eq 'CSP') { return @{ Status = 'Connected'; Message = "$Count Azure subscription(s) found through the partner access (GDAP / Admin Agents or an Azure role for your partner group)." } }
     if ($Count -eq 0) { return @{ Status = 'NoSubscriptions'; Message = 'No Azure subscriptions were found for this customer, so the Azure checks are skipped. This is normal for customers that only use Microsoft 365. It is checked again automatically after 7 days, or press Re-check Azure.' } }
     if ($Count -gt 0) { return @{ Status = 'Connected'; Message = "$Count Azure subscription(s) found and checked." } }
     if ($t -match 'NoAccess|AuthorizationFailed|\b403\b|Forbidden|does not have authorization|not authorized|AADSTS(65001|90094|50105|53003)|InvalidAuthenticationToken|no access') { return @{ Status = 'NoAccess'; Message = 'The account you signed in with has no access to this customer''s Azure subscriptions (it needs at least Reader on the subscription, or the customer has not approved Azure access). Microsoft 365 / Entra checks are not affected. Sign in with an account that has Azure access and press Re-check Azure.' } }
@@ -39,14 +39,8 @@ function Invoke-AsoAzurePrecheck {
             [void](Connect-AsoAzure -TenantId $Tenant.TenantId -LoginHint ([string]$c.SignedInAs))
         }
         $tid = ([string]$Tenant.TenantId).ToLowerInvariant(); $access = 'Direct'; $subs = @(); $aoboErr = $null
-        $t0 = $Tenant; if ([string]$t0.AzureAccess -eq 'Lighthouse') { $t0 = $Tenant.PSObject.Copy(); $t0 | Add-Member -NotePropertyName AzureAccess -NotePropertyValue '' -Force }
-        try { $subs = @(Invoke-AsoArm -Tenant $t0 -Path '/subscriptions' -ApiVersion '2022-12-01' | Where-Object { $_.state -eq 'Enabled' -and (-not $_.tenantId -or ([string]$_.tenantId).ToLowerInvariant() -eq $tid) }) } catch { $aoboErr = $_ }
-        if ($Tenant.Via) {
-            if ($subs.Count) { $access = 'CSP' }
-            # Azure Lighthouse: delegated subscriptions are listed in the PARTNER tenant with the customer's tenantId
-            $ls = @(); if ((Get-AsoAuthState).Sessions.ContainsKey("Arm|$(([string]$Tenant.Via).ToLowerInvariant())")) { $ls = @(Get-AsoPartnerAzureSubscriptions ([string]$Tenant.Via) | Where-Object { ([string]$_.tenantId).ToLowerInvariant() -eq $tid }) }
-            if (-not $subs.Count -and $ls.Count) { $subs = $ls; $access = 'Lighthouse'; $aoboErr = $null }
-        }
+        try { $subs = @(Invoke-AsoArm -Tenant $Tenant -Path '/subscriptions' -ApiVersion '2022-12-01' | Where-Object { $_.state -eq 'Enabled' -and (-not $_.tenantId -or ([string]$_.tenantId).ToLowerInvariant() -eq $tid) }) } catch { $aoboErr = $_ }
+        if ($Tenant.Via -and $subs.Count) { $access = 'CSP' }   # GDAP: only the customer tenant itself (CSP Admin Agents / an Azure role for the partner group) - Azure Lighthouse is not used
         if ($aoboErr -and -not $subs.Count) { throw $aoboErr }
         $o = Get-AsoAzureOutcome -Count $subs.Count -Gdap:([bool]$Tenant.Via) -Access $access
         [void](Set-AsoCustomer -TenantId $Tenant.TenantId -AzureCheckedUtc (Get-Date).ToUniversalTime().ToString('o') -AzureSubCount $subs.Count -AzureSubscriptionIds @($subs | ForEach-Object { [string]$_.subscriptionId }) -AzureStatus $o.Status -AzureMessage $o.Message -AzureAccess $(if ($subs.Count) { $access } else { '' }))

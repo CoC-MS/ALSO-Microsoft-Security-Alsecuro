@@ -457,7 +457,7 @@ function Connect-AsoAzure {
 }
 
 function Connect-AsoPartnerAzure {
-    <# ONE Azure sign-in in the PARTNER tenant that reaches every GDAP customer's Azure: CSP (Azure plan) subscriptions through the Admin Agents (AOBO) access, and Azure Lighthouse delegated subscriptions.
+    <# ONE Azure sign-in in the PARTNER tenant that reaches every GDAP customer's Azure: CSP (Azure plan) subscriptions through the Admin Agents (AOBO) access and subscriptions where the partner's group has an Azure role.
        -Write signs in with the Enforce/Delete app for remediation. Like every Azure session it is kept in memory only. Returns the partner tenant id. #>
     param([string]$LoginHint = '', [string]$PartnerTenantId = 'organizations', [switch]$Write)
     $state = Get-AsoAuthState; $client = if ($Write) { 'ArmWrite' } else { 'Arm' }
@@ -465,19 +465,8 @@ function Connect-AsoPartnerAzure {
     $id = ConvertFrom-AsoJwt $tok.id_token; $ptid = ([string]$id.tid).ToLowerInvariant()
     $state.Sessions["$client|$ptid"] = @{ RefreshToken = $tok.refresh_token; Account = [string]$id.preferred_username; HomeTenantId = $ptid }
     $state.Tokens["$client|$ptid|$($client.ToLowerInvariant())"] = @{ AccessToken = $tok.access_token; Expires = (Get-Date).AddSeconds([int]$tok.expires_in - 120) }
-    $script:AsoPartnerSubs = $null
     Write-AsoLog "Partner Azure $(if ($Write) { 'WRITE ' })sign-in in tenant $ptid as $($id.preferred_username)"
     $ptid
-}
-function Get-AsoPartnerAzureSubscriptions([string]$PartnerTenantId) {
-    # every subscription the partner user can see from the partner tenant - Azure Lighthouse delegations show up here with the CUSTOMER's tenantId. Cached 10 minutes.
-    $p = $PartnerTenantId.ToLowerInvariant()
-    if (-not $script:AsoPartnerSubs) { $script:AsoPartnerSubs = @{} }
-    $c = $script:AsoPartnerSubs[$p]; if ($c -and ((Get-Date) - $c.at).TotalMinutes -lt 10) { return $c.subs }
-    $pt = [pscustomobject]@{ TenantId = $p; DisplayName = 'partner tenant'; Via = '' }
-    $subs = @(); try { $subs = @(Invoke-AsoArm -Tenant $pt -Path '/subscriptions' -ApiVersion '2022-12-01' | Where-Object { $_.state -eq 'Enabled' }) } catch { Write-AsoLog "Partner subscription list: $($_.Exception.Message)" 'INFO' }
-    $script:AsoPartnerSubs[$p] = @{ at = Get-Date; subs = $subs }
-    $subs
 }
 
 # ---- Security & Compliance (Purview) sign-in through ALSecuro's own sign-in page ----
@@ -566,7 +555,7 @@ function Test-AsoSignedIn {
     $s = Get-AsoAuthState
     $tid = ([string]$Tenant.TenantId).ToLowerInvariant()
     if ($s.Sessions.ContainsKey("$Client|$tid")) { return $true }
-    if ($Client -in 'Arm', 'ArmWrite' -and $Tenant.Via -and $s.Sessions.ContainsKey("$Client|$(([string]$Tenant.Via).ToLowerInvariant())")) { return $true }   # GDAP: one partner Azure sign-in reaches every customer (CSP / AOBO and Azure Lighthouse)
+    if ($Client -in 'Arm', 'ArmWrite' -and $Tenant.Via -and $s.Sessions.ContainsKey("$Client|$(([string]$Tenant.Via).ToLowerInvariant())")) { return $true }   # GDAP: one partner Azure sign-in reaches every customer (CSP / AOBO)
     if ($Client -eq 'Arm' -and (Get-AsoArmFallbackSession $Tenant)) { return $true }
     $false
 }
@@ -577,9 +566,7 @@ function Get-AsoToken {
     $state = Get-AsoAuthState
     $tid = ([string]$Tenant.TenantId).ToLowerInvariant()
     $client = switch ($Resource) { 'arm' { 'Arm' } 'armwrite' { 'ArmWrite' } 'graphwrite' { 'GraphWrite' } 'mdewrite' { 'GraphWrite' } default { 'Graph' } }   # Defender for Endpoint: same sign-in, other resource
-    # Azure Lighthouse: the delegated subscriptions are reached with a token of the PARTNER tenant (they are projected into it); CSP / AOBO and direct access use the customer tenant
     $authority = $tid
-    if ($client -in 'Arm', 'ArmWrite' -and [string]$Tenant.AzureAccess -eq 'Lighthouse' -and $Tenant.Via -and -not $state.Sessions["$client|$tid"]) { $authority = ([string]$Tenant.Via).ToLowerInvariant() }
     $cacheKey = "$client|$tid|$Resource$(if ($authority -ne $tid) { '|lh' })"
     $c = $state.Tokens[$cacheKey]
     if ($c -and $c.Expires -gt (Get-Date)) { return $c.AccessToken }

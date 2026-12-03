@@ -111,6 +111,16 @@ function Handle-AsoRequest($Ctx) {
     }
 }
 
+function Open-AsoRunningInstance {
+    # $true when ALSecuro already runs for this user and its console was opened in the browser again
+    param([switch]$NoBrowser)
+    $f = Join-Path (Get-AsoDataDir) 'running.json'; $r = Read-AsoJson $f
+    if (-not $r -or -not $r.url -or -not $r.pid) { return $false }
+    if (-not (Get-Process -Id ([int]$r.pid) -ErrorAction SilentlyContinue)) { return $false }
+    try { $c = New-Object Net.Sockets.TcpClient; $ok = $c.ConnectAsync('127.0.0.1', [int]$r.port).Wait(1500) -and $c.Connected; $c.Dispose(); if (-not $ok) { return $false } } catch { return $false }
+    if (-not $NoBrowser) { Start-Process ([string]$r.url) }
+    $true
+}
 function Start-AsoWebApp {
     param([switch]$NoBrowser, [int]$Port = 0)
     $script:Web.Token = New-AsoSessionToken
@@ -126,6 +136,9 @@ function Start-AsoWebApp {
     $url = "http://127.0.0.1:$($script:Web.Port)/?t=$($script:Web.Token)"
     Write-AsoLog "ALSecuro UI listening on 127.0.0.1:$($script:Web.Port)"
     if ($env:ASO_URL_FILE) { Set-Content -Path $env:ASO_URL_FILE -Value $url -Encoding ASCII }
+    # a second start (e.g. after the browser window was closed) just opens this running console again: the address is kept in the user-only data folder
+    $script:Web.RunFile = Join-Path (Get-AsoDataDir) 'running.json'
+    try { Save-AsoJson -Object ([pscustomobject]@{ url = $url; pid = $PID; port = $script:Web.Port; started = (Get-Date).ToUniversalTime().ToString('o') }) -Path $script:Web.RunFile -Depth 3 } catch { }
     if (-not $NoBrowser) { try { Start-Process $url } catch { Write-Host "Open this address in your browser: $url" } }
     try {
         while ($script:Web.Running) {
@@ -139,5 +152,5 @@ function Start-AsoWebApp {
             # busy UI (several tabs polling): still let jobs finish and progress move at least every 400 ms
             if (-not $script:LastTickAt -or ((Get-Date) - $script:LastTickAt).TotalMilliseconds -ge 400) { $script:LastTickAt = Get-Date; try { Invoke-AsoTick } catch { Write-AsoLog "Tick error: $($_.Exception.Message)" 'ERROR' } }
         }
-    } finally { try { $listener.Stop(); $listener.Close() } catch { }; Write-AsoLog 'ALSecuro stopped' }
+    } finally { try { $listener.Stop(); $listener.Close() } catch { }; try { if ($script:Web.RunFile) { Remove-Item -LiteralPath $script:Web.RunFile -Force -ErrorAction SilentlyContinue } } catch { }; Write-AsoLog 'ALSecuro stopped' }
 }

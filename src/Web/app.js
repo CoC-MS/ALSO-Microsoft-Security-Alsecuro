@@ -2,7 +2,7 @@
 'use strict';
 var S = { state: null, selected: {}, page: 'home', seen: {}, first: true, cache: {}, timer: null, autoAlerts: null, logPos: 0, ui: {}, uiPatch: {}, uiTimer: null, alertSeq: null };
 var NAVICON = {"home": "<path d=\"M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z\"/>", "dashboard": "<path d=\"M3 3h8v8H3zM13 3h8v5h-8zM13 10h8v11h-8zM3 13h8v8H3z\"/>", "customers": "<path d=\"M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2\"/><circle cx=\"9\" cy=\"7\" r=\"4\"/><path d=\"M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8\"/>", "assessment": "<path d=\"M9 11l3 3 8-8\"/><path d=\"M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9\"/>", "reports": "<path d=\"M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z\"/><path d=\"M14 2v6h6M8 13h8M8 17h8\"/>", "docs": "<path d=\"M4 19.5A2.5 2.5 0 0 1 6.5 17H20\"/><path d=\"M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z\"/>", "alerts": "<path d=\"M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9\"/><path d=\"M13.7 21a2 2 0 0 1-3.4 0\"/>", "vulns": "<path d=\"M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z\"/><path d=\"M12 8v4M12 16h.01\"/>", "packages": "<path d=\"M21 16V8l-9-5-9 5v8l9 5z\"/><path d=\"M3.3 7L12 12l8.7-5M12 22V12\"/>", "clone": "<rect x=\"9\" y=\"9\" width=\"11\" height=\"11\"/><path d=\"M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1\"/>", "security": "<rect x=\"5\" y=\"11\" width=\"14\" height=\"10\"/><path d=\"M8 11V7a4 4 0 0 1 8 0v4\"/>", "settings": "<path d=\"M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6\"/>"};
-var PAGES = [['home', 'Home'], ['dashboard', 'Dashboard'], ['customers', 'Customers'], ['assessment', 'Assessment'], ['reports', 'Reports'], ['docs', 'Documentation'], ['alerts', 'Alerts'], ['vulns', 'Vulnerabilities'], ['packages', 'Remediation / Deployment'], ['clone', 'Clone & Backup'], ['security', 'Security'], ['settings', 'Settings']];
+var PAGES = [['home', 'Home'], ['dashboard', 'Dashboard'], ['customers', 'Customers'], ['assessment', 'Assessment'], ['reports', 'Reports'], ['docs', 'Documentation'], ['alerts', 'Alerts'], ['vulns', 'Vulnerabilities'], ['packages', 'Remediation / Deployment'], ['clone', 'Clone & Backup'], ['settings', 'Settings'], ['security', 'Security info']];
 
 /* ---------- helpers ---------- */
 function $(s, r) { return (r || document).querySelector(s); }
@@ -242,7 +242,7 @@ function makeTable(o) {
 /* ---------- chrome ---------- */
 function buildNav() {
   var nav = $('#nav'); nav.textContent = '';
-  PAGES.forEach(function (p) { var a = el('a', { href: '#' + p[0], 'data-p': p[0], title: p[1] }); a.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true">' + (NAVICON[p[0]] || '') + '</svg>'; a.appendChild(el('span', { text: p[1] })); nav.appendChild(a); });
+  PAGES.forEach(function (p) { var a = el('a', { href: '#' + p[0], 'data-p': p[0], title: p[1] }); a.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true">' + (NAVICON[p[0]] || '') + '</svg>'; a.appendChild(el('span', { text: p[1] })); if (p[0] === 'settings') { a.classList.add('navlow'); } nav.appendChild(a); });   // Settings + Security info sit at the bottom of the menu
 }
 function startAppUpdate(up) {
   // one click: the app downloads + checks the new version, restarts itself and opens a new tab (data and sign-ins stay)
@@ -306,7 +306,7 @@ function poll() {
     if (r.alertSeq !== undefined) {
       if (S.alertSeq !== null && r.alertSeq > S.alertSeq) {
         (r.newAlerts || []).slice(-3).forEach(function (a) { toast('New ' + a.Severity + ' alert - ' + a.Tenant + ': ' + a.Title, true); try { if (window.Notification && Notification.permission === 'granted') { new Notification('ALSecuro - ' + a.Tenant, { body: a.Title }); } } catch (e) { } });
-        document.title = '(' + (r.alertSeq - S.alertSeq) + ') ALSecuro'; if (S.page === 'alerts' || S.page === 'dashboard') { refreshPage(); }
+        document.title = '(' + (r.alertSeq - S.alertSeq) + ') ' + (S.pageTitle || 'ALSecuro'); if (S.page === 'alerts' || S.page === 'dashboard') { refreshPage(); }
       }
       S.alertSeq = r.alertSeq;
     }
@@ -319,7 +319,7 @@ function poll() {
 var view = {};
 function show(p) {
   if (!PAGES.some(function (x) { return x[0] === p; })) { p = 'home'; }
-  S.page = p; saveUi({ page: p }); document.title = 'ALSecuro by ALSO Group';
+  S.page = p; saveUi({ page: p }); S.pageTitle = (PAGES.filter(function (x) { return x[0] === p; })[0] || [0, 'Home'])[1] + ' - ALSecuro'; document.title = S.pageTitle;   // each browser tab says what it shows
   Array.prototype.forEach.call(document.querySelectorAll('#nav a'), function (a) { a.classList.toggle('on', a.getAttribute('data-p') === p); });
   var main = $('#main'); main.textContent = ''; view = {}; S.cache.custSig = null; S.cache.repSig = null; S.cache.dsSig = null; S.cache.dsel2 = null; S.cache.cselSig = null; (pageBuilders[p] || pageBuilders.home)(main); refreshPage();
   if (S.autoAlerts) { clearInterval(S.autoAlerts); S.autoAlerts = null; }
@@ -1186,7 +1186,7 @@ var pageBuilders = {
   },
   customers: function (m) {
     m.appendChild(heading('CUSTOMERS', 'Customers', 'Select the customers the other pages work on. Sign-ins are remembered encrypted on this PC (read-only) - see Settings for exactly where.'));
-    m.appendChild(el('div', { class: 'toolbar' }, [btn('+ Sign in to a customer', 'primary', function () { act('signin'); }), btn('Partner sign-in (GDAP import)', '', function () { act('partner'); }), btn('Connect Azure for GDAP customers', '', function () { modal('Azure for GDAP customers', 'One Azure sign-in with your PARTNER account reaches the Azure of every GDAP customer: Azure plan (CSP) subscriptions through GDAP / Admin Agents and subscriptions delegated with Azure Lighthouse. ALSecuro then checks every GDAP customer and shows in the Azure column who has Azure. Nothing is changed.', { ok: 'Sign in and check', cancel: 'Cancel' }).then(function (ok) { if (ok) { act('partner/azure'); } }); }), btn('Assess selected', '', function () { var s = needSel(); if (s.length) { act('assess', { tenantIds: s, skipSignedOut: true }); } }), btn('Assess all', '', function () { act('assess', { all: true, skipSignedOut: true }); }), btn('Load demo customers', '', function () { act('demo'); }), btn('Remove selected', 'danger', function () { var s = needSel(); if (s.length) { act('remove', { tenantIds: s }); } }), btn('Sign out everywhere', '', function () { act('signout'); })]));
+    m.appendChild(el('div', { class: 'toolbar' }, [btn('+ Sign in to a customer', 'primary', function () { act('signin'); }), btn('Partner sign-in (GDAP import)', '', function () { act('partner'); }), btn('Connect Azure for GDAP customers', '', function () { modal('Azure for GDAP customers', 'One Azure sign-in with your PARTNER account reaches the Azure of every GDAP customer: Azure plan (CSP) subscriptions through GDAP / Admin Agents and subscriptions where your partner group has an Azure role. ALSecuro then checks every GDAP customer and shows in the Azure column who has Azure. Nothing is changed.', { ok: 'Sign in and check', cancel: 'Cancel' }).then(function (ok) { if (ok) { act('partner/azure'); } }); }), btn('Assess selected', '', function () { var s = needSel(); if (s.length) { act('assess', { tenantIds: s, skipSignedOut: true }); } }), btn('Assess all', '', function () { act('assess', { all: true, skipSignedOut: true }); }), btn('Load demo customers', '', function () { act('demo'); }), btn('Remove selected', 'danger', function () { var s = needSel(); if (s.length) { act('remove', { tenantIds: s }); } }), btn('Sign out everywhere', '', function () { act('signout'); })]));
     view.tbl = makeTable({ key: 'tenantId', select: 'multi', columns: CUSTCOLS, empty: 'No customers yet. Sign in to a customer, import your GDAP customers, or load the demo customers.', onChange: function (ids) { S.selected = {}; ids.forEach(function (i) { S.selected[i] = true; }); persistSelected(); updateChrome(); } });
     m.appendChild(view.tbl.el);
     view.custwarn = el('div'); m.appendChild(view.custwarn);
@@ -1283,7 +1283,7 @@ var pageBuilders = {
     m.appendChild(el('h2', { text: 'Results per customer' })); m.appendChild(view.sa.el);
   },
   security: function (m) {
-    m.appendChild(heading('SECURITY', 'Security and data locations', 'ALSecuro runs only on this computer. This page shows exactly where data and sign-in tokens are stored, what is kept in memory only, and what ever leaves the PC.'));
+    m.appendChild(heading('SECURITY INFO', 'Security and data locations', 'ALSecuro runs only on this computer. This page shows exactly where data and sign-in tokens are stored, what is kept in memory only, and what ever leaves the PC.'));
     view.sec = card([el('p', { class: 'muted', text: 'Loading...' })]); m.appendChild(view.sec);
     var perm = card([el('h2', { text: 'Permissions and GDAP roles' }), el('p', { class: 'muted', text: 'Loading...' })]); m.appendChild(perm);
     api('GET', 'permissions').then(function (r) {
@@ -1666,7 +1666,7 @@ function openDeployWizard(opts) {
         all.onchange = function () { items.forEach(function (x) { sel[x.id] = all.checked; }); sync(); draw(); };
         var res = items.reduce(function (n, x) { return n + (x.resources || 0); }, 0), hi = items.filter(function (x) { return x.severity === 'High' || x.severity === 'Critical'; }).length;
         var card = el('div', { class: 'card azcard' });
-        card.appendChild(el('label', { class: 'azcard-head' }, [all, el('b', { text: items[0].tenant }), el('span', { class: 'muted', text: items.length + ' fixable control(s) on ' + res + ' resource(s)' + (hi ? ', ' + hi + ' high' : '') + (ti.manual ? ' - plus ' + ti.manual + ' that need a manual fix (Azure report)' : '') + (ti.audited ? ' - audit ' + new Date(ti.audited).toLocaleString() : '') + (ti.access === 'Lighthouse' ? ' - via Azure Lighthouse' : ti.access === 'CSP' ? ' - via CSP partner access' : '') })]));
+        card.appendChild(el('label', { class: 'azcard-head' }, [all, el('b', { text: items[0].tenant }), el('span', { class: 'muted', text: items.length + ' fixable control(s) on ' + res + ' resource(s)' + (hi ? ', ' + hi + ' high' : '') + (ti.manual ? ' - plus ' + ti.manual + ' that need a manual fix (Azure report)' : '') + (ti.audited ? ' - audit ' + new Date(ti.audited).toLocaleString() : '') + (ti.access === 'CSP' ? ' - via CSP partner access' : '') })]));
         items.forEach(function (x) {
           var cb = el('input', { type: 'checkbox' }); cb.checked = !!sel[x.id]; cb.onchange = function () { sel[x.id] = cb.checked; sync(); draw(); };
           var risky = AZ_RISKY.indexOf(x.impact) >= 0;

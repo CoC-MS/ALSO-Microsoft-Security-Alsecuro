@@ -951,7 +951,7 @@ function Api-TSettings($Query) {
 
 $script:AsyncResults = @{}
 function Start-AsoPartnerAzure([switch]$Write) {
-    # ONE partner Azure sign-in, then every GDAP customer is checked for Azure subscriptions (CSP / AOBO and Azure Lighthouse) and flagged on the Customers page and the dashboard.
+    # ONE partner Azure sign-in, then every GDAP customer is checked for Azure subscriptions (CSP / Admin Agents, or an Azure role for the partner's group) and flagged on the Customers page and the dashboard.
     $gs = (Get-AsoAuthState).Sessions; $hint = ''; $ptid = 'organizations'
     $via = @(Get-AsoCustomers | Where-Object { $_.Via } | ForEach-Object { ([string]$_.Via).ToLowerInvariant() } | Select-Object -Unique)
     if ($via.Count -eq 1) { $ptid = $via[0]; $p = $gs["Graph|$ptid"]; if ($p) { $hint = [string]$p.Account } }

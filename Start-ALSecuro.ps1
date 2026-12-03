@@ -18,7 +18,10 @@ try {
     $mutexName = 'Local\ALSecuro-' + ([Environment]::UserName -replace '[^A-Za-z0-9]', '')
     $created = $false; $mutex = New-Object Threading.Mutex($true, $mutexName, [ref]$created)
     if (-not $created) {
-        $msg = 'ALSecuro is already running for your Windows account. Switch to its browser tab (or stop it with Settings > Quit) and try again.'
+        # already running (the browser window was closed, the server still runs): open it again instead of an error
+        $reopened = $false; try { $reopened = Open-AsoRunningInstance -NoBrowser:$NoBrowser } catch { }
+        if ($reopened) { exit 0 }
+        $msg = 'ALSecuro is already running for your Windows account but its window could not be opened again. Wait a few seconds and start it again, or restart the computer if it keeps happening.'
         if ($IsWindows) { Add-Type -AssemblyName System.Windows.Forms; [void][Windows.Forms.MessageBox]::Show($msg, 'ALSecuro by ALSO Group', 'OK', 'Information') } else { Write-Host $msg }
         exit 0
     }

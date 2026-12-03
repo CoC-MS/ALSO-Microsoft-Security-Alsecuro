@@ -228,7 +228,7 @@ $azMapped = @('Compute', 'Networking', 'Storage', 'Key Vault', 'Databases' | Whe
 $azCtl = (Get-AsoCategory 'AzureBaseline' -Area 'Resilience & Recovery' -Control 'RES-04').Sub; $azArea = (Get-AsoCategory 'AzureBaseline' -Area 'Infrastructure & Networking' -Control 'NET-01').Sub
 Write-Host ("Azure sub-categories (demo): {0}; RES-04 -> {1}; NET-01 -> {2}" -f (($azCount.Keys | Sort-Object | ForEach-Object { "$_=$($azCount[$_])" }) -join ', '), $azCtl, $azArea)
 if ($azMapped -lt 2 -or $azCtl -ne 'Compute' -or $azArea -ne 'Networking') { Write-Host '  Azure sub-category mapping FAILED' -ForegroundColor Red; $fail++ }
-# ---- Purview over Microsoft's admin API (CIPP way, direct + GDAP) and Azure through GDAP / Lighthouse ----
+# ---- Purview over Microsoft's admin API (CIPP way, direct + GDAP) and Azure through GDAP ----
 $rt = [pscustomobject]@{ TenantId = '11111111-2222-3333-4444-555555555555'; DisplayName = 'GDAP Co'; Source = 'GDAP'; Via = 'aaaaaaaa-2222-3333-4444-555555555555'; SignedInAs = 'admin@partner.com'; DefaultDomain = ''; InitialDomain = 'gdapco.onmicrosoft.com' }
 [void](Set-AsoCustomer -TenantId $rt.TenantId -DisplayName $rt.DisplayName -Source GDAP -Via $rt.Via -SignedInAs $rt.SignedInAs -InitialDomain $rt.InitialDomain)
 $script:AsoCcHost[$rt.TenantId] = 'eur03b.ps.compliance.protection.outlook.com'
@@ -256,18 +256,18 @@ $okProxy = $pp.Identity -eq 'abc' -and $pp.ForceDeletion -eq $true -and -not $pp
 Remove-Item Function:\Invoke-AsoComplianceCmd -ErrorAction SilentlyContinue; . (Join-Path $root 'src/Integrations/PurviewRest.ps1')
 Write-Host "Purview admin API: audit log via Exchange anchor=$okAudit, compliance host+anchor=$okCc, paging=$okPage, deploy ok=$okDone, proxy args=$okProxy, Write-Host restored=$whOk"
 if (-not ($okAudit -and $okCc -and $okPage -and $okDone -and $okProxy -and $whOk)) { Write-Host $ccTxt; Write-Host ('rows={0}; calls: {1}' -f ([regex]::Matches($ccTxt, '##ROW##')).Count, (($ccCalls | ForEach-Object { "$($_.Cmd)$(if ($_.P -and $_.P.Identity) { '(' + $_.P.Identity + ')' })" }) -join ', ')); $fail++ }
-# Azure: GDAP customer without CSP subscriptions but with an Azure Lighthouse delegation in the partner tenant
+# Azure: GDAP customer - CSP / role subscriptions in the customer tenant are found; none -> partner-role hint (Azure Lighthouse is not used)
 (Get-AsoAuthState).Sessions["Arm|$($rt.Via)"] = @{ RefreshToken = 'x' }
-function Invoke-AsoArm { param($Tenant, $Path, $ApiVersion) @() }
-function Get-AsoPartnerAzureSubscriptions([string]$PartnerTenantId) { @([pscustomobject]@{ subscriptionId = 'sub-lh-1'; tenantId = '11111111-2222-3333-4444-555555555555'; state = 'Enabled' }, [pscustomobject]@{ subscriptionId = 'sub-other'; tenantId = '99999999-2222-3333-4444-555555555555'; state = 'Enabled' }) }
+function Invoke-AsoArm { param($Tenant, $Path, $ApiVersion) @([pscustomobject]@{ subscriptionId = 'sub-csp-1'; tenantId = '11111111-2222-3333-4444-555555555555'; state = 'Enabled' }) }
 $pc = Invoke-AsoAzurePrecheck -Tenant (Get-AsoCustomer $rt.TenantId) -Force -NoPrompt; $cz = Get-AsoCustomer $rt.TenantId
-$okLh = $pc.Count -eq 1 -and $cz.AzureAccess -eq 'Lighthouse' -and $cz.AzureStatus -eq 'Connected' -and $cz.AzureMessage -like '*Lighthouse*'
-function Get-AsoPartnerAzureSubscriptions([string]$PartnerTenantId) { @() }
+$okLh = $pc.Count -eq 1 -and $cz.AzureAccess -eq 'CSP' -and $cz.AzureStatus -eq 'Connected' -and $cz.AzureMessage -notmatch 'Lighthouse'
+function Invoke-AsoArm { param($Tenant, $Path, $ApiVersion) @() }
 $pc2 = Invoke-AsoAzurePrecheck -Tenant (Get-AsoCustomer $rt.TenantId) -Force -NoPrompt; $cz2 = Get-AsoCustomer $rt.TenantId
-$okNone = $pc2.Count -eq 0 -and $cz2.AzureStatus -eq 'NoSubscriptions' -and $cz2.AzureMessage -like '*Lighthouse*'
-Remove-Item Function:\Invoke-AsoArm, Function:\Get-AsoPartnerAzureSubscriptions -ErrorAction SilentlyContinue; . (Join-Path $root 'src/Core/Graph.ps1'); . (Join-Path $root 'src/Core/Auth.ps1')
-Write-Host "Azure via GDAP: Lighthouse subscription found=$okLh, none -> partner hint=$okNone"
-if (-not ($okLh -and $okNone)) { $fail++ }
+$okNone = $pc2.Count -eq 0 -and $cz2.AzureStatus -eq 'NoSubscriptions' -and $cz2.AzureMessage -match 'partner' -and $cz2.AzureMessage -notmatch 'Lighthouse'
+Remove-Item Function:\Invoke-AsoArm -ErrorAction SilentlyContinue; . (Join-Path $root 'src/Core/Graph.ps1'); . (Join-Path $root 'src/Core/Auth.ps1')
+$noLh = -not @(Get-ChildItem (Join-Path $root 'src'), (Join-Path $root 'config') -Recurse -File | Where-Object { $_.Extension -in '.ps1', '.js', '.json', '.html' } | Select-String -Pattern 'Lighthouse' | Where-Object { $_.Line -notmatch 'Lighthouse is not used' }).Count
+Write-Host "Azure via GDAP: CSP subscription found=$okLh, none -> partner hint=$okNone, no Lighthouse path left=$noLh"
+if (-not ($okLh -and $okNone -and $noLh)) { $fail++ }
 Remove-AsoCustomer -TenantId $rt.TenantId -DeleteData
 # ---- Clone & Backup coverage: every tenant-wide setting / policy type in the backup, restore matches by id, multi-call writes ----
 Initialize-AsoDemo; $bkT = $tenants | Where-Object DisplayName -like 'Northwind*' | Select-Object -First 1; Set-AsoDemoTenant $bkT; $script:AsoCurrentTenantId = $bkT.TenantId
