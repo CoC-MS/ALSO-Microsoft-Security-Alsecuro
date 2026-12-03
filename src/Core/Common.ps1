@@ -34,10 +34,11 @@ function Write-AsoLog {
 }
 
 function Save-AsoJson {
-    param([Parameter(Mandatory)]$Object, [Parameter(Mandatory)][string]$Path, [int]$Depth = 12)
+    param([Parameter(Mandatory)][AllowEmptyCollection()]$Object, [Parameter(Mandatory)][string]$Path, [int]$Depth = 12, [switch]$Raw)
     $dir = Split-Path -Parent $Path
     if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
-    $json = $Object | ConvertTo-Json -Depth $Depth
+    $json = if ($Raw) { [string]$Object } else { $Object | ConvertTo-Json -Depth $Depth }
+    if ($null -eq $json -or $json -eq '') { $json = '[]' }   # an empty collection pipes nothing into ConvertTo-Json: write a real empty list, never an empty file
     # crash- and concurrency-safe: a UNIQUE temp file, then an atomic replace (the file is never missing or half-written, even with parallel jobs)
     $Path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)   # .NET file calls need a full path
     $tmp = "$Path.$([guid]::NewGuid().ToString('N')).tmp"

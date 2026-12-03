@@ -302,6 +302,20 @@ $noLh = -not @(Get-ChildItem (Join-Path $root 'src'), (Join-Path $root 'config')
 Write-Host "Azure via GDAP: CSP subscription found=$okLh, none -> partner hint=$okNone, no Lighthouse path left=$noLh"
 if (-not ($okLh -and $okNone -and $noLh)) { $fail++ }
 Remove-AsoCustomer -TenantId $rt.TenantId -DeleteData
+# ---- removing customers: a late background update must not bring a removed customer back; sessions + data go too ----
+$rmIds = @('aaaaaaaa-0000-4000-8000-00000000e001', 'aaaaaaaa-0000-4000-8000-00000000e002', 'aaaaaaaa-0000-4000-8000-00000000e003')
+foreach ($i in $rmIds) { [void](Set-AsoCustomer -TenantId $i -DisplayName "Remove test $i" -Source Direct); Save-AsoJson -Object @{ x = 1 } -Path (Join-Path (Get-AsoTenantDir $i) 'probe.json') -Depth 2; (Get-AsoAuthState).Sessions["Graph|$i"] = @{ RefreshToken = 'x' }; (Get-AsoAuthState).NeedsReauth["Graph|$i"] = 'x' }
+$rmBad = @(Remove-AsoCustomers -TenantIds $rmIds -DeleteData)
+[void](Set-AsoCustomer -TenantId $rmIds[0] -AzureStatus 'Connected' -AzureMessage 'late Azure check'); [void](Set-AsoCustomer -TenantId $rmIds[1] -LicenseOverride 'E5')
+$rmLate = New-AsoResult -Id 'Licensing' -Title 'late' -Tenant ([pscustomobject]@{ TenantId = $rmIds[2]; DisplayName = 'x' }); Save-AsoResult $rmLate
+$rmLeft = @(Get-AsoCustomers | Where-Object { $_.TenantId -in $rmIds }).Count; $rmDirs = @($rmIds | Where-Object { Test-Path (Join-Path (Get-AsoSubDir 'tenants') $_) }).Count
+$rmSess = @((Get-AsoAuthState).Sessions.Keys + (Get-AsoAuthState).NeedsReauth.Keys | Where-Object { $_ -match 'aaaaaaaa-0000' }).Count
+Write-Host "Remove customers: left=$rmLeft data folders left=$rmDirs sessions left=$rmSess not deleted=$($rmBad.Count)"
+# removing ALL customers: the list must stay empty (an empty list used to be written as an empty file, read as 'damaged', and the backup brought everyone back)
+$rmKeep = @(Get-AsoCustomers); Save-AsoCustomers @(); $rmAll = @(Get-AsoCustomers).Count; $rmTxt = [IO.File]::ReadAllText((Get-AsoCustomerFile)).Trim(); Save-AsoCustomers $rmKeep
+Write-Host "Remove all customers: after removing all=$rmAll (file '$rmTxt'), restored=$(@(Get-AsoCustomers).Count)"
+if ($rmAll -ne 0 -or $rmTxt -ne '[]' -or @(Get-AsoCustomers).Count -ne $rmKeep.Count) { $rmLeft = 99 }
+if ($rmLeft -or $rmDirs -or $rmSess -or $rmBad.Count) { Write-Host '  Remove customers FAILED' -ForegroundColor Red; $fail++ }
 # ---- Clone & Backup coverage: every tenant-wide setting / policy type in the backup, restore matches by id, multi-call writes ----
 Initialize-AsoDemo; $bkT = $tenants | Where-Object DisplayName -like 'Northwind*' | Select-Object -First 1; Set-AsoDemoTenant $bkT; $script:AsoCurrentTenantId = $bkT.TenantId
 $bkTypes = @(Get-AsoSnapshotTypes 'Backup' | ForEach-Object Id); $gdTypes = @(Get-AsoSnapshotTypes 'Portable' | ForEach-Object Id)

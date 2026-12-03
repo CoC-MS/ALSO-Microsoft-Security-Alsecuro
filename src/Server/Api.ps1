@@ -16,6 +16,7 @@ function Initialize-AsoApp {
     Initialize-AsoDataSecurity
     $script:JobQueue = New-AsoJobQueue
     [void](Restore-AsoTokenCache)
+    try { Complete-AsoPendingDeletes } catch { }
     try { Sync-AsoAppConfig } catch { }
     $script:SessionCheckTick = (Get-Date).AddMinutes(-9999); $script:AlertsTick = (Get-Date).AddMinutes(-9999); $script:AssessTick = (Get-Date).AddMinutes(-9999)
     $script:SyncTick = (Get-Date).AddMinutes(-9999)
@@ -394,7 +395,11 @@ function Invoke-AsoApi {
         'POST remove' {
             $t = Get-AsoTenantsFromBody $Body; if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
             if (-not (Test-AsoConfirmed $Body 'DELETE')) { return New-AsoNeedConfirm -Typed 'DELETE' "Remove $($t.Count) customer(s) from ALSecuro and delete their stored data on this computer? Nothing changes in the tenants." }
-            foreach ($c in $t) { Remove-AsoCustomer -TenantId $c.TenantId -DeleteData }; return @{ ok = $true }
+            $bad = @(Remove-AsoCustomers -TenantIds @($t | ForEach-Object { $_.TenantId }) -DeleteData)
+            foreach ($c in $t) { if ($script:AsoDashFrag) { $script:AsoDashFrag.Remove([string]$c.TenantId) }; if ($script:AsoRowCache) { $script:AsoRowCache.Remove($c.TenantId) } }
+            $left = @(Get-AsoCustomers | Where-Object { $_.TenantId -in @($t | ForEach-Object { $_.TenantId }) })
+            if ($left.Count) { return New-AsoErr "$($left.Count) customer(s) could not be removed (the customer list was busy). Try again." }
+            return @{ ok = $true; message = "Removed $($t.Count) customer(s)." + $(if ($bad.Count) { " The stored data of $($bad.Count) could not be fully deleted because a running job still uses it - it is cleaned up automatically next time ALSecuro starts." } else { '' }) }
         }
         'POST signout' { Disconnect-AsoAll; return @{ ok = $true } }
         'POST partner/azure' { $na = New-AsoNeedApps; if ($na) { return $na }; return (Start-AsoPartnerAzure -Write:([bool]$Body.write)) }

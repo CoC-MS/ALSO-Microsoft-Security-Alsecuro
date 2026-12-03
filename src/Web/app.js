@@ -765,6 +765,7 @@ function openAzureCategory(catKey, subId) {
   setTimeout(function () { if (view.azSection) { view.azSection.scrollIntoView({ behavior: 'smooth', block: 'start' }); } }, 40);
 }
 function renderAzureDashboard(sec, cat, r, rows, tids, TL, L, D, sum) {
+  function nv(n) { return n === null ? 'n/a' : n; } function ncls(n, sev) { return n === null ? 'na' : (n ? sev : 'ok'); }   // own copies: this function is not inside drawDashboardInner
   view.azSection = sec;
   var anyBaseline = rows.some(function (c) { return !!c.azHasBaseline; });
   var anyMdc = rows.some(function (c) { return !!c.azHasMdc; });

@@ -8,14 +8,20 @@ function Invoke-AsoStoreLocked([scriptblock]$Script) {
 }
 
 function Get-AsoCustomers {
-    $f = Get-AsoCustomerFile; $raw = Read-AsoJson $f
-    if ($null -eq $raw -and (Test-Path -LiteralPath $f)) { $raw = Read-AsoJson ($f -replace '\.json$', '.backup.json'); if ($null -ne $raw) { Write-AsoLog 'customers.json could not be read - the last good copy (customers.backup.json) is used' 'WARN' } }
+    $f = Get-AsoCustomerFile
+    if (-not (Test-Path -LiteralPath $f)) { return @() }
+    # an empty list is written as '[]' (older versions wrote an empty file): that is "no customers", NOT a damaged file - the backup must not bring removed customers back
+    $txt = $null; try { $txt = [IO.File]::ReadAllText($f) } catch { }
+    if ($null -ne $txt -and ($txt.Trim() -eq '' -or $txt.Trim() -eq '[]')) { return @() }
+    $raw = Read-AsoJson $f
+    if ($null -eq $raw) { $raw = Read-AsoJson ($f -replace '\.json$', '.backup.json'); if ($null -ne $raw) { Write-AsoLog 'customers.json could not be read - the last good copy (customers.backup.json) is used' 'WARN' } }
     if ($null -eq $raw) { return @() }
     @($raw) | Where-Object { $_ -and $_.TenantId }
 }
 
 function Save-AsoCustomers([object[]]$Customers) {
     $f = Get-AsoCustomerFile
+    if (-not @($Customers).Count) { Save-AsoJson -Object '[]' -Path $f -Raw; return }   # '@() | ConvertTo-Json' is empty text, which looked like a damaged file
     Save-AsoJson -Object @($Customers) -Path $f -Depth 6
     if (@($Customers).Count) { try { Save-AsoJson -Object @($Customers) -Path ($f -replace '\.json$', '.backup.json') -Depth 6 } catch { } }   # last good copy
 }
@@ -42,6 +48,9 @@ function Set-AsoCustomerUnlocked {
     )
     $all = @(Get-AsoCustomers)
     $c = $all | Where-Object { $_.TenantId -ieq $TenantId } | Select-Object -First 1
+    # only a sign-in / GDAP import / demo set-up (they pass -Source) may ADD a customer. A background update (Azure check, licence, domain...) that finishes
+    # after the customer was removed must not bring it back.
+    if (-not $c -and -not $PSBoundParameters.ContainsKey('Source')) { return $null }
     if (-not $c) {
         $c = [pscustomobject]@{ TenantId = $TenantId.ToLowerInvariant(); DisplayName = $TenantId; DefaultDomain = ''; Source = 'Direct'; Via = ''; Tags = @(); Notes = ''
             AddedUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); SignedInAs = ''; AzureSubscriptionIds = @() }
@@ -57,13 +66,39 @@ function Set-AsoCustomerUnlocked {
     $c
 }
 
-function Remove-AsoCustomer([string]$TenantId, [switch]$DeleteData) {
-    Invoke-AsoStoreLocked { Save-AsoCustomers @(Get-AsoCustomers | Where-Object { $_.TenantId -ine $TenantId }) }
+function Remove-AsoCustomers {
+    <# Removes customers from the list in ONE locked write, forgets their sign-ins and (optionally) deletes their stored data.
+       A folder that cannot be deleted (a file still open, e.g. by a running job) does not stop the others; returns the ids whose data could not be fully deleted. #>
+    param([string[]]$TenantIds, [switch]$DeleteData)
+    $ids = @($TenantIds | Where-Object { $_ } | ForEach-Object { ([string]$_).ToLowerInvariant() } | Select-Object -Unique); if (-not $ids.Count) { return @() }
+    Invoke-AsoStoreLocked { Save-AsoCustomers @(Get-AsoCustomers | Where-Object { $ids -notcontains ([string]$_.TenantId).ToLowerInvariant() }) }
+    if (Get-Command Remove-AsoTenantSessions -ErrorAction SilentlyContinue) { try { Remove-AsoTenantSessions -TenantIds $ids } catch { Write-AsoLog "Sign-ins of removed customers could not all be cleared: $($_.Exception.Message)" 'WARN' } }
+    $bad = New-Object System.Collections.Generic.List[string]
     if ($DeleteData) {
-        $d = Get-AsoTenantDir $TenantId
-        if (Test-Path $d) { Remove-Item $d -Recurse -Force }
+        foreach ($id in $ids) {
+            if ($id -notmatch '^[0-9a-zA-Z\-]{8,64}$') { continue }
+            $d = Join-Path (Get-AsoSubDir 'tenants') $id
+            if (-not (Test-Path -LiteralPath $d)) { continue }
+            try { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction Stop }
+            catch { Start-Sleep -Milliseconds 400; try { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction Stop } catch { $bad.Add($id); Write-AsoLog "Data of removed customer $id could not be fully deleted: $($_.Exception.Message)" 'WARN' } }
+        }
+        if ($bad.Count) { $pf = Join-Path (Get-AsoSubDir 'store') 'pending-delete.json'; $old = @(Read-AsoJson $pf | Where-Object { $_ }); Save-AsoJson -Object @(@($old) + $bad.ToArray() | Select-Object -Unique) -Path $pf -Depth 3 }
     }
+    Write-AsoLog "Removed $($ids.Count) customer(s)"
+    $bad.ToArray()
 }
+function Complete-AsoPendingDeletes {
+    # data folders of removed customers that were still in use at removal time (called at start-up). A customer that was added again is never touched.
+    $pf = Join-Path (Get-AsoSubDir 'store') 'pending-delete.json'; if (-not (Test-Path -LiteralPath $pf)) { return }
+    $left = New-Object System.Collections.Generic.List[string]
+    foreach ($id in @(Read-AsoJson $pf | Where-Object { $_ } | ForEach-Object { ([string]$_).ToLowerInvariant() })) {
+        if ($id -notmatch '^[0-9a-zA-Z\-]{8,64}$' -or (Get-AsoCustomer $id)) { continue }
+        $d = Join-Path (Get-AsoSubDir 'tenants') $id
+        try { if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction Stop } } catch { $left.Add($id) }
+    }
+    if ($left.Count) { Save-AsoJson -Object $left.ToArray() -Path $pf -Depth 3 } else { Remove-Item -LiteralPath $pf -Force -ErrorAction SilentlyContinue }
+}
+function Remove-AsoCustomer([string]$TenantId, [switch]$DeleteData) { [void](Remove-AsoCustomers -TenantIds @($TenantId) -DeleteData:$DeleteData) }
 
 function Get-AsoTenantDir([string]$TenantId) {
     # Tenant id is used as a folder name: only accept GUID-ish values to prevent path traversal.
@@ -74,6 +109,7 @@ function Get-AsoTenantDir([string]$TenantId) {
 }
 
 function Save-AsoResult($Result) {
+    if (-not (Get-AsoCustomer ([string]$Result.TenantId))) { Write-AsoLog "Result $($Result.Id) not saved: the customer was removed while it ran"; return }   # a job that finishes after the removal must not re-create the data folder
     $dir = Get-AsoTenantDir $Result.TenantId
     $name = ConvertTo-AsoSlug $Result.Id
     $secs = $null; if ($Result.PSObject.Properties['_Sections']) { $secs = $Result._Sections; $Result.PSObject.Properties.Remove('_Sections') }

@@ -666,6 +666,18 @@ function Test-AsoPartnerSession {
     $script:AsoPartnerCheck[$SessionKey] = @{ at = Get-Date; why = $why }
     $why
 }
+function Remove-AsoTenantSessions {
+    # forget every sign-in of removed customers (Graph read / write, Azure, Exchange...): keys are "<kind>|<tenantId>" and tokens "<kind>|<tenantId>|<resource>".
+    # A partner session (GDAP) stays while another customer still uses it.
+    param([string[]]$TenantIds)
+    $s = Get-AsoAuthState; $keep = @{}; foreach ($c in @(Get-AsoCustomers)) { if ($c.Via) { $keep[([string]$c.Via).ToLowerInvariant()] = 1 } }
+    $n = 0
+    foreach ($id in @($TenantIds | ForEach-Object { ([string]$_).ToLowerInvariant() })) {
+        if ($keep.ContainsKey($id)) { continue }
+        foreach ($h in @($s.Sessions, $s.Tokens, $s.NeedsReauth, $s.NeedsConsent)) { if ($null -eq $h) { continue }; foreach ($k in @($h.Keys)) { $p = ([string]$k).Split('|'); $kt = if ($p.Count -ge 2) { $p[1] } else { $p[0] }; if ($kt.ToLowerInvariant() -eq $id) { $h.Remove($k); $n++ } } }
+    }
+    if ($n) { try { Save-AsoTokenCache } catch { } }
+}
 function Disconnect-AsoAll { $s = Get-AsoAuthState; $s.Sessions.Clear(); $s.Tokens.Clear(); $s.NeedsReauth.Clear(); $s.NeedsConsent.Clear(); Clear-AsoTokenCache; Write-AsoLog 'All sessions cleared (including remembered sign-ins)' }
 
 
