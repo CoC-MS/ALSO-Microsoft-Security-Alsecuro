@@ -403,3 +403,33 @@ function Invoke-AsoDemoGx {
     }
     $null
 }
+
+function Invoke-AsoDemoMde {
+    # Defender for Endpoint indicators of a demo tenant (in memory). Low-quality demo tenants have no Defender for Endpoint.
+    param($Tenant, [string]$Method, [string]$Path, $Body)
+    if (-not $script:AsoDemoMde) { $script:AsoDemoMde = @{} }
+    $tid = [string]$Tenant.TenantId; $dq = @(Get-AsoDemoTenants | Where-Object { $_.Id -eq $tid })[0]; $q = if ($dq) { [double]$dq.Quality } else { $script:AsoDemoQuality }
+    if (-not $script:AsoDemoMde.ContainsKey($tid)) {
+        $l = New-Object System.Collections.ArrayList
+        if ($q -ge 0.5) {
+            [void]$l.Add(@{ id = '101'; indicatorValue = '203.0.113.66'; indicatorType = 'IpAddress'; action = 'Block'; severity = 'High'; title = 'Known C2 server'; description = 'Threat intel'; generateAlert = $true; createdBy = 'admin@demo.example'; creationTimeDateTimeUtc = (New-DemoDate 40); source = 'Demo' })
+            [void]$l.Add(@{ id = '102'; indicatorValue = 'phish-login.example'; indicatorType = 'DomainName'; action = 'Warn'; severity = 'Medium'; title = 'Phishing domain'; description = 'Reported by users'; generateAlert = $false; createdBy = 'admin@demo.example'; creationTimeDateTimeUtc = (New-DemoDate 12); source = 'Demo' })
+        }
+        $script:AsoDemoMde[$tid] = @{ On = ($q -ge 0.3); List = $l; Seq = 500 }
+    }
+    $st = $script:AsoDemoMde[$tid]
+    if (-not $st.On) { throw 'MdeNotAvailable: Defender for Endpoint is not available in this tenant (401 - no Defender for Endpoint / Defender for Business licence, or it was never set up).' }
+    if ($Method -ne 'GET') { $script:AsoDemoWrites += "MDE $Method $(($Path -split '\?')[0])" }
+    $b = if ($null -ne $Body) { $Body | ConvertTo-Json -Depth 20 | ConvertFrom-Json -AsHashtable } else { @{} }
+    $upsert = { param($x) $e = @($st.List | Where-Object { $_.indicatorType -eq $x.indicatorType -and ([string]$_.indicatorValue).ToLowerInvariant() -eq ([string]$x.indicatorValue).ToLowerInvariant() }) | Select-Object -First 1
+        if ($e) { foreach ($k in $x.Keys) { $e[$k] = $x[$k] }; return $e }
+        $st.Seq++; $n = @{ id = [string]$st.Seq; createdBy = 'alsecuro@demo.example'; creationTimeDateTimeUtc = (New-DemoDate 0); source = 'ALSecuro' }; foreach ($k in $x.Keys) { $n[$k] = $x[$k] }; [void]$st.List.Add($n); $n }
+    switch -Regex ("$Method $(($Path -split '\?')[0])") {
+        '^GET /api/indicators$' { return ConvertTo-DemoObj @{ value = @($st.List) } }
+        '^POST /api/indicators$' { return ConvertTo-DemoObj (& $upsert $b) }
+        '^POST /api/indicators/import$' { return ConvertTo-DemoObj @{ value = @(foreach ($x in @($b.Indicators)) { $n = & $upsert $x; @{ id = $n.id; indicator = $n.indicatorValue; isFailed = $false; failureReason = $null } }) } }
+        '^POST /api/indicators/BatchDelete$' { $ids = @($b.IndicatorIds | ForEach-Object { [string]$_ }); foreach ($e in @($st.List | Where-Object { [string]$_.id -in $ids })) { $st.List.Remove($e) }; return $null }
+        '^DELETE /api/indicators/(\d+)$' { $id = $Matches[1]; $e = @($st.List | Where-Object { [string]$_.id -eq $id }); if (-not $e.Count) { throw 'Defender for Endpoint API DELETE failed (404): not found' }; foreach ($x in $e) { $st.List.Remove($x) }; return $null }
+    }
+    throw "Demo Defender: no fixture for $Method $Path"
+}

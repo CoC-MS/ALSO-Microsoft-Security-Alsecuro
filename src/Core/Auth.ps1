@@ -513,11 +513,11 @@ function Test-AsoSignedIn {
 }
 
 function Get-AsoToken {
-    param([Parameter(Mandatory)]$Tenant, [ValidateSet('graph', 'arm', 'graphwrite', 'armwrite')][string]$Resource = 'graph')
+    param([Parameter(Mandatory)]$Tenant, [ValidateSet('graph', 'arm', 'graphwrite', 'armwrite', 'mde', 'mdewrite')][string]$Resource = 'graph')
     if ($script:AsoHttpHandler) { return 'demo-token' }   # demo / test transport: no real sign-in
     $state = Get-AsoAuthState
     $tid = ([string]$Tenant.TenantId).ToLowerInvariant()
-    $client = switch ($Resource) { 'arm' { 'Arm' } 'armwrite' { 'ArmWrite' } 'graphwrite' { 'GraphWrite' } default { 'Graph' } }
+    $client = switch ($Resource) { 'arm' { 'Arm' } 'armwrite' { 'ArmWrite' } 'graphwrite' { 'GraphWrite' } 'mdewrite' { 'GraphWrite' } default { 'Graph' } }   # Defender for Endpoint: same sign-in, other resource
     # Azure Lighthouse: the delegated subscriptions are reached with a token of the PARTNER tenant (they are projected into it); CSP / AOBO and direct access use the customer tenant
     $authority = $tid
     if ($client -in 'Arm', 'ArmWrite' -and [string]$Tenant.AzureAccess -eq 'Lighthouse' -and $Tenant.Via -and -not $state.Sessions["$client|$tid"]) { $authority = ([string]$Tenant.Via).ToLowerInvariant() }
@@ -532,13 +532,21 @@ function Get-AsoToken {
     if (-not $sess -and $client -eq 'Arm') { $gs = Get-AsoArmFallbackSession $Tenant; if ($gs) { $sess = @{ RefreshToken = $gs.RefreshToken; Account = $gs.Account; HomeTenantId = $gs.HomeTenantId }; $fromGraph = $true } }
     if (-not $sess) { throw $(if ($client -eq 'GraphWrite') { "NotSignedIn: changes are not enabled for '$($Tenant.DisplayName)'. Use 'Enable changes' first." } else { "NotSignedIn: no active $client sign-in for '$($Tenant.DisplayName)'. Use Sign in." }) }
 
-    $scope = if ($Resource -in 'arm', 'armwrite') { 'https://management.azure.com/.default' } else { 'https://graph.microsoft.com/.default' }
+    $scope = if ($Resource -in 'arm', 'armwrite') { 'https://management.azure.com/.default' } elseif ($Resource -in 'mde', 'mdewrite') { 'https://api.securitycenter.microsoft.com/.default' } else { 'https://graph.microsoft.com/.default' }
     $ProgressPreference = 'SilentlyContinue'
     try {
         $r = Invoke-RestMethod -TimeoutSec 30 -Method Post -Uri "https://login.microsoftonline.com/$authority/oauth2/v2.0/token" -Body @{
             client_id = (Get-AsoClientId $client); grant_type = 'refresh_token'; refresh_token = $sess.RefreshToken; scope = "$scope offline_access" }
     } catch {
         $detail = ''; try { $detail = [string]$_.ErrorDetails.Message } catch { }
+        if ($Resource -in 'mde', 'mdewrite') {
+            # Defender for Endpoint is optional: a refusal never marks the Microsoft 365 sign-in as expired or the customer as 'needs consent'
+            $why = if ($detail -match 'AADSTS500011|AADSTS650057') { 'Defender for Endpoint is not set up in this tenant (no Defender for Endpoint / Defender for Business licence, or it was never opened in security.microsoft.com).' }
+            elseif ($detail -match 'AADSTS65001|consent_required|AADSTS90094') { "the ALSecuro app has no Defender for Endpoint permission in this customer yet. Update the apps in Settings > Register ALSecuro apps (they then ask for 'Ti.ReadWrite'), then use Grant access for this customer again." }
+            elseif ($detail -match 'invalid_grant|interaction_required|AADSTS(50076|50079|50173|700082)') { 'the sign-in has to be renewed (Re-authenticate).' }
+            else { "Microsoft refused the Defender for Endpoint sign-in ($(if ($detail.Length -gt 160) { $detail.Substring(0, 160) } else { $detail }))." }
+            throw "MdeNotAvailable: $why"
+        }
         if ($fromGraph) { if (-not $state.ArmFallbackFail) { $state.ArmFallbackFail = [hashtable]::Synchronized(@{}) }; $state.ArmFallbackFail[$tid] = Get-Date; throw "NotSignedIn: Azure is not connected for '$($Tenant.DisplayName)' (the Azure management permission was not approved with the customer sign-in). Press Connect Azure on the Customers page. $(if ($detail.Length -gt 160) { $detail.Substring(0, 160) } else { $detail })" }
         $viaPartner = ($sessKey -ne "$client|$tid")
         if ($viaPartner -and $client -in 'Arm', 'ArmWrite' -and $detail -notmatch 'AADSTS(50173|700082|700084)') { throw "NoAccess: the partner Azure sign-in cannot reach '$($Tenant.DisplayName)' ($(if ($detail.Length -gt 200) { $detail.Substring(0, 200) } else { $detail }))" }   # one customer refusing Azure never marks the partner sign-in

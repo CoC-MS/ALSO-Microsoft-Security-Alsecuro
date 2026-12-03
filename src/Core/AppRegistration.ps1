@@ -10,7 +10,8 @@ $script:AsoAppDefs = @(
 $script:AsoGraphAppId = '00000003-0000-0000-c000-000000000000'
 $script:AsoArmAppId = '797f4846-ba00-4fd7-ba43-dac1f8f63013'          # Azure Service Management API
 $script:AsoArmScopeId = '41094075-9dad-400e-a0bd-54e686782033'         # user_impersonation (delegated)
-$script:AsoAppsVersion = 5
+$script:AsoAppsVersion = 6   # 6: Defender for Endpoint indicators (WindowsDefenderATP delegated permission)
+$script:AsoMdeAppId = 'fc780465-2017-40d4-a0c5-307022471b92'   # WindowsDefenderATP
 
 
 function Get-AsoAppScopesFor([string]$Key) {
@@ -61,13 +62,19 @@ function New-AsoAppRegistrations {
     $sp = Invoke-AsoHttp -Method GET -Uri "$gb/servicePrincipals(appId='$($script:AsoGraphAppId)')?`$select=id,oauth2PermissionScopes" -Headers $h
     $idByName = @{}; foreach ($x in @($sp.oauth2PermissionScopes)) { $idByName[[string]$x.value] = [string]$x.id }
     $out = [ordered]@{}; $notes = New-Object System.Collections.Generic.List[string]
+    # Defender for Endpoint (custom indicators): its delegated permission ids are read from the WindowsDefenderATP enterprise app of this tenant
+    $mdeScopes = @{}
+    try { $msp = Invoke-AsoHttp -Method GET -Uri "$gb/servicePrincipals(appId='$($script:AsoMdeAppId)')?`$select=id,oauth2PermissionScopes" -Headers $h; foreach ($x in @($msp.oauth2PermissionScopes)) { $mdeScopes[[string]$x.value] = [string]$x.id } } catch { }
     foreach ($def in $script:AsoAppDefs) {
         $access = @(); $missing = @()
         foreach ($n in (Get-AsoAppScopesFor $def.Key)) { if ($idByName.ContainsKey($n)) { $access += @{ id = $idByName[$n]; type = 'Scope' } } else { $missing += $n } }
         if ($missing.Count) { $notes.Add("$($def.Name): not available as delegated Graph permission, skipped: $($missing -join ', ')") }
         $body = @{ displayName = $def.Name; signInAudience = 'AzureADMultipleOrgs'; isFallbackPublicClient = $true; notes = $def.Note; tags = @('ALSecuro')
             publicClient = @{ redirectUris = @('http://localhost') }; requiredResourceAccess = @(@{ resourceAppId = $script:AsoGraphAppId; resourceAccess = $access }) }
-        if ($true) { $body.requiredResourceAccess += @{ resourceAppId = $script:AsoArmAppId; resourceAccess = @(@{ id = $script:AsoArmScopeId; type = 'Scope' }) } }   # Azure sign-in for the Azure baseline: no separate Microsoft app needed
+        if ($true) { $body.requiredResourceAccess += @{ resourceAppId = $script:AsoArmAppId; resourceAccess = @(@{ id = $script:AsoArmScopeId; type = 'Scope' }) } }
+        $mdePick = @($(if ($def.Key -eq 'Enforce') { 'Ti.ReadWrite.All', 'Ti.ReadWrite' } else { 'Ti.Read.All', 'Ti.ReadWrite' }) | Where-Object { $mdeScopes.ContainsKey($_) }) | Select-Object -First 1
+        if ($mdePick) { $body.requiredResourceAccess += @{ resourceAppId = $script:AsoMdeAppId; resourceAccess = @(@{ id = $mdeScopes[$mdePick]; type = 'Scope' }) } }
+        elseif ($def.Key -eq 'Enforce') { $notes.Add('Defender for Endpoint permission skipped: Defender for Endpoint is not set up in your own tenant, so its permission cannot be added automatically. Add "WindowsDefenderATP > Ti.ReadWrite" (delegated) to the Enforce app by hand to import custom indicators.') }   # Azure sign-in for the Azure baseline: no separate Microsoft app needed
         $q = [uri]::EscapeDataString("displayName eq '$($def.Name -replace "'", "''")'")
         $found = @((Invoke-AsoHttp -Method GET -Uri "$gb/applications?`$filter=$q&`$select=id,appId" -Headers $h).value) | Select-Object -First 1
         if ($found) { [void](Invoke-AsoHttp -Method PATCH -Uri "$gb/applications/$($found.id)" -Headers $h -Body $body); $appId = [string]$found.appId; $notes.Add("$($def.Name): updated") }
