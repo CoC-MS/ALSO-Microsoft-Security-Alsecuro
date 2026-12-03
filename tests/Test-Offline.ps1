@@ -1076,4 +1076,13 @@ $script:AsoBatchFailures.Clear()
 $m6Ok = (Get-Content (Join-Path $root 'src/Server/Api.ps1') -Raw) -match "AddMinutes\(-10\) \} \| Remove-Item" -and (Get-Content (Join-Path $root 'src/Server/Api.ps1') -Raw) -match 'WaitForExit\(3 \* 3600 \* 1000\)'
 Write-Host ("API audit Azure: crashed run reported as ended={0}; fresh token for the toolkit={1}; Resource Graph cut marked={2}; token-file sweep 10 min + 3 h run limit={3}" -f $h2Ok, $h3Ok, $m5Ok, $m6Ok)
 if (-not ($h2Ok -and $h3Ok -and $m5Ok -and $m6Ok)) { Write-Host ("  API audit Azure check FAILED: " + ($azR | ConvertTo-Json -Compress -Depth 3) + " tokErr=$azTokErr argN=$($script:azArgN)") -ForegroundColor Red; $fail++ }
+# ---- API audit H6: Stop of one apply run; a new run never clears it ----
+$h6a = [hashtable]::Synchronized(@{ stop = $false }); $h6b = [hashtable]::Synchronized(@{ stop = $false }); $script:ApplyStops['901'] = $h6a; $script:ApplyStops['902'] = $h6b
+[void](Invoke-AsoApi -Method 'POST' -Path 'pkg/stop' -Body ([pscustomobject]@{ jobId = 901 }) -Query @{})
+$h6one = $h6a.stop -and -not $h6b.stop
+[void](Invoke-AsoApi -Method 'POST' -Path 'pkg/stop' -Body ([pscustomobject]@{}) -Query @{}); $h6all = $h6b.stop
+$script:ApplyStops.Remove('901'); $script:ApplyStops.Remove('902')
+$h6Ok = $h6one -and $h6all -and (Get-Content (Join-Path $root 'src/Server/Api.ps1') -Raw) -notmatch '\$script:ApplyStop\.stop = \$false'
+Write-Host ("API audit H6: stop targets its own run={0}; stop without id stops all={1}" -f $h6one, $h6all)
+if (-not $h6Ok) { Write-Host '  API audit H6 check FAILED' -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

@@ -2261,6 +2261,7 @@ function openDeployWizard(opts) {
     sh.setStatus(dry ? 'Preparing the preview...' : 'Deploying...', 'busy'); sh.foot.querySelectorAll('button').forEach(function (b) { if (b.textContent !== 'Cancel' && b.textContent.indexOf('Stop') < 0) { b.disabled = true; } });
     return act(rq.path, rq.body).then(function (r) {
       if (!r || r.ok === false) { sh.busy = false; sh.setStatus((r && r.error) || 'Cancelled before anything was changed.', r && r.error ? 'warn' : ''); go(cur === 'deploy' ? 'options' : cur); return; }
+      W.jobId = r.jobId || null;   // Stop targets THIS run
       return wzWaitJob(rq.job, t0, function (run, pr, ms) { sh.setStatus((dry ? 'Preview: ' : 'Deploying: ') + (pr.text || 'working...') + '  (' + Math.round(ms / 1000) + ' s)', 'busy'); if (onTick) { onTick(pr, ms); } }, W.mode === 'breakglass' ? null : function () { return !sh.closed; }).then(function (job) {
         sh.busy = false; if (job && job.gone) { return; }   // window closed: the job keeps running and is listed under Jobs
         return applyLog(job).then(function (a) { done(job, a.rows || []); });
@@ -2334,7 +2335,7 @@ function openDeployWizard(opts) {
     sh.body.appendChild(el('h4', { text: 'Deploying' })); sh.body.appendChild(el('p', { class: 'muted', text: 'Please keep this window open. If Microsoft asks for a sign-in or permission, approve it in the browser window that opens. Each policy takes a few seconds.' }));
     var bar = el('div', { class: 'wzbar' }, [el('div', { class: 'wzfill' })]); sh.body.appendChild(bar); bar.firstChild.style.width = '6%';
     var canStop = W.mode !== 'settings' && W.mode !== 'fixes' && W.mode !== 'breakglass' && W.mode !== 'indicators'; var stopped = false;   // break-glass: never stopped half-way (the passwords must always be shown)
-    sh.nav(null, null); if (canStop) { var sb = btn('Stop after the current policy', 'danger', function () { stopped = true; sb.disabled = true; api('POST', 'pkg/stop', {}); if (sh.signingIn) { api('POST', 'signin/cancel', {}); } sh.setStatus('Stopping after the current policy...', 'busy'); }); sh.foot.insertBefore(sb, sh.foot.firstChild); }
+    sh.nav(null, null); if (canStop) { var sb = btn('Stop after the current policy', 'danger', function () { stopped = true; sb.disabled = true; api('POST', 'pkg/stop', W.jobId ? { jobId: W.jobId } : {}); if (sh.signingIn) { api('POST', 'signin/cancel', {}); } sh.setStatus('Stopping after the current policy...', 'busy'); }); sh.foot.insertBefore(sb, sh.foot.firstChild); }
     var ensureAll = function () {
       var types = {}; W.sel.forEach(function (r) { types[r.type] = 1; });
       if (W.mode === 'breakglass' || ((W.bgChoice === 'create' || W.bgChoice === 'group') && W.sel.some(function (r) { return r.type === 'ConditionalAccessPolicy'; }))) { types.BreakGlassUser = 1; }

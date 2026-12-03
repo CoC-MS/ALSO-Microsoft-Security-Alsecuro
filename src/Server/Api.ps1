@@ -528,7 +528,11 @@ function Invoke-AsoApi {
         'GET breakglass' { return Api-BreakGlassState $Query }
         'POST breakglass/setup' { return Api-BreakGlassSetup $Body }
         'GET breakglass/credentials' { $c = @($script:BgCreds); $script:BgCreds = @(); return @{ ok = $true; rows = $c } }
-        'POST pkg/stop' { $script:ApplyStop.stop = $true; return @{ ok = $true; message = 'Stopping after the current policy...' } }
+        'POST pkg/stop' {
+            # the Stop of ONE run (its job id); without an id every running apply stops - a Stop is never lost because another apply started
+            $jid = [string]$Body.jobId
+            if ($jid -and $script:ApplyStops.ContainsKey($jid)) { $script:ApplyStops[$jid].stop = $true } else { foreach ($k in @($script:ApplyStops.Keys)) { $script:ApplyStops[$k].stop = $true } }
+            return @{ ok = $true; message = 'Stopping after the current policy...' } }
         'GET secassess' { return Api-SecAssess }
         'GET licinfo' { return Api-LicInfo $Query }
         'GET fix/export' { $md = ConvertTo-AsoFixMarkdown @($script:LastFix); Send-AsoBytes $Ctx ([Text.Encoding]::UTF8.GetBytes($md)) 'text/markdown; charset=utf-8' 200 $script:CspApp 'ALSecuro-remediation-plan.md'; return [pscustomobject]@{ __sent = $true } }
@@ -2117,7 +2121,7 @@ function Api-PurviewResult($Query) {
     @{ ok = $true; rows = $rows.ToArray(); pending = $pending }
 }
 
-$script:ApplyStop = [hashtable]::Synchronized(@{ stop = $false })
+$script:ApplyStops = [hashtable]::Synchronized(@{})   # job id -> its own stop flag
 function Api-ApplyRows($Body, [string]$Kind) {
     $incDrift = [bool]$Body.includeDrifted
     $rows = @(Get-AsoRowsByIds $Body.rowIds | Where-Object { $_.State -in 'Missing', 'Drifted' -and ($Kind -ne 'pkg' -or $_.State -eq 'Missing' -or ($incDrift -and $_.Type -ne 'ConditionalAccessPolicy')) })
@@ -2152,8 +2156,8 @@ function Api-ApplyRows($Body, [string]$Kind) {
             return New-AsoNeedConfirm ("APPLY $($rows.Count) change(s) to $($tenants.Count) customer(s)? " + ($parts -join ' ') + ' Nothing is deleted, and a restore point is written (you can undo).') }
     }
     $payload = @($groups | ForEach-Object { $first = $_.Group[0]; $doc = if ($Kind -eq 'pkg') { $sets[$first.TenantId].Docs[$first.Family] } else { $sets[$first.TenantId].Snapshot }; @{ Tenant = (Get-AsoCustomer $first.TenantId); Rows = @($_.Group); Doc = $doc } })
-    $script:ApplyStop.stop = $false
-    [void](Add-AsoWebJob -Name $(if ($dry) { 'Dry run' } else { 'Apply configuration' }) -Arguments @{ Groups = $payload; Dry = $dry; Bg = $bg; BgMap = $bgMap; SkipGrp = [bool]$Body.skipGroups; Ca = $caState; Drift = $incDrift; Stop = $script:ApplyStop } -Script {
+    $stopFlag = [hashtable]::Synchronized(@{ stop = $false })   # this run's own flag: starting another apply never clears a Stop that was asked for
+    $jobId = (Add-AsoWebJob -Name $(if ($dry) { 'Dry run' } else { 'Apply configuration' }) -Arguments @{ Groups = $payload; Dry = $dry; Bg = $bg; BgMap = $bgMap; SkipGrp = [bool]$Body.skipGroups; Ca = $caState; Drift = $incDrift; Stop = $stopFlag } -Script {
             foreach ($g in @($AsoArgs.Groups)) {
                 $t = $g.Tenant; if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
                 $ex = if ($AsoArgs.BgMap -and $AsoArgs.BgMap.ContainsKey([string]$t.TenantId)) { @($AsoArgs.BgMap[[string]$t.TenantId]) } elseif ($AsoArgs.Bg) { @($AsoArgs.Bg) } else { @() }
@@ -2162,8 +2166,9 @@ function Api-ApplyRows($Body, [string]$Kind) {
                 foreach ($x in $r) { $x | Add-Member -NotePropertyName Tenant -NotePropertyValue $t.DisplayName -Force; Write-AsoLog "Apply $($t.DisplayName): $($x.Type)/$($x.Name) -> $($x.Outcome) $($x.Detail)" }
                 $r
             }
-            Stop-AsoDemo } -OnDone { param($s) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); Format-AsoOutcomeSummary @($s.Output) 'Result:' })
-    @{ ok = $true }
+            Stop-AsoDemo } -OnDone { param($s, $j) $script:ApplyStops.Remove([string]$j.Info.id); $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); Format-AsoOutcomeSummary @($s.Output) 'Result:' })
+    $script:ApplyStops[[string]$jobId] = $stopFlag
+    @{ ok = $true; jobId = $jobId }
 }
 
 function Api-Undo($Body) {
