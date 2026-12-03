@@ -392,11 +392,11 @@ function Invoke-AsoApi {
         # --- customers & sign-in ---
         'POST signin' { $na = New-AsoNeedApps; if ($na) { return $na }; [void](Add-AsoWebJob -Name 'Customer sign-in (browser)' -Script { $c = $null; $miss = ''; try { $c = Connect-AsoTenant -AzureFollows; if ($c -and $c.Source -ne 'GDAP') { $miss = Connect-AsoFollowUps -TenantId $c.TenantId -LoginHint ([string]$c.SignedInAs) } } finally { Close-AsoBrowserTab }; if ($c -and $c.Source -ne 'GDAP') { try { [void](Invoke-AsoAzurePrecheck -Tenant $c -Force -NoPrompt) } catch { Write-AsoLog "Azure check after sign-in: $(Get-AsoAadstsShort $_.Exception.Message)" 'WARN' } }; [pscustomobject]@{ TenantId = [string]$c.TenantId }; if ($miss) { "Signed in. $miss" } else { 'Signed in.' } } -OnDone { param($s) Invoke-AsoAfterSignIn @($s.Output | Where-Object { $_ -isnot [string] -and $_.TenantId } | ForEach-Object { $_.TenantId }); $m = @($s.Output | Where-Object { $_ -is [string] }) | Select-Object -Last 1; if ($m) { $m } else { 'Signed in.' } }); return @{ ok = $true } }
         'POST partner' { $na = New-AsoNeedApps; if ($na) { return $na }; [void](Add-AsoWebJob -Name 'Partner sign-in (GDAP import)' -Script {
-                $c = @(Connect-AsoPartner); Send-AsoMessage "Imported $($c.Count) GDAP customer(s)"
+                $c = @(Connect-AsoPartner); $sum = Get-AsoPartnerImportSummary $c; Send-AsoMessage "Imported $($c.Count) GDAP customer(s)$sum"
                 $ptid = [string]@($c | Where-Object { $_.Via } | Select-Object -First 1).Via; $miss = ''
                 if ($ptid) { $pa = (Get-AsoAuthState).Sessions["Graph|$($ptid.ToLowerInvariant())"]; $miss = Connect-AsoFollowUps -TenantId $ptid -LoginHint $(if ($pa) { [string]$pa.Account } else { '' }) -Partner }   # ONE partner Exchange / Purview sign-in covers every GDAP customer
                 $c | ForEach-Object { [pscustomobject]@{ TenantId = [string]$_.TenantId } }
-                "Imported $($c.Count) GDAP customer(s).$(if ($miss) { ' ' + $miss })"
+                "Imported $($c.Count) GDAP customer(s)$sum.$(if ($miss) { ' ' + $miss })"
             } -OnDone { param($s) Invoke-AsoAfterSignIn @($s.Output | Where-Object { $_ -isnot [string] -and $_.TenantId } | ForEach-Object { $_.TenantId }); $m = @($s.Output | Where-Object { $_ -is [string] }) | Select-Object -Last 1; if ($m) { $m } else { 'GDAP customers imported.' } }); return @{ ok = $true } }
         'POST demo' { Initialize-AsoDemo -RegisterCustomers; Stop-AsoDemo; return @{ ok = $true; message = 'Demo customers loaded (fake data).' } }
         'POST remove' {
@@ -536,7 +536,7 @@ function Invoke-AsoApi {
             if (-not (Test-Path -LiteralPath $full -PathType Container)) { return New-AsoErr 'Folder not found.' }
             $out = @(Get-ChildItem -LiteralPath $full -Directory -ErrorAction SilentlyContinue | Where-Object { -not $_.Name.StartsWith('.') } | Sort-Object Name | Select-Object -First 400 | ForEach-Object { [pscustomobject]@{ name = $_.Name; path = $_.FullName } })
             $par = [IO.Path]::GetDirectoryName($full); return @{ ok = $true; path = $full; parent = [string]$par; dirs = $out } }
-        'GET backups' { $t = Get-AsoCustomer ([string]$Query['tenant']); if (-not $t) { return @{ ok = $true; backups = @(); restorePoints = @() } }; return @{ ok = $true; backups = @(Get-AsoBackups -Tenant $t | ForEach-Object { [pscustomobject]@{ id = [IO.Path]::GetFileName($_.File); where = [IO.Path]::GetDirectoryName($_.File); created = $_.Created; resources = $_.Resources; sizeKB = $_.SizeKB; types = $_.Types } }); restorePoints = @(Get-AsoRestorePoints $t | ForEach-Object { [pscustomobject]@{ created = $_.Created; snapshot = $_.Snapshot; createdN = $_.Created_n; updatedN = $_.Updated_n } }) } }
+        'GET backups' { $t = Get-AsoCustomer ([string]$Query['tenant']); if (-not $t) { return @{ ok = $true; backups = @(); restorePoints = @() } }; return @{ ok = $true; backups = @(Get-AsoBackups -Tenant $t | ForEach-Object { [pscustomobject]@{ id = [IO.Path]::GetFileName($_.File); where = [IO.Path]::GetDirectoryName($_.File); created = $_.Created; resources = $_.Resources; sizeKB = $_.SizeKB; types = $_.Types; integrity = [string]$_.Integrity } }); restorePoints = @(Get-AsoRestorePoints $t | ForEach-Object { [pscustomobject]@{ created = $_.Created; snapshot = $_.Snapshot; createdN = $_.Created_n; updatedN = $_.Updated_n } }) } }
         # --- packages / fixes ---
         'POST lic/detect' { return Api-LicDetect $Body }
         'GET recs' { return Api-Recs $Query }

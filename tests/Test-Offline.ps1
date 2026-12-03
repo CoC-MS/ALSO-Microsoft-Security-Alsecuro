@@ -952,5 +952,13 @@ $biCmp2 = @(Compare-AsoBackupWithLive -Tenant $biT -BackupFile $biBad)
 $biOkAll = $biOk1 -and -not $biListErr -and $biList.Count -ge 4 -and (@($biList | Where-Object { $_.Integrity -eq 'damaged' }).Count -eq 1) -and ((Test-AsoBackupIntegrity $biCopy) -eq 'changed') -and ((Test-AsoBackupIntegrity $biOld) -eq 'unverified') -and $biCmp.Count -eq 1 -and $biCmp[0].State -eq 'Unreadable' -and $biCmp[0].Detail -match 'changed' -and $biCmp2[0].Detail -match 'damaged'
 Write-Host ("Backup integrity: saved ok={0}; list with damaged file={1} ({2}); changed refused={3}; damaged refused={4}; old file unverified={5}" -f $biOk1, $biList.Count, $biListErr, ($biCmp[0].State -eq 'Unreadable'), ($biCmp2[0].Detail -match 'damaged'), ((Test-AsoBackupIntegrity $biOld) -eq 'unverified'))
 if (-not $biOkAll) { Write-Host '  Backup integrity check FAILED' -ForegroundColor Red; $fail++ }
+# ---- UX 1.1.10: GET backups passes the integrity check to the GUI; Partner sign-in message counts the GDAP states ----
+$uxBk = Invoke-AsoApi -Method 'GET' -Path 'backups' -Query @{ tenant = [string]$biT.TenantId } -Body $null
+$uxBkOk = @($uxBk.backups | Where-Object { $_.integrity -eq 'damaged' }).Count -eq 1 -and @($uxBk.backups | Where-Object { $_.integrity -eq 'changed' }).Count -eq 1 -and @($uxBk.backups | Where-Object { -not $_.integrity }).Count -eq 0
+$uxFut = [datetime]::UtcNow.AddDays(200).ToString('o'); $uxPast = [datetime]::UtcNow.AddDays(-2).ToString('o')
+$uxSum = Get-AsoPartnerImportSummary @([pscustomobject]@{ GdapStatus = 'active'; GdapEnds = $uxFut; GdapRoles = @() }, [pscustomobject]@{ GdapStatus = 'approvalPending' }, [pscustomobject]@{ GdapStatus = 'expired'; GdapEnds = $uxPast }, [pscustomobject]@{ GdapStatus = '' })
+$uxSumOk = $uxSum -match '1 connected' -and $uxSum -match '1 awaiting' -and $uxSum -match '1 expired' -and $uxSum -match '1 with unknown' -and (Get-AsoPartnerImportSummary @()) -eq ''
+Write-Host ("UX API: backups integrity field={0}; partner summary='{1}'" -f $uxBkOk, $uxSum)
+if (-not ($uxBkOk -and $uxSumOk)) { Write-Host '  UX API check FAILED' -ForegroundColor Red; $fail++ }
 foreach ($x in $biCopy, $biBad, $biOld, $bi1.File) { Remove-Item -LiteralPath $x, (Get-AsoBackupHashFile $x) -Force -ErrorAction SilentlyContinue }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

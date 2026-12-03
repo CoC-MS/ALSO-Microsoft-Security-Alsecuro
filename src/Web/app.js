@@ -26,7 +26,26 @@ function badgeClass(v) {
   if (/^(low|ok|covered|on|compliant|full|indesiredstate|signed in|yes|done|resolved)/.test(v)) { return 'badge b-ok'; }
   return 'badge';
 }
-function toast(msg, err) { try { logMessage(err ? 'error' : 'ok', 'message', '', msg); } catch (e) { } var t = el('div', { class: 'toast' + (err ? ' err' : ''), text: msg }); $('#toasts').appendChild(t); setTimeout(function () { t.remove(); }, err ? 9000 : 5500); }
+/* plain-language first, technical detail second: the full original text always stays in the message centre */
+var ERRMAP = [
+  [/GdapInactive|GDAP (relationship )?(is )?not active/i, 'The GDAP relationship with this customer is not active.', 'Check the relationship in Partner Center (approved, not expired), then run Partner sign-in again.'],
+  [/CustomerSignInBlocked|refused by (the )?customer/i, 'The customer refused the sign-in.', 'Ask the customer admin to allow it, or remove the customer; ALSecuro waits before trying again.'],
+  [/ConsentRequired|AADSTS65001|needs approval|admin (has )?not (yet )?approved/i, 'The ALSecuro app is not approved in this tenant yet.', 'Use "Grant access" on the Customers page and sign in with an administrator of the customer.'],
+  [/AADSTS50173|AADSTS700082|AADSTS70043|partner.{0,20}(re-?auth|sign-?in)/i, 'The saved sign-in has expired or was revoked.', 'Re-authenticate the customer on the Customers page (for GDAP customers: Partner sign-in again).'],
+  [/NeedsReauth|NotSignedIn|not signed in|HTTP 401|\b401\b|InvalidAuthenticationToken|AADSTS50076|AADSTS50079|AADSTS50078/i, 'The sign-in for this customer has expired or is missing.', 'Select the customer and use Re-authenticate on the Customers page.'],
+  [/HTTP 403|\b403\b|Authorization_RequestDenied|Forbidden|insufficient privileges|role is required|AccessDenied/i, 'Microsoft refused the request: a permission or admin role is missing.', 'Check the missing permissions on the Customers page; for GDAP customers check the GDAP roles of the security group.'],
+  [/HTTP 429|\b429\b|TooManyRequests|throttl/i, 'Microsoft is limiting the number of requests right now.', 'ALSecuro retries automatically; try again in a few minutes if it still fails.'],
+  [/timed? ?out|timeout|ECONN|Failed to fetch|NetworkError|No such host|name resolution|HTTP 50[234]/i, 'The connection to Microsoft (or to the local ALSecuro server) failed or timed out.', 'Check the network connection and try again.']
+];
+function explainError(text) {
+  var t = String(text || ''); for (var i = 0; i < ERRMAP.length; i++) { if (ERRMAP[i][0].test(t)) { return { what: ERRMAP[i][1], next: ERRMAP[i][2] }; } }
+  return null;
+}
+function toast(msg, err) {
+  try { logMessage(err ? 'error' : 'ok', 'message', '', msg); } catch (e) { }
+  var x = err ? explainError(msg) : null, t;
+  if (x) { var det = String(msg).replace(/\s+/g, ' '); t = el('div', { class: 'toast err' }, [el('div', { class: 'tmain', text: x.what + ' ' + x.next }), el('div', { class: 'tdet', text: 'Details: ' + (det.length > 220 ? det.slice(0, 220) + '... (full text in the message centre)' : det) })]); }
+  else { t = el('div', { class: 'toast' + (err ? ' err' : ''), text: msg }); } $('#toasts').appendChild(t); setTimeout(function () { t.remove(); }, err ? 9000 : 5500); }
 function api(method, path, body) {
   var o = { method: method, credentials: 'same-origin', headers: { 'X-ALSecuro': '1', 'Content-Type': 'application/json' } };
   if (method !== 'GET') { o.body = JSON.stringify(body || {}); }
@@ -235,7 +254,7 @@ function makeTable(o) {
     t.appendChild(tb); tw.appendChild(t);
   }
   function changed() { if (o.onChange) { o.onChange(Object.keys(st.sel)); } }
-  search.oninput = function () { st.q = search.value.toLowerCase(); draw(); };
+  var qT = null; search.oninput = function () { clearTimeout(qT); qT = setTimeout(function () { st.q = search.value.toLowerCase(); draw(); }, (st.rows || []).length > 200 ? 150 : 0); };   // large tables: redraw once typing pauses
   var api2 = { el: wrap, set: function (rows) { st.rows = rows || []; var keep = {}; st.rows.forEach(function (r) { if (st.sel[r[o.key]]) { keep[r[o.key]] = true; } }); st.sel = keep; draw(); }, selected: function () { return Object.keys(st.sel); }, setSelected: function (ids) { var have = {}; st.rows.forEach(function (r) { have[r[o.key]] = true; }); st.sel = {}; ids.forEach(function (i) { if (!st.rows.length || have[i]) { st.sel[i] = true; } }); draw(); }, selectedRows: function () { return st.rows.filter(function (r) { return st.sel[r[o.key]]; }); }, selectWhere: function (fn) { st.sel = {}; visible().forEach(function (r) { if (fn(r)) { st.sel[r[o.key]] = true; } }); changed(); draw(); }, selectAll: function () { visible().forEach(function (r) { st.sel[r[o.key]] = true; }); changed(); draw(); } };
   if (o.rows) { api2.set(o.rows); } else { draw(); }
   return api2;
@@ -244,7 +263,8 @@ function makeTable(o) {
 /* ---------- chrome ---------- */
 function buildNav() {
   var nav = $('#nav'); nav.textContent = '';
-  PAGES.forEach(function (p) { var a = el('a', { href: '#' + p[0], 'data-p': p[0], title: p[1] }); a.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true">' + (NAVICON[p[0]] || '') + '</svg>'; a.appendChild(el('span', { text: p[1] })); if (p[0] === 'settings') { a.classList.add('navlow'); } nav.appendChild(a); });   // Settings + Security info sit at the bottom of the menu
+  var GRP = { home: 'Overview', customers: 'Customers', alerts: 'Monitoring', packages: 'Changes' };
+  PAGES.forEach(function (p) { if (GRP[p[0]]) { nav.appendChild(el('div', { class: 'navgrp', 'aria-hidden': 'true', text: GRP[p[0]] })); } var a = el('a', { href: '#' + p[0], 'data-p': p[0], title: p[1] }); a.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true">' + (NAVICON[p[0]] || '') + '</svg>'; a.appendChild(el('span', { text: p[1] })); if (p[0] === 'settings') { a.classList.add('navlow'); } nav.appendChild(a); });   // Settings + Security info sit at the bottom of the menu
 }
 function startAppUpdate(up) {
   // one click: the app downloads + checks the new version, restarts itself and opens a new tab (data and sign-ins stay)
@@ -642,7 +662,7 @@ function withStatus(rows) { return rows.map(function (c) { var s = custStatus(c)
 function statusCell(td, r) { var d = CSTAT[r.statusKey] || CSTAT.none; td.appendChild(el('span', { class: d.c, text: d.l, title: r.statusWhy || '' })); if (r.statusWhy && r.statusKey !== 'ok') { td.appendChild(el('div', { class: 'muted small', text: r.statusWhy })); } }
 /* GDAP onboarding buckets (Customers page panel and filters) */
 var GDAP_BUCKETS = [
-  ['gdap:ok', 'Connected', 'b-ok', function (c) { return c.session === 'Signed in' && !c.gdapText && !c.blocked; }],
+  ['gdap:ok', 'Connected', 'b-ok', function (c) { return (c.session === 'Signed in' || c.session === 'Demo') && GDAP_WAIT.indexOf(c.gdapStatus) < 0 && GDAP_ENDED.indexOf(c.gdapStatus) < 0 && !c.blocked; }],
   ['gdap:wait', 'Awaiting approval / activation', 'b-warn', function (c) { return GDAP_WAIT.indexOf(c.gdapStatus) >= 0; }],
   ['gdap:ended', 'Expired, terminated or missing', 'b-bad', function (c) { return GDAP_ENDED.indexOf(c.gdapStatus) >= 0; }],
   ['gdap:roles', 'Missing GDAP roles', 'b-warn', function (c) { return !!c.gdapMissingRoles; }],
@@ -2757,9 +2777,12 @@ function openCompareWizard(mode) {
   function dCust() { wzSinglePicker(sh, W, 'Which customer should be restored?', 'Only this customer is touched. You choose the backup next, and see every difference before anything is changed.', function () { go('backup'); }); }
   function dBackup() {
     sh.body.appendChild(el('h4', { text: 'Which backup of ' + wzCustName(W.tenant) + '?' }));
-    var nb; var tb = makeTable({ key: 'id', select: 'single', max: 320, onChange: function (ids) { if (nb) { nb.disabled = !ids.length; } }, columns: [{ k: 'created', l: 'Backup taken' }, { k: 'resources', l: 'Resources', num: true }, { k: 'sizeKB', l: 'Size KB', num: true }, { k: 'where', l: 'Stored in' }, { k: 'types', l: 'Areas' }], empty: 'No backup exists for this customer yet. Close this window and make one first (Back up customers).' });
-    sh.body.appendChild(el('div', { class: 'wzscroll' }, [tb.el])); nb = sh.nav(function () { go('customer'); }, function () { W.backup = tb.selected()[0]; go('compare'); }, 'Next: compare', true);
-    api('GET', 'backups?tenant=' + encodeURIComponent(W.tenant)).then(function (r) { if (!sh.alive()) { return; } var b = r.backups || []; tb.set(b); if (b.length) { tb.setSelected([W.backup || b[0].id]); nb.disabled = false; } });
+    var BKCHK = { ok: ['Verified', 'badge b-ok', 'The file is exactly as ALSecuro saved it (checksum matches).'], unverified: ['Not verified', 'badge', 'Saved by an older ALSecuro version without a checksum - it can be used, but it cannot be proven unchanged.'], changed: ['Changed', 'badge b-bad', 'The file was changed after it was saved - ALSecuro will not restore from it.'], damaged: ['Damaged', 'badge b-bad', 'The file cannot be read - ALSecuro will not restore from it.'] };
+    var usable = function (b) { return b && b.integrity !== 'changed' && b.integrity !== 'damaged'; }, byId = {};
+    var nb; var tb = makeTable({ key: 'id', select: 'single', max: 320, onChange: function (ids) { var b = byId[ids[0]]; if (nb) { nb.disabled = !usable(b); } if (b && !usable(b)) { sh.setStatus(BKCHK[b.integrity][2] + ' Choose another backup.', 'warn'); } else { sh.setStatus('', ''); } }, columns: [{ k: 'created', l: 'Backup taken' }, { k: 'integrity', l: 'Check', render: function (td, r) { var c = BKCHK[r.integrity]; if (c) { td.appendChild(el('span', { class: c[1], text: c[0], title: c[2] })); } else { td.appendChild(el('span', { class: 'muted', text: 'not available' })); } } }, { k: 'resources', l: 'Resources', num: true }, { k: 'sizeKB', l: 'Size KB', num: true }, { k: 'where', l: 'Stored in' }, { k: 'types', l: 'Areas' }], empty: 'No backup exists for this customer yet. Close this window and make one first (Back up customers).' });
+    sh.body.appendChild(el('p', { class: 'muted', text: 'A backup holds the configuration (policies and settings) only - not mailbox, SharePoint, OneDrive or Teams content.' }));
+    sh.body.appendChild(el('div', { class: 'wzscroll' }, [tb.el])); nb = sh.nav(function () { go('customer'); }, function () { var b = byId[tb.selected()[0]]; if (!usable(b)) { return; } W.backup = b.id; go('compare'); }, 'Next: compare', true);
+    api('GET', 'backups?tenant=' + encodeURIComponent(W.tenant)).then(function (r) { if (!sh.alive()) { return; } var b = r.backups || []; b.forEach(function (x) { byId[x.id] = x; }); tb.set(b); var first = (byId[W.backup] && usable(byId[W.backup])) ? W.backup : (b.filter(usable)[0] || {}).id; if (first) { tb.setSelected([first]); nb.disabled = false; } });
   }
   function dCompare() {
     W.sel = []; W.preview = null; W.bgMapAll = null; W.bgMiss = null;   // a new comparison: nothing from an earlier one (other customers) may stay ticked

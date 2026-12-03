@@ -582,6 +582,17 @@ function Get-AsoGdapRoleInfo($Tenant) {
     $missing = if ($covered) { @() } else { @($script:AsoGdapRoleCfg.readBaseline.roles | Where-Object { -not $byName[$_] -or $byName[$_] -notin $ids }) }
     [pscustomobject]@{ Granted = $names; Missing = @($missing) }
 }
+function Get-AsoPartnerImportSummary($Customers) {
+    <# ': 38 connected, 2 awaiting approval, 1 expired or ended, 3 missing GDAP roles' for the Partner sign-in message ('' when nothing to say). Text only. #>
+    $ok = 0; $wait = 0; $ended = 0; $roles = 0; $unknown = 0
+    foreach ($c in @($Customers)) {
+        $s = ''; try { $s = [string]$c.GdapStatus } catch { }
+        if (-not $s) { $unknown++ } elseif (Test-AsoGdapUsable $c) { $ok++; $ri = $null; try { $ri = Get-AsoGdapRoleInfo $c } catch { }; if ($ri -and @($ri.Missing).Count) { $roles++ } }
+        elseif ($s -in @('approvalPending', 'created', 'approved', 'activating')) { $wait++ } else { $ended++ }
+    }
+    $p = @(); if ($ok) { $p += "$ok connected" }; if ($wait) { $p += "$wait awaiting approval or activation" }; if ($ended) { $p += "$ended expired, terminated or without a relationship" }; if ($roles) { $p += "$roles missing GDAP roles" }; if ($unknown) { $p += "$unknown with unknown GDAP status" }
+    if ($p.Count) { ': ' + ($p -join ', ') } else { '' }
+}
 function Get-AsoGdapEndDate($Tenant) {
     <# GdapEnds as [datetimeoffset] (customers.json gives it back as text or, after JSON parsing, as a DateTime), $null when unknown #>
     $v = $null; try { $v = $Tenant.GdapEnds } catch { }
