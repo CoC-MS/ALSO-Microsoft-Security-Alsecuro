@@ -122,6 +122,30 @@
     "SecurityAssessment": {
       "cat": "Overview",
       "sub": ""
+    },
+    "UsersInventory": {
+      "cat": "M365",
+      "sub": "Identity"
+    },
+    "Guests": {
+      "cat": "M365",
+      "sub": "Identity"
+    },
+    "IntuneConfig": {
+      "cat": "M365",
+      "sub": "Devices"
+    },
+    "Exchange": {
+      "cat": "M365",
+      "sub": "Data"
+    },
+    "Purview": {
+      "cat": "M365",
+      "sub": "Data"
+    },
+    "Defender": {
+      "cat": "M365",
+      "sub": "Devices"
     }
   },
   "areaRules": [
@@ -641,6 +665,146 @@
       "drill": "azureDriftNew",
       "defaultHidden": true,
       "noReport": true
+    },
+    {
+      "key": "usersNoMfa",
+      "label": "Licensed users without MFA",
+      "field": "usersNoMfa",
+      "sev": "bad",
+      "cat": "M365",
+      "sub": "Identity",
+      "drill": "usersNoMfa"
+    },
+    {
+      "key": "riskyUsers",
+      "label": "Risky users (Identity Protection)",
+      "field": "riskyUsers",
+      "sev": "bad",
+      "cat": "M365",
+      "sub": "Identity",
+      "drill": "riskyUsers"
+    },
+    {
+      "key": "pimGaps",
+      "label": "Privileged roles with weak PIM settings",
+      "field": "pimGaps",
+      "sev": "warn",
+      "cat": "M365",
+      "sub": "Identity",
+      "drill": "pimGaps"
+    },
+    {
+      "key": "guestsInactive",
+      "label": "Inactive guest users",
+      "field": "guestsInactive",
+      "sev": "warn",
+      "cat": "M365",
+      "sub": "Identity",
+      "drill": "guestsInactive"
+    },
+    {
+      "key": "guestsPrivileged",
+      "label": "Guests with admin roles",
+      "field": "guestsPrivileged",
+      "sev": "bad",
+      "cat": "M365",
+      "sub": "Identity",
+      "drill": "guestsPrivileged"
+    },
+    {
+      "key": "disabledLicensed",
+      "label": "Disabled users still licensed",
+      "field": "disabledLicensed",
+      "sev": "warn",
+      "cat": "M365",
+      "sub": "Identity",
+      "drill": "disabledLicensed",
+      "defaultHidden": true
+    },
+    {
+      "key": "unassignedPolicies",
+      "label": "Intune policies not assigned",
+      "field": "unassignedPolicies",
+      "sev": "warn",
+      "cat": "M365",
+      "sub": "Devices",
+      "drill": "unassignedPolicies"
+    },
+    {
+      "key": "notOnboarded",
+      "label": "Devices not onboarded to Defender for Endpoint",
+      "field": "notOnboarded",
+      "sev": "bad",
+      "cat": "M365",
+      "sub": "Devices",
+      "drill": "notOnboarded"
+    },
+    {
+      "key": "mdeIndicators",
+      "label": "Defender for Endpoint custom indicators",
+      "field": "mdeIndicators",
+      "sev": "info",
+      "cat": "M365",
+      "sub": "Devices",
+      "drill": "mdeIndicators",
+      "defaultHidden": true
+    },
+    {
+      "key": "appFailures",
+      "label": "Apps failing to install (Intune)",
+      "field": "appFailures",
+      "sev": "warn",
+      "cat": "M365",
+      "sub": "Devices",
+      "drill": "appFailures",
+      "defaultHidden": true
+    },
+    {
+      "key": "externalForwarding",
+      "label": "External e-mail forwarding",
+      "field": "externalForwarding",
+      "sev": "bad",
+      "cat": "M365",
+      "sub": "Data",
+      "drill": "externalForwarding"
+    },
+    {
+      "key": "mdoGaps",
+      "label": "E-mail protection gaps (EOP / Defender for Office 365)",
+      "field": "mdoGaps",
+      "sev": "warn",
+      "cat": "M365",
+      "sub": "Data",
+      "drill": "mdoGaps"
+    },
+    {
+      "key": "sharedSignIn",
+      "label": "Shared mailboxes with sign-in enabled",
+      "field": "sharedSignIn",
+      "sev": "warn",
+      "cat": "M365",
+      "sub": "Data",
+      "drill": "sharedSignIn",
+      "defaultHidden": true
+    },
+    {
+      "key": "dlpNotEnforced",
+      "label": "DLP policies not enforced",
+      "field": "dlpNotEnforced",
+      "sev": "warn",
+      "cat": "M365",
+      "sub": "Data",
+      "drill": "dlpNotEnforced"
+    },
+    {
+      "key": "teamsInactive",
+      "label": "Inactive Teams",
+      "field": "teamsInactive",
+      "sev": "warn",
+      "cat": "M365",
+      "sub": "Data",
+      "drill": "teamsInactive",
+      "defaultHidden": true
     }
   ],
   "columns": [

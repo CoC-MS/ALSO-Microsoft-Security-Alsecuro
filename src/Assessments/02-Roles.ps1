@@ -247,5 +247,44 @@ function Invoke-AsoRolesAssessment {
                 (New-AsoCol Subscription 'Subscription'), (New-AsoCol Role 'Role'), (New-AsoCol Privileged 'Privileged'), (New-AsoCol Principal 'Principal'), (New-AsoCol Type 'Type' badge), (New-AsoCol Upn 'UPN'),
                 (New-AsoCol State 'State'), (New-AsoCol Via 'Via'), (New-AsoCol ScopeLevel 'Scope level'), (New-AsoCol Scope 'Scope')
             ) @($azRows | Sort-Object Subscription, @{e = { -not $_.Privileged } }, Role)))
+
+    # PIM role settings of the most privileged roles (activation duration, MFA / authentication context, approval, justification, alerts)
+    if ($ctx.pimOk) {
+        if (@(Get-AsoMissingScopes -Tenant $Tenant -Needed @('RoleManagementPolicy.Read.Directory')).Count) { $res.Notes.Add('PIM role settings are shown once the permission "RoleManagementPolicy.Read.Directory" is approved (it is requested by Policy compare or the PIM settings in Tenant-wide settings).') }
+        else {
+            $pimRows = New-Object System.Collections.Generic.List[object]
+            Add-AsoSafe $res 'PIM role settings' {
+                foreach ($pr in @(Get-AsoPimRoles)) {
+                    $pid1 = Get-AsoPimPolicyId $Tenant ([string]$pr.id); if (-not $pid1) { continue }
+                    $pol = Invoke-AsoGraph -Tenant $Tenant -Uri "/policies/roleManagementPolicies/$($pid1)?`$expand=rules"
+                    $r = @{}; foreach ($x in @($pol.rules)) { if ($x.id) { $r[[string]$x.id] = $x } }
+                    $en = @($r['Enablement_EndUser_Assignment'].enabledRules); $ac = $r['AuthenticationContext_EndUser_Assignment']; $ap = $r['Approval_EndUser_Assignment']; $ex = $r['Expiration_EndUser_Assignment']; $el = $r['Expiration_Admin_Eligibility']; $nt = $r['Notification_Admin_EndUser_Assignment']
+                    $dur = [string]$ex.maximumDuration; $h = $null; if ($dur -match '^P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?$') { $h = [int]$Matches[1] * 24 + [int]$Matches[2] + [math]::Round([int]$Matches[3] / 60, 1) }
+                    $mfa = if ($ac -and $ac.isEnabled) { "Authentication context $($ac.claimValue)" } elseif ($en -contains 'MultiFactorAuthentication') { 'MFA' } else { 'None' }
+                    $appr = [bool]($ap -and $ap.setting -and $ap.setting.isApprovalRequired)
+                    $gaps = @(); if ($mfa -eq 'None') { $gaps += 'no MFA on activation' }; if ($null -ne $h -and $h -gt 8) { $gaps += 'activation longer than 8 h' }; if (-not ($en -contains 'Justification')) { $gaps += 'no justification' }
+                    if ($pr.name -eq 'Global Administrator' -and -not $appr) { $gaps += 'no approval' }
+                    $pimRows.Add([pscustomobject]@{ Role = [string]$pr.name; MaxActivation = $(if ($null -ne $h) { "$h h" } else { $dur }); OnActivation = $mfa; Justification = $(if ($en -contains 'Justification') { 'Yes' } else { 'No' }); Ticket = $(if ($en -contains 'Ticketing') { 'Yes' } else { 'No' })
+                            Approval = $(if ($appr) { 'Yes' } else { 'No' }); EligibleExpires = $(if ($el -and $el.isExpirationRequired) { [string]$el.maximumDuration } else { 'Never' }); AlertTo = $(if ($nt) { (@(@($(if ($nt.isDefaultRecipientsEnabled) { 'Default admins' })) + @($nt.notificationRecipients)) | Where-Object { $_ }) -join ', ' } else { '' })
+                            Status = $(if ($gaps.Count) { 'Gap' } else { 'OK' }); Gaps = ($gaps -join ', ') })
+                }
+            }
+            $pimGaps = @($pimRows | Where-Object { $_.Status -eq 'Gap' })
+            if ($pimRows.Count) {
+                $res.Kpis.Add((New-AsoKpi 'pimSettingGaps' 'Privileged roles with weak PIM settings' $pimGaps.Count $(if ($pimGaps.Count) { 'warn' } else { 'ok' })))
+                if ($pimGaps.Count) { $res.Findings.Add((New-AsoFinding -Severity Medium -Title 'PIM activation settings below the recommendation for privileged roles' -Detail ((@($pimGaps | ForEach-Object { "$($_.Role): $($_.Gaps)" })) -join '; ') -Count $pimGaps.Count -Recommendation 'Require MFA (or an authentication context), justification and at most 8 hours for activation; require approval for Global Administrator.' -Key 'pimSettings')) }
+                $res.Tables.Add((New-AsoTable 'pimsettings' 'PIM settings of privileged roles' @((New-AsoCol Role 'Role'), (New-AsoCol Status 'Status' badge), (New-AsoCol MaxActivation 'Max activation'), (New-AsoCol OnActivation 'On activation requires'), (New-AsoCol Justification 'Justification'), (New-AsoCol Ticket 'Ticket'), (New-AsoCol Approval 'Approval'), (New-AsoCol EligibleExpires 'Eligible assignment expires'), (New-AsoCol AlertTo 'Activation alert to'), (New-AsoCol Gaps 'Gaps')) $pimRows.ToArray()))
+            }
+        }
+    }
+    # custom Entra roles and who has them
+    Add-AsoSafe $res 'Custom roles' {
+        $cr = @(Invoke-AsoGraph -Tenant $Tenant -Uri '/roleManagement/directory/roleDefinitions?$filter=isBuiltIn eq false&$select=id,displayName,description,isEnabled,isBuiltIn,rolePermissions' | Where-Object { $_ -and $_.isBuiltIn -eq $false })
+        if ($cr.Count) {
+            $res.Tables.Add((New-AsoTable 'customroles' 'Custom Entra ID roles' @((New-AsoCol Role 'Role'), (New-AsoCol Enabled 'Enabled'), (New-AsoCol Assigned 'Assignments' number), (New-AsoCol Permissions 'Permissions'), (New-AsoCol Description 'Description')) @(
+                        $cr | ForEach-Object { $id = [string]$_.id; [pscustomobject]@{ Role = [string]$_.displayName; Enabled = $(if ($_.isEnabled -eq $false) { 'No' } else { 'Yes' }); Assigned = @(@($ctx.active) + @($ctx.eligible) | Where-Object { [string]$_.roleDefinitionId -eq $id }).Count; Permissions = (@(@($_.rolePermissions) | ForEach-Object { @($_.allowedResourceActions) } | Select-Object -First 25) -join ', '); Description = [string]$_.description } } | Sort-Object Role)))
+        }
+        $res.Kpis.Add((New-AsoKpi 'customRoles' 'Custom Entra ID roles' $cr.Count 'info'))
+    }
     $res
 }

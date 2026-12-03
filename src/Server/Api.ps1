@@ -717,6 +717,21 @@ function Get-AsoDrillDefs {
         tsDriftApps   = @{ Title = 'App settings that differ from the baseline'; R = 'TenantSettings'; T = 'settings'; F = { $_.Status -eq 'Drift' -and (Get-AsoCategory 'TenantSettings' ([string]$_.Area)).Sub -eq 'Apps' }; C = 'Area', 'Setting', 'Severity', 'Current', 'Expected' }
         tsDriftData   = @{ Title = 'SharePoint / email settings that differ from the baseline'; R = 'TenantSettings'; T = 'settings'; F = { $_.Status -eq 'Drift' -and (Get-AsoCategory 'TenantSettings' ([string]$_.Area)).Sub -eq 'Data' }; C = 'Area', 'Setting', 'Severity', 'Current', 'Expected' }
         caGaps        = @{ Title = 'Conditional Access gaps'; R = 'ConditionalAccess'; T = 'gaps'; F = { $_.Status -eq 'Gap' -and $_.Severity -ne 'Info' }; C = 'Check', 'Severity', 'Status', 'Detail' }
+        usersNoMfa    = @{ Title = 'Licensed users without MFA'; R = 'UsersInventory'; T = 'users'; F = { $_.Type -eq 'Member' -and $_.Enabled -and $_.Mfa -eq 'No' -and [int]$_.LicenceCount -gt 0 }; C = 'Name', 'Upn', 'Licences', 'DefaultMethod', 'LastSignIn' }
+        riskyUsers    = @{ Title = 'Risky users (Entra ID Protection)'; R = 'UsersInventory'; T = 'riskyusers'; F = { $true }; C = 'User', 'Name', 'RiskLevel', 'RiskState', 'Updated' }
+        disabledLicensed = @{ Title = 'Disabled users that still hold licences'; R = 'UsersInventory'; T = 'users'; F = { -not $_.Enabled -and [int]$_.LicenceCount -gt 0 }; C = 'Name', 'Upn', 'Licences', 'LastSignIn' }
+        pimGaps       = @{ Title = 'Privileged roles with weak PIM activation settings'; R = 'Roles'; T = 'pimsettings'; F = { $_.Status -eq 'Gap' }; C = 'Role', 'MaxActivation', 'OnActivation', 'Approval', 'Gaps' }
+        guestsInactive = @{ Title = 'Inactive guest users'; R = 'Guests'; T = 'guests'; F = { $_.Inactive }; C = 'Name', 'Mail', 'Domain', 'LastSignIn', 'Groups', 'Teams' }
+        guestsPrivileged = @{ Title = 'Guests with admin roles or in role-assignable groups'; R = 'Guests'; T = 'guests'; F = { $_.Privileged }; C = 'Name', 'Mail', 'Roles', 'GroupNames' }
+        unassignedPolicies = @{ Title = 'Intune policies that are not assigned'; R = 'IntuneConfig'; T = 'policies'; F = { $_.Assigned -eq 'No' }; C = 'Name', 'Type', 'Platform', 'LastModified' }
+        appFailures   = @{ Title = 'Intune apps failing to install'; R = 'IntuneConfig'; T = 'apps'; F = { [int]$_.Failed -gt 0 }; C = 'App', 'Type', 'Version', 'Failed', 'Installed' }
+        notOnboarded  = @{ Title = 'Devices not onboarded to Defender for Endpoint'; R = 'Defender'; T = 'onboarding'; F = { $_.Onboarding -and $_.Onboarding -ne 'Onboarded' }; C = 'Device', 'Platform', 'Onboarding', 'LastSeen' }
+        mdeIndicators = @{ Title = 'Defender for Endpoint custom indicators'; R = 'Defender'; T = 'indicators'; F = { $true }; C = 'Type', 'Value', 'Action', 'Title', 'Expires' }
+        externalForwarding = @{ Title = 'E-mail forwarded to external addresses (mailboxes and inbox rules)'; R = 'Exchange'; T = 'forwarding'; F = { $_.External -eq 'External' -and $_.Enabled -eq 'Yes' }; C = 'Mailbox', 'Source', 'Rule', 'ForwardsTo', 'KeepCopy' }
+        mdoGaps       = @{ Title = 'E-mail protection settings below the ALSO recommendation'; R = 'Exchange'; T = 'mdo'; F = { $_.Status -eq 'Gap' }; C = 'Area', 'Setting', 'Current', 'Recommended' }
+        sharedSignIn  = @{ Title = 'Shared mailboxes whose account can sign in'; R = 'Exchange'; T = 'mailboxes'; F = { $_.SignInEnabled -eq 'Yes' }; C = 'Mailbox', 'Address', 'Type' }
+        dlpNotEnforced = @{ Title = 'DLP policies that are not enforced'; R = 'Purview'; T = 'dlp'; F = { $_.Mode -ne 'Enforced' }; C = 'Policy', 'Mode', 'Exchange', 'SharePoint', 'OneDrive', 'Teams' }
+        teamsInactive = @{ Title = 'Inactive Microsoft Teams'; R = 'SitesGroups'; T = 'teams'; F = { $_.Flags -match 'Inactive' }; C = 'Team', 'Owners', 'ActiveUsers', 'LastActivity', 'DaysInactive' }
     }
 }
 function Select-AsoDrillRows($Def, $Result, [string]$Sub = '') {

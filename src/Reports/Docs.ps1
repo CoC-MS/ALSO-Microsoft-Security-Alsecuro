@@ -230,6 +230,43 @@ function Get-AsoConfigDocData {
         }
     }
 
+    # --- Exchange Online / Defender for Office 365, Purview, Defender for Endpoint (from the latest report results; no extra sign-in) ---
+    $resTable = { param($R, [string]$TableId, [string[]]$Keys, [string[]]$Heads, [int]$Max = 400)
+        $tb = @($R.Tables | Where-Object { $_.Id -eq $TableId })[0]; if (-not $tb -or -not @($tb.Rows).Count) { return $false }
+        $b.Add(@{ t = 'table'; cols = $Heads; rows = @(@($tb.Rows) | Select-Object -First $Max | ForEach-Object { $row = $_; , @($Keys | ForEach-Object { [string]$row.$_ }) }) })
+        if (@($tb.Rows).Count -gt $Max) { $b.Add(@{ t = 'p'; x = "First $Max of $(@($tb.Rows).Count) rows." }) }
+        $true }
+    $resIntro = { param($R, [string]$Title, [string]$Missing)
+        $b.Add(@{ t = 'h1'; x = $Title })
+        if (-not $R) { $b.Add(@{ t = 'p'; x = $Missing }); return $false }
+        if ($R.Status -eq 'Unavailable') { $b.Add(@{ t = 'p'; x = ((@($R.Notes) | Select-Object -First 2) -join ' ') }); return $false }
+        $b.Add(@{ t = 'p'; x = "From the report of $(([datetime]$R.GeneratedUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm'))." }); $true }
+    & $say 'Exchange Online and Defender for Office 365...'
+    $exR = Get-AsoResult $Tenant.TenantId 'Exchange'
+    if (& $resIntro $exR 'Exchange Online and Defender for Office 365' 'Run the "Exchange Online & Defender for Office 365" report (needs the Purview / Exchange sign-in) to include this section.') {
+        $b.Add(@{ t = 'h2'; x = 'E-mail protection (anti-spam, anti-phishing, anti-malware, Safe Links, Safe Attachments)' }); [void](& $resTable $exR 'mdo' @('Area', 'Setting', 'Current', 'Recommended', 'Status') @('Area', 'Setting', 'Current value', 'ALSO recommendation', 'Status'))
+        $b.Add(@{ t = 'h2'; x = 'Mail flow rules, connectors and remote domains' }); if (-not (& $resTable $exR 'mailflow' @('Kind', 'Name', 'State', 'Detail') @('Kind', 'Name', 'State', 'Detail'))) { $b.Add(@{ t = 'p'; x = 'None.' }) }
+        $b.Add(@{ t = 'h2'; x = 'DKIM' }); [void](& $resTable $exR 'dkim' @('Domain', 'Dkim', 'Selector1') @('Domain', 'DKIM', 'Selector 1 CNAME'))
+        $b.Add(@{ t = 'h2'; x = 'Forwarding' }); if (-not (& $resTable $exR 'forwarding' @('Mailbox', 'Source', 'Rule', 'ForwardsTo', 'External') @('Mailbox', 'Source', 'Inbox rule', 'Forwards to', 'Where'))) { $b.Add(@{ t = 'p'; x = 'No mailbox or inbox rule forwards e-mail.' }) }
+        $count++
+    }
+    & $say 'Purview...'
+    $pvR = Get-AsoResult $Tenant.TenantId 'Purview'
+    if (& $resIntro $pvR 'Microsoft Purview' 'Run the "Purview" report (needs the Purview sign-in) to include this section.') {
+        [void](& $resTable $pvR 'purviewsummary' @('Area', 'State') @('Area', 'State'))
+        $b.Add(@{ t = 'h2'; x = 'Sensitivity labels' }); if (-not (& $resTable $pvR 'labels' @('Label', 'Scope', 'Encryption', 'Published') @('Label', 'Applies to', 'Encrypts', 'Published'))) { $b.Add(@{ t = 'p'; x = 'None.' }) }
+        $b.Add(@{ t = 'h2'; x = 'Label policies' }); if (-not (& $resTable $pvR 'labelpolicies' @('Policy', 'Labels', 'Users', 'Mandatory', 'DefaultLabel') @('Policy', 'Labels', 'Users', 'Mandatory', 'Default label'))) { $b.Add(@{ t = 'p'; x = 'None.' }) }
+        $b.Add(@{ t = 'h2'; x = 'Data loss prevention' }); if (-not (& $resTable $pvR 'dlp' @('Policy', 'Mode', 'Exchange', 'SharePoint', 'OneDrive', 'Teams', 'Devices') @('Policy', 'Mode', 'Exchange', 'SharePoint', 'OneDrive', 'Teams', 'Devices'))) { $b.Add(@{ t = 'p'; x = 'None.' }) }
+        $b.Add(@{ t = 'h2'; x = 'Retention' }); if (-not (& $resTable $pvR 'retention' @('Policy', 'Duration', 'Action', 'Exchange', 'SharePoint', 'OneDrive', 'Teams') @('Policy', 'Keep for', 'Then', 'Exchange', 'SharePoint', 'OneDrive', 'Teams'))) { $b.Add(@{ t = 'p'; x = 'None.' }) }
+        $count++
+    }
+    $mdR = Get-AsoResult $Tenant.TenantId 'Defender'
+    if ($mdR -and $mdR.Status -ne 'Unavailable' -and @($mdR.Tables | Where-Object { $_.Id -eq 'indicators' }).Count) {
+        $b.Add(@{ t = 'h1'; x = 'Defender for Endpoint custom indicators' })
+        if (-not (& $resTable $mdR 'indicators' @('Type', 'Value', 'Action', 'Severity', 'Title', 'Expires') @('Type', 'Value', 'Action', 'Severity', 'Title', 'Expires') 2000)) { $b.Add(@{ t = 'p'; x = 'No custom indicators.' }) }
+        $count++
+    }
+
     # --- Azure: subscriptions, Defender for Cloud and the result of every baseline control (47 controls) ---
     $azc = Get-AsoCustomer $Tenant.TenantId
     $azDir = Join-Path (Get-AsoTenantDir $Tenant.TenantId) 'azure'

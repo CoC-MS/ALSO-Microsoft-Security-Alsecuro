@@ -129,5 +129,28 @@ function Invoke-AsoSitesGroupsAssessment {
                 (New-AsoCol Name 'Name'), (New-AsoCol Type 'Type'), (New-AsoCol Flags 'Flags' badge), (New-AsoCol Owners 'Owners'), (New-AsoCol OwnerCount 'Owner #' number), (New-AsoCol Members 'Members' number), (New-AsoCol ExternalMembers 'Guests' number),
                 (New-AsoCol Visibility 'Visibility'), (New-AsoCol LastActivity 'Last activity' date), (New-AsoCol Created 'Created' date), (New-AsoCol Dynamic 'Dynamic'), (New-AsoCol Synced 'Synced from AD')
             ) @($gRows | Sort-Object @{e = { -not $_.Flags } }, Name)))
+
+    # Microsoft Teams: activity, guests and owners per team (Teams usage report; needs Reports.Read.All)
+    if (@(Get-AsoMissingScopes -Tenant $Tenant -Needed @('Reports.Read.All')).Count) { $res.Notes.Add('The Teams activity table needs the permission "Reports.Read.All" (it is requested by the Users, licences and risk report).') }
+    else {
+        Add-AsoSafe $res 'Teams activity' {
+            $tAct = @(Get-AsoGraphCsvReport -Tenant $Tenant -Path "/reports/getTeamsTeamActivityDetail(period='D90')" | Where-Object { $_.'Is Deleted' -ne 'True' })
+            $gById = @{}; foreach ($g in $ctx.groups) { $gById[[string]$g.id] = $g }
+            $tRows = @($tAct | ForEach-Object {
+                    $g = $gById[[string]$_.'Team Id']; $own = if ($g) { @($g.owners) } else { @() }
+                    $last = $null; if ($_.'Last Activity Date') { try { $last = ([datetime]$_.'Last Activity Date').ToUniversalTime() } catch { } }
+                    $days = if ($last) { [int]($now - $last).TotalDays } else { $null }
+                    $flags = @(); if ($g -and -not $own.Count) { $flags += 'No owner' }; if ($null -eq $days -or $days -ge [int]$t.inactiveGroupDays) { $flags += 'Inactive' }; if ([int]$_.'Guests' -gt 0 -and [string]$_.'Team Type' -eq 'Public') { $flags += 'Public with guests' }
+                    [pscustomobject]@{ Team = $(if ($_.'Team Name') { [string]$_.'Team Name' } elseif ($g) { [string]$g.displayName } else { [string]$_.'Team Id' }); Visibility = [string]$_.'Team Type'; Flags = ($flags -join ', '); Owners = (@($own | ForEach-Object { if ($_.userPrincipalName) { $_.userPrincipalName } else { $_.displayName } }) -join '; ')
+                        ActiveUsers = [int]$_.'Active Users'; Guests = [int]$_.'Guests'; ActiveChannels = [int]$_.'Active Channels'; Messages = [int]$_.'Channel Messages' + [int]$_.'Post Messages' + [int]$_.'Reply Messages'; Meetings = [int]$_.'Meetings Organized'
+                        LastActivity = if ($last) { $last.ToString('yyyy-MM-dd') } else { '' }; DaysInactive = $days }
+                } | Sort-Object @{e = { -not $_.Flags } }, Team)
+            $tIn = @($tRows | Where-Object { $_.Flags -match 'Inactive' })
+            $res.Kpis.Add((New-AsoKpi 'teams' 'Teams' $tRows.Count 'info'))
+            $res.Kpis.Add((New-AsoKpi 'teamsInactive' "Inactive teams (>= $($t.inactiveGroupDays)d)" $tIn.Count $(if ($tIn.Count) { 'warn' } else { 'ok' })))
+            $res.Kpis.Add((New-AsoKpi 'teamsWithGuests' 'Teams with guests' @($tRows | Where-Object { $_.Guests -gt 0 }).Count 'info'))
+            $res.Tables.Add((New-AsoTable 'teams' 'Microsoft Teams (last 90 days)' @((New-AsoCol Team 'Team'), (New-AsoCol Visibility 'Visibility'), (New-AsoCol Flags 'Flags' badge), (New-AsoCol Owners 'Owners'), (New-AsoCol ActiveUsers 'Active users' number), (New-AsoCol Guests 'Guests' number), (New-AsoCol ActiveChannels 'Active channels' number), (New-AsoCol Messages 'Messages' number), (New-AsoCol Meetings 'Meetings' number), (New-AsoCol LastActivity 'Last activity' date), (New-AsoCol DaysInactive 'Days inactive' number)) $tRows))
+        }
+    }
     $res
 }

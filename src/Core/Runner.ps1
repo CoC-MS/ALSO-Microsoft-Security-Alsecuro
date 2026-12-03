@@ -14,6 +14,12 @@ function Get-AsoAssessmentCatalog {
         [pscustomobject]@{ Id = 'SecurityAlerts'; Title = 'Defender alerts'; Fn = 'Invoke-AsoSecurityAlertsAssessment'; Icon = 'Alerts' }
         [pscustomobject]@{ Id = 'SecureScore'; Title = 'Microsoft Secure Score'; Fn = 'Invoke-AsoSecureScoreAssessment'; Icon = 'Score' }
         [pscustomobject]@{ Id = 'Vulnerabilities'; Title = 'Vulnerabilities (Defender)'; Fn = 'Invoke-AsoVulnerabilitiesAssessment'; Icon = 'Vuln' }
+        [pscustomobject]@{ Id = 'UsersInventory'; Title = 'Users, licences & risk'; Fn = 'Invoke-AsoUsersInventoryAssessment'; Icon = 'Users' }
+        [pscustomobject]@{ Id = 'Guests'; Title = 'Guest users'; Fn = 'Invoke-AsoGuestsAssessment'; Icon = 'Users' }
+        [pscustomobject]@{ Id = 'IntuneConfig'; Title = 'Intune policies, apps & Autopilot'; Fn = 'Invoke-AsoIntuneConfigAssessment'; Icon = 'Devices' }
+        [pscustomobject]@{ Id = 'Exchange'; Title = 'Exchange Online & Defender for Office 365'; Fn = 'Invoke-AsoExchangeAssessment'; Icon = 'Mail' }
+        [pscustomobject]@{ Id = 'Purview'; Title = 'Purview (labels, DLP, retention, audit)'; Fn = 'Invoke-AsoPurviewAssessment'; Icon = 'Data' }
+        [pscustomobject]@{ Id = 'Defender'; Title = 'Defender for Endpoint (indicators, onboarding)'; Fn = 'Invoke-AsoDefenderAssessment'; Icon = 'Alerts' }
     )
 }
 
