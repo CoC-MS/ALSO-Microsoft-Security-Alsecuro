@@ -236,7 +236,7 @@ function makeTable(o) {
   }
   function changed() { if (o.onChange) { o.onChange(Object.keys(st.sel)); } }
   search.oninput = function () { st.q = search.value.toLowerCase(); draw(); };
-  var api2 = { el: wrap, set: function (rows) { st.rows = rows || []; var keep = {}; st.rows.forEach(function (r) { if (st.sel[r[o.key]]) { keep[r[o.key]] = true; } }); st.sel = keep; draw(); }, selected: function () { return Object.keys(st.sel); }, setSelected: function (ids) { st.sel = {}; ids.forEach(function (i) { st.sel[i] = true; }); draw(); }, selectedRows: function () { return st.rows.filter(function (r) { return st.sel[r[o.key]]; }); }, selectWhere: function (fn) { st.sel = {}; visible().forEach(function (r) { if (fn(r)) { st.sel[r[o.key]] = true; } }); changed(); draw(); }, selectAll: function () { visible().forEach(function (r) { st.sel[r[o.key]] = true; }); changed(); draw(); } };
+  var api2 = { el: wrap, set: function (rows) { st.rows = rows || []; var keep = {}; st.rows.forEach(function (r) { if (st.sel[r[o.key]]) { keep[r[o.key]] = true; } }); st.sel = keep; draw(); }, selected: function () { return Object.keys(st.sel); }, setSelected: function (ids) { var have = {}; st.rows.forEach(function (r) { have[r[o.key]] = true; }); st.sel = {}; ids.forEach(function (i) { if (!st.rows.length || have[i]) { st.sel[i] = true; } }); draw(); }, selectedRows: function () { return st.rows.filter(function (r) { return st.sel[r[o.key]]; }); }, selectWhere: function (fn) { st.sel = {}; visible().forEach(function (r) { if (fn(r)) { st.sel[r[o.key]] = true; } }); changed(); draw(); }, selectAll: function () { visible().forEach(function (r) { st.sel[r[o.key]] = true; }); changed(); draw(); } };
   if (o.rows) { api2.set(o.rows); } else { draw(); }
   return api2;
 }
@@ -296,6 +296,7 @@ function poll() {
   api('GET', 'state').then(function (r) {
     if (!r || r.ok === false) { S.timer = setTimeout(poll, 4000); return; }
     S.state = r; var finished = false;
+    if (r.customers) { var known = {}, gone = false; r.customers.forEach(function (c) { known[c.tenantId] = true; }); Object.keys(S.selected).forEach(function (k) { if (!known[k]) { delete S.selected[k]; gone = true; } }); if (gone) { persistSelected(); } }   // removed customers leave the selection
     (r.jobs || []).forEach(function (j) {
       if ((j.state === 'running' || j.state === 'queued')) { return; }
       if (S.seen[j.id]) { return; } S.seen[j.id] = true;
@@ -507,18 +508,6 @@ function makePlanView(o) {
 function portalLinks(tid) { return [['Entra', 'https://entra.microsoft.com/' + tid], ['Intune', 'https://intune.microsoft.com/' + tid], ['Defender', 'https://security.microsoft.com/?tid=' + tid], ['Azure', 'https://portal.azure.com/' + tid]]; }
 function portalCell(td, r) { var tid = r.tenantId; if (!tid || /^[0-9a-f-]{36}$/i.test(tid) === false) { return; } portalLinks(tid).forEach(function (p) { td.appendChild(el('a', { href: p[1], target: '_blank', rel: 'noopener noreferrer', class: 'plink', text: p[0], onclick: function (e) { e.stopPropagation(); } })); }); }
 function rowPortalCell(td, r) { if (r.portal && /^https:\/\/(entra|intune)\.microsoft\.com\//.test(r.portal)) { td.appendChild(el('a', { href: r.portal, target: '_blank', rel: 'noopener noreferrer', class: 'plink', text: 'Open in portal', onclick: function (e) { e.stopPropagation(); } })); } }
-function showConsentLinks(ids) {
-  api('GET', 'apps/consent?tenants=' + encodeURIComponent(ids.join(','))).then(function (r) {
-    if (!r || r.ok === false) { toast((r && r.error) || 'Could not build the links.', true); return; }
-    if (!r.registered) { toast('Register the ALSecuro apps first (Security page).', true); return; }
-    var ov = el('div', { class: 'modal' }); var box = el('div', { class: 'modalbox wide' }); ov.appendChild(box);
-    box.appendChild(el('h3', { text: 'Approval links' })); box.appendChild(el('p', { class: 'muted', text: 'A Global Administrator of the customer opens each link once and approves. The apps then show up in the customer\u2019s Entra admin center under Enterprise applications. GDAP customers: use Grant access instead.' }));
-    var txt = []; (r.rows || []).forEach(function (c) { txt.push('# ' + c.tenant); (c.links || []).forEach(function (l) { txt.push(l.Name + ': ' + l.Url); }); txt.push(''); });
-    var ta = el('textarea', { style: 'width:100%;height:240px;font-family:monospace;font-size:12px' }); ta.value = txt.join('\n'); box.appendChild(ta);
-    box.appendChild(el('div', { class: 'mactions' }, [btn('Copy', 'ghost', function () { ta.select(); try { document.execCommand('copy'); toast('Copied.'); } catch (e) { } }), btn('Close', 'primary', function () { ov.remove(); })]));
-    document.body.appendChild(ov);
-  });
-}
 function openReport(id, page, table) { api('POST', 'report', { tenantId: id, page: page || '' }).then(function (r) { if (r && r.ok !== false && r.url) { location.href = r.url + '#theme=' + document.documentElement.getAttribute('data-theme') + (page ? (table ? '&table=' + encodeURIComponent(table) : '') : repHashParams()); } else { toast((r && r.error) || 'No report yet.', true); } }); }   // same tab: '<- Dashboard' in the report (or Back) returns to the app
 function lastAssessedCell(td, r) {
   // data age at a glance: old data and failed refreshes are never silent (the last good data stays and is marked)
@@ -1222,7 +1211,7 @@ var pageBuilders = {
     m.appendChild(steps);
   },
   customers: function (m) {
-    m.appendChild(heading('CUSTOMERS', 'Customers', 'Select the customers the other pages work on. Sign-ins are remembered encrypted on this PC (read-only) - see Settings for exactly where.'));
+    m.appendChild(heading('CUSTOMERS', 'Customers', 'Select the customers the other pages work on. Sign-ins are remembered encrypted on this PC (read-only) - see Security info for exactly where.'));
     m.appendChild(el('div', { class: 'toolbar' }, [btn('+ Sign in to a customer', 'primary', function () { act('signin'); }), btn('Partner sign-in (GDAP import)', '', function () { act('partner'); }), btn('Connect Azure for GDAP customers', '', function () { modal('Azure for GDAP customers', 'One Azure sign-in with your PARTNER account reaches the Azure of every GDAP customer: Azure plan (CSP) subscriptions through GDAP / Admin Agents and subscriptions where your partner group has an Azure role. ALSecuro then checks every GDAP customer and shows in the Azure column who has Azure. Nothing is changed.', { ok: 'Sign in and check', cancel: 'Cancel' }).then(function (ok) { if (ok) { act('partner/azure'); } }); }), btn('Assess selected', '', function () { var s = needSel(); if (s.length) { act('assess', { tenantIds: s, skipSignedOut: true }); } }), btn('Assess all', '', function () { act('assess', { all: true, skipSignedOut: true }); }), btn('Load demo customers', '', function () { act('demo'); }), btn('Remove selected', 'danger', function () { var s = needSel(); if (s.length) { act('remove', { tenantIds: s }); } }), btn('Sign out everywhere', '', function () { act('signout'); })]));
     view.tbl = makeTable({ key: 'tenantId', select: 'multi', columns: CUSTCOLS, empty: 'No customers yet. Sign in to a customer, import your GDAP customers, or load the demo customers.', onChange: function (ids) { S.selected = {}; ids.forEach(function (i) { S.selected[i] = true; }); persistSelected(); updateChrome(); } });
     m.appendChild(view.tbl.el);
@@ -1315,7 +1304,7 @@ var pageBuilders = {
     m.appendChild(view.afBar); m.appendChild(view.asum); m.appendChild(view.alerts.el);
   },
   clone: function (m) {
-    m.appendChild(heading('CONFIGURATION AS CODE', 'Clone and backup', 'Copy a well configured customer (golden tenant) to other customers, or back up and restore a customer. Nothing is deleted, new Conditional Access policies are created off and Intune policies unassigned, every apply writes a restore point so it can be undone, and you see every difference before anything changes.'));
+    m.appendChild(heading('CONFIGURATION AS CODE', 'Clone & Backup', 'Copy a well configured customer (golden tenant) to other customers, or back up and restore a customer. Nothing is deleted, new Conditional Access policies are created in report-only mode and Intune policies unassigned, every apply writes a restore point so it can be undone, and you see every difference before anything changes.'));
     function big(title, text, fn) { return el('button', { class: 'bigbtn', type: 'button', onclick: fn }, [el('b', { text: title }), el('span', { text: text })]); }
     m.appendChild(el('div', { class: 'bigbtns' }, [
       big('1  Create golden tenant', 'Pick ONE well configured customer and save a portable snapshot of its configuration (read-only).', function () { openGoldenWizard(); }),
@@ -1360,7 +1349,7 @@ var pageBuilders = {
     view.set = card([el('p', { class: 'muted', text: 'Loading...' })]); m.appendChild(view.set);
     view.src = makeTable({ key: 'Id', search: false, columns: [{ k: 'Name', l: 'Policy repository (GitHub)' }, { k: 'Repo', l: 'Repository' }, { k: 'Type', l: 'Type' }, { k: 'Commit', l: 'Commit' }, { k: 'Cached', l: 'Cached' }] });
     view.sinfo = el('span', { class: 'muted' });
-    m.appendChild(el('h2', { text: 'Policy repositories and licensing guides (one-way sync from GitHub)' })); m.appendChild(view.src.el); m.appendChild(el('div', { class: 'toolbar', style: 'margin-top:8px' }, [btn('Check for updates now', 'primary', function () { act('sync', { force: true }); }), view.sinfo]));
+    m.appendChild(el('h2', { text: 'Policy repositories and licensing guides (one-way sync from GitHub)' })); m.appendChild(view.src.el); m.appendChild(el('div', { class: 'toolbar', style: 'margin-top:8px' }, [btn('Sync policies now', 'primary', function () { act('sync', { force: true }); }), view.sinfo]));
     var log = el('pre', { class: 'log', id: 'logbox' }); S.logPos = 0; m.appendChild(el('h2', { text: 'Activity log' })); m.appendChild(log);
   }
 };
@@ -1428,7 +1417,7 @@ var pageRefresh = {
     api('GET', 'settings').then(function (r) {
       if (!view.set) { return; } view.set.textContent = '';
       var ap = r.apps || {}; view.set.appendChild(el('div', { class: 'kv' }, [el('b', { text: 'Version' }), el('span', { text: 'ALSecuro ' + (r.version || '') }), el('b', { text: 'Data folder' }), el('span', { text: r.dataDir }), el('b', { text: 'PowerShell' }), el('span', { text: r.pwsh })]));
-      var upInfo = el('span', { class: 'muted' }), upBtn = btn('Check for updates', '', function () {
+      var upInfo = el('span', { class: 'muted' }), upBtn = btn('Check for app update', '', function () {
         upBtn.disabled = true; upInfo.textContent = ' Checking...';
         api('GET', 'update?force=1').then(function (u) { upBtn.disabled = false; var i = (u && u.info) || {}; upInfo.textContent = '';
           if (i.available) { upInfo.appendChild(document.createTextNode(' ALSecuro ' + i.latest + ' is available' + (i.notes ? ' - ' + i.notes : '') + '. ')); upInfo.appendChild(btn('Update now', 'sm primary', function () { startAppUpdate(i); })); }
@@ -1560,10 +1549,11 @@ function wzResultTable(rows) {
   return t;
 }
 function wzCounts(rows) { var c = {}; (rows || []).forEach(function (r) { c[r.outcome] = (c[r.outcome] || 0) + 1; }); return Object.keys(c).map(function (k) { return c[k] + ' ' + k.toLowerCase(); }).join(', '); }
-function wzCustomerStep(sh, W, next) {
-  sh.body.appendChild(el('h4', { text: 'Which customers?' })); sh.body.appendChild(el('p', { class: 'muted', text: 'Tick the customers. Nothing changes in a tenant until you press the final Deploy / Undo button.' }));
+function wzCustomerStep(sh, W, next, hint) {
+  sh.body.appendChild(el('h4', { text: 'Which customers?' })); sh.body.appendChild(el('p', { class: 'muted', text: hint || 'Tick the customers. Nothing changes in a tenant until you confirm the last step.' }));
   var q = el('input', { type: 'text', placeholder: 'Search customers...', style: 'width:100%;margin:6px 0' }); sh.body.appendChild(q);
   var list = el('div', { class: 'pickerlist' }); var rows = customerRows(); var items = [];
+  Object.keys(W.cust).forEach(function (k) { if (!rows.some(function (c) { return c.tenantId === k; })) { delete W.cust[k]; } });   // removed customers never stay ticked
   rows.forEach(function (c) {
     var cb = el('input', { type: 'checkbox' }); cb.checked = !!W.cust[c.tenantId]; cb.onchange = function () { W.cust[c.tenantId] = cb.checked; upd(); };
     var row = el('label', { class: 'pickrow' }, [cb, el('span', { text: c.name }), el('span', { class: 'muted', text: '  ' + (c.domain || '') }), el('span', { class: 'badge', text: c.session || '' })]);
@@ -1963,14 +1953,14 @@ function openDeployWizard(opts) {
   }
   function dCheck() {
     var fixes = W.mode === 'fixes';
-    sh.body.appendChild(el('h4', { text: fixes ? 'Building the fix plan' : 'Reading the customers' }));
+    sh.body.appendChild(el('h4', { text: fixes ? 'Building the remediation plan' : 'Reading the customers' }));
     sh.body.appendChild(el('p', { class: 'muted', text: fixes ? 'ALSecuro turns the assessment findings of ' + chosen().length + ' customer(s) into a list of fixes. Nothing is changed.' : 'ALSecuro compares ' + chosen().length + ' customer(s) with the ALSO templates. This only reads - nothing is changed.' }));
     var bar = el('div', { class: 'wzbar' }, [el('div', { class: 'wzfill' })]); sh.body.appendChild(bar); var fillEl = bar.firstChild; fillEl.style.width = '8%';
     sh.busy = true; sh.nav(prev('check'), null); var t0 = Date.now(); sh.setStatus('Starting...', 'busy');
     S.lastConsentMsg = '';
     function fail(msg) { sh.busy = false; if (S.lastConsentMsg) { msg = S.lastConsentMsg; S.lastConsentMsg = ''; } sh.setStatus(msg, 'warn'); sh.nav(prev('check'), function () { go('check'); }, 'Try again'); }
     if (fixes) {
-      api('POST', 'fix/build', { tenantIds: chosen() }).then(function (r) { sh.busy = false; if (!r || r.ok === false) { fail((r && r.error) || 'The fix plan could not be built.'); return; } W.rows = r.rows || []; sh.setStatus(''); go('review'); });
+      api('POST', 'fix/build', { tenantIds: chosen() }).then(function (r) { sh.busy = false; if (!r || r.ok === false) { fail((r && r.error) || 'The remediation plan could not be built.'); return; } W.rows = r.rows || []; sh.setStatus(''); go('review'); });
       return;
     }
     var req = { tenantIds: chosen() };
@@ -2284,7 +2274,7 @@ function openDeleteWizard() {
     sh.body.appendChild(el('h4', { text: 'Choose what to delete or change' })); if (!W.pvWarmed) { W.pvWarmed = true; api('POST', 'purview/warm', { tenantIds: chosen() }); }
     sh.body.appendChild(el('p', { class: 'muted', text: 'Each tab lists what is really in the tenant - ALSO templates or not. A tab is read when you open it.' }));
     var tabs = el('div', { class: 'ptabs' }), area = el('div'); sh.body.appendChild(tabs); sh.body.appendChild(area);
-    var nb = sh.nav(function () { go('customers'); }, function () { var pvT = {}; splitSel().purview.forEach(function (x) { pvT[x.tenantId] = 1; }); if (Object.keys(pvT).length > 1) { toast('Purview objects are deleted for one customer at a time (this cannot be undone). Tick the Purview items of one customer.', true); return; } go('preview'); }, 'Next: preview', true);
+    var nb = sh.nav(function () { go('customers'); }, function () { var pvT = {}; splitSel().purview.forEach(function (x) { pvT[x.tenantId] = 1; }); if (Object.keys(pvT).length > 1) { toast('Purview objects are deleted for one customer at a time (this cannot be undone). Tick the Purview items of one customer.', true); return; } W.preview = null; go('preview'); }, 'Next: preview', true);
     function counter() { return (W.rows[W.cur] || []).length; }
     function updNext() { var n = totalSel(); nb.textContent = n ? 'Next: preview (' + n + ' selected)' : 'Next: preview'; nb.disabled = !n; }
     function drawTabs() { tabs.textContent = ''; SECTIONS.forEach(function (x) { var n = W.selBy[x[0]] ? W.selBy[x[0]].length : 0; var b = el('button', { class: 'ptab' + (W.cur === x[0] ? ' on' : ''), type: 'button', text: x[1] + (W.loaded[x[0]] === 'done' && x[0] !== 'Settings' ? ' (' + (W.rows[x[0]] || []).length + ')' : '') + (n ? '  ✓' + n : '') }); b.onclick = function () { W.cur = x[0]; drawTabs(); drawArea(); }; tabs.appendChild(b); }); }
@@ -2542,6 +2532,7 @@ function openCompareWizard(mode) {
     api('GET', 'backups?tenant=' + encodeURIComponent(W.tenant)).then(function (r) { if (!sh.alive()) { return; } var b = r.backups || []; tb.set(b); if (b.length) { tb.setSelected([W.backup || b[0].id]); nb.disabled = false; } });
   }
   function dCompare() {
+    W.sel = []; W.preview = null;   // a new comparison: nothing from an earlier one (other customers) may stay ticked
     sh.body.appendChild(el('h4', { text: 'Comparing' })); sh.body.appendChild(el('p', { class: 'muted', text: 'Reading ' + chosen().length + ' customer(s) (read-only) and comparing with ' + (restore ? 'the backup' : '"' + W.goldenName + '"') + '. Microsoft may ask for a read permission the first time.' })); sh.nav(null, null);
     var body = restore ? { tenantIds: [W.tenant], file: W.backup } : { tenantIds: chosen(), golden: W.golden };
     wzRun(sh, restore ? 'Compare backup with live' : 'Compare with golden', 'Comparing', restore ? 'backup/compare' : 'clone/compare', body, function (job) {
@@ -2574,7 +2565,7 @@ function openCompareWizard(mode) {
   }
   function dResult() {
     var r = W.result || { rows: [] }, failed = r.rows.filter(function (x) { return x.outcome === 'Failed'; }).length;
-    sh.body.appendChild(el('h4', { text: 'Done' })); sh.body.appendChild(note((failed ? failed + ' item(s) failed.  ' : '') + '(' + wzCounts(r.rows) + ')' + '  Changed your mind? Use Undo on the Clone and backup page.', failed ? 'warn' : 'ok'));
+    sh.body.appendChild(el('h4', { text: 'Done' })); sh.body.appendChild(note((failed ? failed + ' item(s) failed.  ' : '') + '(' + wzCounts(r.rows) + ')' + '  Changed your mind? Use Undo on the Clone & Backup page (or Remediation / Deployment > Undo / Delete).', failed ? 'warn' : 'ok'));
     if (r.job && r.job.state === 'failed') { sh.body.appendChild(note('The job reported an error: ' + r.job.error, 'warn')); }
     sh.body.appendChild(wzResultTable(r.rows).el); sh.nav(null, function () { sh.close(); }, 'Close', false, 'Close'); sh.foot.firstChild.style.display = 'none'; sh.setStatus('');
   }
@@ -2588,7 +2579,7 @@ function openBackupWizard() {
   var sh = wzShell('Back up customer configuration'); var STEPS = [['location', 'Location'], ['customers', 'Customers'], ['backup', 'Back up'], ['result', 'Result']];
   function go(n) { cur = n; draw(); }
   function draw() { sh.steps = STEPS; sh.idx = STEPS.map(function (x) { return x[0]; }).indexOf(cur); sh.drawHead(); sh.body.textContent = ''; ({ location: function () { wzLocationStep(sh, W, function () { go('customers'); }); }, customers: dCusts, backup: dBackup, result: dResult })[cur](); }
-  function dCusts() { wzCustomerStep(sh, W, function () { go('backup'); }); sh.foot.insertBefore(btn('Back', '', function () { go('location'); }), sh.foot.lastChild); sh.body.insertBefore(el('p', { class: 'muted', text: 'Backups are read-only copies; nothing changes in the customer tenants.' }), sh.body.children[1]); }
+  function dCusts() { wzCustomerStep(sh, W, function () { go('backup'); }, 'Tick the customers to back up. A backup only reads the tenant; nothing changes.'); sh.foot.insertBefore(btn('Back', '', function () { go('location'); }), sh.foot.lastChild); sh.body.insertBefore(el('p', { class: 'muted', text: 'Backups are read-only copies; nothing changes in the customer tenants.' }), sh.body.children[1]); }
   function dBackup() {
     var ids = Object.keys(W.cust).filter(function (k) { return W.cust[k]; });
     sh.body.appendChild(el('h4', { text: 'Backing up ' + ids.length + ' customer(s)' })); sh.body.appendChild(el('p', { class: 'muted', text: 'Read-only. Customers that are not signed in are skipped - sign in on the Customers page first.' })); sh.nav(null, null);

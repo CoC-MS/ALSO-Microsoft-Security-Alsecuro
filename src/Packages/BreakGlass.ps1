@@ -94,7 +94,7 @@ function Invoke-AsoBreakGlassSetup {
         }
     } catch { $rows.Add((& $mk 'BreakGlass' 'Break-glass setup' 'Failed' (Get-AsoErrText $_))) }
     finally {
-        if (-not $WhatIf -and $rp.created.Count) { $f = Join-Path (Get-AsoBackupDir $Tenant) "restorepoint-$ts.json"; Save-AsoJson -Object $rp -Path $f -Depth 20 }
+        if (-not $WhatIf -and $rp.created.Count) { $f = New-AsoRestorePointPath $Tenant; Save-AsoJson -Object $rp -Path $f -Depth 20 }
     }
     $rows.ToArray()
 }

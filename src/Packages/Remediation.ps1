@@ -16,7 +16,7 @@ function Get-AsoPackagePolicyPreview {
     <# Names of the policies in the licence-appropriate ALSO package that an action would deploy (no tenant calls). #>
     param($Tenant, $Action)
     $profile = Get-AsoTenantProfileFromResult $Tenant
-    if (-not $profile) { return [pscustomobject]@{ Available = $false; Tier = ''; Names = @(); Note = 'Run "Detect licences" for this customer to see which package fits.' } }
+    if (-not $profile) { return [pscustomobject]@{ Available = $false; Tier = ''; Names = @(); Note = 'Run an assessment for this customer to see which package fits.' } }
     $f = Get-AsoPackageFamily ([string]$Action.family); if (-not $f) { return [pscustomobject]@{ Available = $false; Tier = ''; Names = @(); Note = 'Unknown package family.' } }
     $rec = Resolve-AsoPackageTier -Family $f -Profile $profile
     if (-not $rec.Eligible -or -not $rec.Tier) { return [pscustomobject]@{ Available = $false; Tier = ''; Names = @(); Note = "Not covered by this tenant's licence ($($rec.Reason))." } }

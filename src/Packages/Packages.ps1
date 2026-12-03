@@ -11,10 +11,15 @@ function Read-AsoJsonAuto([string]$Path) {
     $txt | ConvertFrom-Json
 }
 
+function Test-AsoAnyPolicyCached {
+    # true when at least one policy repository was downloaded before (so 'cached policies in use' is true)
+    foreach ($src in @(Get-AsoPolicySources)) { try { if (Get-AsoSourceContent $src) { return $true } } catch { } }
+    $false
+}
 function Get-AsoPackageRoot($Family, [string]$Tier) {
     $src = Get-AsoPolicySources | Where-Object { $_.id -eq $Family.source } | Select-Object -First 1
     $content = if ($src) { Get-AsoSourceContent $src } else { $null }
-    if (-not $content) { throw "Policy repository for '$($Family.title)' is not downloaded yet (auto-sync runs at start; use 'Check for updates' if offline at first start)." }
+    if (-not $content) { throw "Policy repository for '$($Family.title)' is not downloaded yet (auto-sync runs at start; use 'Sync policies now' on the Settings page if you were offline at the first start)." }
     $rel = [string]$Family.tiers.$Tier; if (-not $rel) { throw "Unknown tier '$Tier' for $($Family.id)." }
     $p = Join-Path $content $rel
     if (-not (Test-Path $p)) { throw "Package folder '$rel' not found in the synced repository." }

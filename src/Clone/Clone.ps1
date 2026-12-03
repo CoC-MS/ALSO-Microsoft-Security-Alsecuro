@@ -146,6 +146,12 @@ function ConvertTo-AsoSnapshotProps {
 function Get-AsoInventoryTypes { @((Read-AsoJson (Join-Path (Get-AsoRoot) 'config/tenant-inventory.json')).types) }   # what the Delete window can list and delete
 function Get-AsoInventoryType([string]$Id) { Get-AsoInventoryTypes | Where-Object { $_.id -eq $Id } | Select-Object -First 1 }
 function Get-AsoInventoryBase($T) { ([string]$T.list -split '\?')[0] }
+function New-AsoRestorePointPath($Tenant, [string]$Suffix = '') {
+    <# A restore-point file name that is never reused: two applies for the same customer in the same second (for example Conditional Access, then Windows) must not overwrite each other's Undo data. #>
+    $dir = Get-AsoBackupDir $Tenant; $stamp = (Get-Date).ToString('yyyyMMdd-HHmmss'); $n = 0
+    do { $f = Join-Path $dir ("restorepoint-{0}{1}{2}.json" -f $stamp, $(if ($n) { "-$n" } else { '' }), $(if ($Suffix) { "-$Suffix" } else { '' })); $n++ } while (Test-Path -LiteralPath $f)
+    $f
+}
 function Get-AsoPutWholeBody {
     <# For APIs that only take PUT with the whole object (deviceRegistrationPolicy): the current values of every required property, with the changed ones laid over (one level deep). #>
     param($Current, [string[]]$Props, $Overlay)
@@ -733,7 +739,7 @@ function Invoke-AsoCloneApply {
         }
     } finally {
         if (-not $WhatIf -and ($rp.created.Count -or $rp.updated.Count)) {
-            $rpFile = Join-Path (Get-AsoBackupDir $Tenant) "restorepoint-$ts.json"
+            $rpFile = New-AsoRestorePointPath $Tenant
             Save-AsoJson -Object $rp -Path $rpFile -Depth 40; Write-AsoLog "Restore point saved: $rpFile"
             $results | Add-Member -NotePropertyName RestorePoint -NotePropertyValue $rpFile -Force -ErrorAction SilentlyContinue
         }

@@ -178,10 +178,10 @@ function Start-AsoSyncJob([bool]$Force) {
     Add-AsoWebJob -Name 'Check for policy updates' -Arguments @{ Force = $f } -Script { Invoke-AsoAutoSync -Force:([bool]$AsoArgs.Force) -OnProgress { param($m) Send-AsoMessage $m } } -OnDone { param($s)
         $sum = @($s.Output | Where-Object { $_.PSObject.Properties['Checked'] }) | Select-Object -First 1; $when = (Get-Date).ToString('HH:mm')
         if ($sum) { if ($sum.Updated -gt 0 -or $Force) { $script:PolicyUpdates = @() }; if (@($sum.Available).Count) { $script:PolicyUpdates = @($sum.Available) } elseif ($sum.Updated) { $script:PolicyUpdates = @() } }
-        if ($s.Failed -or -not $sum) { $script:SyncText = "Policies: could not check ($when) - using cached copy"; return 'Could not reach GitHub - cached policies in use.' }
+        if ($s.Failed -or -not $sum) { $script:SyncText = "Policies: could not check ($when) - $(if (Test-AsoAnyPolicyCached) { 'using cached copy' } else { 'nothing downloaded yet' })"; return $(if (Test-AsoAnyPolicyCached) { 'Could not reach GitHub - cached policies in use.' } else { 'Could not reach GitHub - no policies downloaded yet; deployment is possible after a successful sync.' }) }
         elseif (@($sum.Available).Count) { $script:SyncText = "Policies: update available for $(@($sum.Available).Count) repo(s) ($when)"; return 'Policy updates are available on GitHub.' }
         elseif ($sum.Updated) { $script:SyncText = "Policies: $($sum.Updated) repo(s) updated at $when ($($sum.Added) new, $($sum.Changed) changed files)"; return ($sum.Messages -join ' | ') }
-        elseif ($sum.Failed -gt 0 -and $sum.Checked -eq 0) { $script:SyncText = "Policies: GitHub not reachable ($when) - using cached copy"; return 'Could not reach GitHub - cached policies in use.' }
+        elseif ($sum.Failed -gt 0 -and $sum.Checked -eq 0) { $script:SyncText = "Policies: GitHub not reachable ($when) - $(if (Test-AsoAnyPolicyCached) { 'using cached copy' } else { 'nothing downloaded yet' })"; return $(if (Test-AsoAnyPolicyCached) { 'Could not reach GitHub - cached policies in use.' } else { 'Could not reach GitHub - no policies downloaded yet; deployment is possible after a successful sync.' }) }
         else { $script:SyncText = "Policies: up to date ($when)" + $(if ($sum.Failed) { ", $($sum.Failed) repo(s) unreachable" } else { '' }); return '' } }
 }
 
@@ -551,7 +551,7 @@ function Api-Security {
     @{
         ok = $true; dataDir = $d; remember = $remember; canRemember = [bool]$IsWindows; locations = $locs
         memoryOnly = @('Access tokens (about 1 hour, never written to disk)', 'Azure READ access is derived from the remembered read-only customer sign-in when Azure and Microsoft 365 use the same ALSecuro app (Azure grants access by the signed-in user''s Azure roles - there is no separate read-only Azure permission)', 'Write-access sign-ins used to deploy policies (never stored, ask again each session)', 'Azure management sign-ins (never stored; when the Azure audit window opens, its short-lived tokens are handed over in a file in the locked data folder\tokens that the window deletes within seconds)')
-        leaves = @('login.microsoftonline.com - Microsoft sign-in', 'graph.microsoft.com - reading (and, only when you deploy, changing) customer tenant settings', 'management.azure.com - Azure subscriptions and the Azure baseline (only if you run it)', 'github.com / codeload.github.com - one-way download of ALSO policies and licensing guides (nothing is uploaded)', 'DNS queries for the verified domains of your customers - email authentication (SPF / DMARC / DKIM) checks', 'github.com (PowerShell releases) - only if you let the tool install PowerShell 7 for your user (Start.cmd or the Deep scan page)')
+        leaves = @('login.microsoftonline.com - Microsoft sign-in', 'graph.microsoft.com - reading (and, only when you deploy, changing) customer tenant settings', 'management.azure.com - Azure subscriptions and the Azure baseline (only if you run it)', 'github.com / codeload.github.com - one-way download of ALSO policies and licensing guides (nothing is uploaded)', 'DNS queries for the verified domains of your customers - email authentication (SPF / DMARC / DKIM) checks', 'github.com (PowerShell releases) - only if you let the tool install PowerShell 7 for your user (Start.cmd only)')
         network = 'The console listens on 127.0.0.1 only (this computer), on a random port, protected by a one-time secret; it stops after 30 idle minutes.'
         scopes = @($script:AsoBaseScopes); sectionScopes = @($script:AsoSectionScopes.Keys | Sort-Object | ForEach-Object { [pscustomobject]@{ section = (Get-AsoSectionTitle $_); scopes = @($script:AsoSectionScopes[$_]) } }); writeScopes = @($script:AsoWriteScopeByType.Keys | Sort-Object | ForEach-Object { [pscustomobject]@{ type = $_; scopes = @($script:AsoWriteScopeByType[$_]) } }); apps = (Get-AsoAppStatus)
     }
@@ -933,7 +933,7 @@ function Api-DocsBuild($Body) {
                 try { Export-AsoConfigDocument -Tenant $t -OnProgress { param($m) Send-AsoMessage $m } }
                 catch { Send-AsoMessage "$($t.DisplayName): not documented - $($_.Exception.Message)"; [pscustomobject]@{ DocFailed = [string]$t.DisplayName } }   # one customer's error does not stop the others
             }
-            Stop-AsoDemo } -OnDone { param($s) $n = @($s.Output | Where-Object { $_.PSObject.Properties['Docx'] }).Count; $bad = @($s.Output | Where-Object { $_.PSObject.Properties['DocFailed'] } | ForEach-Object { $_.DocFailed }); "$n document(s) created - see the Documentation tab.$(if ($bad.Count) { " Not documented: $($bad -join ', ') (see the job log)." })" })
+            Stop-AsoDemo } -OnDone { param($s) $n = @($s.Output | Where-Object { $_.PSObject.Properties['Docx'] }).Count; $bad = @($s.Output | Where-Object { $_.PSObject.Properties['DocFailed'] } | ForEach-Object { $_.DocFailed }); "$n document(s) created - see the Documentation page.$(if ($bad.Count) { " Not documented: $($bad -join ', ') (see the job log)." })" })
     @{ ok = $true }
 }
 
@@ -1102,7 +1102,7 @@ function Api-TSettingsApply($Body) {
                         Set-AsoPimAuthContext -Tenant $t -RoleName $role.name -RoleId $role.id -ContextId $cid -ContextName ([string]$cx.name) -Dry:([bool]$AsoArgs.Dry) -Rp $rp
                     }
                 }
-                if (-not $AsoArgs.Dry -and $rp.updated.Count) { $f = Join-Path (Get-AsoBackupDir $t) ("restorepoint-{0}.json" -f (Get-Date).ToString('yyyyMMdd-HHmmss')); Save-AsoJson -Object $rp -Path $f -Depth 20 }
+                if (-not $AsoArgs.Dry -and $rp.updated.Count) { $f = New-AsoRestorePointPath $t; Save-AsoJson -Object $rp -Path $f -Depth 20 }
             }
             Stop-AsoDemo } -OnDone { param($s) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); Format-AsoOutcomeSummary @($s.Output) 'Settings:' })
     @{ ok = $true }
@@ -1656,7 +1656,7 @@ function Api-TenantDelete($Body) {
                                     if (-not $mdeNow) { $mdeNow = @{}; foreach ($x in @(Get-AsoMdeIndicators -Tenant $t)) { $mdeNow[[string]$x.id] = $x } }
                                     $cur = $mdeNow[[string]$r.CurrentId]; if (-not $cur) { throw 'The indicator no longer exists (nothing was deleted).' }
                                     $item = [ordered]@{ type = $d.id; transport = 'mde'; name = $r.Name; id = $r.CurrentId; create = 'mde:/api/indicators'; beta = $false; restore = 'recreate'; body = (ConvertTo-AsoMdeProps -Item $cur -Mode 'Backup').Props; units = @() }
-                                    $rp.deleted += $item; if (-not $rpFile) { $rpFile = Join-Path (Get-AsoBackupDir $t) ("restorepoint-{0}.json" -f (Get-Date).ToString('yyyyMMdd-HHmmss')) }; Save-AsoJson -Object $rp -Path $rpFile -Depth 40
+                                    $rp.deleted += $item; if (-not $rpFile) { $rpFile = New-AsoRestorePointPath $t }; Save-AsoJson -Object $rp -Path $rpFile -Depth 40
                                     try { [void](Invoke-AsoMde -Tenant $t -Method DELETE -Path "/api/indicators/$($r.CurrentId)" -Write) }
                                     catch { $rp.deleted = @($rp.deleted | Where-Object { -not [object]::ReferenceEquals($_, $item) }); if ($rp.deleted.Count) { Save-AsoJson -Object $rp -Path $rpFile -Depth 40 } else { Remove-Item -LiteralPath $rpFile -Force -ErrorAction SilentlyContinue; $rpFile = '' }; throw }
                                     $o.Outcome = 'Deleted'; $o.Detail = 'Deleted (a copy is saved for Undo)'
@@ -1680,7 +1680,7 @@ function Api-TenantDelete($Body) {
                                 $item = [ordered]@{ type = $d.id; name = $r.Name; id = $r.CurrentId; create = [string]$d.create; beta = [bool]$d.beta; restore = $rest; body = $body; units = @() }
                                 $pre = ''; if ($base -eq '/users') { $pre = Remove-AsoUserFromRestrictedUnits -Tenant $t -UserId ([string]$r.CurrentId); $item.units = @($script:AsoRmauRemoved) }
                                 # the restore point is on disk BEFORE the object is deleted (a crash cannot lose the saved copy); a failed delete is taken out again
-                                $rp.deleted += $item; if (-not $rpFile) { $rpFile = Join-Path (Get-AsoBackupDir $t) ("restorepoint-{0}.json" -f (Get-Date).ToString('yyyyMMdd-HHmmss')) }; Save-AsoJson -Object $rp -Path $rpFile -Depth 40
+                                $rp.deleted += $item; if (-not $rpFile) { $rpFile = New-AsoRestorePointPath $t }; Save-AsoJson -Object $rp -Path $rpFile -Depth 40
                                 try { [void](Invoke-AsoGraph -Tenant $t -Method DELETE -Uri "$base/$($r.CurrentId)" -Write -Beta:([bool]$d.beta)) }
                                 catch {
                                     $err = Get-AsoErrText $_
@@ -1899,6 +1899,8 @@ function Api-ApplyRows($Body, [string]$Kind) {
     $caState = if ($Body.caState -eq 'report') { 'enabledForReportingButNotEnforced' } else { 'disabled' }
     $bgMap = @{}; foreach ($m in @($Body.bgMap)) { if ($m.tenantId -and (Test-AsoGuid ([string]$m.groupId)) -and $m.groupId) { $bgMap[[string]$m.tenantId] = [string]$m.groupId } }
     $sets = if ($Kind -eq 'pkg') { $script:PkgSets } else { $script:CloneSets }
+    $rows = @($rows | Where-Object { $sets.ContainsKey([string]$_.TenantId) })   # only rows of the LAST comparison: a customer that was unticked since then is never touched
+    if (-not $rows.Count) { return New-AsoErr 'The comparison is out of date - compare again, then tick what to apply.' }
     $groups = @($rows | Group-Object TenantId, Family)
     $tenants = @($rows | Group-Object TenantId | ForEach-Object { Get-AsoCustomer $_.Name })
     if (-not $dry) {
@@ -1909,7 +1911,8 @@ function Api-ApplyRows($Body, [string]$Kind) {
             $caT = @($ty | Where-Object { $_ -in 'ConditionalAccessPolicy', 'NamedLocation', 'AuthStrength', 'AuthenticationContext' }); $setT = @($ty | Where-Object { $_ -in 'AuthorizationPolicy', 'AuthMethodConfig', 'AdminConsentRequestPolicy', 'DeviceRegistration', 'SecurityDefaults', 'SharePointSettings', 'AgentLifecycle', 'TenantSetting', 'AuthorizationPolicyBeta', 'AuthMethodsPolicyRoot', 'AuthFlowsPolicy', 'AppManagementPolicy', 'DirectorySetting', 'CrossTenantDefault' })
             $intT = @($ty | Where-Object { $_ -notin $caT -and $_ -notin $setT -and $_ -match 'Intune|AppProtection|AppConfig|Autopilot|Enrollment|Script|Update|Driver|Filter|Notification|Intent|GroupPolicy' })
             $parts = @(); if ($setT.Count) { $parts += 'Tenant-wide settings are changed to the values of the source (the previous values are saved).' }
-            if ($caT.Count) { $parts += "Conditional Access policies are created $(if ($Kind -eq 'pkg' -and $caState -eq 'disabled') { 'OFF' } else { 'REPORT-ONLY' })." }
+            if ($caT.Count) { $isBackup = $Kind -ne 'pkg' -and @($rows | ForEach-Object { $sets[[string]$_.TenantId] } | Where-Object { $_ -and $_.Snapshot -and [string]$_.Snapshot.mode -eq 'Backup' }).Count
+                $parts += $(if ($isBackup) { 'Conditional Access policies are restored in the state they had in the backup (on, off or report-only).' } else { "Conditional Access policies are created $(if ($Kind -eq 'pkg' -and $caState -eq 'disabled') { 'OFF' } else { 'REPORT-ONLY' })." }) }
             if ($intT.Count) { $parts += 'Intune policies are created unassigned.' }
             if (@($ty | Where-Object { $_ -like 'Exo*' }).Count) { $parts += 'Exchange Online / Defender for Office 365 policies are created with their recipient rules (all accepted domains where the source rule only named users or groups) or changed to the source values; default policies are only changed, never created.' }
             if (@($ty | Where-Object { $_ -like 'Mde*' }).Count) { $parts += 'Defender for Endpoint indicators are added or changed.' }
@@ -1964,10 +1967,10 @@ function Api-LicInfo($Query) {
     $out = New-Object System.Collections.Generic.List[object]
     foreach ($id in @(([string]$Query['tenants']) -split ',' | Where-Object { $_ })) {
         $c = Get-AsoCustomer $id; if (-not $c) { continue }; $r = Get-AsoResult $c.TenantId 'Licensing'
-        if (-not $r) { $out.Add([pscustomobject]@{ tenant = $c.DisplayName; plan = ''; addons = ''; caps = ''; skus = ''; notes = 'Not detected yet - click Detect licences.'; ok = $false }); continue }
+        if (-not $r) { $out.Add([pscustomobject]@{ tenant = $c.DisplayName; plan = ''; addons = ''; caps = ''; skus = ''; notes = 'Not detected yet - run an assessment for this customer.'; ok = $false }); continue }
         $p = $r.Profile
         $out.Add([pscustomobject]@{ tenant = $c.DisplayName; plan = $(if ($p) { [string]$p.BaseLabel + $(if ($p.Inferred) { ' (inferred from service plans)' }) + $(if ($p.Overridden) { ' (manual override)' }) } else { 'not detected' }); addons = $(if ($p) { @($p.Addons) -join ', ' } else { '' }); caps = $(if ($p) { @($p.Capabilities) -join ', ' } else { '' })
-                skus = $(if ($p) { @($p.ActiveSkus) -join ', ' } else { '' }); notes = (@($r.Notes) -join ' | ') + $(if ($p -and [int]$p.Version -lt [int](Get-AsoLicMap).version) { ' | Detected with older rules - click Detect licences to refresh.' } else { '' }); evidence = $(if ($p) { @($p.Evidence) -join '; ' } else { '' }); ok = [bool]($p -and $p.Base -and [int]$p.Version -ge [int](Get-AsoLicMap).version) })
+                skus = $(if ($p) { @($p.ActiveSkus) -join ', ' } else { '' }); notes = (@($r.Notes) -join ' | ') + $(if ($p -and [int]$p.Version -lt [int](Get-AsoLicMap).version) { ' | Detected with older rules - run an assessment to refresh.' } else { '' }); evidence = $(if ($p) { @($p.Evidence) -join '; ' } else { '' }); ok = [bool]($p -and $p.Base -and [int]$p.Version -ge [int](Get-AsoLicMap).version) })
     }
     @{ ok = $true; rows = $out.ToArray() }
 }
