@@ -247,7 +247,7 @@ $audit = @($ccCalls | Where-Object Cmd -eq 'Set-AdminAuditLogConfig')[0]; $lbl =
 $okAudit = $audit -and $audit.Uri -like 'https://outlook.office365.com/adminapi/beta/11111111-*/InvokeCommand' -and $audit.Anchor -like 'APP:SystemMailbox{8cc370d3-*}@11111111-*'
 $okCc = $lbl -and $lbl.Uri -like 'https://eur03b.ps.compliance.protection.outlook.com/*' -and $lbl.Anchor -eq 'UPN:SystemMailbox{bb558c35-97f1-4cb9-8ff7-d53741dc928c}@gdapco.onmicrosoft.com'
 $okPage = @($ccCalls | Where-Object { $_.Cmd -eq 'Get-DlpSensitiveInformationType' }).Count -eq 2
-$okDone = $ccTxt -match '##DONE##' -and $ccTxt -match 'Done: 8 created' -and $ccTxt -notmatch 'Failed '
+$okDone = $ccTxt -match '##DONE##' -and $ccTxt -match 'Done in \d+ s: 8 created' -and $ccTxt -notmatch 'Failed ' -and ([regex]::Matches($ccTxt, '##ROW##')).Count -eq 8 -and @($ccCalls | Where-Object { $_.Cmd -like 'Get-*' -and $_.P.Identity -and $_.Cmd -ne 'Get-Label' }).Count -eq 0 -and @($ccCalls | Where-Object Cmd -eq 'Get-Label').Count -eq 2
 Remove-Item Function:\Invoke-RestMethod, Function:\Get-AsoIppsToken -ErrorAction SilentlyContinue
 $whOk = (Get-Command Write-Host).CommandType -eq 'Cmdlet'
 $px = @{}; $ccCalls.Clear(); function Invoke-AsoComplianceCmd { param($Tenant, $Cmdlet, $Params) $ccCalls.Add($Params) }; $script:AsoCcTenant = $rt
@@ -255,7 +255,7 @@ Invoke-AsoCcProxy 'Remove-RetentionCompliancePolicy' @('-Identity', 'abc', '-For
 $okProxy = $pp.Identity -eq 'abc' -and $pp.ForceDeletion -eq $true -and -not $pp.ContainsKey('Confirm') -and -not $pp.ContainsKey('ErrorAction')
 Remove-Item Function:\Invoke-AsoComplianceCmd -ErrorAction SilentlyContinue; . (Join-Path $root 'src/Integrations/PurviewRest.ps1')
 Write-Host "Purview admin API: audit log via Exchange anchor=$okAudit, compliance host+anchor=$okCc, paging=$okPage, deploy ok=$okDone, proxy args=$okProxy, Write-Host restored=$whOk"
-if (-not ($okAudit -and $okCc -and $okPage -and $okDone -and $okProxy -and $whOk)) { Write-Host $ccTxt; $fail++ }
+if (-not ($okAudit -and $okCc -and $okPage -and $okDone -and $okProxy -and $whOk)) { Write-Host $ccTxt; Write-Host ('rows={0}; calls: {1}' -f ([regex]::Matches($ccTxt, '##ROW##')).Count, (($ccCalls | ForEach-Object { "$($_.Cmd)$(if ($_.P -and $_.P.Identity) { '(' + $_.P.Identity + ')' })" }) -join ', ')); $fail++ }
 # Azure: GDAP customer without CSP subscriptions but with an Azure Lighthouse delegation in the partner tenant
 (Get-AsoAuthState).Sessions["Arm|$($rt.Via)"] = @{ RefreshToken = 'x' }
 function Invoke-AsoArm { param($Tenant, $Path, $ApiVersion) @() }
@@ -464,4 +464,30 @@ Remove-Item function:xdg-open, function:Invoke-RestMethod
 $raLoopOk = ($raEx1 -like 'InteractionRequired: AADSTS65001*') -and ($raPg1 -match 'Azure was not connected silently') -and ($raPg1 -notmatch 'Step 2 of 2 complete') -and ($raEx2 -match 'approve') -and ($raPg2 -match 'Sign-in was not completed') -and ($raPg2 -notmatch 'Step 2 of 2 complete')
 Write-Host ("Re-auth: role notes collapsed={0}; AADSTS short={1}; silent Azure fallback={2}; exchange-before-page={3}" -f $raRoleOk, $raShortOk, $raAzOk, $raLoopOk)
 if (-not ($raRoleOk -and $raShortOk -and $raAzOk -and $raLoopOk)) { Write-Host '  re-auth check FAILED' -ForegroundColor Red; $raR.Notes | ForEach-Object { Write-Host "   $_" }; Write-Host "   short=$raShort; calls=$($script:raCalls -join ','); why=$raSilWhy; ex1=$raEx1; ex2=$raEx2"; Write-Host "   pg1=$($raPg1.Length) $(if ($raPg1 -match '<h1>([^<]+)') { $Matches[1] })"; Write-Host "   pg2=$(if ($raPg2 -match '<h1>([^<]+)') { $Matches[1] })"; $fail++ }
+# ---- Purview run log -> result rows for the GUI (no console text) ----
+$pvLt = (Get-AsoCustomers | Where-Object { $_.Source -ne 'Demo' } | Select-Object -First 1); if (-not $pvLt) { $pvLt = $rt }
+$pvLf = Get-AsoPurviewLogFile 'run' $pvLt.TenantId
+Set-Content -LiteralPath $pvLf -Value ("Connecting to Security & Compliance...`r`nExists         Audit log: Unified audit log already on`r`n##ROW##{""Area"":""Audit log"",""Name"":""Unified audit log"",""Outcome"":""Exists"",""Detail"":""already on""}`r`n##ROW##{""Area"":""DLP policy"",""Name"":""BP-ALSO-DLP"",""Outcome"":""Would create"",""Detail"":""""}`r`nDone in 9 s: 1 created / changed`r`n##DONE##") -Encoding UTF8
+$pvLog = Api-PurviewLog @{ kind = 'run'; tenants = [string]$pvLt.TenantId }; $pvL1 = @($pvLog.logs)[0]
+$pvLogOk = $pvL1.done -and @($pvL1.rows).Count -eq 2 -and $pvL1.rows[1].outcome -eq 'Would create' -and $pvL1.text -notmatch '##ROW##' -and $pvL1.text -match 'Done in 9 s'
+Remove-Item -LiteralPath $pvLf -Force -ErrorAction SilentlyContinue
+Write-Host ("Purview run view: rows parsed={0}" -f $pvLogOk)
+if (-not $pvLogOk) { Write-Host '  Purview run log check FAILED' -ForegroundColor Red; $pvL1 | Format-List | Out-String | Write-Host; $fail++ }
+# ---- Background jobs only load the module files: a job script must never call a function that exists only in src/Server ----
+$bjMod = @{}; foreach ($f in @(Get-AsoModuleFiles -Root $root) + @((Join-Path $root 'src/Core/Common.ps1'), (Join-Path $root 'src/Core/Runner.ps1'))) { ([Management.Automation.Language.Parser]::ParseFile($f, [ref]$null, [ref]$null)).FindAll({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] }, $true) | ForEach-Object { $bjMod[$_.Name] = 1 } }
+$bjSrv = @{}; $bjBad = @()
+$bjAsts = @(Get-ChildItem (Join-Path $root 'src/Server') -Filter *.ps1 | ForEach-Object { [pscustomobject]@{ Name = $_.Name; Ast = [Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$null) } })
+foreach ($x in $bjAsts) { $x.Ast.FindAll({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] }, $true) | ForEach-Object { if (-not $bjMod[$_.Name]) { $bjSrv[$_.Name] = 1 } } }
+foreach ($x in $bjAsts) {
+    foreach ($cmd in $x.Ast.FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] -and $args[0].GetCommandName() -in 'Add-AsoWebJob', 'Start-AsoAsync', 'Start-AsoJob' }, $true)) {
+        $els = @($cmd.CommandElements)
+        for ($i = 1; $i -lt $els.Count; $i++) {
+            if ($els[$i] -isnot [Management.Automation.Language.ScriptBlockExpressionAst]) { continue }
+            if ($els[$i - 1] -is [Management.Automation.Language.CommandParameterAst] -and $els[$i - 1].ParameterName -eq 'OnDone') { continue }   # OnDone runs on the server thread
+            foreach ($u in $els[$i].FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] }, $true)) { $n = $u.GetCommandName(); if ($n -and $bjSrv[$n]) { $bjBad += "$($x.Name):$($u.Extent.StartLineNumber) $n" } }
+        }
+    }
+}
+Write-Host ("Background jobs: server-only functions called from job scripts={0}" -f ($bjBad -join ', '))
+if ($bjBad.Count) { Write-Host '  background job check FAILED' -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

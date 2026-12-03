@@ -107,7 +107,15 @@ function New-AsoPurviewNativeDeployCommand {
 $ErrorActionPreference = 'Stop'
 $whatIf = __WHATIF__; $o = __OPTS__; $tag = '__TAG__'
 $res = New-Object System.Collections.Generic.List[object]
-function Add-Res($area, $name, $outcome, $detail = '') { $res.Add([pscustomobject]@{ Area = $area; Name = $name; Outcome = $outcome; Detail = [string]$detail }); Write-Host ('{0,-14} {1}: {2} {3}' -f $outcome, $area, $name, $detail) }
+$runStart = Get-Date
+function Add-Res($area, $name, $outcome, $detail = '') { $r = [pscustomobject]@{ Area = $area; Name = $name; Outcome = $outcome; Detail = [string]$detail }; $res.Add($r); Write-Host ('{0,-14} {1}: {2} {3}' -f $outcome, $area, $name, $detail); Write-Host ('##ROW##' + (ConvertTo-Json -InputObject $r -Compress)) }
+# one list call per kind of object (not one call per object): every admin API call takes seconds
+$have = @{}
+function Has([string]$cmd, [string]$name) {
+    if (-not $have.ContainsKey($cmd)) { try { $have[$cmd] = @(& $cmd -ErrorAction Stop | ForEach-Object { [string]$_.Name; [string]$_.Identity } | Where-Object { $_ }) } catch { $have[$cmd] = 'LIST-FAILED' } }
+    if ($have[$cmd] -is [string]) { return (Present { & $cmd -Identity $name -ErrorAction Stop }) }
+    $have[$cmd] -contains $name
+}
 function Step($area, $name, [scriptblock]$exists, [scriptblock]$create) {
     try {
         if (& $exists) { Add-Res $area $name 'Exists' 'already there - not changed'; return $false }
@@ -131,33 +139,35 @@ if ($o.labels) {
     $made = @()
     foreach ($l in $labels) {
         $ln = $l
-        $ok = Step 'Sensitivity label' $ln.d { Present { Get-Label -Identity $ln.n -ErrorAction Stop } } {
+        $ok = Step 'Sensitivity label' $ln.d { Has 'Get-Label' $ln.n } {
             $p = @{ Name = $ln.n; DisplayName = $ln.d; Tooltip = $ln.t; Comment = $tag; ContentType = 'File, Email' }
             if ($ln.mark) { $p.ApplyContentMarkingFooterEnabled = $true; $p.ApplyContentMarkingFooterText = $ln.mark; $p.ApplyContentMarkingFooterFontSize = 10; $p.ApplyContentMarkingFooterAlignment = 'Center' }
             New-Label @p }
         $made += $ln.n
     }
     $defId = ''; if (-not $whatIf) { try { $defId = [string](Get-Label -Identity 'BP-ALSO-General' -ErrorAction Stop).Guid } catch { } }
-    [void](Step 'Label policy' 'ALSO label policy' { Present { Get-LabelPolicy -Identity 'BP-ALSO-Label-Policy' -ErrorAction Stop } } {
+    [void](Step 'Label policy' 'ALSO label policy' { Has 'Get-LabelPolicy' 'BP-ALSO-Label-Policy' } {
         $settings = @{ mandatory = 'false'; requiredowngradejustification = 'true' }; if ($defId) { $settings.defaultlabelid = $defId }
         New-LabelPolicy -Name 'BP-ALSO-Label-Policy' -Labels $made -ExchangeLocation All -Comment $tag -Settings $settings })
 }
 if ($o.dlp) {
-    $known = @(); try { $known = @(Get-DlpSensitiveInformationType | ForEach-Object { [string]$_.Name }) } catch { }
+    $ruleName = 'BP-ALSO-DLP-Rule-Financial-and-ID'; $ruleThere = Has 'Get-DlpComplianceRule' $ruleName
+    $known = @(); if (-not $ruleThere) { try { $known = @(Get-DlpSensitiveInformationType | ForEach-Object { [string]$_.Name }) } catch { } }   # the long list is only read when the rule still has to be made
     $want = 'Credit Card Number', 'International Banking Account Number (IBAN)', 'EU Debit Card Number', 'Norway National Identity (ID) Number', 'Sweden National ID', 'Denmark Personal Identification Number'
     $sits = @($want | Where-Object { -not $known.Count -or $_ -in $known } | ForEach-Object { @{ Name = $_; minCount = '1' } })
     $pol = 'BP-ALSO-DLP-Sensitive-Information'
-    $created = Step 'DLP policy' $pol { Present { Get-DlpCompliancePolicy -Identity $pol -ErrorAction Stop } } {
+    $created = Step 'DLP policy' $pol { Has 'Get-DlpCompliancePolicy' $pol } {
         $p = @{ Name = $pol; Comment = $tag; Mode = 'TestWithNotifications'; ExchangeLocation = 'All'; SharePointLocation = 'All'; OneDriveLocation = 'All' }
         if (-not $o.bp) { $p.TeamsLocation = 'All' }
         New-DlpCompliancePolicy @p }
-    if ($sits.Count -and ($created -or $whatIf -or (Present { Get-DlpCompliancePolicy -Identity $pol -ErrorAction Stop }))) {
-        [void](Step 'DLP rule' 'Financial and national ID data' { Present { Get-DlpComplianceRule -Identity 'BP-ALSO-DLP-Rule-Financial-and-ID' -ErrorAction Stop } } {
+    if ($ruleThere) { Add-Res 'DLP rule' 'Financial and national ID data' 'Exists' 'already there - not changed' }
+    elseif ($sits.Count -and ($created -or $whatIf -or (Has 'Get-DlpCompliancePolicy' $pol))) {
+        [void](Step 'DLP rule' 'Financial and national ID data' { $false } {
             New-DlpComplianceRule -Name 'BP-ALSO-DLP-Rule-Financial-and-ID' -Policy $pol -ContentContainsSensitiveInformation $sits -NotifyUser 'Owner' -Comment $tag })
     } elseif (-not $sits.Count) { Add-Res 'DLP rule' 'Financial and national ID data' 'Skipped' 'none of the sensitive information types were found in this tenant' }
 }
 if ($o.retention) {
-    [void](Step 'Retention policy' 'Mail 7 years' { Present { Get-RetentionCompliancePolicy -Identity 'BP-ALSO-Retention-Mail-7y' -ErrorAction Stop } } {
+    [void](Step 'Retention policy' 'Mail 7 years' { Has 'Get-RetentionCompliancePolicy' 'BP-ALSO-Retention-Mail-7y' } {
         New-RetentionCompliancePolicy -Name 'BP-ALSO-Retention-Mail-7y' -ExchangeLocation All -Enabled $true -Comment $tag
         New-RetentionComplianceRule -Name 'BP-ALSO-Retention-Mail-7y-Rule' -Policy 'BP-ALSO-Retention-Mail-7y' -RetentionDuration 2555 -RetentionComplianceAction Keep -ExpirationDateOption CreationAgeInDays })
 }
@@ -166,7 +176,7 @@ $enc = { param($t) [System.Net.WebUtility]::HtmlEncode([string]$t) }
 $rows = ($res | ForEach-Object { '<tr><td>' + (& $enc $_.Area) + '</td><td>' + (& $enc $_.Name) + '</td><td>' + (& $enc $_.Outcome) + '</td><td>' + (& $enc $_.Detail) + '</td></tr>' }) -join "`n"
 $html = '<!doctype html><meta charset="utf-8"><title>Purview ' + $(if ($whatIf) { 'preview' } else { 'deployment' }) + '</title><style>body{font:14px Segoe UI,Arial;margin:24px}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:6px 10px;text-align:left}th{background:#f3f2f1}</style><h2>Purview ' + $(if ($whatIf) { 'preview (nothing was changed)' } else { 'deployment' }) + ' - __TENANT__</h2><table><tr><th>Area</th><th>Name</th><th>Outcome</th><th>Detail</th></tr>' + $rows + '</table>'
 Set-Content -LiteralPath '__REPORT__' -Value $html -Encoding UTF8
-Write-Host ('Done: {0} created / changed, {1} already there, {2} failed.' -f @($res | Where-Object { $_.Outcome -in 'Created', 'Changed', 'Would create', 'Would change' }).Count, @($res | Where-Object Outcome -eq 'Exists').Count, @($res | Where-Object Outcome -eq 'Failed').Count) -ForegroundColor Green
+Write-Host ('Done in {3} s: {0} created / changed, {1} already there, {2} failed.' -f @($res | Where-Object { $_.Outcome -in 'Created', 'Changed', 'Would create', 'Would change' }).Count, @($res | Where-Object Outcome -eq 'Exists').Count, @($res | Where-Object Outcome -eq 'Failed').Count, [int]((Get-Date) - $runStart).TotalSeconds) -ForegroundColor Green
 '@
     $body = $body.Replace('__WHATIF__', $(if ($WhatIf) { '$true' } else { '$false' })).Replace('__OPTS__', $opt).Replace('__TAG__', $script:AsoPurviewTag).Replace('__REPORT__', ($report -replace "'", "''")).Replace('__TENANT__', ([string]$Tenant.DisplayName -replace '[<>&"'']', ''))
     $body = (($body -split "`r?`n") -join "`n")

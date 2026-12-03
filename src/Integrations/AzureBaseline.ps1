@@ -280,3 +280,17 @@ function Import-AsoAzureReport {
     [void](Update-AsoSecurityAssessment -Tenant $Tenant)
     $res
 }
+
+# Log Analytics workspaces and storage accounts of a customer (picked in the Azure remediation options). Lives here, not in the server, because it runs in a background job.
+function Get-AsoAzureTargetsFor($c) {
+    $o = [ordered]@{ tenantId = [string]$c.TenantId; name = $c.DisplayName; workspaces = @(); storage = @(); error = '' }
+    if ($c.Source -eq 'Demo') { $sid = '00000000-0000-0000-0000-0000000000d1'; $o.workspaces = @([pscustomobject]@{ id = "/subscriptions/$sid/resourceGroups/rg-monitor/providers/Microsoft.OperationalInsights/workspaces/law-security"; name = 'law-security (Prod, westeurope)' }); $o.storage = @([pscustomobject]@{ id = "/subscriptions/$sid/resourceGroups/rg-monitor/providers/Microsoft.Storage/storageAccounts/stlogsdemo"; name = 'stlogsdemo (Prod, westeurope)' }); return [pscustomobject]$o }
+    try {
+        $subs = @(Invoke-AsoArm -Tenant $c -Path '/subscriptions' -ApiVersion '2022-12-01' | Where-Object { $_.state -eq 'Enabled' })
+        foreach ($s in $subs) {
+            $o.workspaces += @(Invoke-AsoArm -Tenant $c -Path "/subscriptions/$($s.subscriptionId)/providers/Microsoft.OperationalInsights/workspaces" -ApiVersion '2023-09-01' | ForEach-Object { [pscustomobject]@{ id = [string]$_.id; name = "$($_.name) ($($s.displayName), $($_.location))" } })
+            $o.storage += @(Invoke-AsoArm -Tenant $c -Path "/subscriptions/$($s.subscriptionId)/providers/Microsoft.Storage/storageAccounts" -ApiVersion '2023-01-01' | ForEach-Object { [pscustomobject]@{ id = [string]$_.id; name = "$($_.name) ($($s.displayName), $($_.location))" } })
+        }
+    } catch { $o.error = "Azure resources could not be listed: $($_.Exception.Message)" }
+    [pscustomobject]$o
+}

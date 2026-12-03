@@ -1302,18 +1302,6 @@ function Api-Azure($Body) {
     @{ ok = $true; errors = $azErrs; message = $(if ($azErrs.Count) { 'Not started for: ' + ($azErrs -join ' | ') + '. ' } else { '' }) + $(if ($what -eq 'Remediate') { "Azure remediation $(if ($whatIf) { 'preview' } else { 'run' }) started in the background for $($t.Count) customer(s)." } elseif ($what -eq 'Rollback') { "Azure rollback $(if ($whatIf) { 'preview' } else { 'run' }) started in the background." } else { "$($t.Count) console(s) queued." }) }
 }
 
-function Get-AsoAzureTargetsFor($c) {
-    $o = [ordered]@{ tenantId = [string]$c.TenantId; name = $c.DisplayName; workspaces = @(); storage = @(); error = '' }
-    if ($c.Source -eq 'Demo') { $sid = '00000000-0000-0000-0000-0000000000d1'; $o.workspaces = @([pscustomobject]@{ id = "/subscriptions/$sid/resourceGroups/rg-monitor/providers/Microsoft.OperationalInsights/workspaces/law-security"; name = 'law-security (Prod, westeurope)' }); $o.storage = @([pscustomobject]@{ id = "/subscriptions/$sid/resourceGroups/rg-monitor/providers/Microsoft.Storage/storageAccounts/stlogsdemo"; name = 'stlogsdemo (Prod, westeurope)' }); return [pscustomobject]$o }
-    try {
-        $subs = @(Invoke-AsoArm -Tenant $c -Path '/subscriptions' -ApiVersion '2022-12-01' | Where-Object { $_.state -eq 'Enabled' })
-        foreach ($s in $subs) {
-            $o.workspaces += @(Invoke-AsoArm -Tenant $c -Path "/subscriptions/$($s.subscriptionId)/providers/Microsoft.OperationalInsights/workspaces" -ApiVersion '2023-09-01' | ForEach-Object { [pscustomobject]@{ id = [string]$_.id; name = "$($_.name) ($($s.displayName), $($_.location))" } })
-            $o.storage += @(Invoke-AsoArm -Tenant $c -Path "/subscriptions/$($s.subscriptionId)/providers/Microsoft.Storage/storageAccounts" -ApiVersion '2023-01-01' | ForEach-Object { [pscustomobject]@{ id = [string]$_.id; name = "$($_.name) ($($s.displayName), $($_.location))" } })
-        }
-    } catch { $o.error = "Azure resources could not be listed: $($_.Exception.Message)" }
-    [pscustomobject]$o
-}
 function Api-AzureTargets($Query) {
     # the customer's Log Analytics workspaces and storage accounts (picked instead of typing ARM ids) - read in the background
     $t = @(@(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' }) | ForEach-Object { Get-AsoCustomer $_ } | Where-Object { $_ })
@@ -1686,7 +1674,7 @@ function Api-PurviewRun($Body) {
     $what = [bool]$Body.whatIf; $reports = @(); $queued = 0; $notes = @()
     foreach ($c in $t) {
         if ($c.Source -eq 'Demo') { $notes += "$($c.DisplayName): demo customer - nothing to run."; continue }
-        try { $cmd = New-AsoPurviewNativeDeployCommand -Tenant $c -Options $opt -WhatIf $what; Add-AsoPurviewConsole $cmd; $queued++; $reports += [pscustomobject]@{ tenant = $c.DisplayName; url = ('/reports/tenants/' + $c.TenantId + '/' + (Split-Path $cmd.Report -Leaf)) } }
+        try { $cmd = New-AsoPurviewNativeDeployCommand -Tenant $c -Options $opt -WhatIf $what; Add-AsoPurviewConsole $cmd; $queued++; $u = ('/reports/tenants/' + $c.TenantId + '/' + (Split-Path $cmd.Report -Leaf)); if (-not $script:PurviewReports) { $script:PurviewReports = @{} }; $script:PurviewReports[[string]$c.TenantId] = @{ url = $u; path = $cmd.Report; whatIf = $what }; $reports += [pscustomobject]@{ tenantId = $c.TenantId; tenant = $c.DisplayName; url = $u } }
         catch { $notes += "$($c.DisplayName): not started - $($_.Exception.Message)" }   # one customer failing never hides that the others already started
     }
     if (-not $queued -and $notes.Count -and -not @($t | Where-Object { $_.Source -eq 'Demo' }).Count) { return New-AsoErr ($notes -join ' ') }
@@ -1694,7 +1682,11 @@ function Api-PurviewRun($Body) {
 }
 function Api-PurviewLog($Query) {
     $kind = [string]$Query['kind']; if ($kind -notin 'run', 'list', 'remove') { return New-AsoErr 'Unknown log.' }
-    $out = @(); foreach ($id in @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' })) { $c = Get-AsoCustomer $id; if (-not $c) { continue }; $i = Get-AsoPurviewLogInfo $kind $id; $out += [pscustomobject]@{ tenantId = $id; name = $c.DisplayName; exists = $i.exists; done = $i.done; failed = $i.failed; text = $i.text } }
+    $out = @(); foreach ($id in @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' })) { $c = Get-AsoCustomer $id; if (-not $c) { continue }; $i = Get-AsoPurviewLogInfo $kind $id
+        # result rows (##ROW## lines written by the run) are returned as data for the table; the text keeps the readable lines only
+        $rows = @(); $lines = @(); foreach ($ln in @(([string]$i.text) -split "`r?`n")) { if ($ln -like '##ROW##*') { try { $rows += ($ln.Substring(7) | ConvertFrom-Json) } catch { } } else { $lines += $ln } }
+        $rep = $(if ($kind -eq 'run' -and $script:PurviewReports -and $script:PurviewReports.ContainsKey($id) -and $i.done -and (Test-Path -LiteralPath $script:PurviewReports[$id].path)) { $script:PurviewReports[$id].url } else { '' })
+        $out += [pscustomobject]@{ tenantId = $id; name = $c.DisplayName; exists = $i.exists; done = $i.done; failed = $i.failed; text = (($lines -join "`n").Trim()); rows = @($rows | ForEach-Object { [pscustomobject]@{ area = [string]$_.Area; name = [string]$_.Name; outcome = [string]$_.Outcome; detail = [string]$_.Detail } }); report = $rep } }
     @{ ok = $true; logs = $out }
 }
 function Get-AsoPurviewGraphItems($Tenant) {

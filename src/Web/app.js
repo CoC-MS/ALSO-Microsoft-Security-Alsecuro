@@ -1383,7 +1383,43 @@ function purviewLogBox(kind, tids, onFinish) {
       if (allDone) {
         status.textContent = ''; status.appendChild(note(anyFail ? 'Finished with a problem - read the output below. The text can be copied to the Message center or sent to support.' : 'Finished.', anyFail ? 'warn' : 'ok'));
         if (!fin) { fin = true; if (onFinish) { onFinish(anyFail, logs); } }
-      } else { status.textContent = 'Running in the background (' + Math.round((Date.now() - t0) / 1000) + ' s). A Microsoft sign-in window may open - sign in there with the customer admin.'; if (Date.now() - t0 < 3600000) { setTimeout(poll, 2500); } }
+      } else { status.textContent = 'Running in the background (' + Math.round((Date.now() - t0) / 1000) + ' s) - nothing opens on screen.'; if (Date.now() - t0 < 3600000) { setTimeout(poll, 2500); } }
+    });
+  })();
+  box.stop = function () { stopped = true; }; return box;
+}
+function purviewRunBox(tids, whatIf, onFinish) {
+  // Purview preview / deployment shown as results in the window (one card per customer, a table of what was found / would be created) - no console text, no extra page to open.
+  var box = el('div', { class: 'pvrun' }), t0 = Date.now(), stopped = false, attached = false, fin = false;
+  var ob = function (o) { return /fail/i.test(o) ? 'badge b-bad' : /would|skip/i.test(o) ? 'badge b-warn' : /created|changed/i.test(o) ? 'badge b-ok' : 'badge'; };
+  var rank = function (o) { return /fail/i.test(o) ? 0 : /would|skip/i.test(o) ? 1 : /created|changed/i.test(o) ? 2 : 3; };
+  var openLog = {};
+  function draw(logs) {
+    box.textContent = '';
+    logs.forEach(function (l) {
+      var c = el('div', { class: 'card azcard' }), head = el('div', { class: 'azcard-head' }, [el('b', { text: l.name })]); c.appendChild(head);
+      var rows = l.rows || [], cnt = {}; rows.forEach(function (r) { cnt[r.outcome] = (cnt[r.outcome] || 0) + 1; });
+      Object.keys(cnt).sort(function (a, b) { return rank(a) - rank(b); }).forEach(function (k) { head.appendChild(el('span', { class: ob(k), text: cnt[k] + ' ' + k.toLowerCase() })); });
+      if (!l.done) { c.appendChild(el('p', { class: 'muted' }, [el('span', { class: 'spin' }), document.createTextNode(' Checking ' + (rows.length ? rows.length + ' item(s) so far' : 'the customer') + ' - ' + Math.round((Date.now() - t0) / 1000) + ' s. Runs in the background; each Microsoft admin call takes a few seconds.')])); }
+      else if (l.failed) { c.appendChild(note('The run ended with a problem - see the details below. The text can be copied to support.', 'warn')); }
+      else { var nf = cnt.Failed || 0; c.appendChild(note(whatIf ? (nf ? 'Preview finished with ' + nf + ' problem(s). Nothing was changed.' : 'Preview finished - nothing was changed. "Would create" / "Would change" is what Deploy now does; "Exists" is left alone.') : (nf ? 'Finished with ' + nf + ' failure(s) - see the table.' : 'Deployment finished.'), nf ? 'warn' : 'ok')); }
+      if (rows.length) {
+        var tb = makeTable({ key: 'k', search: false, max: 360, columns: [{ k: 'area', l: 'Area' }, { k: 'name', l: 'Item' }, { k: 'outcome', l: 'Result', render: function (td, r) { td.appendChild(el('span', { class: ob(r.outcome), text: r.outcome })); } }, { k: 'detail', l: 'Details' }], rows: [], empty: '' });
+        tb.set(rows.map(function (r, i) { var o = Object.assign({}, r); o.k = i; o.rk = rank(r.outcome); return o; }).sort(function (a, b) { return a.rk - b.rk || a.k - b.k; })); c.appendChild(tb.el);
+      }
+      var acts = el('div', { class: 'pvacts' });
+      if (l.done && l.report) { acts.appendChild(el('a', { href: l.report, target: '_blank', rel: 'noopener noreferrer', text: 'Save / print as HTML report' })); }
+      if ((l.text || '').trim()) { var d = el('details', {}, [el('summary', { text: 'Technical details' }), el('pre', { class: 'log', style: 'max-height:200px;overflow:auto', text: l.text })]); if (openLog[l.tenantId]) { d.open = true; } d.addEventListener('toggle', function () { openLog[l.tenantId] = d.open; }); acts.appendChild(d); }
+      c.appendChild(acts); box.appendChild(c);
+    });
+  }
+  (function poll() {
+    if (stopped) { return; } if (!document.body.contains(box)) { if (!attached && Date.now() - t0 < 10000) { setTimeout(poll, 300); } return; } attached = true;
+    api('GET', 'purview/log?kind=run&tenants=' + encodeURIComponent(tids.join(','))).then(function (r) {
+      var logs = (r && r.logs) || []; draw(logs);
+      var allDone = logs.length && logs.every(function (l) { return l.done; });
+      if (allDone) { if (!fin) { fin = true; if (onFinish) { onFinish(logs.some(function (l) { return l.failed; }), logs); } } }
+      else if (Date.now() - t0 < 3600000) { setTimeout(poll, 2000); }
     });
   })();
   box.stop = function () { stopped = true; }; return box;
@@ -1512,9 +1548,7 @@ function openDeployWizard(opts) {
   function pvOptions() { var p = W.pv || {}; return { skipTenantSettings: !p.tenantSettings, skipLabels: !p.labels, skipDlp: !p.dlp, applyRetention: !!p.retention, skipAi: !p.ai, adoptExisting: !!p.adopt, bpOnly: !!p.bp }; }
   function dPurviewOptions() {
     sh.body.appendChild(el('h4', { text: 'Preview and deploy Purview' })); api('POST', 'purview/warm', { tenantIds: chosen() });
-    sh.body.appendChild(note('Purview runs in the background - no console window - through Microsoft\'s admin API with your Purview sign-in (GDAP customers use the partner sign-in; needs the Compliance Administrator role, and Exchange Administrator for the audit log). Things that already exist are left alone. The preview changes nothing and writes an HTML report.'));
-    var t = el('table', { class: 'kvt' }); var cust = {}; customerRows().forEach(function (c) { cust[c.tenantId] = c; });
-    chosen().forEach(function (id) { var c = cust[id] || {}; t.appendChild(el('tr', {}, [el('th', { text: c.name || id }), el('td', { text: 'Background run: Security & Compliance admin API (no window)' })])); }); sh.body.appendChild(t);
+    sh.body.appendChild(note('Preview checks ' + chosen().length + ' customer(s) at the same time and changes nothing; the result appears here per customer. Deploy now creates only what is missing. Needs Compliance Administrator (and Exchange Administrator for the audit log).'));
     var pv = el('div', { class: 'wzpreview' }); sh.body.appendChild(pv);
     var starting = false;
     function start(what) {
@@ -1526,7 +1560,7 @@ function openDeployWizard(opts) {
         sh.setStatus('');
         if (!r || r.ok === false) { sh.setStatus((r && r.error) || 'Cancelled.', r && r.error ? 'warn' : ''); return; }
         W.pvMsg = r.message; W.pvReports = r.reports || []; W.pvWhat = what;
-        if (what) { pv.textContent = ''; pv.appendChild(note(r.message, 'ok')); var links = el('div'); pv.appendChild(purviewLogBox('run', chosen(), function (bad) { if (bad) { links.appendChild(note('No report was written because the run did not finish cleanly - see the output above.', 'warn')); return; } (r.reports || []).forEach(function (x) { links.appendChild(el('p', {}, [el('b', { text: x.tenant + ': ' }), el('a', { href: x.url, target: '_blank', rel: 'noopener noreferrer', text: 'Open the preview report' })])); }); })); pv.appendChild(links); }
+        if (what) { pv.textContent = ''; pv.appendChild(note(r.message, 'ok')); pv.appendChild(purviewRunBox(chosen(), true)); }
         else { go('result'); }
       });
     }
@@ -1534,10 +1568,8 @@ function openDeployWizard(opts) {
     sh.foot.insertBefore(btn('Preview (-WhatIf)', '', function () { start(true); }), nb);
   }
   function dPurviewResult() {
-    sh.body.appendChild(el('h4', { text: 'Purview deployment started' })); sh.body.appendChild(note(W.pvMsg || 'Started.', 'ok'));
-    var links = el('div');
-    sh.body.appendChild(purviewLogBox('run', chosen(), function (bad) { if (bad) { links.appendChild(note('No report was written because the run did not finish cleanly - see the output above.', 'warn')); return; } (W.pvReports || []).forEach(function (x) { links.appendChild(el('p', {}, [el('b', { text: x.tenant + ': ' }), el('a', { href: x.url, target: '_blank', rel: 'noopener noreferrer', text: 'Open the deployment report' })])); }); }));
-    sh.body.appendChild(links);
+    sh.body.appendChild(el('h4', { text: 'Purview deployment' })); sh.body.appendChild(note(W.pvMsg || 'Started.', 'ok'));
+    sh.body.appendChild(purviewRunBox(chosen(), false));
     sh.body.appendChild(el('p', { class: 'muted', text: 'To remove what was deployed: Undo / Delete > Delete > Purview.' }));
     var pvClose = sh.nav(null, function () { sh.close(); }, 'Close', false, 'Close'); sh.foot.firstChild.style.display = 'none'; sh.setStatus(''); addContinue(pvClose);
   }
@@ -1778,9 +1810,30 @@ function openDeployWizard(opts) {
     }
     if (W.mode === 'purview') {
       W.pv = W.pv || { tenantSettings: true, labels: true, dlp: true, retention: false, ai: false, adopt: false, bp: false };
-      var mkc = function (label, key) { var c = check(label, W.pv[key]); c.input.onchange = function () { W.pv[key] = c.input.checked; }; return c.el; };
-      sh.body.appendChild(note('ALSecuro deploys the Purview baseline itself, in the background (no window), through Microsoft\'s Security & Compliance admin API with your Purview sign-in (GDAP customers use the partner sign-in, so no window per customer). Always start with the preview. It needs Purview licences; for Business Premium customers tick the BP subset.'));
-      [['Audit log (turn unified audit logging on)', 'tenantSettings'], ['Sensitivity labels (Public, General, Confidential, Highly Confidential) and a label policy', 'labels'], ['Data loss prevention (DLP) policy for financial and national ID data - starts in test mode', 'dlp'], ['Retention: keep mail 7 years (optional, off by default)', 'retention'], ['Only the Business Premium subset (no Teams location in DLP)', 'bp']].forEach(function (x) { sh.body.appendChild(mkc(x[0], x[1])); });
+      sh.body.appendChild(note('ALSecuro deploys the Purview baseline itself in the background (no window) through Microsoft\'s Security & Compliance admin API with your Purview sign-in; GDAP customers use the partner sign-in. Everything that already exists is left alone. Always start with the preview.'));
+      var PV_GROUPS = [
+        { t: 'Auditing', items: [{ k: 'tenantSettings', n: 'Unified audit log', tag: 'Recommended', d: 'Turns on Microsoft 365 audit logging, needed for investigations and for most alerts. Usually already on.', need: 'Exchange Administrator' }] },
+        { t: 'Information protection', items: [{ k: 'labels', n: 'Sensitivity labels + label policy', tag: 'Recommended', d: 'Public, General, Confidential, Highly Confidential (footer marking on the confidential ones). Published to all users with General as the default label.', need: 'Compliance Administrator' }] },
+        { t: 'Data loss prevention', items: [{ k: 'dlp', n: 'DLP for financial and national ID data', tag: 'Test mode', d: 'Credit cards, IBAN, EU debit cards and Nordic national ID numbers in Exchange, SharePoint, OneDrive and Teams. Starts in test mode with notifications - nothing is blocked.', need: 'Compliance Administrator' }] },
+        { t: 'Data lifecycle', items: [{ k: 'retention', n: 'Keep mail 7 years', tag: 'Optional', d: 'Retention policy for all mailboxes: mail is kept for 7 years, even when users delete it. Only tick it when the customer wants this.', need: 'Compliance Administrator' }] }
+      ];
+      var grid = el('div', { class: 'pvgrid' });
+      PV_GROUPS.forEach(function (g) {
+        g.items.forEach(function (x) {
+          var cb = el('input', { type: 'checkbox' }); cb.checked = !!W.pv[x.k];
+          var lab = el('label', { class: 'pvopt' + (cb.checked ? ' on' : '') }, [cb, el('div', { class: 'pvopt-b' }, [el('div', { class: 'pvopt-g', text: g.t }), el('div', { class: 'pvopt-h' }, [el('b', { text: x.n }), el('span', { class: x.tag === 'Recommended' ? 'badge b-ok' : x.tag === 'Optional' ? 'badge' : 'badge b-warn', text: x.tag })]), el('div', { class: 'pvopt-d', text: x.d }), el('div', { class: 'muted pvopt-n', text: 'Needs: ' + x.need })])]);
+          cb.onchange = function () { W.pv[x.k] = cb.checked; lab.classList.toggle('on', cb.checked); };
+          grid.appendChild(lab);
+        });
+      });
+      sh.body.appendChild(grid);
+      sh.body.appendChild(el('div', { class: 'pvopt-g', style: 'margin:14px 0 6px', text: 'Licence of the customers' }));
+      var lic = el('div', { class: 'pvlic' });
+      [[false, 'Microsoft 365 E5 / E5 Compliance', 'Full baseline, DLP includes Teams.'], [true, 'Business Premium', 'Business Premium subset: no Teams location in DLP.']].forEach(function (o) {
+        var rb = el('input', { type: 'radio', name: 'pvlic' }); rb.checked = !!W.pv.bp === o[0]; rb.onchange = function () { if (rb.checked) { W.pv.bp = o[0]; } };
+        lic.appendChild(el('label', { class: 'pvlic-o' }, [rb, el('div', {}, [el('b', { text: o[1] }), el('div', { class: 'muted', text: o[2] })])]));
+      });
+      sh.body.appendChild(lic);
     }
     if (W.mode === 'manual') { var clr = el('a', { href: '#', text: 'Clear all ticked solutions', onclick: function (e) { e.preventDefault(); view.solSel = {}; S.ui.sol = {}; saveUi({ sol: {} }); draw(); } }); sh.body.appendChild(el('p', {}, [clr])); }
     if (needContent && W.mode !== 'manual') { sh.body.appendChild(cc.el); }

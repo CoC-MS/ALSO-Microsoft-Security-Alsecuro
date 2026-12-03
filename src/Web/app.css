@@ -161,3 +161,11 @@ header.top .wm .wA{color:#4fd18b}header.top .wm .wL{color:#a98bff}header.top .wm
 .tile.az-cat-active{outline:2px solid var(--accent);background:var(--soft)}.tile.az-cat-active .ring::before{background:var(--soft)}
 .az-panel-host{margin-top:14px}.az-panel{margin-bottom:14px}.az-panel h3{margin:0 0 4px}.az-sub-grid{margin-top:10px;margin-bottom:12px}.az-sub-filters{margin:10px 0 6px}
 .az-attn{margin-top:18px}.az-attn h3{margin:0 0 6px;color:var(--accent)}
+/* Purview wizard: option cards + result cards */
+.pvgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;margin-top:12px}
+.pvopt{display:flex;gap:10px;align-items:flex-start;padding:12px 14px;border:1px solid var(--line);border-radius:6px;background:var(--panel);cursor:pointer;transition:border-color .15s,box-shadow .15s}
+.pvopt:hover{border-color:var(--accent,#0f6cbd)}.pvopt.on{border-color:var(--accent,#0f6cbd);box-shadow:0 0 0 1px var(--accent,#0f6cbd) inset}
+.pvopt input{margin-top:3px;flex:none}.pvopt-b{min-width:0}.pvopt-g{font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--muted)}
+.pvopt-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:2px 0 4px}.pvopt-d{font-size:13px;line-height:1.45}.pvopt-n{font-size:12px;margin-top:6px}
+.pvlic{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px}.pvlic-o{display:flex;gap:10px;align-items:flex-start;padding:10px 14px;border:1px solid var(--line);border-radius:6px;cursor:pointer}.pvlic-o input{margin-top:3px}
+.pvrun .azcard{margin:10px 0 0;padding:10px 14px}.pvacts{display:flex;flex-direction:column;gap:6px;margin-top:8px}.pvacts a{font-size:13px}

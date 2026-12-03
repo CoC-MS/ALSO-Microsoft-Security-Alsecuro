@@ -79,10 +79,13 @@ function Invoke-AsoComplianceCmd {
         $r = $null; $try = 0
         while ($true) {
             $try++
-            try { $r = Invoke-RestMethod -Method Post -Uri $uri -Headers $h -Body ([Text.Encoding]::UTF8.GetBytes($body)) -ContentType 'application/json; charset=utf-8' -TimeoutSec 180 -ErrorAction Stop; break }
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            try { $r = Invoke-RestMethod -Method Post -Uri $uri -Headers $h -Body ([Text.Encoding]::UTF8.GetBytes($body)) -ContentType 'application/json; charset=utf-8' -TimeoutSec 180 -ErrorAction Stop; if ($sw.Elapsed.TotalSeconds -gt 20) { Write-AsoLog "Slow admin API call: $Cmdlet took $([int]$sw.Elapsed.TotalSeconds) s for $($Tenant.DisplayName)" 'INFO' }; break }
             catch {
                 $st = 0; try { $st = [int]$_.Exception.Response.StatusCode } catch { }
-                if ($st -in 429, 500, 502, 503, 504 -and $try -le 4) { Start-Sleep -Seconds ([math]::Min(30, 3 * $try)); continue }
+                # HTTP 500 is also how the admin API answers ordinary cmdlet errors ("couldn't be found"): only retry what looks temporary
+                $transient = $st -in 429, 502, 503, 504 -or ($st -eq 500 -and (Get-AsoCcErrText $_) -match '^$|time(d)? ?out|temporar|try again|throttl|busy|unavailable|internal server error|An error has occurred')
+                if ($transient -and $try -le 4) { Start-Sleep -Seconds ([math]::Min(30, 3 * $try)); continue }
                 if ($st -eq 401) { (Get-AsoAuthState).Tokens.Remove("Ipps|$tid|$(if ($exo) { 'exo' } else { 'ipps' })") }
                 throw ("$Cmdlet failed: " + (Get-AsoCcErrText $_))
             }
