@@ -822,6 +822,181 @@
      "body": {}
     }
    }
+  },
+  {
+   "id": "TS-CONSENT-WF",
+   "area": "Applications",
+   "title": "Admin consent request workflow",
+   "key": "TS-CONSENT-WF",
+   "path": "/policies/adminConsentRequestPolicy",
+   "method": "PUT",
+   "options": {
+    "recommended": {
+     "label": "Yes (reviewers: Global Administrators and Cloud Application Administrators)",
+     "body": {
+      "isEnabled": true,
+      "notifyReviewers": true,
+      "remindersEnabled": true,
+      "requestDurationInDays": 30,
+      "reviewers": [
+       {
+        "query": "/beta/roleManagement/directory/roleAssignmentScheduleInstances?$expand=principal&$filter=(isof(principal,'microsoft.graph.user') and roleDefinitionId eq '62e90394-69f5-4237-9190-012177145e10')",
+        "queryType": "MicrosoftGraph",
+        "queryRoot": null
+       },
+       {
+        "query": "/beta/roleManagement/directory/roleAssignmentScheduleInstances?$expand=principal&$filter=(isof(principal,'microsoft.graph.user') and roleDefinitionId eq '158c047a-c907-4556-b7ef-446551a6b5f7')",
+        "queryType": "MicrosoftGraph",
+        "queryRoot": null
+       }
+      ]
+     }
+    },
+    "alternative": {
+     "label": "No",
+     "body": {
+      "isEnabled": false,
+      "notifyReviewers": false,
+      "remindersEnabled": false,
+      "requestDurationInDays": 30,
+      "reviewers": []
+     }
+    }
+   },
+   "portal": "Users can request admin consent to apps they are unable to consent to"
+  },
+  {
+   "id": "TS-GUESTOWN",
+   "area": "Groups",
+   "title": "Guests can own Microsoft 365 groups",
+   "key": "TS-GUESTOWN",
+   "path": "/groupSettings",
+   "dirSetting": {
+    "displayName": "Group.Unified",
+    "name": "AllowGuestsToBeGroupOwner"
+   },
+   "options": {
+    "recommended": {
+     "label": "No",
+     "body": {
+      "AllowGuestsToBeGroupOwner": false
+     }
+    },
+    "alternative": {
+     "label": "Yes",
+     "body": {
+      "AllowGuestsToBeGroupOwner": true
+     }
+    }
+   },
+   "portal": "Guests can be owners of Microsoft 365 groups"
+  },
+  {
+   "id": "TS-SYSPREF",
+   "area": "Sign-in methods",
+   "title": "System-preferred multifactor authentication",
+   "key": "TS-SYSPREF",
+   "path": "/policies/authenticationMethodsPolicy",
+   "merge": true,
+   "options": {
+    "recommended": {
+     "label": "Enabled",
+     "body": {
+      "systemCredentialPreferences": {
+       "state": "enabled"
+      }
+     }
+    },
+    "alternative": {
+     "label": "Microsoft managed",
+     "body": {
+      "systemCredentialPreferences": {
+       "state": "default"
+      }
+     }
+    }
+   },
+   "other": {
+    "disabled": "Disabled"
+   },
+   "portal": "System-preferred multifactor authentication"
+  },
+  {
+   "id": "TS-REPORT-SUSP",
+   "area": "Sign-in methods",
+   "title": "Report suspicious activity",
+   "key": "TS-REPORT-SUSP",
+   "path": "/policies/authenticationMethodsPolicy",
+   "merge": true,
+   "options": {
+    "recommended": {
+     "label": "Enabled",
+     "body": {
+      "reportSuspiciousActivitySettings": {
+       "state": "enabled"
+      }
+     }
+    },
+    "alternative": {
+     "label": "Microsoft managed",
+     "body": {
+      "reportSuspiciousActivitySettings": {
+       "state": "default"
+      }
+     }
+    }
+   },
+   "other": {
+    "disabled": "Disabled"
+   },
+   "portal": "Report suspicious activity"
+  },
+  {
+   "id": "TS-TAP",
+   "area": "Sign-in methods",
+   "title": "Temporary Access Pass",
+   "key": "TS-TAP",
+   "path": "/policies/authenticationMethodsPolicy/authenticationMethodConfigurations/TemporaryAccessPass",
+   "options": {
+    "recommended": {
+     "label": "Enabled",
+     "body": {
+      "@odata.type": "#microsoft.graph.temporaryAccessPassAuthenticationMethodConfiguration",
+      "state": "enabled"
+     }
+    },
+    "alternative": {
+     "label": "Disabled",
+     "body": {
+      "@odata.type": "#microsoft.graph.temporaryAccessPassAuthenticationMethodConfiguration",
+      "state": "disabled"
+     }
+    }
+   },
+   "portal": "Temporary Access Pass authentication method"
+  },
+  {
+   "id": "TS-RISKY-CONSENT",
+   "area": "Applications",
+   "title": "Users can consent to risky apps",
+   "key": "TS-RISKY-CONSENT",
+   "path": "/policies/authorizationPolicy",
+   "beta": true,
+   "options": {
+    "recommended": {
+     "label": "No",
+     "body": {
+      "allowUserConsentForRiskyApps": false
+     }
+    },
+    "alternative": {
+     "label": "Yes",
+     "body": {
+      "allowUserConsentForRiskyApps": true
+     }
+    }
+   },
+   "portal": "Allow user consent for risky applications"
   }
  ],
  "manual": [
@@ -834,11 +1009,6 @@
    "title": "Teams third-party and custom apps",
    "area": "Teams",
    "how": "Teams admin center > Teams apps > Manage apps > Org-wide app settings: block third-party apps and custom app uploads by default."
-  },
-  {
-   "title": "Admin consent workflow",
-   "area": "Applications",
-   "how": "Entra admin center > Enterprise applications > Consent and permissions > Admin consent settings: enable the workflow and name reviewers (reviewers are required, so this cannot be switched on automatically)."
   },
   {
    "title": "Defender for Office 365 preset security policies",

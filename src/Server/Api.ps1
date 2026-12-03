@@ -1039,7 +1039,7 @@ function Api-TSettingsApply($Body) {
                 $cache = @{}
                 foreach ($s in $reg) {
                     if (-not $AsoArgs.Choices.ContainsKey([string]$s.id)) { continue }
-                    $o = [ordered]@{ Type = 'TenantSetting'; Name = "$(if ($s.portal) { $s.portal } else { $s.title }): $($s.options.($AsoArgs.Choices[[string]$s.id]).label)"; Action = "PATCH $(([string]$s.path).Replace('{tenantId}', [string]$t.TenantId))"; Outcome = ''; Detail = ''; Tenant = $t.DisplayName; TenantId = $t.TenantId; Id = '' }
+                    $o = [ordered]@{ Type = 'TenantSetting'; Name = "$(if ($s.portal) { $s.portal } else { $s.title }): $($s.options.($AsoArgs.Choices[[string]$s.id]).label)"; Action = "$(if ($s.method -eq 'PUT') { 'PUT' } else { 'PATCH' }) $(([string]$s.path).Replace('{tenantId}', [string]$t.TenantId))"; Outcome = ''; Detail = ''; Tenant = $t.DisplayName; TenantId = $t.TenantId; Id = '' }
                     try {
                         $body = $s.options.($AsoArgs.Choices[[string]$s.id]).body | ConvertTo-Json -Depth 10 | ConvertFrom-Json -AsHashtable
                         if ($AsoArgs.Dry) { $o.Outcome = 'WhatIf'; $o.Detail = 'Would change' }
@@ -1048,6 +1048,21 @@ function Api-TSettingsApply($Body) {
                             if ($s.itemMatch) { $it = @(Invoke-AsoGraph -Tenant $t -Uri $s.path -Beta:([bool]$s.beta)) | Where-Object { [string]$_.displayName -like [string]$s.itemMatch } | Select-Object -First 1; if (-not $it) { throw 'This policy does not exist in the tenant (agent lifecycle policies are not available for this customer yet).' }; $spath = "$($s.path)/$($it.id)" }
                             if (-not $cache.ContainsKey($spath)) { $cache[$spath] = Invoke-AsoGraph -Tenant $t -Uri $spath -Beta:([bool]$s.beta) }
                             $cur = $cache[$spath]
+                            if ($s.dirSetting) {
+                                # directory setting (for example Group.Unified): the values list is written as a whole, the previous list is kept for undo
+                                $ds = @(@($cur.value) + @($cur | Where-Object { -not $_.PSObject.Properties['value'] -and $_.PSObject.Properties['displayName'] }) | Where-Object { $_ -and [string]$_.displayName -eq [string]$s.dirSetting.displayName }) | Select-Object -First 1
+                                $want = [string]($body[[string]$s.dirSetting.name]).ToString().ToLowerInvariant()
+                                if (-not $ds) { $o.Outcome = 'AlreadyPresent'; $o.Detail = "No $($s.dirSetting.displayName) directory setting in this tenant - the Microsoft default applies (guests cannot own groups)."; [pscustomobject]$o; continue }
+                                $vals = @($ds.values | ForEach-Object { [ordered]@{ name = [string]$_.name; value = [string]$_.value } })
+                                $old = @($vals | Where-Object { $_.name -eq [string]$s.dirSetting.name })[0]
+                                if ($old -and ([string]$old.value).ToLowerInvariant() -eq $want) { $o.Outcome = 'AlreadyPresent'; $o.Detail = 'Already set'; [pscustomobject]$o; continue }
+                                $prior = @{ values = @($vals | ForEach-Object { [ordered]@{ name = $_.name; value = $_.value } }) }
+                                if ($old) { $old.value = $want } else { $vals += [ordered]@{ name = [string]$s.dirSetting.name; value = $want } }
+                                $dpath = "/groupSettings/$($ds.id)"
+                                $rp.updated += [ordered]@{ type = 'TenantSetting'; name = $o.Name; id = [string]$ds.id; method = 'PATCH'; path = $dpath; prior = $prior; beta = $false }
+                                [void](Invoke-AsoGraph -Tenant $t -Method PATCH -Uri $dpath -Body @{ values = $vals } -Write); $cache.Remove($spath)
+                                $o.Action = "PATCH $dpath"; $o.Outcome = 'Updated'; $o.Detail = 'Changed'; [pscustomobject]$o; continue
+                            }
                             if ($s.appPolicy) {
                                 $pt = New-AsoAppPolicyPatch -Current $cur -Spec $s.appPolicy -On ($AsoArgs.Choices[[string]$s.id] -eq 'recommended')
                                 $rp.updated += [ordered]@{ type = 'TenantSetting'; name = $o.Name; id = ''; method = 'PATCH'; path = $spath; prior = $pt.Prior; beta = [bool]$s.beta }
@@ -1056,8 +1071,9 @@ function Api-TSettingsApply($Body) {
                             }
                             if ($s.merge) { foreach ($mk in @($body.Keys | Where-Object { $body[$_] -is [hashtable] })) { $base = if ($cur.$mk) { $cur.$mk | ConvertTo-Json -Depth 10 | ConvertFrom-Json -AsHashtable } else { @{} }; foreach ($k2 in $body[$mk].Keys) { $base[$k2] = $body[$mk][$k2] }; $body[$mk] = $base } }
                             $prior = [ordered]@{}; foreach ($k in $body.Keys) { if ($k -eq '@odata.type') { $prior[$k] = $body[$k] } elseif ($body[$k] -is [hashtable]) { $sub = [ordered]@{}; foreach ($k2 in $body[$k].Keys) { $sub[$k2] = $cur.$k.$k2 }; $prior[$k] = $sub } else { $prior[$k] = $cur.$k } }
-                            $rp.updated += [ordered]@{ type = 'TenantSetting'; name = $o.Name; id = ''; method = 'PATCH'; path = $spath; prior = $prior; beta = [bool]$s.beta }
-                            [void](Invoke-AsoGraph -Tenant $t -Method PATCH -Uri $spath -Body $body -Write -Beta:([bool]$s.beta))
+                            $mth = if ($s.method -eq 'PUT') { 'PUT' } else { 'PATCH' }   # adminConsentRequestPolicy only takes PUT (the whole object; prior holds every field written)
+                            $rp.updated += [ordered]@{ type = 'TenantSetting'; name = $o.Name; id = ''; method = $mth; path = $spath; prior = $prior; beta = [bool]$s.beta }
+                            [void](Invoke-AsoGraph -Tenant $t -Method $mth -Uri $spath -Body $body -Write -Beta:([bool]$s.beta)); $cache.Remove($spath)
                             $o.Outcome = 'Updated'; $o.Detail = 'Changed'
                         }
                     } catch { $o.Outcome = 'Failed'; $o.Detail = Get-AsoErrText $_ }
@@ -1875,7 +1891,7 @@ function Api-ApplyRows($Body, [string]$Kind) {
         if (-not $Body.confirmed) {
             # the confirmation only talks about what is really being applied (tenant settings are not CA / Intune policies)
             $ty = @($rows | ForEach-Object { [string]$_.Type } | Select-Object -Unique)
-            $caT = @($ty | Where-Object { $_ -in 'ConditionalAccessPolicy', 'NamedLocation', 'AuthStrength', 'AuthenticationContext' }); $setT = @($ty | Where-Object { $_ -in 'AuthorizationPolicy', 'AuthMethodConfig', 'AdminConsentRequestPolicy', 'DeviceRegistration', 'SecurityDefaults', 'SharePointSettings', 'AgentLifecycle', 'TenantSetting' })
+            $caT = @($ty | Where-Object { $_ -in 'ConditionalAccessPolicy', 'NamedLocation', 'AuthStrength', 'AuthenticationContext' }); $setT = @($ty | Where-Object { $_ -in 'AuthorizationPolicy', 'AuthMethodConfig', 'AdminConsentRequestPolicy', 'DeviceRegistration', 'SecurityDefaults', 'SharePointSettings', 'AgentLifecycle', 'TenantSetting', 'AuthorizationPolicyBeta', 'AuthMethodsPolicyRoot', 'AuthFlowsPolicy', 'AppManagementPolicy', 'DirectorySetting', 'CrossTenantDefault' })
             $intT = @($ty | Where-Object { $_ -notin $caT -and $_ -notin $setT -and $_ -match 'Intune|AppProtection|AppConfig|Autopilot|Enrollment|Script|Update|Driver|Filter|Notification|Intent|GroupPolicy' })
             $parts = @(); if ($setT.Count) { $parts += 'Tenant-wide settings are changed to the values of the source (the previous values are saved).' }
             if ($caT.Count) { $parts += "Conditional Access policies are created $(if ($Kind -eq 'pkg' -and $caState -eq 'disabled') { 'OFF' } else { 'REPORT-ONLY' })." }

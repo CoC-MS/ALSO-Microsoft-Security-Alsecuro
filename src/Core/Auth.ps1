@@ -113,6 +113,7 @@ $script:AsoWriteScopeByType = @{
     ConditionalAccessPolicy   = @('Policy.Read.All', 'Policy.ReadWrite.ConditionalAccess', 'Application.Read.All', 'Group.ReadWrite.All')
     NamedLocation             = @('Policy.Read.All', 'Policy.ReadWrite.ConditionalAccess')
     AuthorizationPolicy       = @('Policy.Read.All', 'Policy.ReadWrite.Authorization')
+    AuthorizationPolicyBeta   = @('Policy.Read.All', 'Policy.ReadWrite.Authorization')
     AuthMethodConfig          = @('Policy.Read.All', 'Policy.ReadWrite.AuthenticationMethod')
     AdminConsentRequestPolicy = @('Policy.Read.All', 'Policy.ReadWrite.ConsentRequest')
     IntuneCompliancePolicy    = @('DeviceManagementConfiguration.ReadWrite.All', 'Group.ReadWrite.All')
@@ -175,7 +176,7 @@ $script:AsoWriteScopeByType = @{
     TenantSetting             = @('Policy.Read.All', 'Policy.ReadWrite.Authorization', 'Policy.ReadWrite.AuthenticationMethod', 'Policy.ReadWrite.ConsentRequest', 'Policy.ReadWrite.DeviceConfiguration', 'Policy.ReadWrite.ConditionalAccess', 'SharePointTenantSettings.ReadWrite.All', 'LifecyclePolicies-AgentId.ReadWrite.All')
 }
 function Get-AsoWriteTypeForPath([string]$Path) {
-    switch -Wildcard ($Path) { '*lifecyclePolicies*' { 'AgentLifecycle' } '*authorizationPolicy*' { 'AuthorizationPolicy' } '*authenticationMethods*' { 'AuthMethodConfig' } '*adminConsentRequest*' { 'AdminConsentRequestPolicy' } '*deviceRegistration*' { 'DeviceRegistration' } '*SecurityDefaults*' { 'SecurityDefaults' } '/admin/sharepoint*' { 'SharePointSettings' } '*defaultAppManagementPolicy*' { 'AppManagementPolicy' } '*authenticationFlowsPolicy*' { 'AuthFlowsPolicy' } '*deviceEnrollmentConfigurations*' { 'EnrollmentConfiguration' } default { 'TenantSetting' } }
+    switch -Wildcard ($Path) { '*lifecyclePolicies*' { 'AgentLifecycle' } '*authorizationPolicy*' { 'AuthorizationPolicy' } '*authenticationMethods*' { 'AuthMethodConfig' } '*adminConsentRequest*' { 'AdminConsentRequestPolicy' } '*deviceRegistration*' { 'DeviceRegistration' } '*SecurityDefaults*' { 'SecurityDefaults' } '/admin/sharepoint*' { 'SharePointSettings' } '*defaultAppManagementPolicy*' { 'AppManagementPolicy' } '*authenticationFlowsPolicy*' { 'AuthFlowsPolicy' } '*deviceEnrollmentConfigurations*' { 'EnrollmentConfiguration' } '*groupSettings*' { 'DirectorySetting' } default { 'TenantSetting' } }
 }
 function Get-AsoReadScopesFor([string[]]$Sections) { @($script:AsoBaseScopes + ($Sections | ForEach-Object { $script:AsoSectionScopes[$_] }) | Where-Object { $_ -and -not (Get-AsoBadScopes)[$_.ToLowerInvariant()] } | Select-Object -Unique) }
 function Get-AsoWriteScopesFor([string[]]$Types) {

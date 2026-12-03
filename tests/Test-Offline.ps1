@@ -658,4 +658,16 @@ $skuMap = (Get-AsoLicMap).servers.skus; $hitSku = { param($sku) foreach ($e in $
 $slSku = (& $hitSku 'MDATP_Server') -eq 'MDES' -and (& $hitSku 'MDE_SMB_SERVERS') -eq 'MDBS' -and (& $hitSku 'WIN_DEF_ATP') -eq '' -and (& $hitSku 'MDE_SMB') -eq '' -and (& $hitSku 'MDATP_XPLAT') -eq ''
 Write-Host ("Server licences: E5 alone -> none={0}; BP+MDBS={1}; E3+MDES={2}; Linux F3+MDES={3}; Windows F3+MDES -> none={4}; DFS={5}; mixed warned={6}; MDBS without BP warned={7}; package not offered without a server licence={8}; SKU names (MDATP_Server -> MDES, client SKUs ignored)={9}" -f (-not $sl1.Tag), $sl2.Tag, $sl3.Tag, $sl4.Tag, (-not $sl5.Tag), $sl6.Tag, [bool]($sl7.Warn -match 'mixing'), [bool]($sl8.Warn), (-not $rec1.Eligible), $slSku)
 if (-not ($slOk -and $slSku)) { Write-Host '  server licence check FAILED' -ForegroundColor Red; $fail++ }
+# ---- report "How to fix": automatic in ALSecuro (app link) or manual steps with tenant portal links ----
+$fxT = @(Get-AsoCustomers)[0]; $fxTs = Add-AsoReportFixes -Result (Get-AsoResult $fxT.TenantId 'TenantSettings')
+$fxAuto = @($fxTs.Findings | Where-Object { $_.Fix.Mode -eq 'auto' -and $_.Fix.App.Href -like "/#packages?fix=settings&t=$($fxT.TenantId)" }).Count
+$fxMan = @($fxTs.Findings | Where-Object { $_.Fix.Mode -eq 'manual' -and @($_.Fix.Steps).Count })
+$fxLinks = -not @($fxTs.Findings | ForEach-Object { @($_.Fix.Links) } | Where-Object { $_.Url -match '^https://(entra|intune)\.microsoft\.com/#' }).Count   # every Entra / Intune link opens in the customer's tenant
+$fxCol = [bool](@($fxTs.Tables | Where-Object Id -eq 'settings')[0].Columns | Where-Object key -eq 'AsoFix')
+$fxStored = -not (Get-AsoResult $fxT.TenantId 'TenantSettings').Findings[0].PSObject.Properties['Fix']   # the stored result is not changed
+$fxAz = Get-AsoResult $fxT.TenantId 'AzureBaseline'; $fxAzOk = $true; if ($fxAz) { $fxA = Add-AsoReportFixes -Result $fxAz; $fxAzOk = @($fxA.Findings | Where-Object { $_.Fix.Mode -in 'auto', 'partial' -and $_.Fix.App.Href -like '/#packages?fix=azure*' }).Count -ge 1 }
+$fxReg = @(Get-AsoTSettingRegistry | ForEach-Object { [string]$_.key }); $fxNew = -not @('TS-CONSENT-WF', 'TS-GUESTOWN', 'TS-SYSPREF', 'TS-REPORT-SUSP', 'TS-TAP', 'TS-RISKY-CONSENT' | Where-Object { $fxReg -notcontains $_ }).Count
+$fxUrl = (ConvertTo-AsoTenantPortalUrl 'https://portal.azure.com/#view/X' 'abc') -eq 'https://portal.azure.com/#@abc/view/X' -and (ConvertTo-AsoTenantPortalUrl 'https://security.microsoft.com/x?a=1' 'abc') -eq 'https://security.microsoft.com/x?a=1&tid=abc'
+Write-Host ("Report fixes: tenant settings automatic={0}, manual with steps={1}, tenant links={2}, table column={3}, stored result untouched={4}, Azure partly automatic={5}, new automatic settings={6}, portal urls={7}" -f $fxAuto, $fxMan.Count, $fxLinks, $fxCol, $fxStored, $fxAzOk, $fxNew, $fxUrl)
+if (-not ($fxAuto -ge 5 -and $fxLinks -and $fxCol -and $fxStored -and $fxAzOk -and $fxNew -and $fxUrl)) { Write-Host '  report fixes FAILED' -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

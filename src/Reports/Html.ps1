@@ -109,6 +109,7 @@ html.embed header.top,html.embed #side{display:none}html.embed .shell{min-height
 .tile.ttext{border-left:5px solid var(--rc);padding-left:14px}.tile.ttext .tv{display:block;font-size:20px;font-weight:600;line-height:1.2;color:var(--text);margin-bottom:4px;white-space:normal}.tile.first.ttext .tv{color:#fff}
 .tile.click{cursor:pointer}.tile.click:hover,.tile.click:focus{border-color:var(--accent);outline:none}
 
+.fix{margin-top:8px;padding:10px 12px;border:1px solid var(--line);border-left:4px solid var(--muted);border-radius:4px;background:var(--panel2)}.fix-auto{border-left-color:#107c10}.fix-partial{border-left-color:#0f6cbd}.fix-manual{border-left-color:#8a5a00}.fixh{font-size:13px}.fixtag{font-weight:700}.fix-auto .fixtag{color:#107c10}.fix-partial .fixtag{color:var(--accent)}.fix-manual .fixtag{color:#8a5a00}[data-theme=dark] .fix-auto .fixtag{color:#6bb700}[data-theme=dark] .fix-manual .fixtag{color:#f7c948}.fixapp{margin-top:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}.fixapp .btn{margin:0}.fixsteps{margin:8px 0 0 18px;padding:0;font-size:13px;line-height:1.5}.fixlinks{margin-top:6px;display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13px}
 '@
 }
 
@@ -218,6 +219,7 @@ function Get-AsoReportPortalLinks {
 function Export-AsoDetailReport {
     param([Parameter(Mandatory)]$Result, [Parameter(Mandatory)][string]$Path, [string]$BackHref = 'index.html')
     $catx = Get-AsoCategory $Result.Id; $catTitle = @((Get-AsoCategoryConfig).categories | Where-Object { $_.id -eq $catx.Cat })[0].title; if (-not $catTitle) { $catTitle = [string]$catx.Cat }
+    try { $Result = Add-AsoReportFixes -Result $Result } catch { }   # "How to fix" per finding (automatic in ALSecuro or manual steps with portal links)
     $Result = $Result | Select-Object *, @{ n = 'PortalLinks'; e = { @(Get-AsoReportPortalLinks -TenantId $Result.TenantId -ResultId $Result.Id) } }, @{ n = 'CatPath'; e = { $catTitle + $(if ($catx.Sub) { ' > ' + $catx.Sub } else { '' }) } }, @{ n = 'TableCats'; e = { @($Result.Tables | ForEach-Object { $tc = Get-AsoCategory $Result.Id -Table $_.Id; $tt = @((Get-AsoCategoryConfig).categories | Where-Object { $_.id -eq $tc.Cat })[0].title; [pscustomobject]@{ Id = $_.Id; Path = ($tt + $(if ($tc.Sub) { ' > ' + $tc.Sub } else { '' })) } }) } }
     $json = ConvertTo-AsoSafeJsonForHtml $Result 14
     $title = "$($Result.Title) - $($Result.TenantName)"
@@ -235,9 +237,15 @@ if((R.PortalLinks||[]).length){var pl=el('div','note');pl.appendChild(el('b','',
 var F=document.getElementById('findings');var order={Critical:0,High:1,Medium:2,Low:3,Info:4};
 var fs=(R.Findings||[]).slice().sort(function(a,b){return order[a.Severity]-order[b.Severity];});
 if(!fs.length){F.appendChild(el('div','find','No findings. 🎉'));}
-fs.forEach(function(f){var r=el('div','find');r.appendChild(el('span',badgeClass(f.Severity),f.Severity));var d=el('div');d.appendChild(el('div','t',f.Title+(f.Count?' ('+f.Count+')':'')));if(f.Detail){d.appendChild(el('div','d',f.Detail));}if(f.Recommendation){d.appendChild(el('div','d','Recommendation: '+f.Recommendation));}r.appendChild(d);F.appendChild(r);});
+fs.forEach(function(f){var r=el('div','find');r.appendChild(el('span',badgeClass(f.Severity),f.Severity));var d=el('div');d.appendChild(el('div','t',f.Title+(f.Count?' ('+f.Count+')':'')));if(f.Detail){d.appendChild(el('div','d',f.Detail));}if(f.Recommendation&&!f.Fix){d.appendChild(el('div','d','Recommendation: '+f.Recommendation));}if(f.Fix){d.appendChild(fixBox(f.Fix));}r.appendChild(d);F.appendChild(r);});
+function safeUrl(u){return /^https:\/\/([a-z0-9-]+\.)*(microsoft\.com|azure\.com|office\.com|cloud\.microsoft|coc-ms\.github\.io)\//i.test(String(u||''));}
+function fixBox(x){var b=el('div','fix fix-'+x.Mode);var h=el('div','fixh');h.appendChild(el('span','fixtag',x.Mode==='auto'?'Automatic in ALSecuro':x.Mode==='partial'?'Partly automatic':'Manual fix'));if(x.Text){h.appendChild(el('span','',' '+x.Text));}b.appendChild(h);
+if(x.App&&/^\/#packages\?fix=[a-z]+(&t=[0-9a-f-]{36})?$/i.test(x.App.Href)){var p=el('div','fixapp');var a=el('a','btn',x.App.Label);a.href=x.App.Href;a.setAttribute('data-app','1');p.appendChild(a);p.appendChild(el('span','muted',' '+x.App.Where));b.appendChild(p);}
+if((x.Steps||[]).length){var ol=el('ol','fixsteps');x.Steps.forEach(function(s){ol.appendChild(el('li','',s));});b.appendChild(ol);}
+if((x.Links||[]).length){var l=el('div','fixlinks');x.Links.forEach(function(k){if(!safeUrl(k.Url)){return;}var a=el('a','',k.Label);a.href=k.Url;a.target='_blank';a.rel='noopener noreferrer';l.appendChild(a);});if(l.childNodes.length){b.appendChild(l);}}
+return b;}
 var T=R.Tables||[];var tabs=document.getElementById('tabs');(function(){var m=/[#&]table=([A-Za-z0-9_-]+)/.exec(location.hash||'');if(m){for(var i=0;i<T.length;i++){if(T[i].Id===m[1]){cur=i;}}}})();
-T.forEach(function(t,i){var tc=(R.TableCats||[]).filter(function(x){return x.Id===t.Id;})[0];var b=el('div','tab',t.Title+' ('+(t.Rows||[]).length+')'+(tc&&tc.Path&&tc.Path!==R.CatPath?' - '+tc.Path:''));b.onclick=function(){cur=i;sortKey=null;limit=500;document.getElementById('q').value='';draw();};tabs.appendChild(b);});
+T.forEach(function(t,i){var tc=[].concat(R.TableCats||[]).filter(function(x){return x.Id===t.Id;})[0];var b=el('div','tab',t.Title+' ('+(t.Rows||[]).length+')'+(tc&&tc.Path&&tc.Path!==R.CatPath?' - '+tc.Path:''));b.onclick=function(){cur=i;sortKey=null;limit=500;document.getElementById('q').value='';draw();};tabs.appendChild(b);});
 function rows(){var t=T[cur];var q=document.getElementById('q').value.toLowerCase();var r=(t.Rows||[]).filter(function(x){if(!q){return true;}for(var i=0;i<t.Columns.length;i++){var v=x[t.Columns[i].key];if(v!==null&&v!==undefined&&String(v).toLowerCase().indexOf(q)>=0){return true;}}return false;});
 if(sortKey){r=r.slice().sort(function(a,b){var x=a[sortKey],y=b[sortKey];if(x===null||x===undefined||x===''){return 1;}if(y===null||y===undefined||y===''){return -1;}if(typeof x==='number'&&typeof y==='number'){return (x-y)*sortDir;}return String(x).localeCompare(String(y))*sortDir;});}return r;}
 var asoBaseTitle=document.title;

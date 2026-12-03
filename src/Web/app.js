@@ -323,7 +323,9 @@ function poll() {
 /* ---------- pages ---------- */
 var view = {};
 function show(p) {
+  var hq = ''; if (p && p.indexOf('?') > 0) { hq = p.slice(p.indexOf('?') + 1); p = p.slice(0, p.indexOf('?')); }   // e.g. #packages?fix=azure&t=<tenant id> from a report
   if (!PAGES.some(function (x) { return x[0] === p; })) { p = 'home'; }
+  if (hq) { setTimeout(function () { openFromHash(p, hq); }, 0); try { history.replaceState(null, '', '#' + p); } catch (e) { } }
   S.page = p; saveUi({ page: p }); S.pageTitle = (PAGES.filter(function (x) { return x[0] === p; })[0] || [0, 'Home'])[1] + ' - ALSecuro'; if (p === 'alerts') { S.unseenAlerts = 0; } setAlertTitle();   // each browser tab says what it shows
   Array.prototype.forEach.call(document.querySelectorAll('#nav a'), function (a) { a.classList.toggle('on', a.getAttribute('data-p') === p); });
   var main = $('#main'); main.textContent = ''; view = {}; S.cache.custSig = null; S.cache.repSig = null; S.cache.dsSig = null; S.cache.dsel2 = null; S.cache.cselSig = null; (pageBuilders[p] || pageBuilders.home)(main); refreshPage();
@@ -331,6 +333,14 @@ function show(p) {
 }
 function setAlertTitle() { document.title = (S.unseenAlerts ? '(' + S.unseenAlerts + ') ' : '') + (S.pageTitle || 'ALSecuro'); }
 document.addEventListener('visibilitychange', function () { if (!document.hidden && S.page === 'alerts' && S.unseenAlerts) { S.unseenAlerts = 0; setAlertTitle(); } });
+function openFromHash(p, q) {
+  var a = {}; q.split('&').forEach(function (kv) { var i = kv.indexOf('='); if (i > 0) { a[decodeURIComponent(kv.slice(0, i))] = decodeURIComponent(kv.slice(i + 1)); } });
+  var tid = /^[0-9a-f-]{36}$/i.test(a.t || '') && customerRows().some(function (c) { return c.tenantId === a.t; }) ? [a.t] : [];
+  if (p !== 'packages' || !a.fix) { return; }
+  if (a.fix === 'settings') { openDeployWizard({ mode: 'settings', lock: true, tenantIds: tid, title: 'Tenant-wide settings' }); }
+  else if (a.fix === 'azure') { openDeployWizard({ mode: 'azure', lock: true, tenantIds: tid, title: 'Azure remediation' }); }
+  else if (a.fix === 'guided') { openDeployWizard({ tenantIds: tid }); }
+}
 function refreshPage() { var f = pageRefresh[S.page]; if (f) { try { f(); } catch (e) { console.error(e); } } }
 
 function customerRows() { return (S.state && S.state.customers) || []; }
@@ -1586,7 +1596,7 @@ function wzShowCreds(rows) {
 function openDeployWizard(opts) {
   opts = opts || {};
   var W = { cust: {}, mode: opts.mode || 'auto', rows: [], plan: null, caState: 'off', bg: '', sel: [], setIds: [], preview: null, result: null, importInfo: S.importId ? 'A folder is already imported - compare it, or choose another.' : 'No folder chosen yet.' };
-  selIds().forEach(function (i) { W.cust[i] = true; });
+  (opts.tenantIds && opts.tenantIds.length ? opts.tenantIds : selIds()).forEach(function (i) { W.cust[i] = true; });   // a report's "Fix" link brings its customer along
   var sh = wzShell(opts.title || (opts.mode === 'import' ? 'Manual deployment (JSON files)' : 'Guided deployment/remediation'));
   var LABEL = { customers: 'Customers', what: opts.mode === 'import' ? 'JSON folder' : 'What to deploy', check: 'Check tenants', review: 'Review', options: 'Preview', deploy: 'Deploy', result: 'Result' };
   function flow() { if (W.mode === 'purview' || W.mode === 'azure') { return ['customers', 'what', 'options', 'result']; } return (W.mode === 'settings' || W.mode === 'breakglass' || W.mode === 'indicators') ? ['customers', 'what', 'options', 'deploy', 'result'] : ['customers', 'what', 'check', 'review', 'options', 'deploy', 'result']; }
@@ -2692,7 +2702,7 @@ ringify(document);
 
 
 var CA_TYPES = ['ConditionalAccessPolicy', 'NamedLocation', 'AuthStrength', 'AuthenticationContext'];
-var SET_TYPES = ['AuthorizationPolicy', 'AuthMethodConfig', 'AdminConsentRequestPolicy', 'DeviceRegistration', 'SecurityDefaults', 'SharePointSettings', 'AgentLifecycle', 'TenantSetting'];
+var SET_TYPES = ['AuthorizationPolicy', 'AuthMethodConfig', 'AdminConsentRequestPolicy', 'DeviceRegistration', 'SecurityDefaults', 'SharePointSettings', 'AgentLifecycle', 'TenantSetting', 'AuthorizationPolicyBeta', 'AuthMethodsPolicyRoot', 'AuthFlowsPolicy', 'AppManagementPolicy', 'DirectorySetting', 'CrossTenantDefault'];
 function typeGroups(rows) { var g = { ca: 0, set: 0, other: 0 }; (rows || []).forEach(function (r) { if (CA_TYPES.indexOf(r.type) >= 0) { g.ca++; } else if (SET_TYPES.indexOf(r.type) >= 0) { g.set++; } else { g.other++; } }); return g; }
 function typeSummary(rows) { var g = typeGroups(rows), p = []; if (g.set) { p.push(g.set + ' tenant-wide setting(s)'); } if (g.ca) { p.push(g.ca + ' Conditional Access'); } if (g.other) { p.push(g.other + ' Intune / groups / other'); } return p.join(', '); }
 function applyNote(rows) { var g = typeGroups(rows), p = []; if (g.set) { p.push('Tenant-wide settings are changed to the chosen values; the previous values are saved.'); } if (g.ca) { p.push('Conditional Access policies are created OFF (or report-only); groups and named locations they need are created automatically.'); } if (g.other) { p.push('Intune policies are created unassigned.'); } p.push('Nothing is deleted. A restore point is saved so everything can be undone.'); return p.join(' '); }

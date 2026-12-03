@@ -1,0 +1,294 @@
+{
+ "_comment": "Manual fix steps for report findings that ALSecuro cannot change automatically yet (keyed by finding / setting Key). Links are made tenant-specific when the report is written (Entra, Intune, Defender and Azure portal links open in the customer's tenant). 'auto' names an ALSecuro remediation that does cover it: settings | azure | breakglass | guided.",
+ "keys": {
+  "TS-BG": {
+   "auto": "breakglass",
+   "steps": [
+    "Remediation / Deployment > Guided deployment/remediation > choose the customer > Break-glass accounts: creates the two emergency accounts (svr_ea_01 / svr_ea_02), the exclusion group and a restricted admin unit.",
+    "Store the passwords offline in two separate places and register a FIDO2 key for at least one account."
+   ],
+   "links": [
+    [
+     "Entra: All users",
+     "https://entra.microsoft.com/#view/Microsoft_AAD_UsersAndTenants/UserManagementMenuBlade/~/AllUsers"
+    ]
+   ]
+  },
+  "TS-BANNED": {
+   "steps": [
+    "Entra admin center > Protection > Authentication methods > Password protection.",
+    "Set 'Enforce custom list' to Yes and add the company name, brands, products and local sports teams (up to 1000 words).",
+    "If passwords are also used on-premises: set 'Mode' to Enforced after a period in Audit, and install the Entra Password Protection agent on the domain controllers."
+   ],
+   "links": [
+    [
+     "Entra: Password protection",
+     "https://entra.microsoft.com/#view/Microsoft_AAD_ConditionalAccess/ConditionalAccessBlade/~/PasswordProtection"
+    ]
+   ]
+  },
+  "TS-CONSENT-WF": {
+   "steps": [
+    "Entra admin center > Enterprise applications > Consent and permissions > Admin consent settings.",
+    "Set 'Users can request admin consent to apps they are unable to consent to' to Yes.",
+    "Choose the reviewers (users, groups or roles - for example a small 'App consent reviewers' group), keep e-mail notifications on and let requests expire after 30 days. Save."
+   ],
+   "links": [
+    [
+     "Entra: Admin consent settings",
+     "https://entra.microsoft.com/#view/Microsoft_AAD_IAM/ConsentPoliciesMenuBlade/~/AdminConsentSettings"
+    ]
+   ],
+   "auto": "settings"
+  },
+  "TS-CONSENT-REV": {
+   "steps": [
+    "Entra admin center > Enterprise applications > Consent and permissions > Admin consent settings.",
+    "Under 'Who can review admin consent requests' add at least two reviewers (users, a group or a role such as Cloud Application Administrator). Save."
+   ],
+   "links": [
+    [
+     "Entra: Admin consent settings",
+     "https://entra.microsoft.com/#view/Microsoft_AAD_IAM/ConsentPoliciesMenuBlade/~/AdminConsentSettings"
+    ]
+   ],
+   "auto": "settings"
+  },
+  "TS-DKIM": {
+   "steps": [
+    "Defender portal > Email & collaboration > Policies & rules > Threat policies > Email authentication settings > DKIM.",
+    "Select the domain and copy the two CNAME records (selector1._domainkey and selector2._domainkey).",
+    "Create both CNAME records at the domain's DNS host, wait until they resolve, then switch 'Sign messages for this domain with DKIM signatures' to Enabled."
+   ],
+   "links": [
+    [
+     "Defender: DKIM",
+     "https://security.microsoft.com/authentication?viewid=DKIM"
+    ],
+    [
+     "Microsoft Learn: DKIM",
+     "https://learn.microsoft.com/defender-office-365/email-authentication-dkim-configure"
+    ]
+   ]
+  },
+  "TS-SPF": {
+   "steps": [
+    "At the domain's DNS host create (or fix) ONE TXT record on the domain root: v=spf1 include:spf.protection.outlook.com -all",
+    "Add an include: or ip4: entry for every other service that sends mail as this domain (newsletter, CRM, scanners) before the -all.",
+    "Domains that never send mail: v=spf1 -all"
+   ],
+   "links": [
+    [
+     "Microsoft Learn: SPF",
+     "https://learn.microsoft.com/defender-office-365/email-authentication-spf-configure"
+    ]
+   ]
+  },
+  "TS-DMARC": {
+   "steps": [
+    "At the domain's DNS host create a TXT record named _dmarc.<domain>: v=DMARC1; p=none; rua=mailto:<report mailbox>",
+    "Check the aggregate reports for a few weeks, fix SPF / DKIM for every legitimate sender.",
+    "Then tighten the policy to p=quarantine and finally p=reject."
+   ],
+   "links": [
+    [
+     "Microsoft Learn: DMARC",
+     "https://learn.microsoft.com/defender-office-365/email-authentication-dmarc-configure"
+    ]
+   ]
+  },
+  "TS-DNS": {
+   "steps": [
+    "Publish SPF (v=spf1 include:spf.protection.outlook.com -all), enable DKIM in the Defender portal and publish a DMARC record (_dmarc, start with p=none) for every domain that sends mail."
+   ],
+   "links": [
+    [
+     "Defender: Email authentication",
+     "https://security.microsoft.com/authentication?viewid=DKIM"
+    ],
+    [
+     "Microsoft Learn: email authentication",
+     "https://learn.microsoft.com/defender-office-365/email-authentication-about"
+    ]
+   ]
+  },
+  "TS-GROUPCREATE": {
+   "steps": [
+    "Create a security group (for example 'M365 group creators') with the people allowed to create Teams / Microsoft 365 groups.",
+    "Microsoft Graph PowerShell (Groups Administrator): get the 'Group.Unified' directory setting (create it from the template if it does not exist), set EnableGroupCreation = false and GroupCreationAllowedGroupId = <id of that group>, then save it.",
+    "The Entra portal switch (Groups > General > 'Users can create Microsoft 365 groups in Azure portals...') only covers the portals, not Teams or Outlook."
+   ],
+   "links": [
+    [
+     "Entra: Groups - General",
+     "https://entra.microsoft.com/#view/Microsoft_AAD_IAM/GroupsManagementMenuBlade/~/General"
+    ],
+    [
+     "Microsoft Learn: manage who can create groups",
+     "https://learn.microsoft.com/microsoft-365/solutions/manage-creation-of-groups"
+    ]
+   ]
+  },
+  "TS-GUESTOWN": {
+   "steps": [
+    "Microsoft Graph PowerShell (Groups Administrator): in the 'Group.Unified' directory setting set AllowGuestsToBeGroupOwner = false and save it.",
+    "Then review existing groups owned by guests (Entra > Groups > filter owners) and replace those owners."
+   ],
+   "links": [
+    [
+     "Entra: Groups - General",
+     "https://entra.microsoft.com/#view/Microsoft_AAD_IAM/GroupsManagementMenuBlade/~/General"
+    ],
+    [
+     "Microsoft Learn: group directory settings",
+     "https://learn.microsoft.com/entra/identity/users/groups-settings-cmdlets"
+    ]
+   ],
+   "auto": "settings"
+  },
+  "TS-MDM": {
+   "steps": [
+    "Intune admin center > Devices > Enrollment > Windows > Automatic Enrollment (Microsoft Intune).",
+    "Set 'MDM user scope' to All (or to the group of users whose devices must be managed) and 'Windows Information Protection (WIP) user scope' to None. Save."
+   ],
+   "links": [
+    [
+     "Intune: Windows enrollment",
+     "https://intune.microsoft.com/#view/Microsoft_Intune_Enrollment/EnrollmentMenu/~/windows"
+    ]
+   ]
+  },
+  "TS-PIM-AUTHCTX": {
+   "steps": [
+    "Deploy the ALSO Conditional Access policies first (they create the authentication context used for PIM activation).",
+    "Entra admin center > ID Governance > Privileged Identity Management > Microsoft Entra roles > Settings > Global Administrator > Edit.",
+    "On activation: choose 'Microsoft Entra Conditional Access authentication context' and pick the ALSO context, require justification, set the maximum activation to 4 hours or less and require approval if you want a second person. Repeat for the other privileged roles."
+   ],
+   "links": [
+    [
+     "Entra: PIM role settings",
+     "https://entra.microsoft.com/#view/Microsoft_Azure_PIMCommon/ResourceMenuBlade/~/roleSettings/resourceId//resourceType/tenant/provider/aadroles"
+    ]
+   ],
+   "auto": "settings"
+  },
+  "TS-PWEXP": {
+   "steps": [
+    "Microsoft 365 admin center > Settings > Org settings > Security & privacy > Password expiration policy.",
+    "Tick 'Set passwords to never expire (recommended)' and save. Use MFA and banned passwords instead of forced changes."
+   ],
+   "links": [
+    [
+     "Microsoft 365 admin: Security & privacy",
+     "https://admin.microsoft.com/Adminportal/Home#/Settings/SecurityPrivacy"
+    ]
+   ]
+  },
+  "TS-QUOTA": {
+   "steps": [
+    "Entra admin center > Devices > All devices > Device settings.",
+    "Set 'Maximum number of devices per user' to the ALSO baseline value (20 or lower) and save."
+   ],
+   "links": [
+    [
+     "Entra: Device settings",
+     "https://entra.microsoft.com/#view/Microsoft_AAD_Devices/DevicesMenuBlade/~/DeviceSettings/menuId/Devices"
+    ]
+   ]
+  },
+  "TS-SPO-DOMAINS": {
+   "steps": [
+    "SharePoint admin center > Policies > Sharing > More external sharing settings.",
+    "Tick 'Limit external sharing by domain' and add the partner domains that are allowed (or the domains that are blocked). Save."
+   ],
+   "links": [
+    [
+     "SharePoint admin: Sharing",
+     "https://admin.microsoft.com/sharepoint?page=sharing&modern=true"
+    ]
+   ]
+  },
+  "TS-SSPR": {
+   "steps": [
+    "Entra admin center > Protection > Password reset > Properties: set 'Self service password reset enabled' to All (or a pilot group first).",
+    "Authentication methods: require 2 methods; Registration: require users to register when signing in. Make sure the Authentication methods policy allows Microsoft Authenticator."
+   ],
+   "links": [
+    [
+     "Entra: Password reset",
+     "https://entra.microsoft.com/#view/Microsoft_AAD_IAM/PasswordResetMenuBlade/~/Properties"
+    ]
+   ]
+  },
+  "TS-TECHCONTACT": {
+   "steps": [
+    "Microsoft 365 admin center > Settings > Org settings > Organization profile > Organization information.",
+    "Fill in a technical contact (a monitored shared mailbox, not a person) so Microsoft can reach the right people about service and security issues."
+   ],
+   "links": [
+    [
+     "Microsoft 365 admin: Organization profile",
+     "https://admin.microsoft.com/Adminportal/Home#/Settings/OrganizationProfile"
+    ]
+   ]
+  },
+  "TS-XT-IN": {
+   "steps": [
+    "Entra admin center > External Identities > Cross-tenant access settings > Default settings > Inbound access settings > Edit.",
+    "B2B collaboration: allow only the users / groups and applications you need, or block by default and add the partner organisations under 'Organizational settings'."
+   ],
+   "links": [
+    [
+     "Entra: Cross-tenant access",
+     "https://entra.microsoft.com/#view/Microsoft_AAD_IAM/CompanyRelationshipsMenuBlade/~/CrossTenantAccessSettings"
+    ]
+   ]
+  },
+  "TS-XT-MFA": {
+   "steps": [
+    "Entra admin center > External Identities > Cross-tenant access settings > Organizational settings > add the partner organisation.",
+    "Inbound access > Trust settings: tick 'Trust multifactor authentication from Microsoft Entra tenants' only for partners you trust (avoid it in the default settings)."
+   ],
+   "links": [
+    [
+     "Entra: Cross-tenant access",
+     "https://entra.microsoft.com/#view/Microsoft_AAD_IAM/CompanyRelationshipsMenuBlade/~/CrossTenantAccessSettings"
+    ]
+   ]
+  }
+ },
+ "azure": {
+  "steps": [
+   "Open the resource in the Azure portal (or Defender for Cloud > Recommendations, which lists the affected resources with a 'Fix' button where Microsoft offers one).",
+   "Apply the change described in 'How to fix', or assign the matching built-in Azure Policy with a remediation task to fix existing and new resources at scale."
+  ],
+  "links": [
+   [
+    "Defender for Cloud: Recommendations",
+    "https://portal.azure.com/#view/Microsoft_Azure_Security/SecurityMenuBlade/~/5"
+   ],
+   [
+    "Azure portal: All resources",
+    "https://portal.azure.com/#view/HubsExtension/BrowseAll"
+   ],
+   [
+    "Azure Policy: Definitions",
+    "https://portal.azure.com/#view/Microsoft_Azure_Policy/PolicyMenuBlade/~/Definitions"
+   ]
+  ]
+ },
+ "titles": [
+  {
+   "area": "AuthMethods",
+   "match": "SMS sign-in method enabled",
+   "auto": "settings",
+   "text": "ALSecuro can switch SMS (and voice) sign-in off for you."
+  },
+  {
+   "area": "AuthMethods",
+   "match": "phishing-resistant",
+   "auto": "settings",
+   "text": "ALSecuro can enable passkeys (FIDO2) and Temporary Access Pass for onboarding (Tenant-wide settings); the Conditional Access policy is in Guided deployment."
+  }
+ ]
+}
