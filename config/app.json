@@ -97,7 +97,9 @@
     "enabled": true,
     "checkOnStart": true,
     "intervalMinutes": 60,
-    "minMinutesBetweenChecks": 30
+    "minMinutesBetweenChecks": 30,
+    "guides": true,
+    "guideRefreshHours": 6
   },
   "refresh": {
     "assessmentHours": 4,

@@ -84,6 +84,47 @@ function Get-AsoPolicyFileCounts($Source) {
 }
 
 
+function Get-AsoGuideSources {
+    # policy sources whose README holds a licensing table (families with "guide": true)
+    $ids = @((Read-AsoJson (Join-Path (Get-AsoRoot) 'config/packages.json')).families | Where-Object { $_.guide } | ForEach-Object { [string]$_.source } | Select-Object -Unique)
+    @(Get-AsoPolicySources | Where-Object { $ids -contains [string]$_.id })
+}
+
+function Get-AsoGuideReadme($Source) {
+    <# The newest copy of a source's README.md: the one fetched on its own (guide/README.md) when it is newer than the downloaded package, else the package's. Returns @{ Path; From; When } or $null. #>
+    $dir = Get-AsoSourceDir $Source; $g = Join-Path $dir 'guide/README.md'; $stamp = Join-Path $dir '.commit'
+    $c = $null; $cr = Get-AsoSourceContent $Source; if ($cr) { $c = Join-Path $cr 'README.md'; if (-not (Test-Path $c)) { $c = $null } }
+    $gT = if (Test-Path $g) { [IO.File]::GetLastWriteTimeUtc($g) } else { $null }
+    $cT = if ($c) { if (Test-Path $stamp) { [IO.File]::GetLastWriteTimeUtc($stamp) } else { [IO.File]::GetLastWriteTimeUtc($c) } } else { $null }
+    if ($gT -and (-not $cT -or $gT -gt $cT)) { return [pscustomobject]@{ Path = $g; From = 'GitHub README'; When = $gT } }
+    if ($c) { return [pscustomobject]@{ Path = $c; From = 'downloaded policy package'; When = $cT } }
+    $null
+}
+
+function Update-AsoLicenseGuide {
+    <#
+      Fetches only README.md (the licensing tables) of a source from GitHub, so the licence-to-package mapping stays current even when the
+      policy packages themselves are only updated on request. One small read-only download; a failure keeps the copy already here.
+    #>
+    param([Parameter(Mandatory)]$Source, [switch]$Force)
+    $branch = if ($Source.branch) { [string]$Source.branch } else { 'main' }
+    if (-not (Test-AsoRepoName $Source.repo $branch)) { throw "Invalid repository or branch for source '$($Source.name)'." }
+    $cfg = Get-AsoConfig; $hours = if ($cfg.autoSync.guideRefreshHours) { [double]$cfg.autoSync.guideRefreshHours } else { 6 }
+    $dir = Join-Path (Get-AsoSourceDir $Source) 'guide'; $file = Join-Path $dir 'README.md'; $chk = Join-Path $dir '.checked'
+    if (-not $Force -and (Test-Path $chk) -and ((Get-Date) - [IO.File]::GetLastWriteTime($chk)).TotalHours -lt $hours) { return $false }
+    $headers = @{ 'User-Agent' = 'ALSecuro' }; if ($env:ASO_GITHUB_TOKEN) { $headers.Authorization = "Bearer $($env:ASO_GITHUB_TOKEN)" }
+    $ProgressPreference = 'SilentlyContinue'
+    $r = Invoke-WebRequest -Uri "https://raw.githubusercontent.com/$($Source.repo)/$branch/README.md" -Headers $headers -UseBasicParsing -TimeoutSec 30
+    $text = [string]$r.Content
+    if ($text.Length -gt 2MB -or $text -notmatch '(?m)^\|') { throw 'README.md has no tables (unexpected content) - kept the previous copy.' }   # never replace a good guide with an error page
+    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    $old = if (Test-Path $file) { [IO.File]::ReadAllText($file) } else { '' }
+    if ($old -ne $text) { [IO.File]::WriteAllText($file, $text, [Text.UTF8Encoding]::new($false)); Write-AsoLog "Licensing guide of '$($Source.name)' refreshed from GitHub" }
+    else { [IO.File]::SetLastWriteTimeUtc($file, (Get-Date).ToUniversalTime()) }   # unchanged: still the newest known copy
+    Set-Content -Path $chk -Value (Get-Date).ToUniversalTime().ToString('o') -Encoding ASCII
+    ($old -ne $text)
+}
+
 function Invoke-AsoAutoSync {
     <#
       Keeps every configured GitHub source current (policy packages and the licensing guides in the READMEs. One-way: GitHub to this computer, never back).
@@ -93,6 +134,11 @@ function Invoke-AsoAutoSync {
     param([switch]$Force, [scriptblock]$OnProgress)
     $cfg = Get-AsoConfig; $min = if ($cfg.autoSync.minMinutesBetweenChecks) { [int]$cfg.autoSync.minMinutesBetweenChecks } else { 30 }
     $sum = [pscustomobject]@{ Available = New-Object System.Collections.Generic.List[string]; Checked = 0; Updated = 0; Added = 0; Changed = 0; Failed = 0; Messages = New-Object System.Collections.Generic.List[string] }
+    if ($cfg.autoSync.guides -ne $false) {
+        foreach ($s in Get-AsoGuideSources) {
+            try { if (Update-AsoLicenseGuide -Source $s -Force:$Force) { $sum.Messages.Add("$($s.name): licensing guide updated") } } catch { Write-AsoLog "Licensing guide $($s.name): $($_.Exception.Message)" 'WARN' }
+        }
+    }
     foreach ($s in Get-AsoPolicySources) {
         $chk = Join-Path (Get-AsoSourceDir $s) '.checked'
         if (-not $Force -and (Test-Path $chk) -and ((Get-Date) - [IO.File]::GetLastWriteTime($chk)).TotalMinutes -lt $min -and (Get-AsoSourceContent $s)) { continue }

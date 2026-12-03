@@ -4,14 +4,31 @@
 function Get-AsoAlertsRawPath($Tenant) { Join-Path (Get-AsoTenantDir $Tenant.TenantId) 'alerts-raw.json' }
 
 function Get-AsoAlertAssets($a) {
-    # impacted assets from the alert evidence (devices, users, mailboxes, IPs) - shown and filterable like the Defender portal
-    $out = New-Object System.Collections.Generic.List[string]
+    # impacted assets from the alert evidence (devices, users, mailboxes, Azure resources, apps, files, IPs...) - shown and filterable like the Defender portal.
+    # Named assets come first; IP addresses last. Placeholder addresses (0.0.0.0, as in Defender for Cloud sample alerts) are not assets.
+    $named = New-Object System.Collections.Generic.List[string]; $ips = New-Object System.Collections.Generic.List[string]
     foreach ($e in @($a.evidence)) {
-        $t = [string]$e.'@odata.type'
-        $v = if ($t -like '*deviceEvidence') { [string]$e.deviceDnsName } elseif ($t -like '*userEvidence') { $(if ($e.userAccount.userPrincipalName) { [string]$e.userAccount.userPrincipalName } else { [string]$e.userAccount.accountName }) } elseif ($t -like '*mailboxEvidence') { [string]$e.primaryAddress } elseif ($t -like '*ipEvidence') { [string]$e.ipAddress } else { '' }
-        if ($v -and -not $out.Contains($v)) { $out.Add($v) }
+        $t = ([string]$e.'@odata.type') -replace '^#microsoft\.graph\.security\.', '' -replace '^#microsoft\.graph\.', ''
+        $v = switch ($t) {
+            'deviceEvidence' { if ($e.deviceDnsName) { [string]$e.deviceDnsName } else { [string]$e.hostName } }
+            'userEvidence' { if ($e.userAccount.userPrincipalName) { [string]$e.userAccount.userPrincipalName } elseif ($e.userAccount.accountName) { [string]$e.userAccount.accountName } else { [string]$e.userAccount.displayName } }
+            'mailboxEvidence' { [string]$e.primaryAddress }
+            'azureResourceEvidence' { if ($e.resourceName) { [string]$e.resourceName } elseif ($e.resourceId) { ([string]$e.resourceId -split '/')[-1] } else { '' } }
+            'oauthApplicationEvidence' { [string]$e.displayName }
+            'cloudApplicationEvidence' { [string]$e.displayName }
+            'blobContainerEvidence' { [string]$e.name }
+            'blobEvidence' { [string]$e.name }
+            'securityGroupEvidence' { [string]$e.displayName }
+            'kubernetesClusterEvidence' { [string]$e.name }
+            'fileEvidence' { [string]$e.fileDetails.fileName }
+            'urlEvidence' { [string]$e.url }
+            'ipEvidence' { $ip = [string]$e.ipAddress; $x = $null; if ($ip -and [Net.IPAddress]::TryParse($ip, [ref]$x) -and -not $x.Equals([Net.IPAddress]::Any) -and -not $x.Equals([Net.IPAddress]::IPv6Any)) { if (-not $ips.Contains($ip)) { $ips.Add($ip) } }; '' }
+            default { '' }
+        }
+        if ($v -and -not $named.Contains($v)) { $named.Add($v) }
     }
-    if (-not $out.Count -and $a.assets) { foreach ($x in @($a.assets)) { if ($x -and -not $out.Contains([string]$x)) { $out.Add([string]$x) } } }
+    $out = @(@($named) + @($ips))
+    if (-not $out.Count -and $a.assets) { $out = @(@($a.assets) | Where-Object { $_ } | ForEach-Object { [string]$_ } | Where-Object { $_ -notmatch '^0+(\.0+){3}$' } | Select-Object -Unique) }
     @($out | Select-Object -First 8)
 }
 function ConvertTo-AsoIsoUtc($v) {

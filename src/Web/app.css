@@ -240,3 +240,5 @@ td .small{font-size:12px;line-height:1.35;margin-top:3px;max-width:260px}
 @media(max-width:900px){.navgrp{display:none}}
 
 .wzcompare { margin: 4px 0 10px; }
+
+.upfail { flex-basis: 100%; margin-top: 4px; color: var(--bad); font-size: 13px; }

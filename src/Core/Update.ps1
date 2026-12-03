@@ -33,7 +33,8 @@ function Get-AsoUpdateInfo {
     param([switch]$Force)
     if (-not $Force -and $script:AsoUpdateCache -and ((Get-Date) - $script:AsoUpdateCache.CheckedAt).TotalMinutes -lt 30) { return $script:AsoUpdateCache.Info }
     $src = Get-AsoUpdateSource; $local = Get-AsoLocalVersion
-    $o = [ordered]@{ current = $local; latest = ''; available = $false; repo = $src.Repo; branch = $src.Branch; notes = ''; date = ''; error = ''; canInstall = ''; checkedUtc = (Get-Date).ToUniversalTime().ToString('o') }
+    $lu = Get-AsoLastUpdateResult
+    $o = [ordered]@{ lastFailed = $(if ($lu) { [string]$lu.message } else { '' }); current = $local; latest = ''; available = $false; repo = $src.Repo; branch = $src.Branch; notes = ''; date = ''; error = ''; canInstall = ''; checkedUtc = (Get-Date).ToUniversalTime().ToString('o') }
     if (-not $src.Enabled) { $o.error = 'Update checks are switched off in config/app.json.'; return [pscustomobject]$o }
     $ProgressPreference = 'SilentlyContinue'
     try {
@@ -85,41 +86,25 @@ function Test-AsoUpdatePackage {
     ''
 }
 
-function Get-AsoUpdateHelperScript {
-    # runs hidden after ALSecuro has stopped: backup -> replace -> (restore on failure) -> start ALSecuro again
-    @'
-param([int]$WaitPid, [string]$Stage, [string]$Root, [string]$Backup, [string]$Pwsh, [string]$Log)
-$ErrorActionPreference = 'Stop'
-function L([string]$m) { try { Add-Content -LiteralPath $Log -Value ((Get-Date).ToString('s') + ' ' + $m) -Encoding UTF8 } catch { } }
-$managed = 'src', 'config', 'tools', 'assets', 'vendor', 'tests'
-try {
-    L "waiting for ALSecuro (process $WaitPid) to stop"
-    try { $p = Get-Process -Id $WaitPid -ErrorAction Stop; if (-not $p.WaitForExit(90000)) { L 'ALSecuro did not stop in time - stopping it'; Stop-Process -Id $WaitPid -Force; Start-Sleep -Seconds 2 } } catch { }
-    Start-Sleep -Milliseconds 800
-    L "backup of $Root to $Backup"
-    New-Item -ItemType Directory -Path $Backup -Force | Out-Null
-    foreach ($i in Get-ChildItem -LiteralPath $Root -Force) { Copy-Item -LiteralPath $i.FullName -Destination (Join-Path $Backup $i.Name) -Recurse -Force }
-    try {
-        foreach ($d in $managed) { $t = Join-Path $Root $d; if (Test-Path -LiteralPath $t) { Remove-Item -LiteralPath $t -Recurse -Force } }
-        foreach ($i in Get-ChildItem -LiteralPath $Stage -Force) { Copy-Item -LiteralPath $i.FullName -Destination (Join-Path $Root $i.Name) -Recurse -Force }
-        if ($IsWindows) { Get-ChildItem -LiteralPath $Root -Recurse -File | Unblock-File -ErrorAction SilentlyContinue }
-        L 'new version installed'
-    } catch {
-        L "install failed: $($_.Exception.Message) - restoring the backup"
-        foreach ($d in $managed) { $t = Join-Path $Root $d; if (Test-Path -LiteralPath $t) { Remove-Item -LiteralPath $t -Recurse -Force -ErrorAction SilentlyContinue } }
-        foreach ($i in Get-ChildItem -LiteralPath $Backup -Force) { Copy-Item -LiteralPath $i.FullName -Destination (Join-Path $Root $i.Name) -Recurse -Force }
-        L 'backup restored'
-    }
-    try { Remove-Item -LiteralPath $Stage -Recurse -Force -ErrorAction SilentlyContinue; $par = Split-Path $Stage; if ((Split-Path $par -Leaf) -like 'unpack-*') { Remove-Item -LiteralPath $par -Recurse -Force -ErrorAction SilentlyContinue } } catch { }
-    # keep the two newest backups
-    try { Get-ChildItem -LiteralPath (Split-Path $Backup) -Directory | Sort-Object LastWriteTime -Descending | Select-Object -Skip 2 | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue } catch { }
-} catch { L "update helper error: $($_.Exception.Message)" }
-finally {
-    L 'starting ALSecuro'
-    $env:POWERSHELL_TELEMETRY_OPTOUT = '1'
-    Start-Process -FilePath $Pwsh -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', (Join-Path $Root 'Start-ALSecuro.ps1')) -WindowStyle Hidden
+function Get-AsoUpdateHelperScript([string]$From) {
+    # the helper that swaps the files after ALSecuro has stopped (tools/Apply-Update.ps1). -From: a downloaded version's folder - its own,
+    # newer helper is used, so a fix in the helper works for the very update that brings it
+    foreach ($d in @($From, (Get-AsoRoot)) | Where-Object { $_ }) { $f = Join-Path $d 'tools/Apply-Update.ps1'; if (Test-Path -LiteralPath $f) { return [IO.File]::ReadAllText($f) } }
+    throw 'The update helper (tools/Apply-Update.ps1) is missing.'
 }
-'@
+
+$script:AsoUpdateResultLogged = $false
+function Get-AsoLastUpdateResult {
+    <# What the update helper reported last time (updates/last-update.json). A successful update is logged once and then forgotten; a failed one is kept and shown while the same version is still offered. #>
+    $f = Join-Path (Join-Path (Get-AsoDataDir) 'updates') 'last-update.json'
+    if (-not (Test-Path -LiteralPath $f)) { return $null }
+    $r = $null; try { $r = Get-Content -LiteralPath $f -Raw | ConvertFrom-Json } catch { return $null }
+    if (-not $script:AsoUpdateResultLogged) {
+        $script:AsoUpdateResultLogged = $true
+        if ($r.ok) { Write-AsoLog "Update: $($r.message)" } else { Write-AsoLog "Update: $($r.message) (details: $($r.log))" 'WARN' }
+    }
+    if ($r.ok -or [string]$r.version -eq (Get-AsoLocalVersion)) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue; return $null }
+    $r
 }
 
 function Start-AsoUpdate {
@@ -145,9 +130,13 @@ function Start-AsoUpdate {
         $oldCfg = $null; try { $oldCfg = Get-Content -LiteralPath (Join-Path $root 'config/app.json') -Raw | ConvertFrom-Json } catch { }
         if ($oldCfg) { $nf = Join-Path $stage 'config/app.json'; $merged = Merge-AsoAppConfig -Old $oldCfg -New (Get-Content -LiteralPath $nf -Raw | ConvertFrom-Json); [IO.File]::WriteAllText($nf, ($merged | ConvertTo-Json -Depth 12), (New-Object Text.UTF8Encoding($false))) }
         foreach ($keep in '.unblocked') { $k = Join-Path $root $keep; if (Test-Path -LiteralPath $k) { Copy-Item -LiteralPath $k -Destination (Join-Path $stage $keep) -Force } }
-        $helper = Join-Path $udir 'apply-update.ps1'; [IO.File]::WriteAllText($helper, (Get-AsoUpdateHelperScript), (New-Object Text.UTF8Encoding($false)))
+        $helper = Join-Path $udir 'apply-update.ps1'; [IO.File]::WriteAllText($helper, (Get-AsoUpdateHelperScript -From $stage), (New-Object Text.UTF8Encoding($false)))
+        Remove-Item -LiteralPath (Join-Path $udir 'last-update.json') -Force -ErrorAction SilentlyContinue
         $pwsh = (Get-Process -Id $PID).Path; $backup = Join-Path (Join-Path $udir 'backups') "alsecuro-$((Get-AsoLocalVersion))-$stamp"; $log = Join-Path $udir 'update.log'
-        Start-Process -FilePath $pwsh -WindowStyle Hidden -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', $helper, '-WaitPid', $PID, '-Stage', $stage, '-Root', $root, '-Backup', $backup, '-Pwsh', $pwsh, '-Log', $log)
+        $hs = @{}; if ($IsWindows) { $hs.WindowStyle = 'Hidden' }
+        $hp = Start-Process @hs -PassThru -FilePath $pwsh -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', $helper, '-WaitPid', $PID, '-Stage', $stage, '-Root', $root, '-Backup', $backup, '-Pwsh', $pwsh, '-Log', $log, '-Version', $newVer)
+        Start-Sleep -Milliseconds 1500
+        if (-not $hp -or $hp.HasExited) { throw "The update was not installed: the update helper did not start or stopped at once (exit code $(if ($hp) { $hp.ExitCode })) - security software may block hidden PowerShell scripts in $udir. See $log. Nothing was changed." }
         Write-AsoLog "Update: ALSecuro $newVer is ready - restarting (backup of the current version: $backup)"
         Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
         @{ ok = $true; version = $newVer; message = "ALSecuro $newVer is being installed. The app restarts by itself and opens in a new browser tab in about half a minute - you can close this tab." }

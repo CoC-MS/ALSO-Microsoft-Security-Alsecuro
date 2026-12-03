@@ -173,7 +173,7 @@ function Invoke-AsoDemoHandler {
                     @{ id = $r.id; status = 200; body = $inner } })
             return ConvertTo-DemoObj @{ responses = $resp }
         }
-        '/providers/Microsoft.Security/pricings' { $out = @{ value = @(@{ name = 'VirtualMachines'; properties = @{ pricingTier = $(if ($q -ge 0.5) { 'Standard' } else { 'Free' }) } }, @{ name = 'StorageAccounts'; properties = @{ pricingTier = 'Free' } }, @{ name = 'Arm'; properties = @{ pricingTier = 'Standard' } }) } }
+        '/providers/Microsoft.Security/pricings' { $out = @{ value = @(@{ name = 'VirtualMachines'; properties = @{ pricingTier = $(if ($q -ge 0.5) { 'Standard' } else { 'Free' }); subPlan = $(if ($q -ge 0.5) { 'P2' } else { $null }); enablementTime = $(if ($q -ge 0.5) { (New-DemoDate 200) } else { $null }) } }, @{ name = 'StorageAccounts'; properties = @{ pricingTier = 'Free' } }, @{ name = 'Arm'; properties = @{ pricingTier = 'Standard'; enablementTime = (New-DemoDate 90) } }, @{ name = 'CloudPosture'; properties = @{ pricingTier = $(if ($q -ge 0.9) { 'Standard' } else { 'Free' }) } }, @{ name = 'KeyVaults'; properties = @{ pricingTier = $(if ($q -ge 0.7) { 'Standard' } else { 'Free' }); subPlan = $(if ($q -ge 0.7) { 'PerKeyVault' } else { $null }) } }) } }
         '/assignments(\?|$)' { $out = @{ value = @(@{ id = 'a1'; target = @{ '@odata.type' = '#microsoft.graph.allDevicesAssignmentTarget' } }) } }
         '^/directoryRoleTemplates' { $out = @{ value = @(@{ id = 'def-ga'; displayName = 'Global Administrator' }) } }
         '/security/secureScores' {
@@ -287,7 +287,7 @@ function Invoke-AsoDemoHandler {
         '/subscribedSkus' {
             $pl = { param($n) @($n | ForEach-Object { @{ servicePlanName = $_; provisioningStatus = 'Success' } }) }
             $sk = @(@{ skuPartNumber = 'SPB'; capabilityStatus = 'Enabled'; prepaidUnits = @{ enabled = 25 }; consumedUnits = 22; servicePlans = (& $pl 'AAD_PREMIUM', 'INTUNE_A', 'WINDEFATP') })
-            if ($q -ge 0.9) { $sk = @(@{ skuPartNumber = 'SPE_E5'; capabilityStatus = 'Enabled'; prepaidUnits = @{ enabled = 40 }; consumedUnits = 33; servicePlans = (& $pl 'AAD_PREMIUM', 'AAD_PREMIUM_P2', 'INTUNE_A', 'WINDEFATP', 'ATP_ENTERPRISE', 'ATA', 'ADALLOM_S_STANDALONE', 'MIP_S_CLP2', 'INSIDER_RISK', 'EQUIVIO_ANALYTICS') }) }
+            if ($q -ge 0.9) { $sk = @(@{ skuPartNumber = 'SPE_E5'; capabilityStatus = 'Enabled'; prepaidUnits = @{ enabled = 40 }; consumedUnits = 33; servicePlans = (& $pl 'AAD_PREMIUM', 'AAD_PREMIUM_P2', 'INTUNE_A', 'WINDEFATP', 'ATP_ENTERPRISE', 'ATA', 'ADALLOM_S_STANDALONE', 'MIP_S_CLP2', 'INSIDER_RISK', 'EQUIVIO_ANALYTICS') }, @{ skuPartNumber = 'SPB'; capabilityStatus = 'Enabled'; prepaidUnits = @{ enabled = 10 }; consumedUnits = 8; servicePlans = (& $pl 'AAD_PREMIUM', 'INTUNE_A', 'WINDEFATP') }) }   # mixed licences: most users on E5, some on Business Premium
             elseif ($q -ge 0.5) { $sk += @{ skuPartNumber = 'M365_DEFENDER_SUITE'; capabilityStatus = 'Enabled'; prepaidUnits = @{ enabled = 25 }; consumedUnits = 20; servicePlans = (& $pl 'WINDEFATP', 'ATP_ENTERPRISE', 'ATA', 'ADALLOM_S_STANDALONE') } }
             # server licences are separate products (never part of a user plan)
             if ($q -ge 0.9) { $sk += @{ skuPartNumber = 'MDATP_Server'; capabilityStatus = 'Enabled'; prepaidUnits = @{ enabled = 6 }; consumedUnits = 5; servicePlans = (& $pl 'WINDEFATP') } }

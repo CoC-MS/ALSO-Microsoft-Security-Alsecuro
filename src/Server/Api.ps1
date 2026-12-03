@@ -319,7 +319,7 @@ function Test-AsoConfirmed($Body, [string]$Word = '') { [bool]$Body.confirmed -a
 function Register-AsoRow($Row, [string]$Kind) {
     # inventory rows: two objects with the same name (stale devices, copied policies) never share an id
     $sha = [Security.Cryptography.SHA1]::Create(); $id = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("$($Row.TenantId)|$($Row.Family)|$($Row.Type)|$($Row.Name)|$Kind$(if (-not $Row.Family -and $Row.PSObject.Properties['CurrentId'] -and $Row.CurrentId) { '|' + [string]$Row.CurrentId })")) | ForEach-Object { $_.ToString('x2') }); $script:RowIndex[$id] = $Row
-    [pscustomobject]@{ id = $id; tenant = $Row.Tenant; tenantId = $Row.TenantId; state = $Row.State; type = $Row.Type; name = $Row.Name; risk = $Row.Risk; detail = $Row.Detail; family = [string]$Row.Family; familyTitle = $(if ($Row.Family -eq 'Import') { 'Imported folder' } elseif ($Row.Family) { [string](Get-AsoPackageFamily ([string]$Row.Family)).title } else { '' }); tier = [string]$Row.Tier; portal = (Get-AsoPortalUrl $Row.TenantId $Row.Type $Row.CurrentId) }
+    [pscustomobject]@{ id = $id; tenant = $Row.Tenant; tenantId = $Row.TenantId; state = $Row.State; type = $Row.Type; name = $Row.Name; risk = $Row.Risk; detail = $Row.Detail; family = [string]$Row.Family; familyTitle = $(if ($Row.Family -eq 'Import') { 'Imported folder' } elseif ($Row.Family) { [string](Get-AsoPackageFamily ([string]$Row.Family)).title } else { '' }); tier = [string]$Row.Tier; licenceNote = $(if ($Row.PSObject.Properties['LicenceNote']) { [string]$Row.LicenceNote } else { '' }); portal = (Get-AsoPortalUrl $Row.TenantId $Row.Type $Row.CurrentId) }
 }
 function Get-AsoRowsByIds($Ids) { @($Ids | ForEach-Object { $script:RowIndex[[string]$_] } | Where-Object { $_ }) }
 

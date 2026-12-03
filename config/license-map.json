@@ -190,7 +190,7 @@
    }
   ]
  },
- "version": 4,
+ "version": 5,
  "servers": {
   "_comment": "Server licences (servers are never covered by user licences). Checked in order; the first matching entry wins for a SKU. MDBS = Microsoft Defender for Business Servers (needs Defender for Business / Business Premium). MDES = Microsoft Defender for Endpoint for Servers (needs E3/E5/E7; Linux also F3). DFS = Microsoft Defender for Servers P1/P2 is an Azure plan (Defender for Cloud), read from the Azure subscriptions, not from these SKUs.",
   "skus": [

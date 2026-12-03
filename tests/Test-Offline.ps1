@@ -1316,4 +1316,46 @@ $v6fOk = $v6Ui -notmatch "text: 'High impact'" -and $v6Ui -notmatch 'Save / prin
     $v6Ui -match "subTool\('packages', 'manual'\)" -and $v6Ui -match "subTool\('undo', 'delete'\)" -and $v6Ui -match "subTool\('clone', 'restore'\)" -and $v6Ui -match 'SUBTOOLS\[p\]\[a\.open\]\(\)'
 Write-Host ("Fixes 1.1.17: label display name (internal name kept)={0}; retention policy -ForceDeletion only when PendingDeletion={1}; Defender approval read / write separately={2}; asked automatically before read / change={3}; wired (read tab, delete, GUI, Exchange read summary)={4}; GUI (no High impact badge, no report link, nothing pre-ticked, compare on top, tools in new tab)={5}" -f $v6aOk, $v6bOk, $v6cOk, $v6dOk, $v6eOk, $v6fOk)
 if (-not ($v6aOk -and $v6bOk -and $v6cOk -and $v6dOk -and $v6eOk -and $v6fOk)) { Write-Host '  fixes 1.1.17 check FAILED' -ForegroundColor Red; $fail++ }
+# ---- 1.1.18: alert assets, dashboard pins, mixed licences, licensing guides from GitHub, Defender for Cloud plans, updater ----
+$w8a = [pscustomobject]@{ evidence = @([pscustomobject]@{ '@odata.type' = '#microsoft.graph.security.ipEvidence'; ipAddress = '00.00.00.00' }, [pscustomobject]@{ '@odata.type' = '#microsoft.graph.security.azureResourceEvidence'; resourceName = 'stg-sample' }, [pscustomobject]@{ '@odata.type' = '#microsoft.graph.security.ipEvidence'; ipAddress = '203.0.113.7' }, [pscustomobject]@{ '@odata.type' = '#microsoft.graph.security.oauthApplicationEvidence'; displayName = 'Sample App' }) }
+$w8 = @(Get-AsoAlertAssets $w8a); $w8b = @(Get-AsoAlertAssets ([pscustomobject]@{ evidence = @([pscustomobject]@{ '@odata.type' = '#microsoft.graph.security.ipEvidence'; ipAddress = '0.0.0.0' }) }))
+$w8Ok = ($w8 -join ',') -eq 'stg-sample,Sample App,203.0.113.7' -and $w8b.Count -eq 0
+$w8Js = Get-Content (Join-Path $root 'src/Web/app.js') -Raw; $w8Pin = $w8Js -notmatch 'every box pinned'
+# mixed licences: tier per plan, add-on only for some users (guide stubbed; no real tenant data)
+$w8Fam = [pscustomobject]@{ id = 'T'; title = 'Test family'; guide = $true; tierOrder = @('Lo', 'Hi'); defaultTier = 'Lo'; source = 'none' }
+$w8Guide = @([pscustomobject]@{ Tier = 'Hi'; License = 'Microsoft 365 E5'; Support = 'Full'; Base = 'E5'; Addons = @(); Mode = 'All'; Note = '' }, [pscustomobject]@{ Tier = 'Hi'; License = 'Business Premium + Defender Suite'; Support = 'Full'; Base = 'BP'; Addons = @('DefenderSuite'); Mode = 'All'; Note = '' }, [pscustomobject]@{ Tier = 'Lo'; License = 'Business Premium'; Support = 'Full'; Base = 'BP'; Addons = @(); Mode = 'All'; Note = '' })
+$w8Orig = ${function:Get-AsoLicenseGuide}; ${function:global:Get-AsoLicenseGuide} = { param($Family) $w8Guide }
+$w8P1 = [pscustomobject]@{ Base = 'E5'; BaseLabel = 'Microsoft 365 E5'; BaseRank = 5; Addons = @(); Capabilities = @(); Overridden = $false; BaseUse = @([pscustomobject]@{ Id = 'E5'; Label = 'Microsoft 365 E5'; Rank = 5; Assigned = 30 }, [pscustomobject]@{ Id = 'BP'; Label = 'Microsoft 365 Business Premium'; Rank = 3; Assigned = 10 }); AddonUse = @() }
+$w8R1 = Resolve-AsoPackageTier -Family $w8Fam -Profile $w8P1
+$w8P2 = [pscustomobject]@{ Base = 'BP'; BaseLabel = 'Microsoft 365 Business Premium'; BaseRank = 3; Addons = @('DefenderSuite'); Capabilities = @(); Overridden = $false; BaseUse = @([pscustomobject]@{ Id = 'BP'; Label = 'Microsoft 365 Business Premium'; Rank = 3; Assigned = 20 }); AddonUse = @([pscustomobject]@{ Id = 'DefenderSuite'; Label = 'Defender Suite'; Assigned = 5 }) }
+$w8R2 = Resolve-AsoPackageTier -Family $w8Fam -Profile $w8P2
+$w8P3 = [pscustomobject]@{ Base = 'BP'; BaseLabel = 'Microsoft 365 Business Premium'; BaseRank = 3; Addons = @(); Capabilities = @(); Overridden = $false; BaseUse = @([pscustomobject]@{ Id = 'BP'; Label = 'Microsoft 365 Business Premium'; Rank = 3; Assigned = 20 }); AddonUse = @() }
+$w8R3 = Resolve-AsoPackageTier -Family $w8Fam -Profile $w8P3
+$w8P4 = $w8P1.PSObject.Copy(); $w8P4.Overridden = $true; $w8R4 = Resolve-AsoPackageTier -Family $w8Fam -Profile $w8P4
+${function:global:Get-AsoLicenseGuide} = $w8Orig
+$w8Mix = $w8R1.Tier -eq 'Hi' -and $w8R1.LicenceNote -match '10 user\(s\) on Microsoft 365 Business Premium fit Lo' -and $w8R2.Tier -eq 'Hi' -and $w8R2.LicenceNote -match 'covers 5 of 20' -and $w8R2.LicenceNote -match 'fit Lo' -and -not $w8R3.LicenceNote -and $w8R3.Tier -eq 'Lo' -and -not $w8R4.LicenceNote
+# licensing guide: the README fetched on its own wins when it is newer than the downloaded package
+$w8Src = [pscustomobject]@{ id = 'w8guide'; name = 'W8'; repo = 'x/y'; branch = 'main' }; $w8Dir = Get-AsoSourceDir $w8Src
+New-Item -ItemType Directory -Path (Join-Path $w8Dir 'content'), (Join-Path $w8Dir 'guide') -Force | Out-Null
+Set-Content (Join-Path $w8Dir 'content/README.md') '| old |'; Set-Content (Join-Path $w8Dir '.commit') 'abc'; [IO.File]::SetLastWriteTimeUtc((Join-Path $w8Dir '.commit'), (Get-Date).ToUniversalTime().AddHours(-5))
+Set-Content (Join-Path $w8Dir 'guide/README.md') '| new |'
+$w8G1 = Get-AsoGuideReadme $w8Src; [IO.File]::SetLastWriteTimeUtc((Join-Path $w8Dir 'guide/README.md'), (Get-Date).ToUniversalTime().AddHours(-9)); $w8G2 = Get-AsoGuideReadme $w8Src
+Remove-Item $w8Dir -Recurse -Force
+$w8PsTxt = Get-Content (Join-Path $root 'src/Integrations/PolicySources.ps1') -Raw
+$w8Guide2 = $w8G1.From -eq 'GitHub README' -and $w8G2.From -eq 'downloaded policy package' -and $w8PsTxt -match 'raw\.githubusercontent\.com/\$\(\$Source\.repo\)/\$branch/README\.md' -and $w8PsTxt -match 'Update-AsoLicenseGuide -Source \$s' -and $w8PsTxt -match 'has no tables'
+# Licensing report of the demo customers: licence mix + Defender for Cloud plans
+$w8Lic = @(Get-AsoCustomers | ForEach-Object { Get-AsoResult $_.TenantId 'Licensing' } | Where-Object { $_ })
+$w8Tab = @($w8Lic | ForEach-Object { @($_.Tables | ForEach-Object { $_.Id }) }) | Select-Object -Unique
+$w8E5 = @($w8Lic | Where-Object { @($_.Profile.BaseUse).Count -gt 1 })
+$w8Az0 = @(Get-AsoCustomers | Where-Object { $_.Source -eq 'Demo' })[0]; $w8Subs = @($w8Az0.AzureSubscriptionIds); [void](Set-AsoCustomer -TenantId $w8Az0.TenantId -AzureSubscriptionIds @('sub-1'))
+$w8Az = Get-AsoCustomer $w8Az0.TenantId
+if ($w8Az) { Initialize-AsoDemo; Set-AsoDemoTenant $w8Az; $script:AsoCurrentTenantId = $w8Az.TenantId; $w8Cp = Get-AsoDefenderForCloudPlans $w8Az; $w8Dfs = Get-AsoDefenderForServersAzure $w8Az -Plans $w8Cp; $w8LicR = Invoke-AsoLicensingAssessment -Tenant $w8Az; Stop-AsoDemo }
+[void](Set-AsoCustomer -TenantId $w8Az0.TenantId -AzureSubscriptionIds $w8Subs)
+$w8Plans = @($w8Cp.Rows)
+$w8Rep = ($w8Tab -contains 'licencemix') -and @($w8LicR.Tables | Where-Object Id -eq 'mdcplans').Count -eq 1 -and $w8Dfs.State -in 'On', 'Off' -and $w8E5.Count -ge 1 -and @($w8Plans | Where-Object { $_.PlanName -eq 'Defender CSPM' }).Count -ge 1 -and @($w8Plans | Where-Object { $_.PlanName -eq 'Defender for Servers' }).Count -ge 1
+# updater: helper comes from the downloaded version, copies file by file, checks VERSION, reports the result
+$w8Up = Get-Content (Join-Path $root 'src/Core/Update.ps1') -Raw; $w8He = Get-AsoUpdateHelperScript
+$w8Upd = $w8Up -match 'Get-AsoUpdateHelperScript -From \$stage' -and $w8Up -match 'HasExited' -and $w8He -match 'Invoke-Retry' -and $w8He -match 'VERSION is \$got' -and $w8He -match 'last-update.json' -and $w8He -notmatch 'Remove-Item -LiteralPath \$t -Recurse' -and (Get-Content (Join-Path $root 'Start-ALSecuro.ps1') -Raw) -match 'installing\.lock'
+Write-Host ("Fixes 1.1.18: alert assets (named first, placeholder IP dropped)={0}; pins never reset={1}; mixed licences (per plan, partial add-on, none when single / override)={2}; licensing guide refreshed from GitHub={3}; Licensing report (licence mix, Defender for Cloud plans)={4}; updater (file by file, verified, reported)={5}" -f $w8Ok, $w8Pin, $w8Mix, $w8Guide2, $w8Rep, $w8Upd)
+if (-not ($w8Ok -and $w8Pin -and $w8Mix -and $w8Guide2 -and $w8Rep -and $w8Upd)) { Write-Host "  1.1.18 check FAILED (assets=$($w8 -join ',') r1=$($w8R1.Tier)/$($w8R1.LicenceNote) r2=$($w8R2.Tier)/$($w8R2.LicenceNote) r3=$($w8R3.Tier)/$($w8R3.LicenceNote) r4=$($w8R4.LicenceNote) g=$($w8G1.From)/$($w8G2.From) tabs=$($w8Tab -join ',') e5=$($w8E5.Count) plans=$($w8Plans.Count))" -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

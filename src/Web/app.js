@@ -233,6 +233,10 @@ function saveUi(patch) {
   clearTimeout(S.uiTimer);
   S.uiTimer = setTimeout(function () { var p = S.uiPatch; S.uiPatch = {}; api('POST', 'uistate', p); }, 600);
 }
+// a change saved less than a moment before the tab is closed or reloaded (pins, hidden boxes) is sent right away, not lost
+function flushUi() { if (!S.uiPatch || !Object.keys(S.uiPatch).length) { return; } clearTimeout(S.uiTimer); var p = S.uiPatch; S.uiPatch = {}; try { fetch('/api/uistate', { method: 'POST', credentials: 'same-origin', keepalive: true, headers: { 'X-ALSecuro': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(p) }); } catch (e) { /* page is closing */ } }
+window.addEventListener('pagehide', flushUi);
+document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') { flushUi(); } });
 function uiField(key, input) { var f = S.ui.fields || {}; if (f[key]) { input.value = f[key]; } input.addEventListener('change', function () { var o = S.ui.fields || {}; o[key] = input.value; saveUi({ fields: o }); }); return input; }
 function openLink(href) { return el('a', { href: href, target: '_blank', rel: 'noopener noreferrer' }); }
 function note(text, cls) { return el('div', { class: 'note ' + (cls || ''), text: text }); }
@@ -318,7 +322,7 @@ function updateChrome() {
   var up = s.update, upKey = up ? up.latest : '';
   if (bn.getAttribute('data-k') !== (pu.join(',') + '|' + upKey + '|' + (S.upHide || ''))) {
     bn.setAttribute('data-k', pu.join(',') + '|' + upKey + '|' + (S.upHide || '')); bn.textContent = '';
-    if (up && S.upHide !== upKey) { var ub = el('div', { class: 'upbar' }, [el('b', { text: 'ALSecuro ' + up.latest + ' is available' }), el('span', { text: ' (you have ' + up.current + ')' + (up.notes ? ' - ' + up.notes : '') + '. ' })]); ub.appendChild(btn('Update now', 'sm primary', function () { startAppUpdate(up); })); ub.appendChild(btn('Later', 'sm', function () { S.upHide = upKey; updateChrome(); })); bn.appendChild(ub); }
+    if (up && S.upHide !== upKey) { var ub = el('div', { class: 'upbar' }, [el('b', { text: 'ALSecuro ' + up.latest + ' is available' }), el('span', { text: ' (you have ' + up.current + ')' + (up.notes ? ' - ' + up.notes : '') + '. ' })]); ub.appendChild(btn('Update now', 'sm primary', function () { startAppUpdate(up); })); ub.appendChild(btn('Later', 'sm', function () { S.upHide = upKey; updateChrome(); })); if (up.lastFailed) { ub.appendChild(el('div', { class: 'upfail', text: 'Last try: ' + up.lastFailed })); } bn.appendChild(ub); }
     if (pu.length) { var pb = el('div', {}, [el('span', { text: 'Updated policies are available on GitHub: ' + pu.join(', ') + '. ' })]); pb.appendChild(btn('Update now', 'sm primary', function () { act('sync', { force: true }); })); bn.appendChild(pb); }
     bn.classList.toggle('hidden', !bn.childNodes.length);
   }
@@ -544,8 +548,10 @@ function makePlanView(o) {
         var key = 'f|' + tn + '|' + fk; var fdet = el('details', { class: 'psolution' }); if (st.open[key] === true) { fdet.setAttribute('open', ''); } fdet.ontoggle = function () { st.open[key] = fdet.open; };
         var fids = frows.filter(planSelectable).map(function (r) { return r.id; });
         var title = (first.familyTitle || first.family) + (first.tier ? ' - ' + first.tier : '');
+        var lnote = (frows.filter(function (r) { return r.licenceNote; })[0] || {}).licenceNote;
         if (skipped) { fdet.appendChild(el('summary', {}, [el('b', { text: title }), el('span', { class: 'muted', text: '  Not applicable: ' + skipped.detail })])); tdet.appendChild(fdet); return; }
-        fdet.appendChild(el('summary', {}, [fids.length ? selCb(fids, 'Select all missing in this solution') : null, el('b', { text: title }), el('span', { class: 'muted', text: '  ' + miss + ' not deployed, ' + have + ' already in tenant' + (diff ? ', ' + diff + ' differ' : '') + (function (n) { return n ? ', ' + n + ' could not be read' : ''; })(frows.filter(function (r) { return r.state === 'Unreadable' || r.state === 'Error'; }).length) })]));
+        fdet.appendChild(el('summary', {}, [fids.length ? selCb(fids, 'Select all missing in this solution') : null, el('b', { text: title }), el('span', { class: 'muted', text: '  ' + miss + ' not deployed, ' + have + ' already in tenant' + (diff ? ', ' + diff + ' differ' : '') + (function (n) { return n ? ', ' + n + ' could not be read' : ''; })(frows.filter(function (r) { return r.state === 'Unreadable' || r.state === 'Error'; }).length) }), lnote ? el('span', { class: 'badge b-warn', title: lnote, text: 'Mixed licences' }) : null]));
+        if (lnote) { fdet.appendChild(note(lnote, 'warn')); }   // mixed licences: this tier does not fit every user
         var byC = groupBy(frows, function (r) { return planCategory(r.type).join('|'); }); byC.ord.sort();
         byC.ord.forEach(function (ck) {
           var crows = byC.m[ck]; var cids = crows.filter(planSelectable).map(function (r) { return r.id; }); var ckey = 'c|' + key + ck;
@@ -1268,10 +1274,6 @@ function drawDashboardInner() {
   function nv(n) { return n === null ? 'n/a' : n; } function ncls(n, sev) { return n === null ? 'na' : (n ? sev : 'ok'); }
   var avgs = rows.filter(function (c) { return c.secureScore !== null && c.secureScore !== undefined; }); var avg = avgs.length ? Math.round(10 * avgs.reduce(function (a, c) { return a + Number(c.secureScore); }, 0) / avgs.length) / 10 : null;
   var L = dashLayout(), TL = dashTiles(r, L);
-  (function () {   // a layout with (almost) every box pinned is broken, not a choice: the sections below would be empty. Pins are cleared once; hidden boxes and order are kept.
-    var secT = TL.filter(function (t) { return t.cat !== 'Overview'; }), pinnedN = secT.filter(function (t) { return L.pin.indexOf(t.key) >= 0; }).length;
-    if (secT.length >= 6 && pinnedN > secT.length / 2) { L.pin = []; saveUi({ dashLayout: L }); TL = dashTiles(r, L); toast('The dashboard layout had every box pinned to the top row - the pins were reset, so the boxes are back in their sections. Customize dashboard boxes can pin a few again.'); }
-  })();
   if (!L.seen) { L.seen = TL.map(function (t) { return t.key; }); saveUi({ dashLayout: L }); TL.forEach(function (t) { t.isNew = false; }); }
   function mean(f) { var a = rows.map(function (c) { return c[f]; }).filter(function (v) { return v !== null && v !== undefined && v !== '' && !isNaN(Number(v)); }); return a.length ? Math.round(10 * a.reduce(function (s, v) { return s + Number(v); }, 0) / a.length) / 10 : null; }
   function tval(t) { if (t.field === '@customers') { return rows.length; } if (t.field === '@secureScoreAvg') { return avg === null ? 'n/a' : avg + '%'; } if (t.agg === 'avg') { var m = mean(t.field); return m === null ? 'n/a' : m + '%'; } return nv(sum(t.field)); }
@@ -1607,6 +1609,7 @@ var pageRefresh = {
       var upInfo = el('span', { class: 'muted' }), upBtn = btn('Check for app update', '', function () {
         upBtn.disabled = true; upInfo.textContent = ' Checking...';
         api('GET', 'update?force=1').then(awaitAsync).then(function (u) { upBtn.disabled = false; var i = (u && (u.info || (u.rows || [])[0])) || {}; if (u && u.ok === false && !i.error) { i = { error: 'The update check failed: ' + (u.error || 'unknown error') }; } upInfo.textContent = '';
+          if (i.available && i.lastFailed) { upInfo.appendChild(el('div', { class: 'upfail', text: 'Last try: ' + i.lastFailed })); }
           if (i.available) { upInfo.appendChild(document.createTextNode(' ALSecuro ' + i.latest + ' is available' + (i.notes ? ' - ' + i.notes : '') + '. ')); upInfo.appendChild(btn('Update now', 'sm primary', function () { startAppUpdate(i); })); }
           else { upInfo.textContent = ' ' + (i.error || ('You have the newest version (' + i.current + ').')); }
           if (S.state) { S.state.update = i.available ? i : null; updateChrome(); } });

@@ -18,6 +18,10 @@ function Get-AsoLicenseProfile {
     foreach ($s in $active) { foreach ($p in @($s.servicePlans)) { if ($p.provisioningStatus -eq 'Success') { [void]$plans.Add([string]$p.servicePlanName) } } }
     $bases = @($map.bases | Where-Object { $b = $_; @($active | Where-Object { Test-AsoAnyLike ([string]$_.skuPartNumber) $b.skuPatterns }).Count -gt 0 } | Sort-Object rank -Descending)
     $base = $bases | Select-Object -First 1; $inferred = $false
+    # every base plan the tenant has, with its seats: users can be on different plans (mixed licences), and one package tier does not fit all of them
+    $sumU = { param($list, [string]$f) $n = 0; foreach ($x in @($list)) { if ($f -eq 'p') { $n += [int]$x.prepaidUnits.enabled + [int]$x.prepaidUnits.warning } else { $n += [int]$x.consumedUnits } }; $n }
+    $baseUse = @(foreach ($b in $bases) { $bs = @($active | Where-Object { Test-AsoAnyLike ([string]$_.skuPartNumber) $b.skuPatterns }); [pscustomobject]@{ Id = [string]$b.id; Label = [string]$b.label; Rank = [int]$b.rank; Skus = @($bs | ForEach-Object { [string]$_.skuPartNumber }); Purchased = (& $sumU $bs 'p'); Assigned = (& $sumU $bs 'a') } })
+    $addonUse = @(foreach ($a in $map.addons) { $as = @($active | Where-Object { Test-AsoAnyLike ([string]$_.skuPartNumber) $a.skuPatterns }); if ($as.Count) { [pscustomobject]@{ Id = [string]$a.id; Label = [string]$a.label; Skus = @($as | ForEach-Object { [string]$_.skuPartNumber }); Purchased = (& $sumU $as 'p'); Assigned = (& $sumU $as 'a') } } })
     if (-not $base -and $map.inference) {
         foreach ($rule in $map.inference.rules) { if (@($rule.allPlans | Where-Object { -not $plans.Contains($_) }).Count -eq 0) { $base = $map.bases | Where-Object { $_.id -eq $rule.base } | Select-Object -First 1; $inferred = $true; break } }
     }
@@ -41,7 +45,8 @@ function Get-AsoLicenseProfile {
         }
     }
     $unmatched = @($unmatched | Where-Object { $_ -notin @($servers.ToArray() | ForEach-Object { $_.Sku }) })
-    $dfs = Get-AsoDefenderForServersAzure $Tenant
+    $mdc = Get-AsoDefenderForCloudPlans $Tenant
+    $dfs = Get-AsoDefenderForServersAzure $Tenant -Plans $mdc
     $evidence = New-Object System.Collections.Generic.List[string]
     if ($base) { $bsk = @($active | Where-Object { Test-AsoAnyLike ([string]$_.skuPartNumber) $base.skuPatterns } | ForEach-Object { [string]$_.skuPartNumber }); $evidence.Add($(if ($bsk.Count) { "$($base.label): SKU $($bsk -join ', ')" } else { "$($base.label): inferred from service plans" })) }
     foreach ($a in $addons) { $am = $map.addons | Where-Object { $_.id -eq $a } | Select-Object -First 1; $ask = @($active | Where-Object { Test-AsoAnyLike ([string]$_.skuPartNumber) $am.skuPatterns } | ForEach-Object { [string]$_.skuPartNumber }); $evidence.Add("$($am.label): SKU $($ask -join ', ')") }
@@ -51,31 +56,47 @@ function Get-AsoLicenseProfile {
     if ($override) {
         $parts = @($override -split '[+,;]' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
         $ob = $map.bases | Where-Object { $parts -contains $_.id } | Select-Object -First 1
-        if ($ob) { $base = $ob }; $addons = New-Object System.Collections.Generic.List[string]; foreach ($p in $parts) { if ($map.addons | Where-Object { $_.id -eq $p }) { $addons.Add($p) } }; $overridden = $true
+        if ($ob) { $base = $ob }; $baseUse = @(); $addonUse = @(); $addons = New-Object System.Collections.Generic.List[string]; foreach ($p in $parts) { if ($map.addons | Where-Object { $_.id -eq $p }) { $addons.Add($p) } }; $overridden = $true
         $os = @($parts | Where-Object { $_ -in 'MDBS', 'MDES', 'DFS' })
         if ($os.Count) { $servers = New-Object System.Collections.Generic.List[object]; foreach ($x in $os) { if ($x -eq 'DFS') { $dfs = [pscustomobject]@{ State = 'On'; Plans = @('set manually'); Subscriptions = @(); Detail = 'Defender for Servers set manually (licence override)' } } else { $servers.Add([pscustomobject]@{ Id = $x; Label = $(@($map.servers.skus | Where-Object { $_.id -eq $x })[0].label); Sku = 'override'; Purchased = 0; Assigned = 0 }) } } }
     }
     [pscustomobject]@{
         Base = $(if ($base) { [string]$base.id } else { '' }); BaseLabel = $(if ($base) { [string]$base.label } else { 'None detected' }); BaseRank = $(if ($base) { [int]$base.rank } else { 0 })
-        Servers = $servers.ToArray(); AzureServers = $dfs
+        Servers = $servers.ToArray(); AzureServers = $dfs; BaseUse = $baseUse; AddonUse = $addonUse; CloudPlans = $mdc
         Version = [int]$map.version; Evidence = @($evidence); Addons = @($addons); Capabilities = $caps; Overridden = $overridden; Inferred = $inferred; Unmatched = $unmatched; ActiveSkus = @($active | ForEach-Object { [string]$_.skuPartNumber })
         Skus = @($skus | ForEach-Object { [pscustomobject]@{ Sku = [string]$_.skuPartNumber; Status = [string]$_.capabilityStatus; Purchased = [int]$_.prepaidUnits.enabled; Assigned = [int]$_.consumedUnits } })
     }
 }
 
-function Get-AsoDefenderForServersAzure($Tenant) {
-    # Microsoft Defender for Servers (P1 / P2) is an Azure plan (Defender for Cloud) per subscription - read from the customer's connected subscriptions
+$script:AsoMdcPlanNames = [ordered]@{ VirtualMachines = 'Defender for Servers'; SqlServers = 'Defender for Azure SQL Databases'; SqlServerVirtualMachines = 'Defender for SQL servers on machines'; OpenSourceRelationalDatabases = 'Defender for open-source relational databases'; CosmosDbs = 'Defender for Azure Cosmos DB'; StorageAccounts = 'Defender for Storage'; AppServices = 'Defender for App Service'; KeyVaults = 'Defender for Key Vault'; Arm = 'Defender for Resource Manager'; Dns = 'Defender for DNS'; Containers = 'Defender for Containers'; KubernetesService = 'Defender for Kubernetes (retired)'; ContainerRegistry = 'Defender for container registries (retired)'; CloudPosture = 'Defender CSPM'; Api = 'Defender for APIs'; AI = 'Defender for AI services' }
+function Get-AsoDefenderForCloudPlans($Tenant) {
+    <# Every Microsoft Defender for Cloud plan per connected subscription (Pricings - List, Azure Resource Manager; needs Reader / Security Reader). Rows: Subscription, Plan, PlanName, On, Tier, SubPlan, Since. #>
     $c = Get-AsoCustomer $Tenant.TenantId; $subs = @($c.AzureSubscriptionIds | Where-Object { $_ })
-    if (-not $subs.Count) { return [pscustomobject]@{ State = 'NotConnected'; Plans = @(); Subscriptions = @(); Detail = 'Azure is not connected for this customer, so Defender for Servers (P1 / P2) could not be checked.' } }
-    $on = @(); $err = @()
+    $out = [pscustomobject]@{ State = 'NotConnected'; Subscriptions = $subs.Count; Failed = @(); Rows = @() }
+    if (-not $subs.Count) { return $out }
+    $rows = New-Object System.Collections.Generic.List[object]; $failed = @()
     foreach ($sub in $subs) {
-        try { $pr = Invoke-AsoArm -Tenant $Tenant -Path "/subscriptions/$sub/providers/Microsoft.Security/pricings/VirtualMachines" -ApiVersion '2024-01-01'; $x = @(@($pr) | Where-Object { -not $_.name -or [string]$_.name -eq 'VirtualMachines' })[0]
-            if ([string]$x.properties.pricingTier -eq 'Standard') { $on += [pscustomobject]@{ Subscription = $sub; Plan = $(if ([string]$x.properties.subPlan) { [string]$x.properties.subPlan } else { 'P2' }) } } }
-        catch { $err += $sub }
+        try {
+            foreach ($p in @(Invoke-AsoArm -Tenant $Tenant -Path "/subscriptions/$sub/providers/Microsoft.Security/pricings" -ApiVersion '2024-01-01')) {
+                if (-not $p -or -not $p.name) { continue }
+                $n = [string]$p.name; $tier = [string]$p.properties.pricingTier
+                $rows.Add([pscustomobject]@{ Subscription = $sub; Plan = $n; PlanName = $(if ($script:AsoMdcPlanNames.Contains($n)) { $script:AsoMdcPlanNames[$n] } else { "Defender plan $n" }); On = ($tier -eq 'Standard'); Tier = $tier; SubPlan = [string]$p.properties.subPlan; Since = [string]$p.properties.enablementTime; Deprecated = [bool]$p.properties.deprecated })
+            }
+        } catch { $failed += $sub }
     }
+    $out.Rows = $rows.ToArray(); $out.Failed = $failed
+    $out.State = if ($failed.Count -eq $subs.Count) { 'Unknown' } elseif ($failed.Count) { 'Partial' } else { 'Read' }
+    $out
+}
+function Get-AsoDefenderForServersAzure($Tenant, $Plans) {
+    # Microsoft Defender for Servers (P1 / P2) is an Azure plan (Defender for Cloud) per subscription - taken from the plans read from the customer's connected subscriptions
+    if (-not $Plans) { $Plans = Get-AsoDefenderForCloudPlans $Tenant }
+    $nSubs = [int]$Plans.Subscriptions
+    if ($Plans.State -eq 'NotConnected') { return [pscustomobject]@{ State = 'NotConnected'; Plans = @(); Subscriptions = @(); Detail = 'Azure is not connected for this customer, so Defender for Servers (P1 / P2) could not be checked.' } }
+    $on = @(@($Plans.Rows) | Where-Object { $_.Plan -eq 'VirtualMachines' -and $_.On } | ForEach-Object { [pscustomobject]@{ Subscription = $_.Subscription; Plan = $(if ($_.SubPlan) { $_.SubPlan } else { 'P2' }) } })
     $plans = @($on | ForEach-Object { $_.Plan } | Select-Object -Unique | Sort-Object)
-    $state = if ($on.Count) { 'On' } elseif ($err.Count -eq $subs.Count) { 'Unknown' } else { 'Off' }
-    [pscustomobject]@{ State = $state; Plans = $plans; Subscriptions = @($on | ForEach-Object { $_.Subscription }); Detail = $(switch ($state) { 'On' { "Defender for Servers $($plans -join ' / ') is on in $($on.Count) of $($subs.Count) subscription(s)" } 'Off' { "Defender for Servers is off in all $($subs.Count) connected subscription(s)" } default { 'Defender for Servers could not be read (no Azure Reader access?)' } }) }
+    $state = if ($on.Count) { 'On' } elseif ($Plans.State -eq 'Unknown') { 'Unknown' } else { 'Off' }
+    [pscustomobject]@{ State = $state; Plans = $plans; Subscriptions = @($on | ForEach-Object { $_.Subscription }); Detail = $(switch ($state) { 'On' { "Defender for Servers $($plans -join ' / ') is on in $($on.Count) of $nSubs subscription(s)" } 'Off' { "Defender for Servers is off in all $nSubs connected subscription(s)$(if (@($Plans.Failed).Count) { " that could be read ($(@($Plans.Failed).Count) could not be read)" })" } default { 'Defender for Servers could not be read (no Azure Reader access?)' } }) }
 }
 function Get-AsoServerLicence($Profile, [string]$Os) {
     <# The server variant (MDBS / MDES / DFS) the ALSO server guides allow for this customer. They cannot be mixed: when more than one is found the result says so. #>
@@ -101,21 +122,36 @@ function Get-AsoServerLicence($Profile, [string]$Os) {
     [pscustomobject]$out
 }
 
-function Get-AsoEffectiveAddons($Profile) {
-    # Higher plans include add-ons: E5 includes Defender + Purview suites functionality, E7 includes all.
+function Get-AsoEffectiveAddons($Profile, [string]$Base) {
+    # Higher plans include add-ons: E5 includes Defender + Purview suites functionality, E7 includes all. -Base: the add-ons a user on that plan has.
     $map = Get-AsoLicMap; $set = New-Object System.Collections.Generic.HashSet[string]; foreach ($a in @($Profile.Addons)) { [void]$set.Add($a) }
-    $b = $map.bases | Where-Object { $_.id -eq $Profile.Base } | Select-Object -First 1
+    $bid = if ($Base) { $Base } else { [string]$Profile.Base }
+    $b = $map.bases | Where-Object { $_.id -eq $bid } | Select-Object -First 1
     if ($b -and $b.implies) { foreach ($i in $b.implies) { [void]$set.Add($i) } }
     @($set)
+}
+
+function Get-AsoLicenceMix($Profile) {
+    <# Users on more than one base plan, and add-ons that only part of the licensed users have. Only from real seat counts (assigned licences); an override means the operator decided. #>
+    $map = Get-AsoLicMap
+    $use = @(@($Profile.BaseUse) | Where-Object { $_ -and [int]$_.Assigned -gt 0 } | Sort-Object Rank -Descending)
+    $total = 0; foreach ($u in $use) { $total += [int]$u.Assigned }
+    $partial = @(foreach ($a in @($Profile.AddonUse)) {
+            if (-not $a -or $total -le 0) { continue }
+            $implied = 0; foreach ($u in $use) { $b = $map.bases | Where-Object { $_.id -eq $u.Id } | Select-Object -First 1; if ($b -and @($b.implies) -contains $a.Id) { $implied += [int]$u.Assigned } }
+            $cov = [math]::Min($total, [int]$a.Assigned + $implied)
+            if ($cov -lt $total) { [pscustomobject]@{ Id = $a.Id; Label = $a.Label; Covered = $cov; Total = $total } }
+        })
+    [pscustomobject]@{ Mixed = ($use.Count -gt 1 -and -not $Profile.Overridden); Bases = $use; Total = $total; PartialAddons = $(if ($Profile.Overridden) { @() } else { $partial }) }
 }
 
 function Get-AsoLicenseGuide {
     <# Parses the licensing guide tables of a family's synced README. Returns rows { Tier; License; Support; Base; Addons; Mode }. #>
     param([Parameter(Mandatory)]$Family)
     $src = Get-AsoPolicySources | Where-Object { $_.id -eq $Family.source } | Select-Object -First 1
-    $root = if ($src) { Get-AsoSourceContent $src } else { $null }
-    if (-not $root) { return @() }
-    $readme = Join-Path $root 'README.md'; if (-not (Test-Path $readme)) { return @() }
+    $gr = if ($src) { Get-AsoGuideReadme $src } else { $null }   # newest README: refreshed from GitHub regularly, else the downloaded package's
+    if (-not $gr) { return @() }
+    $readme = $gr.Path
     $lines = Get-Content $readme -Encoding UTF8
     $tierKeys = @($Family.tierOrder)
     $rows = New-Object System.Collections.Generic.List[object]; $tier = $null; $inGuide = $false
@@ -143,12 +179,21 @@ function Get-AsoLicenseGuide {
     $rows.ToArray()
 }
 
+function Get-AsoLicenseGuideInfo {
+    # where each licensing guide was read from, and how old it is (shown in the Licensing report)
+    foreach ($src in @(Get-AsoGuideSources)) {
+        $gr = Get-AsoGuideReadme $src
+        [pscustomobject]@{ Source = [string]$src.name; Text = $(if ($gr) { "$($gr.From), $($gr.When.ToLocalTime().ToString('yyyy-MM-dd HH:mm'))" } else { 'not downloaded yet - Policy sources > Update' }) }
+    }
+}
+
 function Resolve-AsoPackageTier {
     <# Which package tier of a family fits this licence profile, according to the family's own guide. #>
     param([Parameter(Mandatory)]$Family, [Parameter(Mandatory)]$Profile)
-    $res = [ordered]@{ Family = $Family.id; Tier = ''; Support = ''; Evidence = ''; Reason = ''; Eligible = $true }
+    $res = [ordered]@{ Family = $Family.id; Tier = ''; Support = ''; Evidence = ''; Reason = ''; Eligible = $true; LicenceNote = '' }
     $eff = @(Get-AsoEffectiveAddons $Profile)
     if ($Family.needsAddon -and ($eff -notcontains $Family.needsAddon)) { $res.Eligible = $false; $res.Reason = "Needs $($Family.needsAddon) (E5-class licence)."; if ($Profile.Base -in 'E5', 'E7') { $res.Eligible = $true; $res.Reason = '' } else { return [pscustomobject]$res } }
+    if ($Family.needsAddon) { $pa = @(@((Get-AsoLicenceMix $Profile).PartialAddons) | Where-Object { $_.Id -eq $Family.needsAddon })[0]; if ($pa) { $res.LicenceNote = "Mixed licences: only $($pa.Covered) of $($pa.Total) licensed user(s) have $($pa.Label) (bought separately or included in their plan). Assign these policies only to those users (for example with a licence-based group)." } }
     if ($Family.serverTag) {
         $res.Tier = 'ALL'; $res.Support = 'Full'
         $sl = Get-AsoServerLicence $Profile ([string]$Family.os)
@@ -162,21 +207,43 @@ function Resolve-AsoPackageTier {
     $guide = @(Get-AsoLicenseGuide -Family $Family)
     if (-not $guide.Count) { $res.Tier = [string]$Family.defaultTier; $res.Support = 'Unknown'; $res.Reason = 'Licensing guide not found in the synced repo; defaulted to the lowest tier. Check the repo README.'; return [pscustomobject]$res }
     $map = Get-AsoLicMap; $rank = @{}; foreach ($b in $map.bases) { $rank[$b.id] = [int]$b.rank }
-    $matches = @($guide | Where-Object {
-            $r = $_
-            if ($Profile.BaseRank -lt [int]$rank[$r.Base]) { return $false }
-            if (-not $r.Addons.Count) { return $true }
-            if ($r.Mode -eq 'Any') { return @($r.Addons | Where-Object { $eff -contains $_ }).Count -gt 0 }
-            @($r.Addons | Where-Object { $eff -notcontains $_ }).Count -eq 0
-        })
     $order = @($Family.tierOrder)
-    $pick = $null
-    foreach ($sup in 'Full', 'Limited') {
-        $cand = @($matches | Where-Object Support -eq $sup | Sort-Object { [array]::IndexOf($order, $_.Tier) } -Descending)
-        if ($cand.Count) { $pick = $cand[0]; break }
+    $pickFor = {
+        param([int]$BaseRank, [string[]]$Eff)
+        $m = @($guide | Where-Object {
+                $r = $_
+                if ($BaseRank -lt [int]$rank[$r.Base]) { return $false }
+                if (-not $r.Addons.Count) { return $true }
+                if ($r.Mode -eq 'Any') { return @($r.Addons | Where-Object { $Eff -contains $_ }).Count -gt 0 }
+                @($r.Addons | Where-Object { $Eff -notcontains $_ }).Count -eq 0
+            })
+        foreach ($sup in 'Full', 'Limited') {
+            $cand = @($m | Where-Object Support -eq $sup | Sort-Object { [array]::IndexOf($order, $_.Tier) } -Descending)
+            if ($cand.Count) { return $cand[0] }
+        }
+        $null
     }
+    $pick = & $pickFor ([int]$Profile.BaseRank) $eff
     if (-not $pick) { $res.Eligible = $false; $res.Reason = "No row in the $($Family.title) licensing guide matches '$($Profile.BaseLabel) + $(@($Profile.Addons) -join ', ')'."; return [pscustomobject]$res }
     $res.Tier = $pick.Tier; $res.Support = $pick.Support; $res.Evidence = $pick.License; $res.Reason = $pick.Note
+    # mixed licences: the tier is chosen for the highest plan - say which users it does not fit
+    $mix = Get-AsoLicenceMix $Profile; $parts = @()
+    if ($mix.Mixed) {
+        foreach ($u in @($mix.Bases | Where-Object { $_.Id -ne $Profile.Base })) {
+            $pu = & $pickFor ([int]$u.Rank) @(Get-AsoEffectiveAddons $Profile $u.Id)
+            if (-not $pu) { $parts += "$($u.Assigned) user(s) on $($u.Label) are not covered by any $($Family.title) package" }
+            elseif ($pu.Tier -ne $pick.Tier) { $parts += "$($u.Assigned) user(s) on $($u.Label) fit $($pu.Tier) ($($pu.Support))" }
+        }
+    }
+    foreach ($a in @($mix.PartialAddons)) {
+        if (@($pick.Addons) -notcontains $a.Id) { continue }   # the chosen row does not need this add-on
+        $pa = & $pickFor ([int]$Profile.BaseRank) @(@(Get-AsoEffectiveAddons $Profile) | Where-Object { $_ -ne $a.Id })
+        $parts += "$($a.Label) covers $($a.Covered) of $($a.Total) licensed user(s); users without it fit $(if ($pa) { "$($pa.Tier) ($($pa.Support))" } else { 'no package' })"
+    }
+    if ($parts.Count) {
+        $top = @($mix.Bases | Where-Object { $_.Id -eq $Profile.Base })[0]
+        $res.LicenceNote = $(if ($res.LicenceNote) { $res.LicenceNote + ' ' } else { '' }) + "Mixed licences: $(if ($top) { "$($top.Assigned) user(s) on $($top.Label) fit $($pick.Tier)" } else { "$($pick.Tier) fits $($Profile.BaseLabel)" }); $($parts -join '; '). $($pick.Tier) is recommended for the highest licence - assign its policies only to users who have that licence (for example with a licence-based group), or choose a lower tier for everyone."
+    }
     [pscustomobject]$res
 }
 
@@ -194,7 +261,7 @@ function Get-AsoPackageRecommendations {
         $r = Resolve-AsoPackageTier -Family $f -Profile $Profile
         $applies = if ($f.os -and $osc) { if (($f.os -eq 'Windows Server') -or ($f.os -eq 'Linux')) { 'Check servers' } elseif ($osc.ContainsKey($f.os) -and $osc[$f.os] -gt 0) { "$($osc[$f.os]) device(s)" } else { 'No devices seen' } } elseif ($f.os) { 'Unknown (run Devices assessment)' } else { 'Tenant-wide' }
         $needsIntune = $f.os -and ($Profile.Capabilities -notcontains 'Intune')
-        [pscustomobject]@{ Family = $f.id; Title = $f.title; Tier = $r.Tier; Support = $r.Support; Eligible = ($r.Eligible -and -not $needsIntune); Applies = $applies; Evidence = $r.Evidence; Reason = $(if ($needsIntune) { 'Intune licence not detected' } else { $r.Reason }) }
+        [pscustomobject]@{ Family = $f.id; Title = $f.title; Tier = $r.Tier; Support = $r.Support; Eligible = ($r.Eligible -and -not $needsIntune); Applies = $applies; Evidence = $r.Evidence; Reason = $(if ($needsIntune) { 'Intune licence not detected' } else { $r.Reason }); LicenceNote = [string]$r.LicenceNote }
     }
 }
 
@@ -206,7 +273,7 @@ function Invoke-AsoLicensingAssessment {
     $p = $ctx.p; if (-not $p) { return $res }
     $recs = @(Get-AsoPackageRecommendations -Tenant $Tenant -Profile $p)
     $eligible = @($recs | Where-Object Eligible)
-    $res | Add-Member -NotePropertyName Profile -NotePropertyValue ([pscustomobject]@{ Version = $p.Version; Base = $p.Base; BaseLabel = $p.BaseLabel; BaseRank = $p.BaseRank; Addons = @($p.Addons); Capabilities = @($p.Capabilities); Overridden = $p.Overridden; Inferred = $p.Inferred; Evidence = @($p.Evidence); ActiveSkus = @($p.ActiveSkus); Servers = @($p.Servers); AzureServers = $p.AzureServers }) -Force
+    $res | Add-Member -NotePropertyName Profile -NotePropertyValue ([pscustomobject]@{ Version = $p.Version; Base = $p.Base; BaseLabel = $p.BaseLabel; BaseRank = $p.BaseRank; Addons = @($p.Addons); Capabilities = @($p.Capabilities); Overridden = $p.Overridden; Inferred = $p.Inferred; Evidence = @($p.Evidence); ActiveSkus = @($p.ActiveSkus); Servers = @($p.Servers); AzureServers = $p.AzureServers; BaseUse = @($p.BaseUse); AddonUse = @($p.AddonUse); CloudPlans = $p.CloudPlans }) -Force
     $res.Kpis.Add((New-AsoKpi 'plan' 'Detected plan' $p.BaseLabel $(if ($p.Base) { 'info' } else { 'warn' })))
     $res.Kpis.Add((New-AsoKpi 'addons' 'Add-ons detected' (@($p.Addons).Count) 'info'))
     $res.Kpis.Add((New-AsoKpi 'packagesEligible' 'Policy packages applicable' $eligible.Count 'info'))
@@ -223,8 +290,31 @@ function Invoke-AsoLicensingAssessment {
     $res.Tables.Add((New-AsoTable 'servers' 'Server licences (Defender for servers)' @((New-AsoCol Licence 'Licence'), (New-AsoCol Tag 'ALSO tag' badge), (New-AsoCol Source 'Where it was found'), (New-AsoCol Purchased 'Purchased' number), (New-AsoCol Assigned 'Assigned' number), (New-AsoCol Covers 'Covers')) $srows))
     if ($slW.Tag) { $res.Notes.Add("Server licence: $($slW.Tag) - $($slW.Why)") } else { $res.Notes.Add("Server licence: $($slW.Why)") }
     if ($slW.Warn) { $res.Findings.Add((New-AsoFinding -Severity Low -Title 'Server licensing needs a check' -Detail $slW.Warn.Trim() -Recommendation 'Make sure each server has exactly one server licence type (MDBS, MDES or DFS) and that it matches the Microsoft 365 plan.')) }
-    $res.Tables.Add((New-AsoTable 'recommendations' 'Recommended policy packages (from the licensing guides)' @((New-AsoCol Title 'Package family'), (New-AsoCol Tier 'Recommended tier' badge), (New-AsoCol Support 'Support' badge), (New-AsoCol Eligible 'Applicable'), (New-AsoCol Applies 'Devices'), (New-AsoCol Evidence 'Matched licence row'), (New-AsoCol Reason 'Note')) `
-            @($recs | Select-Object Title, Tier, Support, Eligible, Applies, Evidence, Reason)))
+    $res.Tables.Add((New-AsoTable 'recommendations' 'Recommended policy packages (from the licensing guides)' @((New-AsoCol Title 'Package family'), (New-AsoCol Tier 'Recommended tier' badge), (New-AsoCol Support 'Support' badge), (New-AsoCol Eligible 'Applicable'), (New-AsoCol Applies 'Devices'), (New-AsoCol Evidence 'Matched licence row'), (New-AsoCol Reason 'Note'), (New-AsoCol LicenceNote 'Mixed licences')) `
+            @($recs | Select-Object Title, Tier, Support, Eligible, Applies, Evidence, Reason, LicenceNote)))
+    # mixed licences: which plans users are on, and add-ons only some of them have
+    $mix = Get-AsoLicenceMix $p
+    if (@($p.BaseUse).Count -or @($p.AddonUse).Count) {
+        $mrows = @(@($p.BaseUse) | ForEach-Object { [pscustomobject]@{ Licence = $_.Label; Kind = 'Base plan'; Skus = (@($_.Skus) -join ', '); Purchased = $_.Purchased; Assigned = $_.Assigned; Note = $(if ($_.Id -eq $p.Base) { 'Used for the recommended tiers' } elseif ([int]$_.Assigned -gt 0) { 'Users on this plan may need a lower tier - see Mixed licences' } else { 'No users assigned' }) } })
+        $mrows += @(@($p.AddonUse) | ForEach-Object { $a = $_; $pa = @($mix.PartialAddons | Where-Object { $_.Id -eq $a.Id })[0]; [pscustomobject]@{ Licence = $a.Label; Kind = 'Add-on'; Skus = (@($a.Skus) -join ', '); Purchased = $a.Purchased; Assigned = $a.Assigned; Note = $(if ($pa) { "Covers $($pa.Covered) of $($pa.Total) licensed user(s) (seats + plans that include it)" } else { 'Covers all licensed users' }) } })
+        $res.Tables.Add((New-AsoTable 'licencemix' 'Licence mix (users per plan and add-on)' @((New-AsoCol Licence 'Licence'), (New-AsoCol Kind 'Kind' badge), (New-AsoCol Skus 'SKU'), (New-AsoCol Purchased 'Purchased' number), (New-AsoCol Assigned 'Assigned' number), (New-AsoCol Note 'Note')) $mrows))
+    }
+    $mixed = @($recs | Where-Object { $_.Eligible -and $_.LicenceNote })
+    if ($mixed.Count) {
+        $res.Notes.Add("Mixed licences: $(if ($mix.Mixed) { "users are on $(@($mix.Bases | ForEach-Object { "$($_.Label) ($($_.Assigned))" }) -join ', ')" } else { 'some add-ons cover only part of the users' }). The recommended tiers follow the highest licence; $($mixed.Count) package famil$(if ($mixed.Count -eq 1) { 'y does' } else { 'ies do' }) not fit every user - see the Mixed licences column.")
+        $res.Findings.Add((New-AsoFinding -Severity Low -Title 'Mixed licences - one policy package does not fit every user' -Detail (@($mixed | ForEach-Object { "$($_.Title): $($_.LicenceNote)" }) -join ' | ') -Recommendation 'Deploy the higher tier only to users with the matching licence (licence-based groups), or choose the lower tier for everyone in Choose solutions. Licensing features to users who are not licensed for them is not allowed by Microsoft licensing terms.'))
+    }
+    # Microsoft Defender for Cloud plans (Azure): every plan, per connected subscription
+    $cp = $p.CloudPlans
+    if ($cp -and $cp.State -ne 'NotConnected') {
+        $prow = @(@($cp.Rows) | Sort-Object PlanName, Subscription | ForEach-Object { [pscustomobject]@{ Plan = $_.PlanName; Subscription = $_.Subscription; State = $(if ($_.On) { 'On' } else { 'Off' }); SubPlan = $_.SubPlan; Since = $_.Since; ApiName = $_.Plan } })
+        $res.Tables.Add((New-AsoTable 'mdcplans' 'Microsoft Defender for Cloud plans (Azure subscriptions)' @((New-AsoCol Plan 'Plan'), (New-AsoCol Subscription 'Subscription'), (New-AsoCol State 'State' badge), (New-AsoCol SubPlan 'Sub-plan'), (New-AsoCol Since 'Enabled since' date), (New-AsoCol ApiName 'Plan name in Azure')) $prow))
+        $onN = @(@($cp.Rows) | Where-Object On | ForEach-Object { $_.PlanName } | Select-Object -Unique)
+        $res.Kpis.Add((New-AsoKpi 'mdcPlansOn' 'Defender for Cloud plans on' $onN.Count 'info'))
+        $res.Notes.Add("Defender for Cloud: $(if ($onN.Count) { "plans on in at least one subscription: $($onN -join ', ')" } else { 'no paid plan is on' }) ($($cp.Subscriptions) subscription(s) connected$(if (@($cp.Failed).Count) { ", $(@($cp.Failed).Count) could not be read - Reader / Security Reader is needed" })). Plans that are on in only some subscriptions are listed per subscription in the table.")
+    } elseif ($cp) { $res.Notes.Add('Defender for Cloud plans: Azure is not connected for this customer, so the plans could not be read.') }
+    # where the licensing tables came from (GitHub README, refreshed regularly)
+    foreach ($gi in @(Get-AsoLicenseGuideInfo)) { $res.Notes.Add("Licensing guide - $($gi.Source): $($gi.Text)") }
     $res.Tables.Add((New-AsoTable 'skus' 'Subscribed SKUs' @((New-AsoCol Sku 'SKU'), (New-AsoCol Status 'Status'), (New-AsoCol Purchased 'Purchased' number), (New-AsoCol Assigned 'Assigned' number)) @($p.Skus | Sort-Object Sku)))
     $res
 }
