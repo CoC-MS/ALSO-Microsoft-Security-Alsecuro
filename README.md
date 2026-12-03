@@ -70,8 +70,8 @@ Configurable in `config/app.json` → `refresh`:
 | What | Location | Notes |
 |---|---|---|
 | Sign-in tokens (access tokens) | memory only | ~1 hour, never written to disk |
-| Remembered sign-ins | `tokens\graph-sessions.dpapi` | **Read-only** Microsoft Graph refresh tokens, encrypted with Windows DPAPI: only your Windows account on this PC can decrypt them. Switch off or **Forget all sign-ins** on the Security page. |
-| Write sign-ins (deployments), Azure sign-ins | memory only | Never stored; you sign in again each session when you want to change something. For the Azure audit window only, short-lived (about 1 hour) tokens are handed over in a file in the locked `tokens\` folder that the window deletes within seconds (leftovers are removed after 3 minutes). |
+| Remembered sign-ins | `tokens\graph-sessions.dpapi` | Refresh tokens of the **read-only** Microsoft Graph sign-ins, the Exchange Online / Purview sign-ins and the Azure sign-ins (direct and GDAP partner), encrypted with Windows DPAPI: only your Windows account on this PC can decrypt them. Azure has no read-only sign-in: the Azure token can do what the signed-in account's Azure roles allow. Switch off or **Forget all sign-ins** on the Security page. |
+| Write sign-ins (deployments, Azure changes) | memory only | Never stored; you sign in again each session when you want to change something. For the Azure audit window only, short-lived (about 1 hour) tokens are handed over in a file in the locked `tokens\` folder that the window deletes within seconds (leftovers are removed after 3 minutes). |
 | Customer list | `store\` | Names, tenant IDs, domains, notes. |
 | Assessment results, backups, restore points | `tenants\<tenant-id>\` | JSON. Sensitive: treat like customer data. Backup files can be moved to a trusted folder of your choice (Clone & Backup > Back up customers); restore points always stay here so Undo keeps working. |
 | Reports | `reports\` | Generated HTML. |

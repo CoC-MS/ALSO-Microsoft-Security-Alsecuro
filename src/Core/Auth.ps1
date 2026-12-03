@@ -1,7 +1,8 @@
 # Interactive sign-in (OAuth2 auth-code + PKCE, loopback redirect, system browser).
 # - No web server is exposed: a one-shot listener on 127.0.0.1 receives the sign-in redirect and closes.
 # - Access tokens live only in memory. Refresh tokens of read-only Graph and Exchange/Purview sessions are, on Windows and when
-#   'remember sign-ins' is on, saved encrypted with DPAPI for this Windows user (Save-AsoTokenCache); write and Azure sessions never are.
+#   'remember sign-ins' is on, saved encrypted with DPAPI for this Windows user (Save-AsoTokenCache), and so are the Azure sign-ins (Azure has no
+#   read-only sign-in: that token can do what the signed-in account's Azure roles allow). Write sessions ('Enable changes') never are.
 # - Supports direct customer sign-in and partner (GDAP) sign-in that reaches many customer tenants.
 
 $script:AsoClients = @{
@@ -694,19 +695,21 @@ function Connect-AsoAzure {
     $id = ConvertFrom-AsoJwt $tok.id_token; $acct = if ($id -and $id.preferred_username) { [string]$id.preferred_username } elseif ($LoginHint) { $LoginHint } else { 'signed-in user' }
     $state.Sessions["Arm|$($TenantId.ToLowerInvariant())"] = @{ RefreshToken = $tok.refresh_token; ClientId = [string]$tok.client_id; Account = $acct; HomeTenantId = $(if ($id -and $id.tid) { [string]$id.tid } else { $TenantId.ToLowerInvariant() }) }
     $state.Tokens["Arm|$($TenantId.ToLowerInvariant())|arm"] = @{ AccessToken = $tok.access_token; Expires = (Get-Date).AddSeconds([int]$tok.expires_in - 120) }
+    Save-AsoTokenCache   # remembered: Azure keeps working after a restart for as long as Microsoft accepts the sign-in
     Write-AsoLog "Azure sign-in for tenant $TenantId as $acct"
     $acct
 }
 
 function Connect-AsoPartnerAzure {
     <# ONE Azure sign-in in the PARTNER tenant that reaches every GDAP customer's Azure: CSP (Azure plan) subscriptions through the Admin Agents (AOBO) access and subscriptions where the partner's group has an Azure role.
-       -Write signs in with the Enforce/Delete app for remediation. Like every Azure session it is kept in memory only. Returns the partner tenant id. #>
+       -Write signs in with the Enforce/Delete app for remediation. The read sign-in is remembered (encrypted), the write one is kept in memory only. Returns the partner tenant id. #>
     param([string]$LoginHint = '', [string]$PartnerTenantId = 'organizations', [switch]$Write)
     $state = Get-AsoAuthState; $client = if ($Write) { 'ArmWrite' } else { 'Arm' }
     $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId $client) -Scopes @('https://management.azure.com/user_impersonation') -Authority $PartnerTenantId -LoginHint $LoginHint -Prompt $(if ($LoginHint) { '' } else { 'select_account' }) -StepTitle 'Azure connected for your GDAP customers' -StepText 'ALSecuro now checks which customers have Azure subscriptions. You can close this tab.'
     $id = ConvertFrom-AsoJwt $tok.id_token; $ptid = ([string]$id.tid).ToLowerInvariant()
     $state.Sessions["$client|$ptid"] = @{ RefreshToken = $tok.refresh_token; ClientId = [string]$tok.client_id; Account = [string]$id.preferred_username; HomeTenantId = $ptid }
     $state.Tokens["$client|$ptid|$($client.ToLowerInvariant())"] = @{ AccessToken = $tok.access_token; Expires = (Get-Date).AddSeconds([int]$tok.expires_in - 120) }
+    if ($client -eq 'Arm') { Save-AsoTokenCache }
     Write-AsoLog "Partner Azure $(if ($Write) { 'WRITE ' })sign-in in tenant $ptid as $($id.preferred_username)"
     $ptid
 }
@@ -808,7 +811,7 @@ function Get-AsoIppsToken($Tenant, [ValidateSet('ipps', 'exo')][string]$Resource
 }
 function Get-AsoArmFallbackSession($Tenant) {
     # Azure READ access without a second sign-in: when Azure and Graph use the same (ALSecuro Assessment) app, the remembered read-only customer sign-in can be redeemed for Azure Resource Manager too.
-    # Azure sessions themselves are never written to disk; this only works when the app was approved for the Azure management API (Connect Azure did that once).
+    # this only works when the app was approved for the Azure management API (Connect Azure did that once); the Azure session made from it is then remembered like any Azure sign-in
     if ((Get-AsoClientId 'Arm') -ne (Get-AsoClientId 'Graph')) { return $null }
     $s = Get-AsoAuthState; $tid = ([string]$Tenant.TenantId).ToLowerInvariant()
     if ($s.ArmFallbackFail -and $s.ArmFallbackFail[$tid] -and ((Get-Date) - $s.ArmFallbackFail[$tid]).TotalHours -lt 6) { return $null }   # Azure was refused recently: do not try again every round
@@ -912,8 +915,8 @@ function Get-AsoToken {
             }
             throw
         }
-        if ($r.refresh_token -and $r.refresh_token -ne $sess.RefreshToken) { $sess.RefreshToken = $r.refresh_token; if ($client -eq 'Graph') { Save-AsoTokenCache } }
-        if ($fromGraph) { $state.Sessions["Arm|$tid"] = @{ RefreshToken = $(if ($r.refresh_token) { $r.refresh_token } else { $sess.RefreshToken }); Account = $sess.Account; HomeTenantId = $sess.HomeTenantId; ClientId = [string]$sess.ClientId }; Write-AsoLog "Azure read access for '$($Tenant.DisplayName)' taken from the customer sign-in (no extra Azure sign-in)" }
+        if ($r.refresh_token -and $r.refresh_token -ne $sess.RefreshToken) { $sess.RefreshToken = $r.refresh_token; if ($client -in 'Graph', 'Arm' -and -not $fromGraph) { Save-AsoTokenCache } }   # Microsoft rotates refresh tokens: the newest one is what is remembered
+        if ($fromGraph) { $state.Sessions["Arm|$tid"] = @{ RefreshToken = $(if ($r.refresh_token) { $r.refresh_token } else { $sess.RefreshToken }); Account = $sess.Account; HomeTenantId = $sess.HomeTenantId; ClientId = [string]$sess.ClientId }; Write-AsoLog "Azure read access for '$($Tenant.DisplayName)' taken from the customer sign-in (no extra Azure sign-in)" ; Save-AsoTokenCache }
         $state.NeedsReauth.Remove($sessKey); $state.NeedsConsent.Remove($tid); (Get-AsoBlocked).Remove($tid)
         $state.Tokens[$cacheKey] = @{ AccessToken = $r.access_token; Expires = (Get-Date).AddSeconds([int]$r.expires_in - 120) }
         $r.access_token
@@ -979,15 +982,21 @@ function Disconnect-AsoAll { $s = Get-AsoAuthState; $s.Sessions.Clear(); $s.Toke
 
 
 # ---------- remembered sign-ins (encrypted with Windows DPAPI, this Windows user only) ----------
-# Remembered: the read-only Microsoft Graph sessions and the Exchange Online / Purview (IPPS) sessions. Graph write-access and Azure sessions are never stored.
+# Remembered: the read-only Microsoft Graph sessions, the Exchange Online / Purview (IPPS) sessions and the Azure sessions (direct and GDAP partner).
+# Write sessions (GraphWrite / ArmWrite / MdeWrite - 'Enable changes') are never stored.
+function Get-AsoTokenCacheSessions {
+    # the sessions that are remembered (one place, so the test checks exactly what is saved)
+    $st = Get-AsoAuthState; $o = [ordered]@{}
+    foreach ($k in @($st.Sessions.Keys)) { if ([string]$k -match '^(Graph|Ipps|Arm)\|') { $s0 = $st.Sessions[$k]; $o[$k] = @{ RefreshToken = [string]$s0.RefreshToken; Account = [string]$s0.Account; HomeTenantId = [string]$s0.HomeTenantId; Scopes = @($s0.Scopes | Where-Object { $_ }); ClientId = [string]$s0.ClientId } } }
+    $o
+}
 function Get-AsoTokenCachePath { Join-Path (Get-AsoSubDir 'tokens') 'graph-sessions.dpapi' }
 
 function Save-AsoTokenCache {
     if (-not $IsWindows) { return }
     if (-not (Get-AsoLocalSetting 'rememberSignIns' $true)) { return }
     try {
-        $st = Get-AsoAuthState; $o = [ordered]@{}
-        foreach ($k in @($st.Sessions.Keys)) { if ($k -like 'Graph|*' -or $k -like 'Ipps|*') { $o[$k] = $st.Sessions[$k] } }   # Exchange / Purview too: reports must not lose it at every restart
+        $o = Get-AsoTokenCacheSessions   # Exchange / Purview and Azure too: reports must not lose them at every restart
         $json = $o | ConvertTo-Json -Depth 4 -Compress
         $enc = ConvertFrom-SecureString (ConvertTo-SecureString $json -AsPlainText -Force)   # DPAPI, CurrentUser scope
         $f = Get-AsoTokenCachePath; $dir = Split-Path $f

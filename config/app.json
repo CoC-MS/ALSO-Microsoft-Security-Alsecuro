@@ -21,6 +21,14 @@
   },
   "policySources": [
     {
+      "id": "purview",
+      "name": "Purview (licensing guide)",
+      "repo": "CoC-MS/ALSO-Microsoft-Security-Purview",
+      "branch": "main",
+      "type": "guide",
+      "enabled": true
+    },
+    {
       "id": "ca",
       "name": "Conditional Access",
       "repo": "CoC-MS/ALSO-Microsoft-Security-Conditional-Access",

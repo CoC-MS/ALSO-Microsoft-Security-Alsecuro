@@ -19,6 +19,7 @@ function el(tag, attrs, kids) {
 }
 function badgeClass(v) {
   v = String(v === null || v === undefined ? '' : v).toLowerCase();
+  var c0 = v.charAt(0); if (c0 === '\u2705') { return 'badge b-ok'; } if (c0 === '\u26a0') { return 'badge b-warn'; } if (c0 === '\u274c') { return 'badge b-bad'; }   // licence support marks of the ALSO guides
   if (/^(notapplicable|not applicable|n\/a)$/.test(v)) { return 'badge'; }
   if (v === 'microsoft default') { return 'badge b-warn'; }
   if (/^(critical|high|bad|failed|expired|gap|non-compliant|noncompliant|drifted|missing|error|unreadable|sign-in needed|re-auth|partner|gdap|no)/.test(v)) { return 'badge b-bad'; }
@@ -526,7 +527,8 @@ function makePlanView(o) {
         var title = (first.familyTitle || first.family) + (first.tier ? ' - ' + first.tier : '');
         var lnote = (frows.filter(function (r) { return r.licenceNote; })[0] || {}).licenceNote;
         if (skipped) { fdet.appendChild(el('summary', {}, [el('b', { text: title }), el('span', { class: 'muted', text: '  Not applicable: ' + skipped.detail })])); tdet.appendChild(fdet); return; }
-        fdet.appendChild(el('summary', {}, [fids.length ? selCb(fids, 'Select all missing in this solution') : null, el('b', { text: title }), el('span', { class: 'muted', text: '  ' + miss + ' not deployed, ' + have + ' already in tenant' + (diff ? ', ' + diff + ' differ' : '') + (function (n) { return n ? ', ' + n + ' could not be read' : ''; })(frows.filter(function (r) { return r.state === 'Unreadable' || r.state === 'Error'; }).length) }), lnote ? el('span', { class: 'badge b-warn', title: lnote, text: 'Mixed licences' }) : null]));
+        var sup = (frows.filter(function (r) { return r.support; })[0] || {}).support;   // how well the customer's licence is covered by this tier (licensing guide)
+        fdet.appendChild(el('summary', {}, [fids.length ? selCb(fids, 'Select all missing in this solution') : null, el('b', { text: title }), sup ? el('span', { class: badgeClass(sup), style: 'margin-left:8px', title: 'From the licensing guide of this solution', text: sup }) : null, el('span', { class: 'muted', text: '  ' + miss + ' not deployed, ' + have + ' already in tenant' + (diff ? ', ' + diff + ' differ' : '') + (function (n) { return n ? ', ' + n + ' could not be read' : ''; })(frows.filter(function (r) { return r.state === 'Unreadable' || r.state === 'Error'; }).length) }), lnote ? el('span', { class: 'badge b-warn', title: lnote, text: 'Mixed licences' }) : null]));
         if (lnote) { fdet.appendChild(note(lnote, 'warn')); }   // mixed licences: this tier does not fit every user
         var byC = groupBy(frows, function (r) { return planCategory(r.type).join('|'); }); byC.ord.sort();
         byC.ord.forEach(function (ck) {
@@ -2212,13 +2214,13 @@ function openDeployWizard(opts) {
       sh.body.appendChild(grid);
       sh.body.appendChild(el('div', { class: 'pvopt-g', style: 'margin:14px 0 6px', text: 'Licence of the customers' }));
       var lic = el('div', { class: 'pvlic' }), licTb = el('div');
-      [['auto', 'From each customer\u2019s licences (recommended)', 'E5 / E5 Compliance / Purview suite: full baseline (DLP includes Teams). Business Premium, E3 and others: the subset without Teams. See the table below.'], ['e5', 'Microsoft 365 E5 / E5 Compliance for all', 'Full baseline, DLP includes Teams.'], ['bp', 'Business Premium for all', 'Business Premium subset: no Teams location in DLP.']].forEach(function (o) {
+      [['auto', 'From each customer\u2019s licences (recommended)', 'Matched with the licensing table of the ALSO Purview repo, like every other solution: E5 tag (E5, E7, E3 or Business Premium + Purview Suite) = full baseline with Teams DLP; BP tag (Business Premium, E3, F3, F1 / F3 + Purview Suite FLW) = the subset without Teams; Microsoft 365 F1 alone = manual sensitivity labels only. See the table below.'], ['e5', 'Microsoft 365 E5 / E5 Compliance for all', 'Full baseline, DLP includes Teams.'], ['bp', 'Business Premium for all', 'Business Premium subset: no Teams location in DLP.']].forEach(function (o) {
         var rb = el('input', { type: 'radio', name: 'pvlic' }); rb.checked = (W.pv.lic || 'auto') === o[0]; rb.onchange = function () { if (rb.checked) { W.pv.lic = o[0]; } };
         lic.appendChild(el('label', { class: 'pvlic-o' }, [rb, el('div', {}, [el('b', { text: o[1] }), el('div', { class: 'muted', text: o[2] })])]));
       });
       sh.body.appendChild(lic); sh.body.appendChild(licTb);
       api('GET', 'purview/licences?tenants=' + encodeURIComponent(chosen().join(','))).then(function (r) {
-        if (!sh.alive() || !r || !r.rows) { return; } var lt = makeTable({ key: 'tenantId', max: 300, columns: [{ k: 'tenant', l: 'Customer' }, { k: 'inTenant', l: 'Already in the tenant' }, { k: 'licence', l: 'Licences detected' }, { k: 'baseline', l: 'Purview baseline (automatic)' }] }); lt.set(r.rows); licTb.appendChild(el('div', { class: 'wzscroll', style: 'max-height:220px' }, [lt.el]));
+        if (!sh.alive() || !r || !r.rows) { return; } var lt = makeTable({ key: 'tenantId', max: 300, columns: [{ k: 'tenant', l: 'Customer' }, { k: 'inTenant', l: 'Already in the tenant' }, { k: 'licence', l: 'Licences detected' }, { k: 'package', l: 'Purview package (automatic)' }, { k: 'guide', l: 'From the licensing guide' }] }); lt.set(r.rows); licTb.appendChild(el('div', { class: 'wzscroll', style: 'max-height:220px' }, [lt.el]));
       });
     }
     if (W.mode === 'import') { sh.body.appendChild(cc.el); }

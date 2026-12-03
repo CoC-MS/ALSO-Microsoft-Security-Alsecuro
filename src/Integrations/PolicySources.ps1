@@ -1,7 +1,8 @@
 # GitHub policy sources (public repos by default): download a branch as zip into the local cache and expose it to the tools.
 # Optional private-repo access via the ASO_GITHUB_TOKEN environment variable (never stored by this app).
 
-function Get-AsoPolicySources { @((Get-AsoConfig).policySources | Where-Object { $_ -and $_.enabled -ne $false }) }
+# type 'guide': only the README licensing table is used (e.g. Purview - ALSecuro deploys that baseline itself); never downloaded as a policy package
+function Get-AsoPolicySources([switch]$WithGuides) { @((Get-AsoConfig).policySources | Where-Object { $_ -and $_.enabled -ne $false -and ($WithGuides -or [string]$_.type -ne 'guide') }) }
 
 function Test-AsoRepoName([string]$Repo, [string]$Branch) {
     ($Repo -match '^[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+$') -and ($Branch -match '^[A-Za-z0-9_.\-/]+$') -and ($Branch -notmatch '\.\.')
@@ -87,7 +88,7 @@ function Get-AsoPolicyFileCounts($Source) {
 function Get-AsoGuideSources {
     # policy sources whose README holds a licensing table (families with "guide": true)
     $ids = @((Read-AsoJson (Join-Path (Get-AsoRoot) 'config/packages.json')).families | Where-Object { $_.guide } | ForEach-Object { [string]$_.source } | Select-Object -Unique)
-    @(Get-AsoPolicySources | Where-Object { $ids -contains [string]$_.id })
+    @(Get-AsoPolicySources -WithGuides | Where-Object { $ids -contains [string]$_.id -or [string]$_.type -eq 'guide' })
 }
 
 function Get-AsoGuideReadme($Source) {

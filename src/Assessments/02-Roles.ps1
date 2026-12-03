@@ -145,7 +145,7 @@ function Invoke-AsoRolesAssessment {
     elseif (-not (Test-AsoSignedIn -Tenant $Tenant -Client Arm)) {
         $cz = Get-AsoCustomer $Tenant.TenantId
         if (-not ($cz.AzureCheckedUtc -and [int]$cz.AzureSubCount -eq 0)) {
-            $res.Notes.Add($(if ([string]$cz.AzureStatus -eq 'Connected' -or [int]$cz.AzureSubCount -gt 0) { "Azure roles were not collected: the customer has $([int]$cz.AzureSubCount) Azure subscription(s), but there is no Azure sign-in in this ALSecuro session (Azure sign-ins are not kept when ALSecuro restarts). Press Connect Azure on the Customers page, then run this report again." } elseif ([string]$cz.AzureMessage) { 'Azure roles were not collected. ' + [string]$cz.AzureMessage } else { 'Azure roles were not collected: Azure is not connected for this customer yet. Press Connect Azure on the Customers page (one extra Microsoft sign-in) or run the assessment again.' }))
+            $res.Notes.Add($(if ([string]$cz.AzureStatus -eq 'Connected' -or [int]$cz.AzureSubCount -gt 0) { "Azure roles were not collected: the customer has $([int]$cz.AzureSubCount) Azure subscription(s), but there is no Azure sign-in for it in ALSecuro (it was not connected yet on this PC, it was forgotten, or Remember sign-ins is off). Press Connect Azure on the Customers page once - it is then remembered - and run this report again." } elseif ([string]$cz.AzureMessage) { 'Azure roles were not collected. ' + [string]$cz.AzureMessage } else { 'Azure roles were not collected: Azure is not connected for this customer yet. Press Connect Azure on the Customers page (one extra Microsoft sign-in) or run the assessment again.' }))
             if ($res.Status -eq 'Completed') { $res.Status = 'Partial' }
         }
     } else {

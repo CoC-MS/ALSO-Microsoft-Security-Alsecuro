@@ -313,7 +313,7 @@ function Test-AsoConfirmed($Body, [string]$Word = '') { [bool]$Body.confirmed -a
 function Register-AsoRow($Row, [string]$Kind) {
     # inventory rows: two objects with the same name (stale devices, copied policies) never share an id
     $sha = [Security.Cryptography.SHA1]::Create(); $id = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("$($Row.TenantId)|$($Row.Family)|$($Row.Type)|$($Row.Name)|$Kind$(if (-not $Row.Family -and $Row.PSObject.Properties['CurrentId'] -and $Row.CurrentId) { '|' + [string]$Row.CurrentId })")) | ForEach-Object { $_.ToString('x2') }); $script:RowIndex[$id] = $Row
-    [pscustomobject]@{ id = $id; tenant = $Row.Tenant; tenantId = $Row.TenantId; state = $Row.State; type = $Row.Type; name = $Row.Name; risk = $Row.Risk; detail = $Row.Detail; family = [string]$Row.Family; familyTitle = $(if ($Row.Family -eq 'Import') { 'Imported folder' } elseif ($Row.Family) { [string](Get-AsoPackageFamily ([string]$Row.Family)).title } else { '' }); tier = [string]$Row.Tier; licenceNote = $(if ($Row.PSObject.Properties['LicenceNote']) { [string]$Row.LicenceNote } else { '' }); portal = (Get-AsoPortalUrl $Row.TenantId $Row.Type $Row.CurrentId) }
+    [pscustomobject]@{ id = $id; tenant = $Row.Tenant; tenantId = $Row.TenantId; state = $Row.State; type = $Row.Type; name = $Row.Name; risk = $Row.Risk; detail = $Row.Detail; family = [string]$Row.Family; familyTitle = $(if ($Row.Family -eq 'Import') { 'Imported folder' } elseif ($Row.Family) { [string](Get-AsoPackageFamily ([string]$Row.Family)).title } else { '' }); tier = [string]$Row.Tier; licenceNote = $(if ($Row.PSObject.Properties['LicenceNote']) { [string]$Row.LicenceNote } else { '' }); support = $(if ($Row.PSObject.Properties['Support'] -and $Row.Support) { Format-AsoSupport ([string]$Row.Support) } else { '' }); portal = (Get-AsoPortalUrl $Row.TenantId $Row.Type $Row.CurrentId) }
 }
 function Get-AsoRowsByIds($Ids) { @($Ids | ForEach-Object { $script:RowIndex[[string]$_] } | Where-Object { $_ }) }
 
@@ -585,12 +585,12 @@ function Api-Security {
         @{ what = 'Reports'; path = (Join-Path $d 'reports'); note = 'Generated HTML reports.'; size = & $mb (Get-AsoFolderSize (Join-Path $d 'reports')) }
         @{ what = 'Golden configurations'; path = (Join-Path $d 'golden'); note = 'Tenant configuration snapshots you created.'; size = & $mb (Get-AsoFolderSize (Join-Path $d 'golden')) }
         @{ what = 'Policy library cache'; path = (Join-Path $d 'sources'); note = 'ALSO policies and licensing guides downloaded one-way from GitHub.'; size = & $mb (Get-AsoFolderSize (Join-Path $d 'sources')) }
-        @{ what = 'Remembered sign-ins'; path = (Get-AsoTokenCachePath); note = $(if (-not $IsWindows) { 'Not available on this operating system - sign-ins are kept in memory only.' } elseif ($remember) { 'Encrypted with Windows DPAPI: only your Windows account on this PC can decrypt it. Contains refresh tokens for the read-only Microsoft Graph sign-ins and for the Exchange Online / Purview sign-ins (the Exchange / Purview sign-in can also change settings when you deploy Exchange or Purview policies). Graph write-access and Azure sign-ins are never stored.' } else { 'Switched off - nothing is stored.' }); size = $(if (Test-Path (Get-AsoTokenCachePath)) { & $mb (Get-Item (Get-AsoTokenCachePath)).Length } else { 'none' }) }
+        @{ what = 'Remembered sign-ins'; path = (Get-AsoTokenCachePath); note = $(if (-not $IsWindows) { 'Not available on this operating system - sign-ins are kept in memory only.' } elseif ($remember) { 'Encrypted with Windows DPAPI: only your Windows account on this PC can decrypt it. Contains refresh tokens for the read-only Microsoft Graph sign-ins and for the Exchange Online / Purview sign-ins (the Exchange / Purview sign-in can also change settings when you deploy Exchange or Purview policies). It also holds the Azure sign-ins (direct and GDAP partner) so Azure reports keep working after a restart - Azure has no read-only sign-in, so that token can do what the signed-in account''s Azure roles allow. Write-access sign-ins (Enable changes) are never stored.' } else { 'Switched off - nothing is stored.' }); size = $(if (Test-Path (Get-AsoTokenCachePath)) { & $mb (Get-Item (Get-AsoTokenCachePath)).Length } else { 'none' }) }
         @{ what = 'Activity log'; path = (Join-Path $d 'logs'); note = 'What the tool did. Never contains tokens or passwords.'; size = & $mb (Get-AsoFolderSize (Join-Path $d 'logs')) }
     )
     @{
         ok = $true; dataDir = $d; remember = $remember; canRemember = [bool]$IsWindows; locations = $locs
-        memoryOnly = @('Access tokens (about 1 hour, never written to disk)', 'Azure READ access is derived from the remembered read-only customer sign-in when Azure and Microsoft 365 use the same ALSecuro app (Azure grants access by the signed-in user''s Azure roles - there is no separate read-only Azure permission)', 'Write-access sign-ins used to deploy policies (never stored, ask again each session)', 'Azure management sign-ins (never stored; when the Azure audit window opens, its short-lived tokens are handed over in a file in the locked data folder\tokens that the window deletes within seconds)')
+        memoryOnly = @('Access tokens (about 1 hour, never written to disk)', 'Azure READ access is derived from the remembered read-only customer sign-in when Azure and Microsoft 365 use the same ALSecuro app (Azure grants access by the signed-in user''s Azure roles - there is no separate read-only Azure permission)', 'Write-access sign-ins used to deploy policies or change Azure (never stored, ask again each session)', 'Azure audit window: its short-lived tokens are handed over in a file in the locked data folder\tokens that the window deletes within seconds')
         leaves = @('login.microsoftonline.com - Microsoft sign-in', 'graph.microsoft.com - reading (and, only when you deploy, changing) customer tenant settings', 'management.azure.com - Azure subscriptions and the Azure baseline (only if you run it)', 'github.com / codeload.github.com - one-way download of ALSO policies and licensing guides (nothing is uploaded)', 'raw.githubusercontent.com / api.github.com / codeload.github.com - ALSecuro update check (every 6 hours) and update download (nothing is uploaded)', 'outlook.office365.com / ps.compliance.protection.outlook.com - Exchange Online and Purview settings (reading; changing only when you deploy)', 'api.security.microsoft.com / api.securitycenter.microsoft.com - Defender for Endpoint indicators (only when you import or delete them)', 'DNS queries for the verified domains of your customers - email authentication (SPF / DMARC / DKIM) checks', 'github.com (PowerShell releases) - only if you let the tool install PowerShell 7 for your user (Start.cmd only)')
         network = 'The console listens on 127.0.0.1 only (this computer), on a random port, protected by a one-time secret; it stops after 30 idle minutes.'
         scopes = @($script:AsoBaseScopes); sectionScopes = @($script:AsoSectionScopes.Keys | Sort-Object | ForEach-Object { [pscustomobject]@{ section = (Get-AsoSectionTitle $_); scopes = @($script:AsoSectionScopes[$_]) } }); writeScopes = @($script:AsoWriteScopeByType.Keys | Sort-Object | ForEach-Object { [pscustomobject]@{ type = $_; scopes = @($script:AsoWriteScopeByType[$_]) } }); apps = (Get-AsoAppStatus)
@@ -2049,14 +2049,30 @@ function Get-AsoPurviewLogInfo([string]$Kind, [string]$TenantId) {
     [pscustomobject]@{ exists = $true; done = $done; failed = $failed; text = $txt }
 }
 function Get-AsoPurviewLicence($Tenant) {
-    <# Which Purview baseline fits the customer's licences (licence table: DLP for Teams needs E5 / E5 Compliance / Purview suite; Business Premium, E3 and lower get the subset without Teams).
-       Read from the latest Licensing assessment; unknown licences get the subset, which works everywhere. #>
+    <# Which Purview package fits the customer's licences - from the licensing table of the ALSO Purview repo README ("E5 tag" = full baseline,
+       "BP tag" = the subset without Teams DLP; Microsoft 365 F1 alone = manual sensitivity labels only), like every other ALSO solution.
+       Licences come from the latest Licensing assessment; unknown licences get the BP subset, which works everywhere. #>
     $p = $null; try { $p = Get-AsoTenantProfileFromResult $Tenant } catch { }
-    $full = $false; $why = ''
+    $full = $false; $why = ''; $tier = 'BP'; $support = ''; $row = ''; $note = ''; $labelsOnly = $false; $eligible = $true; $from = ''
     if ($p) {
-        $full = ([string]$p.Base -in 'E5', 'E7') -or (@($p.Addons) -contains 'PurviewSuite') -or (@($p.Capabilities) -contains 'PurviewInfoProtectionP2')
-        $why = "$([string]$p.BaseLabel)$(if (@($p.Addons) -contains 'PurviewSuite') { ' + Purview suite' })"
-    } else { $why = 'Licences not read yet (run an assessment) - the subset that works with every licence is used' }
+        $why = "$([string]$p.BaseLabel)$(if (@($p.Addons).Count) { ' + ' + ((@($p.Addons) | ForEach-Object { switch ($_) { 'PurviewSuite' { 'Purview Suite' } 'DefenderSuite' { 'Defender Suite' } default { $_ } } }) -join ' + ') })"
+        $fam = Get-AsoPurviewFamily
+        $guide = @(); try { $guide = @(Get-AsoLicenseGuide -Family $fam) } catch { }
+        if ($guide.Count) {
+            $r = Resolve-AsoPackageTier -Family $fam -Profile $p
+            if (-not $r.Eligible) { $eligible = $false; $row = [string]$r.Reason }
+            else {
+                $tier = [string]$r.Tier; $support = [string]$r.Support; $row = [string]$r.Evidence; $note = [string]$r.LicenceNote; $full = ($tier -eq 'E5')
+                $labelsOnly = ([string]$r.Reason -match '(?i)only manual sensitivity labels')
+            }
+            $src = @(Get-AsoGuideSources | Where-Object { $_.id -eq 'purview' })[0]; $gr = if ($src) { Get-AsoGuideReadme $src } else { $null }
+            $from = if ($gr) { "Purview repo licensing guide ($($gr.From), $($gr.When.ToLocalTime().ToString('yyyy-MM-dd')))" } else { 'Purview repo licensing guide' }
+        } else {
+            # the guide is not downloaded yet (first start offline): the same rule as the guide's E5 tag, until the table is here
+            $full = ([string]$p.Base -in 'E5', 'E7') -or (@($p.Addons) -contains 'PurviewSuite'); $tier = $(if ($full) { 'E5' } else { 'BP' })
+            $from = 'Purview licensing guide not downloaded yet (Policy sources > Update) - E5 / E7 / Purview Suite get the full baseline'
+        }
+    } else { $why = 'Licences not read yet (run an assessment) - the BP subset, which works with every licence, is used'; $from = '' }
     # what the customer already has, from the latest Purview assessment (no extra read here - the preview checks it live)
     $have = 'Not assessed yet - the preview checks it'
     $lt = { param($v) try { ([datetime]::Parse([string]$v, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal)).ToLocalTime().ToString('yyyy-MM-dd HH:mm') } catch { [string]$v } }
@@ -2070,7 +2086,9 @@ function Get-AsoPurviewLicence($Tenant) {
             if ($bits.Count -and $pr.PSObject.Properties['GeneratedUtc'] -and $pr.GeneratedUtc) { $have += " (assessed $(& $lt $pr.GeneratedUtc))" }
         }
     } catch { }
-    [pscustomobject]@{ tenantId = [string]$Tenant.TenantId; tenant = $Tenant.DisplayName; licence = $why; known = [bool]$p; bp = (-not $full); inTenant = $have; baseline = $(if ($full) { 'Full (E5 / E5 Compliance): DLP includes Teams' } else { 'Business Premium / E3 subset: no Teams location in DLP' }) }
+    $pkg = if (-not $eligible) { 'Not covered by the Purview licensing guide - skipped' } elseif ($labelsOnly) { 'BP tag - manual sensitivity labels only (no DLP / retention)' } elseif ($full) { 'E5 tag - full baseline (DLP includes Teams)' } else { 'BP tag - subset without Teams DLP' }
+    $guideTxt = (@($(if ($support) { Format-AsoSupport $support }), $(if ($row) { "Row: $row" }), $note, $from) | Where-Object { $_ }) -join ' | '
+    [pscustomobject]@{ tenantId = [string]$Tenant.TenantId; tenant = $Tenant.DisplayName; licence = $why; known = [bool]$p; bp = (-not $full); tier = $tier; support = $support; guideRow = $row; licenceNote = $note; labelsOnly = $labelsOnly; eligible = $eligible; package = $pkg; guide = $guideTxt; inTenant = $have; baseline = $(if ($full) { 'Full (E5 / E5 Compliance): DLP includes Teams' } else { 'Business Premium / E3 subset: no Teams location in DLP' }) }
 }
 function Api-PurviewRun($Body) {
     $t = @(Get-AsoPurviewTenants $Body); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
@@ -2080,7 +2098,16 @@ function Api-PurviewRun($Body) {
     $what = [bool]$Body.whatIf; $reports = @(); $queued = 0; $notes = @()
     foreach ($c in $t) {
         if ($c.Source -eq 'Demo') { $notes += "$($c.DisplayName): demo customer - nothing to run."; continue }
-        $o1 = $opt.Clone(); if ($opt['licAuto']) { $lic = Get-AsoPurviewLicence $c; if ($lic.bp) { $o1['bpOnly'] = $true } else { $o1.Remove('bpOnly') } }   # per customer from its licences
+        $o1 = $opt.Clone()
+        if ($opt['licAuto']) {   # per customer, from the licensing table of the Purview repo
+            $lic = Get-AsoPurviewLicence $c
+            if (-not $lic.eligible) { $notes += "$($c.DisplayName): skipped - $($lic.guideRow)"; continue }
+            if ($lic.bp) { $o1['bpOnly'] = $true } else { $o1.Remove('bpOnly') }
+            if ($lic.labelsOnly) {
+                $o1['skipDlp'] = $true; $o1.Remove('applyRetention')
+                $notes += "$($c.DisplayName): only manual sensitivity labels are covered by its licence ($($lic.guideRow)) - DLP and retention are left out."
+            }
+        }
         try { $cmd = New-AsoPurviewNativeDeployCommand -Tenant $c -Options $o1 -WhatIf $what; Add-AsoPurviewConsole $cmd; $queued++; $u = ('/reports/tenants/' + $c.TenantId + '/' + (Split-Path $cmd.Report -Leaf)); if (-not $script:PurviewReports) { $script:PurviewReports = @{} }; $script:PurviewReports[[string]$c.TenantId] = @{ url = $u; path = $cmd.Report; whatIf = $what }; $reports += [pscustomobject]@{ tenantId = $c.TenantId; tenant = $c.DisplayName; url = $u } }
         catch { $notes += "$($c.DisplayName): not started - $($_.Exception.Message)" }   # one customer failing never hides that the others already started
     }
@@ -2301,7 +2328,7 @@ function Api-Recs($Query) {
     foreach ($id in $ids) {
         $c = Get-AsoCustomer $id; if (-not $c) { continue }; $r = Get-AsoResult $c.TenantId 'Licensing'; if (-not $r) { continue }
         $t = @($r.Tables | Where-Object { $_.Id -eq 'recommendations' })[0]
-        foreach ($x in @($t.Rows)) { $rows.Add([pscustomobject]@{ tenant = $c.DisplayName; family = $x.Title; tier = $x.Tier; support = $x.Support; applicable = [bool]$x.Eligible; devices = $x.Applies; evidence = $(if ($x.Eligible) { $x.Evidence } else { $x.Reason }) }) }
+        foreach ($x in @($t.Rows)) { $rows.Add([pscustomobject]@{ tenant = $c.DisplayName; family = $x.Title; tier = $x.Tier; support = (Format-AsoSupport ([string]$x.Support)); applicable = [bool]$x.Eligible; devices = $x.Applies; evidence = $(if ($x.Eligible) { $x.Evidence } else { $x.Reason }) }) }
     }
     @{ ok = $true; rows = $rows.ToArray() }
 }

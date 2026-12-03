@@ -1397,7 +1397,7 @@ $x4Res = New-AsoResult -Id 'Roles' -Title 't' -Tenant $x0; $x4 = Get-AsoEntraRol
 $script:AsoHttpHandler = $x4H
 $x4Ok = @($x4.Rows | Where-Object { $_.Type -eq 'Partner (GDAP)' -and $_.Via -eq 'Partner: Test Partner CSP' }).Count -eq 1 -and -not ((@($x4Res.Notes) -join ' ') -match 'could not be read') -and (@($x4Res.Notes) -join ' ') -match 'GDAP' -and $script:x4Pim -eq 0
 $x4Txt = Get-Content (Join-Path $root 'src/Assessments/02-Roles.ps1') -Raw
-$x4Ok = $x4Ok -and $x4Txt -match 'Azure sign-ins are not kept when ALSecuro restarts'
+$x4Ok = $x4Ok -and $x4Txt -match 'Press Connect Azure on the Customers page once - it is then remembered'
 # browser: the delete window reads nothing on open, one Undo list, tools in the same tab, reports link back to Reports
 $x5Js = Get-Content (Join-Path $root 'src/Web/app.js') -Raw; $x5Html = Get-Content (Join-Path $root 'src/Reports/Html.ps1') -Raw
 $x5Undo = $x5Js.Substring($x5Js.IndexOf('function openUndoWizard'), 9000)
@@ -1405,4 +1405,89 @@ $x5Ok = $x5Js -match "cur: '', pick: \{\}, pvAreas: null" -and $x5Undo -notmatch
 [void](Remove-AsoCustomers -TenantIds @($x0.TenantId))
 Write-Host ("Fixes 1.1.20: Purview list reads only the ticked areas={0}; parallel reads (cached once, throttled falls back, no token in log)={1}; deploy keeps same-named customer labels={2}; SharePoint sites with concealed names / report not readable={3}; GDAP partner groups + Azure note={4}; browser (read nothing on open, one Undo list, same tab, back to Reports)={5}" -f $x0Ok, $x1Ok, $x2Ok, $x3Ok, $x4Ok, $x5Ok)
 if (-not ($x0Ok -and $x1Ok -and $x2Ok -and $x3Ok -and $x4Ok -and $x5Ok)) { Write-Host "  1.1.20 check FAILED (areas=$x0Areas pre=$(@($x0c.Prefetch) -join ',') bad=$($x0Bad.error) | log=$($x1Txt -replace '\s+', ' ') sent=$($script:x1Sent -join ';') | dep=$(($x2Rows | ForEach-Object { "$($_.Name):$($_.Outcome)" }) -join ',') | sites=$(($x3a | ForEach-Object { "$($_.Site)/$($_.Url)/$($_.StorageGB)" }) -join ',') / $(($x3b | ForEach-Object { "$($_.Site)/$($_.Status)" }) -join ',') | roles=$(($x4.Rows | ForEach-Object { "$($_.Type)/$($_.Via)" }) -join ',') notes=$(@($x4Res.Notes) -join ' ') pim=$($script:x4Pim))"; $fail++ }
+# ---------- 1.1.21: Azure sign-ins remembered (write sign-ins never); Purview licence from the Purview repo's licensing table ----------
+$y1St = Get-AsoAuthState; $y1Tid = '21212121-2121-2121-2121-212121212121'; $y1Keys = 'Graph', 'Ipps', 'Arm', 'GraphWrite', 'ArmWrite'
+foreach ($k in $y1Keys) { $y1St.Sessions["$k|$y1Tid"] = @{ RefreshToken = "rt-$k"; Account = 'a@x'; HomeTenantId = $y1Tid; ClientId = 'c' } }
+$y1Saved = @((Get-AsoTokenCacheSessions).Keys | Where-Object { $_ -like "*|$y1Tid" })
+$y1Ok = ($y1Saved -contains "Arm|$y1Tid") -and ($y1Saved -contains "Graph|$y1Tid") -and ($y1Saved -contains "Ipps|$y1Tid") -and ($y1Saved -notcontains "GraphWrite|$y1Tid") -and ($y1Saved -notcontains "ArmWrite|$y1Tid")
+# a rotated Azure refresh token is remembered at once
+$script:y1Saves = 0; $y1Orig = @{}; foreach ($n in 'Save-AsoTokenCache', 'Invoke-AsoRefreshToken', 'Get-AsoToken') { $y1Orig[$n] = (Get-Item "Function:\$n").ScriptBlock }
+Set-Item Function:\Save-AsoTokenCache { $script:y1Saves++ }
+$y1Ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'src/Core/Auth.ps1'), [ref]$null, [ref]$null)
+Set-Item Function:\Get-AsoToken (@($y1Ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-AsoToken' }, $true))[0].Body.GetScriptBlock())   # the real one (an earlier section stubs it)
+Set-Item Function:\Invoke-AsoRefreshToken { param($Session, $Client, $Authority, $Scope) [pscustomobject]@{ access_token = 'at-new'; refresh_token = 'rt-rotated'; expires_in = 3600 } }
+$y1H = $script:AsoHttpHandler; $script:AsoHttpHandler = $null
+$y1T = [pscustomobject]@{ TenantId = $y1Tid; DisplayName = 'Y21'; Source = 'Direct' }
+$y1At = try { Get-AsoToken -Tenant $y1T -Resource arm } catch { "ERR $($_.Exception.Message)" }
+$script:AsoHttpHandler = $y1H; foreach ($n in $y1Orig.Keys) { Set-Item "Function:\$n" $y1Orig[$n] }
+$y1Ok = $y1Ok -and $y1At -eq 'at-new' -and $y1St.Sessions["Arm|$y1Tid"].RefreshToken -eq 'rt-rotated' -and $script:y1Saves -ge 1
+foreach ($k in $y1Keys) { $y1St.Sessions.Remove("$k|$y1Tid"); $y1St.Tokens.Remove("$k|$y1Tid|$($k.ToLowerInvariant())") }
+$y1Auth = Get-Content (Join-Path $root 'src/Core/Auth.ps1') -Raw
+$y1Ok = $y1Ok -and $y1Auth -match "if \(\`$client -eq 'Arm'\) \{ Save-AsoTokenCache \}" -and $y1Auth -match 'Save-AsoTokenCache   # remembered: Azure'
+# Purview licence -> package from the Purview repo's licensing table (the README text as published)
+$y2Src = @(Get-AsoGuideSources | Where-Object { $_.id -eq 'purview' })[0]
+$y2Ok = [bool]$y2Src -and -not @(Get-AsoPolicySources | Where-Object { $_.id -eq 'purview' }).Count -and @(Get-AsoPolicySources -WithGuides | Where-Object { $_.id -eq 'purview' }).Count -eq 1
+$y2Dir = Join-Path (Get-AsoSourceDir $y2Src) 'guide'; New-Item -ItemType Directory -Path $y2Dir -Force | Out-Null
+$y2Readme = @'
+# ALSO Microsoft Security Purview
+### Quick navigation
+| Section | What you will find |
+|---|---|
+| [Licensing considerations](#-licensing-considerations) | Licensing checks before selecting workloads. |
+## 🔑 Licensing considerations
+### Purview licensing guide
+Choose one standalone package.
+### ✅ (Full Experience) E5 tag
+| License | Supported | Policy types |
+|---|---|---|
+| Microsoft 365 E7 | ✅ Full support | All policy types |
+| Microsoft 365 E5 | ✅ Full support | All policy types |
+| Microsoft 365 E3 + Purview Suite | ✅ Full support | All policy types |
+| Business Premium + Purview Suite | ✅ Full support | All policy types |
+### ⚠️ (Limited Experience) BP tag
+| License | Supported Features |
+|---|---|
+| Microsoft 365 Business Premium | ⚠️ Supported with limitations (without full DLP, retention and labelling experience) |
+| Microsoft 365 E3 | ⚠️ Supported with limitations (without full DLP, retention and labelling experience) |
+| Microsoft 365 F3 | ⚠️ Supported with limitations (without full DLP, retention and labelling experience) |
+| Microsoft 365 F1 + Purview Suite FLW | ⚠️ Supported with limitations (except e-DLP policies) |
+| Microsoft 365 F3 + Purview Suite FLW | ⚠️ Supported with limitations (except e-DLP policies) |
+| Microsoft 365 F1 | ⚠️ Only manual sensitivity labels. |
+## 🌐 Deployment coverage
+| Area | Included configuration |
+|---|---|
+| Tenant settings | audit |
+'@
+Set-Content -LiteralPath (Join-Path $y2Dir 'README.md') -Value $y2Readme -Encoding UTF8
+$y2P = { param($b, $label, $rank, $addons, $use) [pscustomobject]@{ Base = $b; BaseLabel = $label; BaseRank = $rank; Addons = @($addons); Capabilities = @(); Overridden = $false; BaseUse = @($(if ($use) { $use } else { [pscustomobject]@{ Id = $b; Label = $label; Rank = $rank; Assigned = 10 } })); AddonUse = @($addons | ForEach-Object { [pscustomobject]@{ Id = $_; Label = $_; Assigned = 10 } }) } }
+$y2Fam = Get-AsoPurviewFamily
+$y2Cases = [ordered]@{
+    E5 = (& $y2P 'E5' 'Microsoft 365 E5' 5 @()); BP = (& $y2P 'BP' 'Microsoft 365 Business Premium' 3 @()); BPPS = (& $y2P 'BP' 'Microsoft 365 Business Premium' 3 @('PurviewSuite'))
+    E3PS = (& $y2P 'E3' 'Microsoft 365 E3' 4 @('PurviewSuite')); E3 = (& $y2P 'E3' 'Microsoft 365 E3' 4 @()); F1 = (& $y2P 'F1' 'Microsoft 365 F1' 1 @()); F1PS = (& $y2P 'F1' 'Microsoft 365 F1' 1 @('PurviewSuite'))
+    MIX = (& $y2P 'E5' 'Microsoft 365 E5' 5 @() @([pscustomobject]@{ Id = 'E5'; Label = 'Microsoft 365 E5'; Rank = 5; Assigned = 5 }, [pscustomobject]@{ Id = 'BP'; Label = 'Microsoft 365 Business Premium'; Rank = 3; Assigned = 20 })) }
+$y2R = @{}; foreach ($k in $y2Cases.Keys) { $y2R[$k] = Resolve-AsoPackageTier -Family $y2Fam -Profile $y2Cases[$k] }
+$y2Ok = $y2Ok -and $y2R.E5.Tier -eq 'E5' -and $y2R.BP.Tier -eq 'BP' -and $y2R.BP.Support -eq 'Limited' -and $y2R.BPPS.Tier -eq 'E5' -and $y2R.E3PS.Tier -eq 'E5' -and $y2R.E3.Tier -eq 'BP' -and $y2R.E3.Evidence -eq 'Microsoft 365 E3' -and
+    $y2R.F1.Tier -eq 'BP' -and $y2R.F1.Reason -match 'Only manual sensitivity labels' -and $y2R.F1PS.Evidence -match 'F1 \+ Purview Suite FLW' -and $y2R.MIX.Tier -eq 'E5' -and $y2R.MIX.LicenceNote -match '20 user\(s\) on Microsoft 365 Business Premium fit BP'
+# the Purview step and the deployment use it per customer
+$y3Orig = (Get-Item Function:\Get-AsoTenantProfileFromResult).ScriptBlock; $script:y3Prof = $y2Cases.F1
+Set-Item Function:\Get-AsoTenantProfileFromResult { param($Tenant) $script:y3Prof }
+$y3T = [pscustomobject]@{ TenantId = '31313131-0000-0000-0000-000000000031'; DisplayName = 'Y21b'; Source = 'Direct' }
+$y3F1 = Get-AsoPurviewLicence $y3T; $script:y3Prof = $y2Cases.E3PS; $y3E3 = Get-AsoPurviewLicence $y3T; $script:y3Prof = $y2Cases.BP; $y3BP = Get-AsoPurviewLicence $y3T
+Remove-Item (Join-Path $y2Dir 'README.md') -Force; $script:y3Prof = $y2Cases.E5; $y3No = Get-AsoPurviewLicence $y3T
+Set-Item Function:\Get-AsoTenantProfileFromResult $y3Orig
+$y3Ok = $y3F1.labelsOnly -and $y3F1.bp -and $y3F1.package -match 'labels only' -and $y3F1.guide -match 'Row: Microsoft 365 F1' -and -not $y3E3.bp -and $y3E3.tier -eq 'E5' -and $y3E3.package -match 'E5 tag' -and $y3BP.bp -and -not $y3BP.labelsOnly -and $y3BP.package -match 'BP tag' -and
+    -not $y3No.bp -and $y3No.guide -match 'not downloaded yet'
+$y3Api = Get-Content (Join-Path $root 'src/Server/Api.ps1') -Raw
+$y3Ok = $y3Ok -and $y3Api -match "if \(\`$lic.labelsOnly\) \{\s+\`$o1\['skipDlp'\] = \`$true; \`$o1.Remove\('applyRetention'\)" -and $y3Api -match "if \(-not \`$lic.eligible\) \{ \`$notes \+="
+$y3Js = Get-Content (Join-Path $root 'src/Web/app.js') -Raw
+$y3Ok = $y3Ok -and $y3Js -match "\{ k: 'package', l: 'Purview package \(automatic\)' \}, \{ k: 'guide', l: 'From the licensing guide' \}"
+# ✅ / ⚠️ / ❌ support marks of the licensing guides, for every solution (display only)
+$y4Lic = @(Get-AsoCustomers | ForEach-Object { Get-AsoResult $_.TenantId 'Licensing' } | Where-Object { $_ })
+$y4Sup = @($y4Lic | ForEach-Object { @(@($_.Tables | Where-Object Id -eq 'recommendations')[0].Rows) } | ForEach-Object { [string]$_.Support } | Select-Object -Unique)
+$y4Html = Get-Content (Join-Path $root 'src/Reports/Html.ps1') -Raw
+$y4Ok = (Format-AsoSupport 'Full') -eq '✅ Full support' -and (Format-AsoSupport 'Limited') -eq '⚠️ Limited support' -and (Format-AsoSupport 'None') -eq '❌ Not covered' -and $y3F1.guide -match '⚠️ Limited support' -and
+    ($y4Sup.Count -eq 0 -or @($y4Sup | Where-Object { $_ -and $_ -notmatch '^(✅|⚠️|❌|❔)' }).Count -eq 0) -and $y3Js -match "if \(c0 === '\\u2705'\) \{ return 'badge b-ok'; \}" -and $y3Js -match 'var sup = ' -and $y4Html -match "u26a0'\)\{return 'badge b-warn';\}"
+$y3Ok = $y3Ok -and $y4Ok
+Write-Host ("Fixes 1.1.21: Azure sign-ins remembered, write sign-ins never, rotated token saved={0}; Purview guide source (no package download)={1}; Purview licence from the repo table (E5 / BP tag, F1 labels only, mixed)={2}; Purview step + deployment use it, fallback without guide, support marks={3}" -f $y1Ok, ($y2Ok -and $true), $y2Ok, $y3Ok)
+if (-not ($y1Ok -and $y2Ok -and $y3Ok)) { Write-Host "  1.1.21 check FAILED (saved=$($y1Saved -join ',') at=$y1At saves=$($script:y1Saves) | $(($y2R.Keys | ForEach-Object { "$($_)=$($y2R[$_].Tier)/$($y2R[$_].Support)/$($y2R[$_].Evidence)/$($y2R[$_].LicenceNote)" }) -join '; ') | F1=$($y3F1.package)/$($y3F1.guide) E3=$($y3E3.package) BP=$($y3BP.package) no=$($y3No.bp)/$($y3No.guide) sup=$($y4Sup -join ',') y4=$y4Ok)"; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

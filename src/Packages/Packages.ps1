@@ -98,7 +98,7 @@ function Get-AsoPackagePlan {
             $doc = New-AsoPackageSnapshot -CompareContent:$CompareContent -Family $f -Tier $tier -ServerTag $sTag
             $docs[$f.id] = $doc
             $ln = if ($TierOverride.ContainsKey($f.id)) { '' } else { [string]$rec.LicenceNote }   # mixed licences: the recommended tier does not fit every user
-            foreach ($r in (Test-AsoTenantAgainstSnapshot -Tenant $Tenant -Snapshot $doc -OnProgress $OnProgress)) { $r | Add-Member -NotePropertyName Family -NotePropertyValue $f.id -Force; $r | Add-Member -NotePropertyName Tier -NotePropertyValue $tier -Force; $r | Add-Member -NotePropertyName LicenceNote -NotePropertyValue $ln -Force; $rows.Add($r) }
+            foreach ($r in (Test-AsoTenantAgainstSnapshot -Tenant $Tenant -Snapshot $doc -OnProgress $OnProgress)) { $r | Add-Member -NotePropertyName Family -NotePropertyValue $f.id -Force; $r | Add-Member -NotePropertyName Tier -NotePropertyValue $tier -Force; $r | Add-Member -NotePropertyName LicenceNote -NotePropertyValue $ln -Force; $r | Add-Member -NotePropertyName Support -NotePropertyValue $(if ($TierOverride.ContainsKey($f.id)) { '' } else { [string]$rec.Support }) -Force; $rows.Add($r) }
         } catch { $rows.Add([pscustomobject]@{ Tenant = $Tenant.DisplayName; TenantId = $Tenant.TenantId; Type = $f.id; Name = "$($f.title) $tier"; State = 'Unreadable'; Detail = $_.Exception.Message; Diff = @(); Risk = 'Info'; Resource = $null; CurrentId = ''; Family = $f.id; Tier = $tier }) }
     }
     [pscustomobject]@{ Rows = $rows.ToArray(); Docs = $docs }

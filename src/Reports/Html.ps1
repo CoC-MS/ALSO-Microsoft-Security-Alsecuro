@@ -137,7 +137,7 @@ var body=document.createElement('div');body.className='tbody';var kids=[];for(va
 kids.forEach(function(k){if(k===v){ring.appendChild(v);}else{body.appendChild(k);}});t.appendChild(ring);t.appendChild(body);}}
 (function(){try{var mo=new MutationObserver(function(){asoRingify(document);});mo.observe(document.documentElement,{childList:true,subtree:true});}catch(e){}document.addEventListener('DOMContentLoaded',function(){asoRingify(document);});})();
 function el(tag,cls,text){var e=document.createElement(tag);if(cls){e.className=cls;}if(text!==undefined&&text!==null){e.textContent=String(text);}return e;}
-function badgeClass(v){v=String(v||'').toLowerCase();
+function badgeClass(v){v=String(v||'').toLowerCase();if(v.charAt(0)==='\u2705'){return 'badge b-ok';}if(v.charAt(0)==='\u26a0'){return 'badge b-warn';}if(v.charAt(0)==='\u274c'){return 'badge b-bad';}
 if(/^(critical|high|bad|expired|gap|non-compliant|noncompliant|expired|weak|none|no mfa)/.test(v)){return 'badge b-bad';}
 if(/^(medium|warn|partial|expiring|long-lived|stale|inactive|report-only|single owner|no owner|weak|not in intune|not encrypted)/.test(v)){return 'badge b-warn';}
 if(/^(low|ok|covered|on|compliant|phishing|standard|admin)/.test(v)){return 'badge b-ok';}return 'badge';}

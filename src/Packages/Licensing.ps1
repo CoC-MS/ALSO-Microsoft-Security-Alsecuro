@@ -3,6 +3,10 @@
 $script:AsoLicMap = $null
 function Get-AsoLicMap { if (-not $script:AsoLicMap) { $script:AsoLicMap = Read-AsoJson (Join-Path (Get-AsoRoot) 'config/license-map.json') }; $script:AsoLicMap }
 function Get-AsoPackageFamilies { @((Read-AsoJson (Join-Path (Get-AsoRoot) 'config/packages.json')).families) }
+# Purview: licence -> package from the licensing table of the Purview repo README ("E5 tag" / "BP tag"). Only for licensing - not a policy package family.
+function Get-AsoPurviewFamily { [pscustomobject]@{ id = 'Purview'; title = 'Purview'; source = 'purview'; os = $null; guide = $true; tierOrder = @('BP', 'E5'); defaultTier = 'BP' } }
+# how well a licence is covered by a package, with the same marks as the ALSO licensing guides (✅ / ⚠️ / ❌) - for display only; logic keeps the plain value
+function Format-AsoSupport([string]$Support) { switch ($Support) { 'Full' { '✅ Full support' } 'Limited' { '⚠️ Limited support' } 'None' { '❌ Not covered' } 'Unknown' { '❔ Unknown' } default { $Support } } }
 function Get-AsoPackageFamily([string]$Id) { Get-AsoPackageFamilies | Where-Object { $_.id -eq $Id } | Select-Object -First 1 }
 
 function Test-AsoAnyLike([string]$Text, [object[]]$Patterns) { foreach ($p in @($Patterns)) { if ($Text -like $p) { return $true } }; $false }
@@ -148,7 +152,7 @@ function Get-AsoLicenceMix($Profile) {
 function Get-AsoLicenseGuide {
     <# Parses the licensing guide tables of a family's synced README. Returns rows { Tier; License; Support; Base; Addons; Mode }. #>
     param([Parameter(Mandatory)]$Family)
-    $src = Get-AsoPolicySources | Where-Object { $_.id -eq $Family.source } | Select-Object -First 1
+    $src = Get-AsoPolicySources -WithGuides | Where-Object { $_.id -eq $Family.source } | Select-Object -First 1
     $gr = if ($src) { Get-AsoGuideReadme $src } else { $null }   # newest README: refreshed from GitHub regularly, else the downloaded package's
     if (-not $gr) { return @() }
     $readme = $gr.Path
@@ -218,7 +222,8 @@ function Resolve-AsoPackageTier {
                 @($r.Addons | Where-Object { $Eff -notcontains $_ }).Count -eq 0
             })
         foreach ($sup in 'Full', 'Limited') {
-            $cand = @($m | Where-Object Support -eq $sup | Sort-Object { [array]::IndexOf($order, $_.Tier) } -Descending)
+            # highest tier first; within a tier the row closest to the customer's own plan (highest base, then most add-ons) is the evidence shown
+            $cand = @($m | Where-Object Support -eq $sup | Sort-Object @{ e = { [array]::IndexOf($order, $_.Tier) }; Descending = $true }, @{ e = { [int]$rank[$_.Base] }; Descending = $true }, @{ e = { @($_.Addons).Count }; Descending = $true })
             if ($cand.Count) { return $cand[0] }
         }
         $null
@@ -263,6 +268,9 @@ function Get-AsoPackageRecommendations {
         $needsIntune = $f.os -and ($Profile.Capabilities -notcontains 'Intune')
         [pscustomobject]@{ Family = $f.id; Title = $f.title; Tier = $r.Tier; Support = $r.Support; Eligible = ($r.Eligible -and -not $needsIntune); Applies = $applies; Evidence = $r.Evidence; Reason = $(if ($needsIntune) { 'Intune licence not detected' } else { $r.Reason }); LicenceNote = [string]$r.LicenceNote }
     }
+    # Purview next to the other solutions: the same licence -> package matching, from the Purview repo's licensing table
+    $pf = Get-AsoPurviewFamily; $pr = Resolve-AsoPackageTier -Family $pf -Profile $Profile
+    [pscustomobject]@{ Family = 'Purview'; Title = 'Purview (information protection)'; Tier = $(if ($pr.Tier) { "$($pr.Tier) tag" } else { '' }); Support = $pr.Support; Eligible = [bool]$pr.Eligible; Applies = 'Tenant'; Evidence = $pr.Evidence; Reason = $pr.Reason; LicenceNote = [string]$pr.LicenceNote }
 }
 
 function Invoke-AsoLicensingAssessment {
@@ -272,7 +280,7 @@ function Invoke-AsoLicensingAssessment {
     Add-AsoSafe $res 'Licences' { $ctx.p = Get-AsoLicenseProfile -Tenant $Tenant }
     $p = $ctx.p; if (-not $p) { return $res }
     $recs = @(Get-AsoPackageRecommendations -Tenant $Tenant -Profile $p)
-    $eligible = @($recs | Where-Object Eligible)
+    $eligible = @($recs | Where-Object { $_.Eligible -and $_.Family -ne 'Purview' })
     $res | Add-Member -NotePropertyName Profile -NotePropertyValue ([pscustomobject]@{ Version = $p.Version; Base = $p.Base; BaseLabel = $p.BaseLabel; BaseRank = $p.BaseRank; Addons = @($p.Addons); Capabilities = @($p.Capabilities); Overridden = $p.Overridden; Inferred = $p.Inferred; Evidence = @($p.Evidence); ActiveSkus = @($p.ActiveSkus); Servers = @($p.Servers); AzureServers = $p.AzureServers; BaseUse = @($p.BaseUse); AddonUse = @($p.AddonUse); CloudPlans = $p.CloudPlans }) -Force
     $res.Kpis.Add((New-AsoKpi 'plan' 'Detected plan' $p.BaseLabel $(if ($p.Base) { 'info' } else { 'warn' })))
     $res.Kpis.Add((New-AsoKpi 'addons' 'Add-ons detected' (@($p.Addons).Count) 'info'))
@@ -291,7 +299,7 @@ function Invoke-AsoLicensingAssessment {
     if ($slW.Tag) { $res.Notes.Add("Server licence: $($slW.Tag) - $($slW.Why)") } else { $res.Notes.Add("Server licence: $($slW.Why)") }
     if ($slW.Warn) { $res.Findings.Add((New-AsoFinding -Severity Low -Title 'Server licensing needs a check' -Detail $slW.Warn.Trim() -Recommendation 'Make sure each server has exactly one server licence type (MDBS, MDES or DFS) and that it matches the Microsoft 365 plan.')) }
     $res.Tables.Add((New-AsoTable 'recommendations' 'Recommended policy packages (from the licensing guides)' @((New-AsoCol Title 'Package family'), (New-AsoCol Tier 'Recommended tier' badge), (New-AsoCol Support 'Support' badge), (New-AsoCol Eligible 'Applicable'), (New-AsoCol Applies 'Devices'), (New-AsoCol Evidence 'Matched licence row'), (New-AsoCol Reason 'Note'), (New-AsoCol LicenceNote 'Mixed licences')) `
-            @($recs | Select-Object Title, Tier, Support, Eligible, Applies, Evidence, Reason, LicenceNote)))
+            @($recs | Select-Object Title, Tier, @{ n = 'Support'; e = { Format-AsoSupport $_.Support } }, Eligible, Applies, Evidence, Reason, LicenceNote)))
     # mixed licences: which plans users are on, and add-ons only some of them have
     $mix = Get-AsoLicenceMix $p
     if (@($p.BaseUse).Count -or @($p.AddonUse).Count) {
