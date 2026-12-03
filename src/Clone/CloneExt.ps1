@@ -64,7 +64,7 @@ function Get-AsoExoCloneTypes {
 }
 
 # ---------- helpers ----------
-function Test-AsoExtType($Type) { $Type -and $Type.PSObject.Properties['Transport'] -and [string]$Type.Transport -in 'exo', 'mde' }
+function Test-AsoExtType($Type) { $Type -and $Type.PSObject.Properties['Transport'] -and [string]$Type.Transport -in 'exo', 'mde', 'gx' }
 function Get-AsoExoNotAvailable([string]$Text) {
     # Microsoft's answer when the tenant has no licence for the cmdlet (for example no Defender for Office 365)
     $Text -match "(?i)is not recognized as|isn't recognized|not recognized as the name|is not available|CmdletAccessDenied|not within the user's RBAC|isn't within the scope|is not licensed|not have a license"
@@ -139,6 +139,7 @@ function Get-AsoExtResources($Tenant, $Type) {
     switch ([string]$Type.Transport) {
         'exo' { return @(Get-AsoExoObjects $Tenant $Type) }
         'mde' { return @(Get-AsoMdeIndicators -Tenant $Tenant) }
+        'gx' { return @(Get-AsoGxResources $Tenant $Type) }
     }
 }
 
@@ -217,6 +218,7 @@ function Invoke-AsoExtApply {
     $o = @{ Outcome = ''; Detail = ''; Action = ''; Id = [string]$Row.CurrentId; Created = $null; Updated = $null }
     $name = [string]$Row.Name
     if ($Def.Transport -eq 'mde') { return Invoke-AsoMdeApply -Tenant $Tenant -Row $Row -Props $Props -WhatIf:$WhatIf }
+    if ($Def.Transport -eq 'gx') { return Invoke-AsoGxApply -Tenant $Tenant -Def $Def -Row $Row -Props $Props -WhatIf:$WhatIf }
     $isDefault = $Props.Contains('_default') -and $Props['_default']
     if ($Row.State -eq 'Missing') {
         if ($Def.NoCreate -or $isDefault -or $Def.Kind -eq 'singleton') {
@@ -248,6 +250,7 @@ function Undo-AsoExtEntry {
     param($Tenant, $Entry, [ValidateSet('created', 'updated')][string]$Kind)
     $def = Get-AsoCloneType ([string]$Entry.type); if (-not $def) { throw "Unknown type $($Entry.type)." }
     if ($Entry.transport -eq 'mde') { return Undo-AsoMdeEntry -Tenant $Tenant -Entry $Entry -Kind $Kind }
+    if ($Entry.transport -eq 'gx') { return Undo-AsoGxEntry -Tenant $Tenant -Entry $Entry -Kind $Kind }
     if ($Kind -eq 'updated') {
         $prior = $Entry.prior | ConvertTo-Json -Depth 20 | ConvertFrom-Json -AsHashtable
         [void](Set-AsoExoObject -Tenant $Tenant -Def $def -Name ([string]$Entry.name) -Props $prior); return 'Reverted'

@@ -137,6 +137,7 @@ function Invoke-AsoDemoHandler {
     $out = $null
     if ($Method -eq 'POST' -and $path -eq '/applications') { return ConvertTo-DemoObj @{ id = [guid]::NewGuid().ToString(); appId = [guid]::NewGuid().ToString() } }
     if ($Method -eq 'POST' -and $path -eq '/servicePrincipals') { return ConvertTo-DemoObj @{ id = [guid]::NewGuid().ToString() } }
+    $gx = Invoke-AsoDemoGx -Method $Method -Path $path -Body $Body; if ($gx) { if ($Method -ne 'GET') { $script:AsoDemoWrites += "$Method $path" }; return $gx.out }
     if ($Method -ne 'GET' -and $path -notmatch '\$batch|getByIds|runHuntingQuery|ResourceGraph') {
         $cfg = Get-AsoDemoConfig; $script:AsoDemoWrites += "$Method $path"
         $lists = @{ '/identity/conditionalAccess/policies' = $cfg.ca; '/identity/conditionalAccess/namedLocations' = $cfg.locations; '/deviceManagement/deviceCompliancePolicies' = $cfg.compliance; '/deviceManagement/configurationPolicies' = $cfg.catalog }
@@ -357,4 +358,48 @@ function Invoke-AsoDemoExo {
         'Disable' { $x = & $find; if ($x) { $x['State'] = 'Disabled' }; return }
         'Remove' { $x = & $find; if (-not $x) { throw "The operation couldn't be performed because object '$id' couldn't be found." }; $list.Remove($x); return }
     }
+}
+
+function Get-AsoDemoGxStore {
+    # legacy Intune baselines, custom ADMX files and collaboration restrictions of the current demo tenant (kept in memory so apply / undo are visible)
+    $cfg = Get-AsoDemoConfig
+    if (-not $cfg.gx) {
+        $q = $script:AsoDemoQuality; $tid = [string]$script:AsoCurrentTenantId
+        $g = @{ intents = New-Object System.Collections.ArrayList; admx = New-Object System.Collections.ArrayList; collab = $null }
+        if ($q -ge 0.5) {
+            [void]$g.intents.Add(@{ id = (New-DemoGuid "intent$tid"); displayName = 'ALSO Windows security baseline'; description = 'Baseline'; templateId = '034ccd46-190c-4afc-adf1-ad7cc11262eb'; roleScopeTagIds = @('0')
+                    settings = @(@{ '@odata.type' = '#microsoft.graph.deviceManagementBooleanSettingInstance'; id = 's1'; definitionId = 'deviceConfiguration--windows10EndpointProtectionConfiguration_firewallBlockStatefulFTP'; valueJson = 'true' }
+                        @{ '@odata.type' = '#microsoft.graph.deviceManagementStringSettingInstance'; id = 's2'; definitionId = 'deviceConfiguration--windows10GeneralConfiguration_defenderCloudBlockLevel'; valueJson = '"high"' }) })
+            [void]$g.admx.Add(@{ id = (New-DemoGuid "admx$tid"); fileName = 'contoso-app.admx'; defaultLanguageCode = 'en-US'; targetPrefix = 'contosoapp'; targetNamespace = 'Contoso.Policies.App'; status = 'available'
+                    content = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('<policyDefinitions revision="1.0" schemaVersion="1.0"/>')); groupPolicyUploadedLanguageFiles = @(@{ fileName = 'contoso-app.adml'; languageCode = 'en-US'; content = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('<policyDefinitionResources/>')) }) })
+            $g.collab = @{ id = (New-DemoGuid "b2b$tid"); type = 'B2BManagementPolicy'; displayName = 'B2BManagementPolicy'; definition = @('{"B2BManagementPolicy":{"InvitationsAllowedAndBlockedDomainsPolicy":{"BlockedDomains":["gmail.com","outlook.com"]},"AutoRedeemPolicy":{"AdminConsentedForUsersIntoTenantIds":[]}}}') }
+        }
+        $cfg.gx = $g
+    }
+    $cfg.gx
+}
+function Invoke-AsoDemoGx {
+    param([string]$Method, [string]$Path, $Body)
+    if ($Path -notmatch '^/(deviceManagement/(intents|templates/[^/]+/createInstance|groupPolicyUploadedDefinitionFiles|groupPolicyDefinitions)|legacy/policies)') { return $null }
+    $g = Get-AsoDemoGxStore; $p = ($Path -split '\?')[0]
+    $b = if ($null -ne $Body) { $Body | ConvertTo-Json -Depth 30 | ConvertFrom-Json -AsHashtable } else { @{} }
+    $res = { param($o) @{ out = $(if ($null -ne $o) { ConvertTo-DemoObj $o } else { $null }) } }
+    switch -Regex ("$Method $p") {
+        '^GET /deviceManagement/intents$' { return & $res @{ value = @($g.intents | ForEach-Object { $c = @{}; foreach ($k in $_.Keys) { if ($k -ne 'settings') { $c[$k] = $_[$k] } }; $c }) } }
+        '^GET /deviceManagement/intents/([^/]+)/settings$' { $i = @($g.intents | Where-Object { $_.id -eq $Matches[1] }) | Select-Object -First 1; return & $res @{ value = @($(if ($i) { $i.settings })) } }
+        '^POST /deviceManagement/templates/([^/]+)/createInstance$' { $n = @{ id = [guid]::NewGuid().ToString(); displayName = $b.displayName; description = $b.description; templateId = $Matches[1]; roleScopeTagIds = @('0'); settings = @($b.settingsDelta) }; [void]$g.intents.Add($n); return & $res @{ id = $n.id } }
+        '^PATCH /deviceManagement/intents/([^/]+)$' { $i = @($g.intents | Where-Object { $_.id -eq $Matches[1] }) | Select-Object -First 1; if ($i) { foreach ($k in $b.Keys) { $i[$k] = $b[$k] } }; return & $res $null }
+        '^POST /deviceManagement/intents/([^/]+)/updateSettings$' { $i = @($g.intents | Where-Object { $_.id -eq $Matches[1] }) | Select-Object -First 1; if ($i) { $m = @{}; foreach ($s in @($i.settings)) { $m[[string]$s.definitionId] = $s }; foreach ($s in @($b.settings)) { $m[[string]$s.definitionId] = $s }; $i.settings = @($m.Values) }; return & $res $null }
+        '^DELETE /deviceManagement/intents/([^/]+)$' { foreach ($i in @($g.intents | Where-Object { $_.id -eq $Matches[1] })) { $g.intents.Remove($i) }; return & $res $null }
+        '^GET /deviceManagement/groupPolicyUploadedDefinitionFiles$' { return & $res @{ value = @($g.admx | ForEach-Object { @{ id = $_.id; fileName = $_.fileName; status = $_.status } }) } }
+        '^GET /deviceManagement/groupPolicyUploadedDefinitionFiles/([^/]+)$' { $i = @($g.admx | Where-Object { $_.id -eq $Matches[1] }) | Select-Object -First 1; if (-not $i) { throw [System.Exception]::new('404 Not Found') }; return & $res $i }
+        '^POST /deviceManagement/groupPolicyUploadedDefinitionFiles$' { $b['id'] = [guid]::NewGuid().ToString(); $b['status'] = 'available'; [void]$g.admx.Add($b); return & $res @{ id = $b.id } }
+        '^POST /deviceManagement/groupPolicyUploadedDefinitionFiles/([^/]+)/uploadNewVersion$' { $i = @($g.admx | Where-Object { $_.id -eq $Matches[1] }) | Select-Object -First 1; if ($i) { $i.content = $b.content; $i.groupPolicyUploadedLanguageFiles = @($b.groupPolicyUploadedLanguageFiles) }; return & $res $null }
+        '^DELETE /deviceManagement/groupPolicyUploadedDefinitionFiles/([^/]+)$' { foreach ($i in @($g.admx | Where-Object { $_.id -eq $Matches[1] })) { $g.admx.Remove($i) }; return & $res $null }
+        '^GET /deviceManagement/groupPolicyDefinitions' { return & $res @{ value = @() } }
+        '^GET /legacy/policies$' { return & $res @{ value = @($(if ($g.collab) { $g.collab })) } }
+        '^PATCH /legacy/policies/([^/]+)$' { if ($g.collab) { $g.collab.definition = @($b.definition) }; return & $res $null }
+        '^POST /legacy/policies$' { $b['id'] = [guid]::NewGuid().ToString(); $g.collab = $b; return & $res @{ id = $b.id } }
+    }
+    $null
 }

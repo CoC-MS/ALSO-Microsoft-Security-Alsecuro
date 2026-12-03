@@ -326,4 +326,28 @@ $exOk = (@($exDoc.resources).Count -ge 12) -and -not @($exDoc.errors).Count -and
     (@(Get-AsoWriteScopesFor @('ExoAntiSpamPolicy')).Count -eq 0)
 Write-Host ("Exchange / Defender for Office 365 clone: {0} resources, domain token={1}, created with rule={2}, default never created={3}, in desired state after apply={4}, no MDO licence -> Unsupported={5}, undo removes rule + policy={6}, no Graph write scopes={7}" -f @($exDoc.resources).Count, @($exRule.RecipientDomainIs)[0], ($exW -contains 'New-HostedContentFilterRule ALSO anti-spam'), (-not @($exW | Where-Object { $_ -like 'New-HostedContentFilterPolicy Default*' }).Count), (-not $exAfter.Count), (@($exRows | Where-Object { $_.Type -eq 'ExoSafeLinksPolicy' })[0].State), ($exUw -contains 'Remove-HostedContentFilterPolicy ALSO anti-spam'), (@(Get-AsoWriteScopesFor @('ExoAntiSpamPolicy')).Count -eq 0))
 if (-not $exOk) { $exAfter | ForEach-Object { Write-Host "   still: $($_.State) $($_.Type) $($_.Name) $($_.Detail)" }; Write-Host '  Exchange clone check FAILED' -ForegroundColor Red; $fail++ }
+# ---- legacy Intune baselines, custom ADMX files, collaboration restrictions (transport 'gx') ----
+Initialize-AsoDemo; Set-AsoDemoTenant $exSrc; $script:AsoCurrentTenantId = $exSrc.TenantId
+$gxIds = 'IntuneIntent', 'AdmxUpload', 'CollaborationRestrictions'
+$gxDoc = Export-AsoTenantSnapshot -Tenant $exSrc -Types $gxIds -Mode Portable
+$gxBk = Export-AsoTenantSnapshot -Tenant $exSrc -Types $gxIds -Mode Backup
+$gxAdmx = @($gxDoc.resources | Where-Object { $_.type -eq 'ALSO.Tenant/AdmxUpload' })[0]
+# drift in the source: a baseline setting and the blocked domains change -> the backup restores them, undo brings the drift back
+$gs = Get-AsoDemoGxStore; @($gs.intents)[0].settings[0].valueJson = 'false'; $gs.collab.definition = @('{"B2BManagementPolicy":{"InvitationsAllowedAndBlockedDomainsPolicy":{"BlockedDomains":["gmail.com"]}}}')
+$gxBr = @(Test-AsoTenantAgainstSnapshot -Tenant $exSrc -Snapshot $gxBk); $gxBd = @($gxBr | Where-Object State -eq 'Drifted' | ForEach-Object Type)
+$gxBres = @(Invoke-AsoCloneApply -Tenant $exSrc -Rows @($gxBr | Where-Object State -eq 'Drifted') -Snapshot $gxBk)
+$gxBclean = -not @(Test-AsoTenantAgainstSnapshot -Tenant $exSrc -Snapshot $gxBk | Where-Object { $_.State -ne 'InDesiredState' }).Count
+[void](Undo-AsoCloneApply -Tenant $exSrc -RestorePointFile (@($gxBres)[0].RestorePoint)); $gxBundo = (@((Get-AsoDemoGxStore).intents)[0].settings | Where-Object { $_.definitionId -like '*StatefulFTP' }).valueJson -eq 'false'
+# golden copy into a tenant without any of them: created, then undone
+Set-AsoDemoTenant $exDst; $script:AsoCurrentTenantId = $exDst.TenantId; $script:AsoDemoWrites = @()
+$gxRows = @(Test-AsoTenantAgainstSnapshot -Tenant $exDst -Snapshot $gxDoc)
+$gxRes = @(Invoke-AsoCloneApply -Tenant $exDst -Rows @($gxRows | Where-Object { $_.State -in 'Missing', 'Drifted' }) -Snapshot $gxDoc); $gxW = @($script:AsoDemoWrites)
+$gxAfter = @(Test-AsoTenantAgainstSnapshot -Tenant $exDst -Snapshot $gxDoc | Where-Object { $_.State -ne 'InDesiredState' })
+[void](Undo-AsoCloneApply -Tenant $exDst -RestorePointFile (@($gxRes)[0].RestorePoint)); $gxG = Get-AsoDemoGxStore
+$gxOk = (@($gxDoc.resources).Count -eq 3) -and -not @($gxDoc.errors).Count -and $gxAdmx.properties.sha256 -and ($gxBd -contains 'IntuneIntent') -and ($gxBd -contains 'CollaborationRestrictions') -and $gxBclean -and $gxBundo -and
+    ($gxW -match 'createInstance').Count -and ($gxW -contains 'POST /deviceManagement/groupPolicyUploadedDefinitionFiles') -and -not $gxAfter.Count -and -not $gxG.intents.Count -and -not $gxG.admx.Count -and
+    (@(Get-AsoWriteScopesFor @('AdmxUpload')) -contains 'DeviceManagementConfiguration.ReadWrite.All')
+Write-Host ("Legacy baselines / ADMX / collaboration restrictions: {0} resources, backup drift found={1}, restored={2}, undo={3}, golden created={4}, in desired state after apply={5}" -f @($gxDoc.resources).Count, ($gxBd -join '+'), $gxBclean, $gxBundo, (($gxW | Where-Object { $_ -match '^POST' }) -join '; '), (-not $gxAfter.Count))
+if ($gxAfter.Count) { $gxAfter | ForEach-Object { Write-Host "   $($_.Type) $($_.State) $($_.Detail)" } }
+if (-not $gxOk) { Write-Host '  Legacy baselines / ADMX / collaboration check FAILED' -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

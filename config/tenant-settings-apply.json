@@ -863,7 +863,7 @@
   {
    "area": "External collaboration",
    "title": "Collaboration restrictions (allow or deny invitations to specific domains)",
-   "how": "Entra admin center > External Identities > External collaboration settings > Collaboration restrictions. (No public API: set it in the portal.)"
+   "how": "Entra admin center > External Identities > External collaboration settings > Collaboration restrictions. Set it once in the portal (Microsoft has no documented API to change it); after that Clone & Backup backs it up and copies it to other customers on a best-effort basis (if Microsoft refuses the change, the result says so)."
   },
   {
    "area": "Applications",

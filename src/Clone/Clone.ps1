@@ -68,6 +68,7 @@ function Get-AsoAllCloneTypes {
     $all = New-Object System.Collections.Generic.List[object]
     foreach ($t in Get-AsoCloneTypes) { $all.Add($t) }
     foreach ($t in Get-AsoExoCloneTypes) { $all.Add($t) }   # Exchange Online / Defender for Office 365 (CloneExt.ps1)
+    foreach ($t in Get-AsoGxCloneTypes) { $all.Add($t) }    # legacy Intune baselines, custom ADMX, collaboration restrictions (CloneGraphExt.ps1)
     $known = @{}; foreach ($t in $all) { $known[$t.Id] = $true }
     $pt = Read-AsoJson (Join-Path (Get-AsoRoot) 'config/package-types.json')
     foreach ($p in $pt.types.PSObject.Properties) {
@@ -104,6 +105,7 @@ function Set-AsoGpoValues($Tenant, [string]$ConfigId, $Values, [switch]$Replace)
     # Replace = remove every current value first (restore / update), so the template ends exactly like the saved one
     $del = @(); if ($Replace) { $del = @(Invoke-AsoGraph -Tenant $Tenant -Uri "/deviceManagement/groupPolicyConfigurations/$ConfigId/definitionValues?`$select=id" -Beta | ForEach-Object { [string]$_.id }) }
     $g = 'https://graph.microsoft.com/beta/deviceManagement/groupPolicyDefinitions'
+    $Values = Resolve-AsoGpoIngested $Tenant $Values   # custom (uploaded) ADMX: ids differ per tenant
     $added = @(foreach ($v in @($Values)) {
             if (-not $v) { continue }; $defId = [string]$v.definitionId; if (-not $defId) { continue }
             $pvs = @(foreach ($p in @($v.presentationValues)) {
@@ -120,6 +122,7 @@ function ConvertTo-AsoSnapshotProps {
     param($Def, $Item, [string]$Mode, [hashtable]$LocNames, $Tenant)
     if ((Test-AsoExtType $Def) -and $Def.Transport -eq 'exo') { return ConvertTo-AsoExoProps -Def $Def -Item $Item -Mode $Mode -Tenant $Tenant }
     if ((Test-AsoExtType $Def) -and $Def.Transport -eq 'mde') { return ConvertTo-AsoMdeProps -Item $Item -Mode $Mode }
+    if ((Test-AsoExtType $Def) -and $Def.Transport -eq 'gx') { return ConvertTo-AsoGxProps -Def $Def -Item $Item -Mode $Mode }
     $notes = @(); $needs = $false
     if ($Def.Id -eq 'ConditionalAccessPolicy' -and $Mode -eq 'Portable') { $t = ConvertTo-AsoPortableCa -Policy $Item -LocationNames $LocNames; return @{ Props = $t.Body; Notes = @($t.Notes); Needs = [bool]$t.NeedsMapping } }
     if ($Def.GroupPolicy) { $props = [ordered]@{ displayName = [string]$Item.displayName; description = [string]$Item.description; definitionValues = @($Item.definitionValues) } }
@@ -329,7 +332,7 @@ function Export-AsoTenantSnapshot {
             $em = [string]$_.Exception.Message
             if ((Test-AsoExtType $d) -and (Get-AsoExoNotAvailable $em)) { $skipped.Add("$($d.Title): not part of this tenant's licence"); continue }
             if ((Test-AsoExtType $d) -and $em -match 'NotSignedIn|no Purview sign-in|partner Purview sign-in') { if (-not $exoNote) { $exoNote = $true; $errors.Add('Exchange Online and Defender for Office 365: not signed in to Exchange / Purview for this customer, so these policies are not in the snapshot. Sign in once (Remediation > Purview or Settings) - for GDAP customers one partner sign-in covers all.') }; continue }
-            if ((Test-AsoExtType $d) -and $d.Transport -eq 'mde' -and $em -match 'MdeNotAvailable') { $skipped.Add("$($d.Title): $($em -replace '^MdeNotAvailable:\s*', '')"); continue }
+            if ((Test-AsoExtType $d) -and $em -match '^(MdeNotAvailable|ApiNotAvailable):') { $skipped.Add("$($d.Title): $($em -replace '^(MdeNotAvailable|ApiNotAvailable):\s*', '')"); continue }
             $sc = Get-AsoStatusCode $_; $errors.Add("$($d.Title): $em"); if ($sc -in 400, 403, 404) { Write-AsoLog "Snapshot: $($d.Title) not readable ($sc)" 'WARN' }; continue
         }
         if ($d.Id -eq 'NamedLocation') { foreach ($l in $items) { $locNames[[string]$l.id] = [string]$l.displayName } }
@@ -421,7 +424,7 @@ function Test-AsoTenantAgainstSnapshot {
             $st0 = 'Unreadable'; $det = $null
             if ((Test-AsoExtType $d) -and (Get-AsoExoNotAvailable $em)) { $st0 = 'Unsupported'; $det = 'Not available in this tenant: its licence does not include this area (for example Defender for Office 365 Plan 1 for Safe Links / Safe Attachments).' }
             elseif ((Test-AsoExtType $d) -and $em -match 'NotSignedIn|no Purview sign-in|partner Purview sign-in') { $det = 'Not signed in to Exchange / Purview for this customer. Sign in once (for GDAP customers one partner sign-in covers all), then compare again.' }
-            elseif ((Test-AsoExtType $d) -and $em -match 'MdeNotAvailable') { $st0 = 'Unsupported'; $det = ($em -replace '^MdeNotAvailable:\s*', '') }
+            elseif ((Test-AsoExtType $d) -and $em -match '^(MdeNotAvailable|ApiNotAvailable):') { $st0 = 'Unsupported'; $det = ($em -replace '^(MdeNotAvailable|ApiNotAvailable):\s*', '') }
             if (-not $det) { $det = Get-AsoReadableReadError $_ }
             foreach ($r in @($Snapshot.resources | Where-Object { $_.type -eq "ALSO.Tenant/$($d.Id)" })) { $out.Add([pscustomobject]@{ Tenant = $Tenant.DisplayName; TenantId = $Tenant.TenantId; Type = $d.Id; Name = $r.key; State = $st0; Detail = $det; Diff = @(); Risk = $d.Risk; Resource = $r; CurrentId = '' }) }; continue
         }
@@ -453,6 +456,7 @@ function Test-AsoTenantAgainstSnapshot {
             if ($d.Id -eq 'ConditionalAccessPolicy' -and $k -eq 'state' -and $Snapshot.mode -ne 'Backup') { continue }   # a golden config never forces the on/off state; a backup restores it
             if ($Snapshot.mode -eq 'Package' -and $d.Id -eq 'ConditionalAccessPolicy' -and $k -match '^(conditions\.users\.|conditions\.locations\.|grantControls\.authenticationStrength\.)') { continue }   # tenant-specific ids
             if ($Snapshot.mode -eq 'Package' -and $k -match '(^|\.)(id|createdDateTime|modifiedDateTime|lastModifiedDateTime)$') { continue }
+            if ($d.Id -eq 'AdmxUpload' -and $k -match '(^|\.)content$') { continue }   # compared through its sha256 (the file itself is too long to show)
             $h = if ($have.ContainsKey($k)) { $have[$k] } else { '(not set)' }
             if ($h -ne $want[$k]) { $diff.Add([pscustomobject]@{ Property = $k; Desired = $want[$k]; Current = $h }) }
         }
@@ -765,7 +769,7 @@ function Undo-AsoCloneApply {
         try {
             if (& $isDone $u) { $o.Outcome = 'Skipped'; $o.Detail = 'Already undone earlier.' }
             elseif ($WhatIf) { $o.Outcome = 'WhatIf' } else {
-                if ($u.PSObject.Properties['transport'] -and [string]$u.transport -in 'exo', 'mde') { $o.Outcome = Undo-AsoExtEntry -Tenant $Tenant -Entry $u -Kind updated; & $markDone $u; $out.Add([pscustomobject]$o); continue }
+                if ($u.PSObject.Properties['transport'] -and [string]$u.transport -in 'exo', 'mde', 'gx') { $o.Outcome = Undo-AsoExtEntry -Tenant $Tenant -Entry $u -Kind updated; & $markDone $u; $out.Add([pscustomobject]$o); continue }
                 $body = $u.prior | ConvertTo-Json -Depth 40 | ConvertFrom-Json -AsHashtable
                 $ut = Get-AsoCloneType ([string]$u.type)
                 if ($ut -and ($ut.GroupPolicy -or $ut.TargetApps -or $ut.Id -eq 'AuthStrength' -or $ut.UpdateStrip)) { Invoke-AsoCloneWrite -Tenant $Tenant -Type $ut -Method $(if ($ut.GroupPolicy) { 'PATCH' } else { [string]$u.method }) -Path ([string]$u.path) -Body $body }
@@ -782,7 +786,7 @@ function Undo-AsoCloneApply {
         try {
             if (& $isDone $c) { $o.Outcome = 'Skipped'; $o.Detail = 'Already undone earlier.' }
             elseif ($WhatIf) { $o.Outcome = 'WhatIf'; if ([string]$c.uri -eq '/users') { $o.Detail = Remove-AsoUserFromRestrictedUnits -Tenant $Tenant -UserId ([string]$c.id) -WhatIf } }
-            elseif ($c.PSObject.Properties['transport'] -and [string]$c.transport -in 'exo', 'mde') { $o.Outcome = Undo-AsoExtEntry -Tenant $Tenant -Entry $c -Kind created; & $markDone $c } else {
+            elseif ($c.PSObject.Properties['transport'] -and [string]$c.transport -in 'exo', 'mde', 'gx') { $o.Outcome = Undo-AsoExtEntry -Tenant $Tenant -Entry $c -Kind created; & $markDone $c } else {
                 $pre = ''; if ([string]$c.uri -eq '/users') { $pre = Remove-AsoUserFromRestrictedUnits -Tenant $Tenant -UserId ([string]$c.id) }
                 try { [void](Invoke-AsoGraph -Tenant $Tenant -Method DELETE -Uri "$($c.uri)/$($c.id)" -Write -Beta:([bool]$c.beta)); $o.Outcome = 'Deleted'; if ($pre) { $o.Detail = $pre }; & $markDone $c }
                 catch {
