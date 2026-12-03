@@ -70,15 +70,29 @@ function typedConfirm(word, title, text) {
     return word;
   });
 }
+// Wait loops: a lost connection to the local server is retried with backoff; after 2 minutes the caller is told (never shown as success).
+var NET_LOST_MS = 120000;
+function netOk(st) { st.since = 0; st.n = 0; st.warned = false; }
+function netRetry(st, again, onLost) {
+  if (!st.since) { st.since = Date.now(); } st.n = (st.n || 0) + 1;
+  if (Date.now() - st.since > NET_LOST_MS && onLost && onLost() === false) { return; }
+  setTimeout(again, Math.min(15000, 1000 * Math.pow(2, Math.min(st.n, 4))));
+}
+var LOST_TEXT = 'ALSecuro lost contact with its local server (is it still running?).';
+// The main poller's state is reused when it is fresher than 1.5 s, so wait loops do not double the requests.
+function freshState() {
+  if (S.state && S.stateAt && Date.now() - S.stateAt < 1500) { return Promise.resolve(S.state); }
+  return api('GET', 'state').then(function (s) { if (!s || s.ok === false) { throw new Error((s && s.error) || 'no state'); } S.state = s; S.stateAt = Date.now(); return s; });
+}
 function waitJobs(prefix, minMs) {
   return new Promise(function (resolve) {
-    var t0 = Date.now(), seen = false;
+    var t0 = Date.now(), seen = false, net = {};
     (function wait() {
-      api('GET', 'state').then(function (s) {
-        S.state = s; var run = (s.jobs || []).filter(function (j) { return j.name.indexOf(prefix) === 0 && (j.state === 'running' || j.state === 'queued'); }).length;
+      freshState().then(function (s) {
+        netOk(net); var run = (s.jobs || []).filter(function (j) { return j.name.indexOf(prefix) === 0 && (j.state === 'running' || j.state === 'queued'); }).length;
         if (run) { seen = true; }
         if ((!run && (seen || Date.now() - t0 > (minMs || 4000))) || Date.now() - t0 > 300000) { resolve(!run); } else { setTimeout(wait, 1500); }
-      });
+      }).catch(function () { netRetry(net, wait, function () { toast(LOST_TEXT + ' Check the result before you try again.', true); resolve(false); return false; }); });
     })();
   });
 }
@@ -103,15 +117,15 @@ function consentNotice(text, bad) {
 function waitConsentJobs(prefix, t0) {
   // waits for the browser sign-in job(s) and returns what really happened: { errors: [...] }
   return new Promise(function (resolve) {
-    var seen = false, start = Date.now();
+    var seen = false, start = Date.now(), net = {};
     (function wait() {
-      api('GET', 'state').then(function (st) {
-        S.state = st; var js = (st.jobs || []).filter(function (j) { return j.name.indexOf(prefix) === 0 && Date.parse(j.started) >= t0 - 3000; });
+      freshState().then(function (st) {
+        netOk(net); var js = (st.jobs || []).filter(function (j) { return j.name.indexOf(prefix) === 0 && Date.parse(j.started) >= t0 - 3000; });
         var run = js.filter(function (j) { return (j.state === 'running' || j.state === 'queued'); }).length; if (run) { seen = true; }
         if (S.activeWz && S.activeWz.alive && S.activeWz.alive() && run) { S.activeWz.setStatus('Waiting for you in the browser window: sign in and accept the permissions there. (Cancel stops waiting.)  ' + Math.round((Date.now() - start) / 1000) + ' s', 'busy'); }
         if ((!run && (seen || Date.now() - start > 8000)) || Date.now() - start > 600000) { resolve({ errors: js.filter(function (j) { return j.state === 'failed' && j.error; }).map(function (j) { return j.error; }), timedOut: !!run }); }
         else { setTimeout(wait, 1500); }
-      });
+      }).catch(function () { netRetry(net, wait, function () { resolve({ errors: [LOST_TEXT + ' The sign-in result is unknown - check the customer before you try again.'], timedOut: true }); return false; }); });
     })();
   });
 }
@@ -168,9 +182,9 @@ function act(path, body) {
     if (r && r.needsAzureWrite) {
       toast('A Microsoft sign-in window opens - sign in to allow changes to Azure resources.');
       return api('POST', 'azurewritesignin', { tenantIds: r.tenantIds }).then(function () {
-        return new Promise(function (resolve) { var t0 = Date.now(); (function wait() { api('GET', 'state').then(function (s) { var rows = (s.customers || []).filter(function (c) { return r.tenantIds.indexOf(c.tenantId) >= 0; }); if (rows.length && rows.every(function (c) { return c.azureWrite; })) { resolve(true); return; }
+        return new Promise(function (resolve) { var t0 = Date.now(), net = {}; (function wait() { freshState().then(function (s) { netOk(net); var rows = (s.customers || []).filter(function (c) { return r.tenantIds.indexOf(c.tenantId) >= 0; }); if (rows.length && rows.every(function (c) { return c.azureWrite; })) { resolve(true); return; }
           var sj = (s.jobs || []).filter(function (j) { return /^Azure changes/.test(j.name); }); var busy = sj.some(function (j) { return j.state === 'running' || j.state === 'queued'; });
-          if ((!busy && Date.now() - t0 > 6000) || Date.now() - t0 > 300000) { var fj = sj.filter(function (j) { return j.state === 'failed'; })[0]; toast('The sign-in for Azure changes did not complete' + (fj && fj.error ? ': ' + fj.error : '') + '. Nothing was changed.', true); resolve(false); } else { setTimeout(wait, 1500); } }); })(); });
+          if ((!busy && Date.now() - t0 > 6000) || Date.now() - t0 > 300000) { var fj = sj.filter(function (j) { return j.state === 'failed'; })[0]; toast('The sign-in for Azure changes did not complete' + (fj && fj.error ? ': ' + fj.error : '') + '. Nothing was changed.', true); resolve(false); } else { setTimeout(wait, 1500); } }).catch(function () { netRetry(net, wait, function () { toast(LOST_TEXT + ' The Azure sign-in result is unknown - nothing was changed.', true); resolve(false); return false; }); }); })(); });
       }).then(function (ok) { return ok ? act(path, body) : null; });
     }
     if (r && r.needsScopes) {
@@ -317,7 +331,7 @@ function poll() {
   clearTimeout(S.timer);
   api('GET', 'state').then(function (r) {
     if (!r || r.ok === false) { S.timer = setTimeout(poll, 4000); return; }
-    S.state = r; var finished = false;
+    S.state = r; S.stateAt = Date.now(); var finished = false;
     if (r.customers) { var known = {}, gone = false; r.customers.forEach(function (c) { known[c.tenantId] = true; }); Object.keys(S.selected).forEach(function (k) { if (!known[k]) { delete S.selected[k]; gone = true; } }); if (gone) { persistSelected(); } }   // removed customers leave the selection
     (r.jobs || []).forEach(function (j) {
       if ((j.state === 'running' || j.state === 'queued')) { return; }
@@ -339,8 +353,8 @@ function poll() {
       S.alertSeq = r.alertSeq;
     }
     if (finished || S.page === 'customers' || S.page === 'home') { refreshPage(); }
-    S.timer = setTimeout(poll, r.busy ? 1000 : 4000);
-  }).catch(function () { S.timer = setTimeout(poll, 5000); });
+    S.timer = setTimeout(poll, document.hidden ? 15000 : (r.busy ? 1000 : 4000));   // a hidden tab polls every 15 s
+  }).catch(function () { S.timer = setTimeout(poll, document.hidden ? 15000 : 5000); });
 }
 
 /* ---------- pages ---------- */
@@ -355,7 +369,7 @@ function show(p) {
   if (S.autoAlerts) { clearInterval(S.autoAlerts); S.autoAlerts = null; }
 }
 function setAlertTitle() { document.title = (S.unseenAlerts ? '(' + S.unseenAlerts + ') ' : '') + (S.pageTitle || 'ALSecuro'); }
-document.addEventListener('visibilitychange', function () { if (!document.hidden && S.page === 'alerts' && S.unseenAlerts) { S.unseenAlerts = 0; setAlertTitle(); } });
+document.addEventListener('visibilitychange', function () { if (!document.hidden && S.page === 'alerts' && S.unseenAlerts) { S.unseenAlerts = 0; setAlertTitle(); } if (!document.hidden && S.state) { poll(); } });
 function openFromHash(p, q) {
   var a = {}; q.split('&').forEach(function (kv) { var i = kv.indexOf('='); if (i > 0) { a[decodeURIComponent(kv.slice(0, i))] = decodeURIComponent(kv.slice(i + 1)); } });
   var tid = /^[0-9a-f-]{36}$/i.test(a.t || '') && customerRows().some(function (c) { return c.tenantId === a.t; }) ? [a.t] : [];
@@ -1477,10 +1491,27 @@ var pageBuilders = {
     view.src = makeTable({ key: 'Id', search: false, columns: [{ k: 'Name', l: 'Policy repository (GitHub)' }, { k: 'Repo', l: 'Repository' }, { k: 'Type', l: 'Type' }, { k: 'Commit', l: 'Commit' }, { k: 'Cached', l: 'Cached' }] });
     view.sinfo = el('span', { class: 'muted' });
     m.appendChild(el('h2', { text: 'Policy repositories and licensing guides (one-way sync from GitHub)' })); m.appendChild(view.src.el); m.appendChild(el('div', { class: 'toolbar', style: 'margin-top:8px' }, [btn('Sync policies now', 'primary', function () { act('sync', { force: true }); }), view.sinfo]));
+    // API diagnostics: counters of this app's own Microsoft calls since start (no data, no tokens; paths without query)
+    var ms = function (td, r, k) { td.textContent = r[k] === undefined || r[k] === null ? '' : Number(r[k]).toLocaleString() + ' ms'; };
+    view.apiInfo = el('p', { class: 'muted', text: 'Loading...' });
+    view.apiSvc = makeTable({ key: 'service', search: false, empty: 'No Microsoft calls since ALSecuro started.', columns: [{ k: 'service', l: 'Service' }, { k: 'calls', l: 'Calls' }, { k: 'failed', l: 'Failed' }, { k: 'avgMs', l: 'Average', render: function (td, r) { ms(td, r, 'avgMs'); } }, { k: 'maxMs', l: 'Slowest', render: function (td, r) { ms(td, r, 'maxMs'); } }, { k: 'throttled', l: 'Throttled (429)' }, { k: 'errors4xx', l: '4xx' }, { k: 'errors5xx', l: '5xx' }, { k: 'network', l: 'Network' }, { k: 'retried', l: 'Retries' }] });
+    view.apiTen = makeTable({ key: 'tenant', search: false, max: 25, empty: 'No calls per customer yet.', columns: [{ k: 'tenant', l: 'Customer' }, { k: 'calls', l: 'Calls' }, { k: 'failed', l: 'Failed' }, { k: 'throttled', l: 'Throttled (429)' }] });
+    view.apiSlow = makeTable({ key: 'k', search: false, empty: 'No calls yet.', columns: [{ k: 'service', l: 'Service' }, { k: 'method', l: 'Method' }, { k: 'path', l: 'Path (no query)' }, { k: 'ms', l: 'Duration', render: function (td, r) { ms(td, r, 'ms'); } }, { k: 'status', l: 'Status' }] });
+    m.appendChild(el('h2', { text: 'API diagnostics' })); m.appendChild(view.apiInfo); m.appendChild(view.apiSvc.el);
+    m.appendChild(el('details', { style: 'margin-top:8px' }, [el('summary', { text: 'Per customer and slowest calls' }), el('h3', { text: 'Per customer (top 25)' }), view.apiTen.el, el('h3', { text: 'Slowest calls' }), view.apiSlow.el]));
+    m.appendChild(el('div', { class: 'toolbar', style: 'margin-top:8px' }, [btn('Refresh', 'sm', function () { loadApiDiag(); })]));
     var log = el('pre', { class: 'log', id: 'logbox' }); S.logPos = 0; m.appendChild(el('h2', { text: 'Activity log' })); m.appendChild(log);
   }
 };
 
+function loadApiDiag() {
+  api('GET', 'diagnostics/api').then(function (r) {
+    if (!view.apiSvc || !document.body.contains(view.apiSvc.el)) { return; }
+    if (!r || r.ok === false || !r.metrics) { view.apiInfo.textContent = 'API diagnostics are not available: ' + ((r && r.error) || 'no answer'); return; }
+    var x = r.metrics; view.apiInfo.textContent = 'Microsoft calls made by this ALSecuro window since ' + new Date(x.sinceUtc).toLocaleString() + '. Counted in memory only (no data, no tokens) and reset when ALSecuro restarts. Calls made by the Purview fallback in a separate PowerShell process are not counted.';
+    view.apiSvc.set(x.services || []); view.apiTen.set(x.tenants || []); view.apiSlow.set((x.slowest || []).map(function (y, i) { var o = Object.assign({}, y); o.k = i; return o; }));
+  }).catch(function () { if (view.apiInfo) { view.apiInfo.textContent = 'API diagnostics could not be loaded.'; } });
+}
 var pageRefresh = {
   home: function () {
     var rows = customerRows(); var t = $('#homestatus'); if (!t) { return; }
@@ -1544,6 +1575,7 @@ var pageRefresh = {
     });
   },
   settings: function () {
+    loadApiDiag();
     api('GET', 'sources').then(function (r) { if (view.src) { view.src.set(r.sources || []); view.sinfo.textContent = '  ' + r.text; } });
     api('GET', 'settings').then(function (r) {
       if (!view.set) { return; } var ssig = JSON.stringify(r); if (view.setSig === ssig) { return; } view.setSig = ssig; view.set.textContent = '';   // unchanged settings: keep the page (an update-check result stays visible)
@@ -1619,15 +1651,18 @@ Promise.all([api('GET', 'state'), api('GET', 'uistate')]).then(function (rs) {
 function applyLog(job) { return api('GET', 'applylog' + (job && job.id ? '?job=' + job.id : '')); }
 function wzWaitJob(namePrefix, t0, onTick, alive) {
   return new Promise(function (resolve) {
-    var seen = false, start = Date.now();
+    var seen = false, start = Date.now(), net = {};
     (function wait() {
       if (alive && !alive()) { resolve({ gone: true }); return; }   // the window was closed or the step left: stop polling
-      api('GET', 'state').then(function (s) {
-        S.state = s; var js = (s.jobs || []).filter(function (j) { return j.name.indexOf(namePrefix) === 0 && Date.parse(j.started) >= t0 - 3000; });
+      freshState().then(function (s) {
+        netOk(net); var js = (s.jobs || []).filter(function (j) { return j.name.indexOf(namePrefix) === 0 && Date.parse(j.started) >= t0 - 3000; });
         var run = js.filter(function (j) { return (j.state === 'running' || j.state === 'queued'); })[0]; if (run) { seen = true; }
         if (onTick) { onTick(run, s.progress || {}, Date.now() - start); }
         if (!run && (seen || Date.now() - start > 6000)) { resolve(js.sort(function (a, b) { return b.id - a.id; })[0] || null); }
         else if (Date.now() - start > 3600000) { resolve(null); } else { setTimeout(wait, 1200); }
+      }).catch(function () {
+        if (Date.now() - start > 3600000) { resolve(null); return; }
+        netRetry(net, wait, function () { if (!net.warned) { net.warned = true; toast(LOST_TEXT + ' Still trying - the result is shown when it is back.', true); } if (onTick) { onTick({ lost: true }, { text: LOST_TEXT + ' Still trying...' }, Date.now() - start); } });
       });
     })();
   });
@@ -1635,7 +1670,7 @@ function wzWaitJob(namePrefix, t0, onTick, alive) {
 function purviewLogBox(kind, tids, onFinish) {
   // Live output of the hidden Purview run (no console window): polls the log until it is finished.
   var box = el('div', { class: 'card' }), status = el('div', { class: 'muted', text: 'Starting in the background...' }), pre = el('pre', { class: 'log', style: 'max-height:260px;overflow:auto;display:none' }); box.appendChild(status); box.appendChild(pre);
-  var t0 = Date.now(), stopped = false, fin = false, attached = false;
+  var t0 = Date.now(), stopped = false, fin = false, attached = false, net = {};
   (function poll() {
     if (stopped) { return; } if (!document.body.contains(box)) { if (!attached && Date.now() - t0 < 10000) { setTimeout(poll, 300); } return; } attached = true;
     api('GET', 'purview/log?kind=' + kind + '&tenants=' + encodeURIComponent(tids.join(','))).then(function (r) {
@@ -1646,13 +1681,14 @@ function purviewLogBox(kind, tids, onFinish) {
         status.textContent = ''; status.appendChild(note(anyFail ? 'Finished with a problem - read the output below. The text can be copied to the Message center or sent to support.' : 'Finished.', anyFail ? 'warn' : 'ok'));
         if (!fin) { fin = true; if (onFinish) { onFinish(anyFail, logs); } }
       } else { status.textContent = 'Running in the background (' + Math.round((Date.now() - t0) / 1000) + ' s) - nothing opens on screen.'; if (Date.now() - t0 < 3600000) { setTimeout(poll, 2500); } }
-    });
+      netOk(net);
+    }).catch(function () { if (Date.now() - t0 < 3600000) { netRetry(net, poll, function () { status.textContent = LOST_TEXT + ' Still trying...'; }); } });
   })();
   box.stop = function () { stopped = true; }; return box;
 }
 function purviewRunBox(tids, whatIf, onFinish) {
   // Purview preview / deployment shown as results in the window (one card per customer, a table of what was found / would be created) - no console text, no extra page to open.
-  var box = el('div', { class: 'pvrun' }), t0 = Date.now(), stopped = false, attached = false, fin = false;
+  var box = el('div', { class: 'pvrun' }), t0 = Date.now(), stopped = false, attached = false, fin = false, net = {};
   var ob = function (o) { return /fail/i.test(o) ? 'badge b-bad' : /would|skip/i.test(o) ? 'badge b-warn' : /created|changed/i.test(o) ? 'badge b-ok' : 'badge'; };
   var rank = function (o) { return /fail/i.test(o) ? 0 : /would|skip/i.test(o) ? 1 : /created|changed/i.test(o) ? 2 : 3; };
   var openLog = {};
@@ -1682,7 +1718,8 @@ function purviewRunBox(tids, whatIf, onFinish) {
       var allDone = logs.length && logs.every(function (l) { return l.done; });
       if (allDone) { if (!fin) { fin = true; if (onFinish) { onFinish(logs.some(function (l) { return l.failed; }), logs); } } }
       else if (Date.now() - t0 < 3600000) { setTimeout(poll, 2000); }
-    });
+      netOk(net);
+    }).catch(function () { if (Date.now() - t0 < 3600000) { netRetry(net, poll, function () { if (!net.warned) { net.warned = true; box.insertBefore(note(LOST_TEXT + ' Still trying - the results are shown when it is back.', 'warn'), box.firstChild); } }); } });
   })();
   box.stop = function () { stopped = true; }; return box;
 }
@@ -1855,14 +1892,15 @@ function openDeployWizard(opts) {
     });
   }
   function azPoll(box, whatIf, onDone) {
-    var t0 = Date.now();
+    var t0 = Date.now(), net = {};
     (function poll() {
       if (!sh.alive() || !document.body.contains(box)) { return; }
       api('GET', 'azure/remediation?tenants=' + encodeURIComponent((W.azRunT || chosen()).join(','))).then(function (r) {
         var ts = (r && r.tenants) || []; azResultsView(box, ts, whatIf); W.azRes = ts;
         var all = ts.length && ts.every(function (x) { return x.done; });
         if (all) { sh.setStatus(''); if (onDone) { onDone(ts); } } else if (Date.now() - t0 < 3600000) { sh.setStatus('Azure ' + (whatIf ? 'preview' : 'remediation') + ' is running in the background (' + Math.round((Date.now() - t0) / 1000) + ' s)...', 'busy'); setTimeout(poll, 2500); }
-      });
+        netOk(net);
+      }).catch(function () { if (Date.now() - t0 < 3600000) { netRetry(net, poll, function () { sh.setStatus(LOST_TEXT + ' Still trying - the Azure run itself is not stopped.', 'warn'); }); } });
     })();
   }
   function azNoFixList(tenants) {
