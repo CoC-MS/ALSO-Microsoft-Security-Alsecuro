@@ -1302,6 +1302,7 @@ var pageBuilders = {
     upd();
     m.appendChild(el('div', { class: 'toolbar' }, [btn('Refresh now', 'primary', function () { act('alerts/refresh', { tenantIds: selIds(), all: !selIds().length }); }), btn('Open', 'sm', function () { alertPreset('open'); }), btn('High and critical, open', 'sm', function () { alertPreset('high'); }), btn('Unassigned', 'sm', function () { alertPreset('unassigned'); }), btn('New in 24 h', 'sm', function () { alertPreset('new24'); }), btn('All', 'sm', function () { alertPreset('all'); }), btn('Export CSV', 'sm', exportAlertsCsv), el('span', { style: 'flex:1 1 auto' }), nb]));
     m.appendChild(view.afBar); m.appendChild(view.asum); m.appendChild(view.alerts.el);
+    buildDriftPanel(m);
   },
   clone: function (m) {
     m.appendChild(heading('CONFIGURATION AS CODE', 'Clone & Backup', 'Copy a well configured customer (golden tenant) to other customers, or back up and restore a customer. Nothing is deleted, new Conditional Access policies are created in report-only mode and Intune policies unassigned, every apply writes a restore point so it can be undone, and you see every difference before anything changes.'));
@@ -1383,6 +1384,7 @@ var pageRefresh = {
     });
   },
   alerts: function () {
+    refreshDrift();
     api('GET', 'alerts?filter=all').then(function (r) {
       if (!view.alerts) { return; } S.cache.alertsHigh = r.high; updateChrome();
       var rows = r.rows || []; var sig = JSON.stringify(rows.map(function (x) { return [x.tenantId, x.link, x.title, x.status, x.severity, x.assignedTo, x.classification, x.determination, Math.floor((x.ageHours || 0) / 6)]; }));
@@ -1430,6 +1432,44 @@ var pageRefresh = {
     api('GET', 'log?pos=0').then(function (r) { var b = $('#logbox'); if (b) { b.textContent = r.text; b.scrollTop = b.scrollHeight; S.logPos = r.pos; } });
   }
 };
+
+/* ---------- configuration drift (Alerts page): live tenant vs the approved baseline ---------- */
+function buildDriftPanel(m) {
+  m.appendChild(el('h2', { id: 'drift', text: 'Configuration drift', style: 'margin-top:28px' }));
+  m.appendChild(el('p', { class: 'muted', text: 'Every customer has an approved baseline of its security configuration (Conditional Access, tenant-wide settings, Intune tenant settings and compliance, Exchange organisation settings). A change stays here until you revert it (the approved values are written back; a restore point makes it undoable) or approve it into the baseline. Click an object to see what changed.' }));
+  view.dsum = el('p', { class: 'muted' });
+  var upd = function () { var sel = view.drift.selected(); view.drRev.disabled = !sel.length; view.drAcc.disabled = !sel.length; };
+  view.drift = makeTable({ key: 'k', select: 'multi', max: 420, onChange: upd, columns: [{ k: 'tenant', l: 'Customer' }, { k: 'change', l: 'Change', t: 'badge' }, { k: 'area', l: 'Area' }, { k: 'name', l: 'Object', go: driftDetail, goTitle: 'Show what changed' }, { k: 'detail', l: 'Detail' }, { k: 'risk', l: 'Risk', t: 'badge' }, { k: 'firstSeen', l: 'First seen' }], empty: 'No configuration drift: every watched setting matches the approved baseline (or no customer has been checked yet).' });
+  var byTenant = function () { var g = {}; view.drift.selected().forEach(function (k) { var r = (view.driftRows || []).filter(function (x) { return x.k === k; })[0]; if (r) { (g[r.tenantId] = g[r.tenantId] || []).push(r); } }); return g; };
+  var seq = function (path, g, extra) { var ids = Object.keys(g); var i = 0; (function next() { if (i >= ids.length) { setTimeout(refreshDrift, 1500); return; } var t = ids[i++]; var body = { tenantId: t, ids: g[t].map(function (x) { return x.id; }) }; Object.keys(extra || {}).forEach(function (k) { body[k] = extra[k]; }); act(path, body).then(next); })(); };
+  view.drRev = btn('Revert selected', 'primary', function () {
+    var g = byTenant(), skip = 0; Object.keys(g).forEach(function (t) { g[t] = g[t].filter(function (x) { if (!x.canRevert) { skip++; } return x.canRevert; }); if (!g[t].length) { delete g[t]; } });
+    if (skip) { toast(skip + ' selected item(s) cannot be reverted here (new objects, or objects ALSecuro cannot create) - approve them, or remove new objects with Undo / Delete.', !Object.keys(g).length); }
+    if (Object.keys(g).length) { seq('drift/revert', g); }
+  }, { disabled: true });
+  view.drAcc = btn('Approve selected into the baseline', '', function () { seq('drift/approve', byTenant()); }, { disabled: true });
+  var check = btn('Check now', 'sm', function () { var ids = selIds(); act('assess', { tenantIds: ids, all: !ids.length, ids: ['DriftWatch'] }).then(function () { setTimeout(refreshDrift, 4000); }); });
+  var appr = btn('Approve current configuration...', 'sm', function () {
+    var ids = selIds(); if (ids.length !== 1) { toast('Select exactly one customer (customer picker at the top), then approve its current configuration as the new baseline.', true); return; }
+    act('drift/approve', { tenantId: ids[0], all: true }).then(function () { setTimeout(refreshDrift, 3000); });
+  });
+  m.appendChild(el('div', { class: 'toolbar' }, [view.drRev, view.drAcc, check, appr]));
+  m.appendChild(view.dsum); m.appendChild(view.drift.el);
+}
+function refreshDrift() {
+  api('GET', 'drift').then(function (r) {
+    if (!view.drift || !r || r.ok === false) { return; }
+    view.driftRows = (r.rows || []).map(function (x) { x.firstSeen = fmtLocal(x.firstSeen); return x; }); view.driftDiffs = r.diffs || [];
+    var sig = JSON.stringify(view.driftRows.map(function (x) { return [x.k, x.detail]; })); if (sig !== view.driftSig) { view.driftSig = sig; view.drift.set(view.driftRows); }
+    var cs = r.customers || [], withBase = cs.filter(function (c) { return c.baseline; }).length, drifting = cs.filter(function (c) { return c.items; }).length;
+    view.dsum.textContent = cs.length ? (view.driftRows.length + ' change(s) in ' + drifting + ' customer(s). ' + withBase + ' of ' + cs.length + ' customer(s) have an approved baseline' + (withBase < cs.length ? ' (the others get one at their next assessment).' : '.')) : '';
+  });
+}
+function driftDetail(r) {
+  var d = (view.driftDiffs || []).filter(function (x) { return x.tenantId === r.tenantId && x.area === r.area && x.name === r.name; });
+  var txt = d.length ? d.map(function (x) { return x.property + '\n   approved: ' + (x.baseline === '' ? '(empty)' : x.baseline) + '\n   now:      ' + (x.now === '' ? '(empty)' : x.now); }).join('\n\n') : (r.change === 'Added' ? 'This object was created after the baseline was approved. Approve it if it is planned, or remove it (Undo / Delete).' : r.change === 'Deleted' ? 'This object was removed after the baseline was approved. Revert re-creates it with its approved settings.' : r.detail);
+  modal(r.tenant + ': ' + r.name, r.change + ' (' + r.area + ')\n\n' + txt, { ok: 'Close', noCancel: true });
+}
 
 /* ---------- boot ---------- */
 buildNav();

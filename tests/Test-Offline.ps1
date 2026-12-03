@@ -694,4 +694,21 @@ $pwReg = @(Get-AsoTSettingRegistry | Where-Object { $_.path -like '*deviceRegist
 $pwOk = ($pwB.Count -eq 5) -and ($pwB.localAdminPassword.isEnabled -eq $true) -and ($pwB.userDeviceQuota -eq 20) -and ($pwB.azureADJoin.allowedToJoin.'@odata.type' -like '*noDevice*') -and -not $pwB.Contains('id') -and $pwReg -eq 2 -and (Get-AsoCloneType 'DeviceRegistration').Update -eq 'PUT'
 Write-Host ("PUT-only settings: whole body keys={0}, change applied={1}, registry entries={2}, clone PUT={3}" -f $pwB.Count, $pwB.localAdminPassword.isEnabled, $pwReg, (Get-AsoCloneType 'DeviceRegistration').Update)
 if (-not $pwOk) { Write-Host '  PUT-only settings FAILED' -ForegroundColor Red; $fail++ }
+# ---- drift watch: approved baseline -> change -> detect -> revert / approve; added + deleted objects ----
+$dwT = @(Get-AsoCustomers | Where-Object DisplayName -like 'Fabrikam*')[0]; Set-AsoDemoTenant $dwT; $script:AsoCurrentTenantId = $dwT.TenantId
+Remove-Item -LiteralPath (Get-AsoDriftBaselineFile $dwT.TenantId) -ErrorAction SilentlyContinue
+[void](Invoke-AsoDriftWatchAssessment -Tenant $dwT); $dw0 = Invoke-AsoDriftWatchAssessment -Tenant $dwT
+$dwCa = @(Invoke-AsoGraph -Tenant $dwT -Uri '/identity/conditionalAccess/policies'); $dwP = $dwCa[0]
+[void](Invoke-AsoGraph -Tenant $dwT -Method PATCH -Uri "/identity/conditionalAccess/policies/$($dwP.id)" -Body @{ state = 'disabled' } -Write)
+[void](Invoke-AsoGraph -Tenant $dwT -Method POST -Uri '/identity/conditionalAccess/policies' -Body @{ displayName = 'Drift test new policy'; state = 'enabledForReportingButNotEnforced'; conditions = @{ users = @{ includeUsers = @('All') }; applications = @{ includeApplications = @('All') } }; grantControls = @{ operator = 'OR'; builtInControls = @('mfa') } } -Write)
+$dw1 = Invoke-AsoDriftWatchAssessment -Tenant $dwT; $dwRows = @(($dw1.Tables | Where-Object Id -eq 'drift').Rows)
+$dwChg = @($dwRows | Where-Object { $_.Change -eq 'Changed' -and $_.Name -eq $dwP.displayName }).Count; $dwAdd = @($dwRows | Where-Object { $_.Change -eq 'Added' -and $_.Name -eq 'Drift test new policy' }).Count
+$dwRev = @(Invoke-AsoDriftRevert -Tenant $dwT -Ids @($dwRows | ForEach-Object Id)); $dwState = [string](@(Invoke-AsoGraph -Tenant $dwT -Uri '/identity/conditionalAccess/policies') | Where-Object { $_.id -eq $dwP.id }).state
+$dwSkip = @($dwRev | Where-Object { $_.Outcome -eq 'Skipped' -and $_.Name -eq 'Drift test new policy' }).Count
+$dw2 = Invoke-AsoDriftWatchAssessment -Tenant $dwT; $dwLeft = @(($dw2.Tables | Where-Object Id -eq 'drift').Rows | ForEach-Object Change)
+$dwMsg = Approve-AsoDriftItems -Tenant $dwT -Ids @(($dw2.Tables | Where-Object Id -eq 'drift').Rows | ForEach-Object Id)
+$dw3 = Invoke-AsoDriftWatchAssessment -Tenant $dwT; $dwEnd = @(($dw3.Tables | Where-Object Id -eq 'drift').Rows).Count
+$dwOk = (@(($dw0.Tables | Where-Object Id -eq 'drift').Rows).Count -eq 0) -and $dwChg -eq 1 -and $dwAdd -eq 1 -and $dwState -eq [string]$dwP.state -and $dwSkip -eq 1 -and ($dwLeft -join ',') -eq 'Added' -and $dwEnd -eq 0 -and (Get-AsoAssessmentCatalog | Where-Object Id -eq 'DriftWatch')
+Write-Host ("Drift watch: clean={0} changed={1} added={2}; revert state={3} (was {4}), new object skipped={5}; left={6}; {7} end={8}" -f @(($dw0.Tables | Where-Object Id -eq 'drift').Rows).Count, $dwChg, $dwAdd, $dwState, $dwP.state, $dwSkip, ($dwLeft -join ','), $dwMsg, $dwEnd)
+if (-not $dwOk) { Write-Host '  Drift watch FAILED' -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

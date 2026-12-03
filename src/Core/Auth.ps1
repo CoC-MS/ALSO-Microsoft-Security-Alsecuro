@@ -78,6 +78,7 @@ $script:AsoSectionScopes = @{
     InvDevices        = @('Device.Read.All', 'DeviceManagementManagedDevices.Read.All')
     # policy compare / deploy preview (reads what is deployed)
     PolicyRead        = @('Policy.Read.All', 'Application.Read.All', 'Group.Read.All', 'DeviceManagementConfiguration.Read.All', 'DeviceManagementApps.Read.All', 'DeviceManagementServiceConfig.Read.All')
+    DriftWatch        = @('Policy.Read.All', 'Application.Read.All', 'Group.Read.All', 'DeviceManagementConfiguration.Read.All', 'DeviceManagementServiceConfig.Read.All', 'SharePointTenantSettings.Read.All')
     # configuration backup / golden snapshot: everything Clone & Backup can read (tenant-wide settings, every Intune policy type, scope tags, device categories)
     BackupRead        = @('Policy.Read.All', 'Application.Read.All', 'Group.Read.All', 'DeviceManagementConfiguration.Read.All', 'DeviceManagementApps.Read.All', 'DeviceManagementServiceConfig.Read.All', 'DeviceManagementRBAC.Read.All', 'DeviceManagementManagedDevices.Read.All', 'SharePointTenantSettings.Read.All', 'RoleManagementPolicy.Read.Directory')
 }

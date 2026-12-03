@@ -430,9 +430,9 @@ function Test-AsoDefaultEnrollmentPage($Name, $Body) {
 }
 function Test-AsoTenantAgainstSnapshot {
     <# DSC "Test": desired = snapshot document. Returns one row per resource: InDesiredState | Missing | Drifted | NeedsMapping | Unreadable #>
-    param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)]$Snapshot, [scriptblock]$OnProgress)
+    param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)]$Snapshot, [scriptblock]$OnProgress, [hashtable]$Cache)
     $out = New-Object System.Collections.Generic.List[object]
-    $locNames = @{}; $cache = @{}
+    $locNames = @{}; if ($null -eq $Cache) { $Cache = @{} }   # the caller can pass a hashtable to get the live objects that were read (drift watch: 'added' objects)
     $typeIds = @($Snapshot.resources | ForEach-Object { ([string]$_.type).Split('/')[-1] } | Select-Object -Unique)
     foreach ($d in (Get-AsoAllCloneTypes | Where-Object { $typeIds -contains $_.Id -and -not $_.Unsupported } | Sort-Object Order)) {
         if ($OnProgress) { & $OnProgress "Comparing $($d.Title) in $($Tenant.DisplayName)..." }

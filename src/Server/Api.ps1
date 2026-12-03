@@ -416,6 +416,9 @@ function Invoke-AsoApi {
         'POST boxreport' { return Api-BoxReport $Body }
         'GET tsettings' { return Api-TSettings $Query }
         'POST tsettings/apply' { return Api-TSettingsApply $Body }
+        'GET drift' { return Api-Drift }
+        'POST drift/revert' { return Api-DriftRevert $Body }
+        'POST drift/approve' { return Api-DriftApprove $Body }
         'POST mde/parse' { return Api-MdeParse $Body }
         'POST mde/import' { return Api-MdeImport $Body }
         'POST pkg/import' { return Api-PkgImport $Body }
@@ -841,6 +844,7 @@ function Get-AsoDrillDefs {
         tsDriftDevices = @{ Title = 'Device settings that differ from the baseline'; R = 'TenantSettings'; T = 'settings'; F = { $_.Status -eq 'Drift' -and (Get-AsoCategory 'TenantSettings' ([string]$_.Area)).Sub -eq 'Devices' }; C = 'Area', 'Setting', 'Severity', 'Current', 'Expected' }
         tsDriftApps   = @{ Title = 'App settings that differ from the baseline'; R = 'TenantSettings'; T = 'settings'; F = { $_.Status -eq 'Drift' -and (Get-AsoCategory 'TenantSettings' ([string]$_.Area)).Sub -eq 'Apps' }; C = 'Area', 'Setting', 'Severity', 'Current', 'Expected' }
         tsDriftData   = @{ Title = 'SharePoint / email settings that differ from the baseline'; R = 'TenantSettings'; T = 'settings'; F = { $_.Status -eq 'Drift' -and (Get-AsoCategory 'TenantSettings' ([string]$_.Area)).Sub -eq 'Data' }; C = 'Area', 'Setting', 'Severity', 'Current', 'Expected' }
+        configDrift   = @{ Title = 'Configuration changes since the approved baseline (drift watch)'; R = 'DriftWatch'; T = 'drift'; F = { $true }; C = 'Change', 'Area', 'Name', 'Detail', 'FirstSeenUtc' }
         caGaps        = @{ Title = 'Conditional Access gaps'; R = 'ConditionalAccess'; T = 'gaps'; F = { $_.Status -eq 'Gap' -and $_.Severity -ne 'Info' }; C = 'Check', 'Severity', 'Status', 'Detail' }
         usersNoMfa    = @{ Title = 'Licensed users without MFA'; R = 'UsersInventory'; T = 'users'; F = { $_.Type -eq 'Member' -and $_.Enabled -and $_.Mfa -eq 'No' -and [int]$_.LicenceCount -gt 0 }; C = 'Name', 'Upn', 'Licences', 'DefaultMethod', 'LastSignIn' }
         riskyUsers    = @{ Title = 'Risky users (Entra ID Protection)'; R = 'UsersInventory'; T = 'riskyusers'; F = { $true }; C = 'User', 'Name', 'RiskLevel', 'RiskState', 'Updated' }
@@ -1108,6 +1112,54 @@ function Api-TSettingsApply($Body) {
     @{ ok = $true }
 }
 
+
+# ---------- Drift watch: revert to / approve into the approved baseline ----------
+function Get-AsoDriftIdsFromBody($Body) { @(@($Body.ids) | ForEach-Object { [string]$_ } | Where-Object { $_ -match '^[A-Za-z0-9]+\|.+' } | Select-Object -Unique) }
+function Api-Drift {
+    # every customer's open drift items (latest Drift watch run) + the property-level differences
+    $rows = New-Object System.Collections.Generic.List[object]; $diffs = New-Object System.Collections.Generic.List[object]; $cust = New-Object System.Collections.Generic.List[object]
+    foreach ($c in Get-AsoCustomers) {
+        $r = Get-AsoResult $c.TenantId 'DriftWatch'; $base = Test-Path -LiteralPath (Get-AsoDriftBaselineFile $c.TenantId)
+        $n = 0
+        if ($r) {
+            foreach ($x in @(@($r.Tables | Where-Object { $_.Id -eq 'drift' })[0].Rows | Where-Object { $_ })) { $n++; $rows.Add([pscustomobject]@{ k = "$($c.TenantId)|$($x.Id)"; id = [string]$x.Id; tenant = $c.DisplayName; tenantId = $c.TenantId; change = [string]$x.Change; area = [string]$x.Area; name = [string]$x.Name; detail = [string]$x.Detail; risk = [string]$x.Risk; firstSeen = [string]$x.FirstSeenUtc; canRevert = [bool]$x.CanRevert }) }
+            foreach ($x in @(@($r.Tables | Where-Object { $_.Id -eq 'diff' })[0].Rows | Where-Object { $_ })) { $diffs.Add([pscustomobject]@{ tenantId = $c.TenantId; area = [string]$x.Area; name = [string]$x.Object; property = [string]$x.Property; baseline = [string]$x.Baseline; now = [string]$x.Now }) }
+        }
+        $cust.Add([pscustomobject]@{ tenantId = $c.TenantId; tenant = $c.DisplayName; baseline = $base; baselineUtc = $(if ($r -and $r.PSObject.Properties['BaselineUtc']) { [string]$r.BaselineUtc } else { '' }); checkedUtc = $(if ($r) { [string]$r.GeneratedUtc } else { '' }); items = $n; notes = @($(if ($r) { @($r.Notes) } else { @() })) })
+    }
+    @{ ok = $true; rows = $rows.ToArray(); diffs = $diffs.ToArray(); customers = $cust.ToArray() }
+}
+function Api-DriftRevert($Body) {
+    $t = Get-AsoCustomer ([string]$Body.tenantId); if (-not $t) { return New-AsoErr 'Unknown customer.' }
+    $ids = Get-AsoDriftIdsFromBody $Body; if (-not $ids.Count) { return New-AsoErr 'Tick at least one change to revert.' }
+    if (-not (Get-AsoDriftBaseline $t.TenantId)) { return New-AsoErr 'This customer has no approved baseline yet - run an assessment first.' }
+    $dry = [bool]$Body.dry
+    $ns = New-AsoNeedScopes @($t) @('DriftWatch'); if ($ns) { return $ns }
+    if (-not $dry) {
+        $nw = New-AsoNeedWriteFor @($t) @($ids | ForEach-Object { ($_ -split '\|')[0] } | Select-Object -Unique); if ($nw) { return $nw }
+        if (-not $Body.confirmed) { return New-AsoNeedConfirm "Put $($ids.Count) change(s) in $($t.DisplayName) back to the approved baseline? Conditional Access policies get their approved state (on / off / report-only) back. The current values are saved first, so you can undo this in Clone & Backup > Restore points." }
+    }
+    [void](Add-AsoWebJob -Name $(if ($dry) { "Drift revert preview $($t.DisplayName)" } else { "Revert drift $($t.DisplayName)" }) -Arguments @{ T = $t; Ids = $ids; Dry = $dry } -Script {
+            $t = $AsoArgs.T; if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
+            $rows = @(Invoke-AsoDriftRevert -Tenant $t -Ids $AsoArgs.Ids -WhatIf:([bool]$AsoArgs.Dry) -OnProgress { param($m) Send-AsoMessage $m })
+            foreach ($r in $rows) { if (-not $r.PSObject.Properties['Tenant']) { $r | Add-Member -NotePropertyName Tenant -NotePropertyValue $t.DisplayName -Force }; $r }
+            if (-not $AsoArgs.Dry) { try { Save-AsoResult (Invoke-AsoDriftWatchAssessment -Tenant $t) } catch { } }   # the drift list shows the result right away
+            Stop-AsoDemo } -OnDone { param($s) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); Format-AsoOutcomeSummary @($s.Output) 'Drift revert:' })
+    @{ ok = $true }
+}
+function Api-DriftApprove($Body) {
+    $t = Get-AsoCustomer ([string]$Body.tenantId); if (-not $t) { return New-AsoErr 'Unknown customer.' }
+    $all = [bool]$Body.all; $ids = Get-AsoDriftIdsFromBody $Body
+    if (-not $all -and -not $ids.Count) { return New-AsoErr 'Tick at least one change to approve.' }
+    $ns = New-AsoNeedScopes @($t) @('DriftWatch'); if ($ns) { return $ns }
+    if (-not $Body.confirmed) { return New-AsoNeedConfirm $(if ($all) { "Approve the CURRENT configuration of $($t.DisplayName) as the new baseline? Every open drift item is accepted; later changes are measured against this." } else { "Accept $($ids.Count) change(s) in $($t.DisplayName) into the approved baseline? They are no longer reported as drift." }) }
+    [void](Add-AsoWebJob -Name "Approve baseline $($t.DisplayName)" -Arguments @{ T = $t; Ids = $ids; All = $all } -Script {
+            $t = $AsoArgs.T; if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
+            $m = Approve-AsoDriftItems -Tenant $t -Ids $AsoArgs.Ids -All:([bool]$AsoArgs.All) -OnProgress { param($x) Send-AsoMessage $x }
+            try { Save-AsoResult (Invoke-AsoDriftWatchAssessment -Tenant $t) } catch { }
+            Stop-AsoDemo; $m } -OnDone { param($s) [string](@($s.Output) | Where-Object { $_ -is [string] } | Select-Object -Last 1) })
+    @{ ok = $true }
+}
 
 # ---------- Defender for Endpoint custom indicators (deployment wizard) ----------
 $script:MdeImports = @{}

@@ -103,6 +103,10 @@
       "cat": "M365",
       "sub": "Identity"
     },
+    "DriftWatch": {
+      "cat": "M365",
+      "sub": "Identity"
+    },
     "AzureBaseline": {
       "cat": "Azure",
       "sub": "Other"
@@ -413,6 +417,15 @@
       "cat": "M365",
       "sub": "Identity",
       "drill": "caGaps"
+    },
+    {
+      "key": "configDrift",
+      "label": "Changes since the approved baseline",
+      "field": "configDrift",
+      "sev": "warn",
+      "cat": "M365",
+      "sub": "Identity",
+      "drill": "configDrift"
     },
     {
       "key": "driftIdentity",

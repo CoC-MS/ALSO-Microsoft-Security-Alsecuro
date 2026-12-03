@@ -20,6 +20,7 @@ function Get-AsoAssessmentCatalog {
         [pscustomobject]@{ Id = 'Exchange'; Title = 'Exchange Online & Defender for Office 365'; Fn = 'Invoke-AsoExchangeAssessment'; Icon = 'Mail' }
         [pscustomobject]@{ Id = 'Purview'; Title = 'Purview (labels, DLP, retention, audit)'; Fn = 'Invoke-AsoPurviewAssessment'; Icon = 'Data' }
         [pscustomobject]@{ Id = 'Defender'; Title = 'Defender for Endpoint (indicators, onboarding)'; Fn = 'Invoke-AsoDefenderAssessment'; Icon = 'Alerts' }
+        [pscustomobject]@{ Id = 'DriftWatch'; Title = 'Drift watch (approved baseline)'; Fn = 'Invoke-AsoDriftWatchAssessment'; Icon = 'Settings' }
     )
 }
 
