@@ -401,6 +401,30 @@ function Connect-AsoAzure {
     $id.preferred_username
 }
 
+function Connect-AsoPartnerAzure {
+    <# ONE Azure sign-in in the PARTNER tenant that reaches every GDAP customer's Azure: CSP (Azure plan) subscriptions through the Admin Agents (AOBO) access, and Azure Lighthouse delegated subscriptions.
+       -Write signs in with the Enforce/Delete app for remediation. Like every Azure session it is kept in memory only. Returns the partner tenant id. #>
+    param([string]$LoginHint = '', [string]$PartnerTenantId = 'organizations', [switch]$Write)
+    $state = Get-AsoAuthState; $client = if ($Write) { 'ArmWrite' } else { 'Arm' }
+    $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId $client) -Scopes @('https://management.azure.com/user_impersonation') -Authority $PartnerTenantId -LoginHint $LoginHint -Prompt $(if ($LoginHint) { '' } else { 'select_account' }) -StepTitle 'Azure connected for your GDAP customers' -StepText 'ALSecuro now checks which customers have Azure subscriptions. You can close this tab.'
+    $id = ConvertFrom-AsoJwt $tok.id_token; $ptid = ([string]$id.tid).ToLowerInvariant()
+    $state.Sessions["$client|$ptid"] = @{ RefreshToken = $tok.refresh_token; Account = [string]$id.preferred_username; HomeTenantId = $ptid }
+    $state.Tokens["$client|$ptid|$($client.ToLowerInvariant())"] = @{ AccessToken = $tok.access_token; Expires = (Get-Date).AddSeconds([int]$tok.expires_in - 120) }
+    $script:AsoPartnerSubs = $null
+    Write-AsoLog "Partner Azure $(if ($Write) { 'WRITE ' })sign-in in tenant $ptid as $($id.preferred_username)"
+    $ptid
+}
+function Get-AsoPartnerAzureSubscriptions([string]$PartnerTenantId) {
+    # every subscription the partner user can see from the partner tenant - Azure Lighthouse delegations show up here with the CUSTOMER's tenantId. Cached 10 minutes.
+    $p = $PartnerTenantId.ToLowerInvariant()
+    if (-not $script:AsoPartnerSubs) { $script:AsoPartnerSubs = @{} }
+    $c = $script:AsoPartnerSubs[$p]; if ($c -and ((Get-Date) - $c.at).TotalMinutes -lt 10) { return $c.subs }
+    $pt = [pscustomobject]@{ TenantId = $p; DisplayName = 'partner tenant'; Via = '' }
+    $subs = @(); try { $subs = @(Invoke-AsoArm -Tenant $pt -Path '/subscriptions' -ApiVersion '2022-12-01' | Where-Object { $_.state -eq 'Enabled' }) } catch { Write-AsoLog "Partner subscription list: $($_.Exception.Message)" 'INFO' }
+    $script:AsoPartnerSubs[$p] = @{ at = Get-Date; subs = $subs }
+    $subs
+}
+
 # ---- Security & Compliance (Purview) sign-in through ALSecuro's own sign-in page ----
 # The token is requested for Microsoft's Exchange / Security & Compliance PowerShell client (the same client the ExchangeOnlineManagement module uses) and handed to Connect-IPPSSession -AccessToken,
 # so the operator sees ALSecuro's sign-in page instead of the module's. The refresh token stays in memory only (like the Azure sessions); a new token is fetched silently when the session is renewed.
@@ -418,15 +442,31 @@ function Connect-AsoIpps {
     Write-AsoLog "Purview (Security & Compliance) sign-in for tenant $TenantId"
     $true
 }
-function Get-AsoIppsToken($Tenant) {
+function Get-AsoIppsSessionKey($Tenant) {
+    # the customer's own Purview sign-in, or (GDAP) the partner's Purview sign-in: Microsoft's Exchange / Security & Compliance client honours GDAP, so ONE partner sign-in reaches every customer
+    $s = (Get-AsoAuthState).Sessions; $tid = ([string]$Tenant.TenantId).ToLowerInvariant()
+    if ($s.ContainsKey("Ipps|$tid")) { return "Ipps|$tid" }
+    if ($Tenant.Via) { $k = "Ipps|$(([string]$Tenant.Via).ToLowerInvariant())"; if ($s.ContainsKey($k)) { return $k } }
+    $null
+}
+function Get-AsoIppsToken($Tenant, [ValidateSet('ipps', 'exo')][string]$Resource = 'ipps') {
     $state = Get-AsoAuthState; $tid = ([string]$Tenant.TenantId).ToLowerInvariant()
-    $c = $state.Tokens["Ipps|$tid|ipps"]; if ($c -and $c.Expires -gt (Get-Date).AddMinutes(20)) { return @{ AccessToken = $c.AccessToken; Expires = $c.Expires } }
-    $sess = $state.Sessions["Ipps|$tid"]; if (-not $sess) { return $null }
+    $c = $state.Tokens["Ipps|$tid|$Resource"]; if ($c -and $c.Expires -gt (Get-Date).AddMinutes(20)) { return @{ AccessToken = $c.AccessToken; Expires = $c.Expires } }
+    $key = Get-AsoIppsSessionKey $Tenant; if (-not $key) { return $null }
+    $sess = $state.Sessions[$key]
+    $scope = if ($Resource -eq 'exo') { 'https://outlook.office365.com/.default' } else { $script:AsoIppsScope }
     $ProgressPreference = 'SilentlyContinue'
-    try { $r = Invoke-RestMethod -TimeoutSec 30 -Method Post -Uri "https://login.microsoftonline.com/$tid/oauth2/v2.0/token" -Body @{ client_id = $script:AsoIppsClient; grant_type = 'refresh_token'; refresh_token = $sess.RefreshToken; scope = "$($script:AsoIppsScope) offline_access" } }
-    catch { $d = ''; try { $d = [string]$_.ErrorDetails.Message } catch { }; if ($d -match 'invalid_grant|interaction_required|AADSTS(50173|700082|700084|65001)') { $state.Sessions.Remove("Ipps|$tid") }; return $null }
+    try { $r = Invoke-RestMethod -TimeoutSec 30 -Method Post -Uri "https://login.microsoftonline.com/$tid/oauth2/v2.0/token" -Body @{ client_id = $script:AsoIppsClient; grant_type = 'refresh_token'; refresh_token = $sess.RefreshToken; scope = "$scope offline_access" } }
+    catch {
+        $d = ''; try { $d = [string]$_.ErrorDetails.Message } catch { }
+        $partner = ($key -ne "Ipps|$tid")
+        # an expired / revoked sign-in is forgotten; a refusal by ONE GDAP customer (missing GDAP role, MFA demand) never drops the partner sign-in
+        if ($d -match 'invalid_grant.*AADSTS(50173|700082|700084)|AADSTS(50173|700082|700084)' -or (-not $partner -and $d -match 'invalid_grant|interaction_required|AADSTS(65001)')) { $state.Sessions.Remove($key) }
+        if ($partner) { $script:AsoIppsLastError = "The partner Purview sign-in cannot reach '$($Tenant.DisplayName)': $(if ($d.Length -gt 220) { $d.Substring(0, 220) } else { $d })" }
+        return $null
+    }
     if ($r.refresh_token) { $sess.RefreshToken = $r.refresh_token }
-    $e = (Get-Date).AddSeconds([int]$r.expires_in - 120); $state.Tokens["Ipps|$tid|ipps"] = @{ AccessToken = $r.access_token; Expires = $e }
+    $e = (Get-Date).AddSeconds([int]$r.expires_in - 120); $state.Tokens["Ipps|$tid|$Resource"] = @{ AccessToken = $r.access_token; Expires = $e }
     @{ AccessToken = $r.access_token; Expires = $e }
 }
 function Get-AsoArmFallbackSession($Tenant) {
@@ -445,6 +485,7 @@ function Test-AsoSignedIn {
     $s = Get-AsoAuthState
     $tid = ([string]$Tenant.TenantId).ToLowerInvariant()
     if ($s.Sessions.ContainsKey("$Client|$tid")) { return $true }
+    if ($Client -in 'Arm', 'ArmWrite' -and $Tenant.Via -and $s.Sessions.ContainsKey("$Client|$(([string]$Tenant.Via).ToLowerInvariant())")) { return $true }   # GDAP: one partner Azure sign-in reaches every customer (CSP / AOBO and Azure Lighthouse)
     if ($Client -eq 'Arm' -and (Get-AsoArmFallbackSession $Tenant)) { return $true }
     $false
 }
@@ -455,13 +496,16 @@ function Get-AsoToken {
     $state = Get-AsoAuthState
     $tid = ([string]$Tenant.TenantId).ToLowerInvariant()
     $client = switch ($Resource) { 'arm' { 'Arm' } 'armwrite' { 'ArmWrite' } 'graphwrite' { 'GraphWrite' } default { 'Graph' } }
-    $cacheKey = "$client|$tid|$Resource"
+    # Azure Lighthouse: the delegated subscriptions are reached with a token of the PARTNER tenant (they are projected into it); CSP / AOBO and direct access use the customer tenant
+    $authority = $tid
+    if ($client -in 'Arm', 'ArmWrite' -and [string]$Tenant.AzureAccess -eq 'Lighthouse' -and $Tenant.Via -and -not $state.Sessions["$client|$tid"]) { $authority = ([string]$Tenant.Via).ToLowerInvariant() }
+    $cacheKey = "$client|$tid|$Resource$(if ($authority -ne $tid) { '|lh' })"
     $c = $state.Tokens[$cacheKey]
     if ($c -and $c.Expires -gt (Get-Date)) { return $c.AccessToken }
 
     $sess = $state.Sessions["$client|$tid"]
     $sessKey = "$client|$tid"
-    if (-not $sess -and $Tenant.Via -and $client -eq 'Graph') { $sessKey = "Graph|$(([string]$Tenant.Via).ToLowerInvariant())"; $sess = $state.Sessions[$sessKey] }
+    if (-not $sess -and $Tenant.Via -and $client -in 'Graph', 'Arm', 'ArmWrite') { $k2 = "$client|$(([string]$Tenant.Via).ToLowerInvariant())"; if ($state.Sessions[$k2]) { $sessKey = $k2; $sess = $state.Sessions[$k2] } }
     $fromGraph = $false
     if (-not $sess -and $client -eq 'Arm') { $gs = Get-AsoArmFallbackSession $Tenant; if ($gs) { $sess = @{ RefreshToken = $gs.RefreshToken; Account = $gs.Account; HomeTenantId = $gs.HomeTenantId }; $fromGraph = $true } }
     if (-not $sess) { throw $(if ($client -eq 'GraphWrite') { "NotSignedIn: changes are not enabled for '$($Tenant.DisplayName)'. Use 'Enable changes' first." } else { "NotSignedIn: no active $client sign-in for '$($Tenant.DisplayName)'. Use Sign in." }) }
@@ -469,12 +513,13 @@ function Get-AsoToken {
     $scope = if ($Resource -in 'arm', 'armwrite') { 'https://management.azure.com/.default' } else { 'https://graph.microsoft.com/.default' }
     $ProgressPreference = 'SilentlyContinue'
     try {
-        $r = Invoke-RestMethod -TimeoutSec 30 -Method Post -Uri "https://login.microsoftonline.com/$tid/oauth2/v2.0/token" -Body @{
+        $r = Invoke-RestMethod -TimeoutSec 30 -Method Post -Uri "https://login.microsoftonline.com/$authority/oauth2/v2.0/token" -Body @{
             client_id = (Get-AsoClientId $client); grant_type = 'refresh_token'; refresh_token = $sess.RefreshToken; scope = "$scope offline_access" }
     } catch {
         $detail = ''; try { $detail = [string]$_.ErrorDetails.Message } catch { }
         if ($fromGraph) { if (-not $state.ArmFallbackFail) { $state.ArmFallbackFail = [hashtable]::Synchronized(@{}) }; $state.ArmFallbackFail[$tid] = Get-Date; throw "NotSignedIn: Azure is not connected for '$($Tenant.DisplayName)' (the Azure management permission was not approved with the customer sign-in). Press Connect Azure on the Customers page. $(if ($detail.Length -gt 160) { $detail.Substring(0, 160) } else { $detail })" }
         $viaPartner = ($sessKey -ne "$client|$tid")
+        if ($viaPartner -and $client -in 'Arm', 'ArmWrite' -and $detail -notmatch 'AADSTS(50173|700082|700084)') { throw "NoAccess: the partner Azure sign-in cannot reach '$($Tenant.DisplayName)' ($(if ($detail.Length -gt 200) { $detail.Substring(0, 200) } else { $detail }))" }   # one customer refusing Azure never marks the partner sign-in
         if ($viaPartner -and $detail -match 'consent_required|AADSTS(65001|650052|90094|500011|70011)') {
             $state.NeedsConsent[$tid] = $(if ($detail.Length -gt 200) { $detail.Substring(0, 200) } else { $detail })
             Write-AsoLog "Customer '$($Tenant.DisplayName)' has not approved the ALSecuro app yet" 'WARN'

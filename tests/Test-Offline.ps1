@@ -228,4 +228,45 @@ $azMapped = @('Compute', 'Networking', 'Storage', 'Key Vault', 'Databases' | Whe
 $azCtl = (Get-AsoCategory 'AzureBaseline' -Area 'Resilience & Recovery' -Control 'RES-04').Sub; $azArea = (Get-AsoCategory 'AzureBaseline' -Area 'Infrastructure & Networking' -Control 'NET-01').Sub
 Write-Host ("Azure sub-categories (demo): {0}; RES-04 -> {1}; NET-01 -> {2}" -f (($azCount.Keys | Sort-Object | ForEach-Object { "$_=$($azCount[$_])" }) -join ', '), $azCtl, $azArea)
 if ($azMapped -lt 2 -or $azCtl -ne 'Compute' -or $azArea -ne 'Networking') { Write-Host '  Azure sub-category mapping FAILED' -ForegroundColor Red; $fail++ }
+# ---- Purview over Microsoft's admin API (CIPP way, direct + GDAP) and Azure through GDAP / Lighthouse ----
+$rt = [pscustomobject]@{ TenantId = '11111111-2222-3333-4444-555555555555'; DisplayName = 'GDAP Co'; Source = 'GDAP'; Via = 'aaaaaaaa-2222-3333-4444-555555555555'; SignedInAs = 'admin@partner.com'; DefaultDomain = ''; InitialDomain = 'gdapco.onmicrosoft.com' }
+[void](Set-AsoCustomer -TenantId $rt.TenantId -DisplayName $rt.DisplayName -Source GDAP -Via $rt.Via -SignedInAs $rt.SignedInAs -InitialDomain $rt.InitialDomain)
+$script:AsoCcHost[$rt.TenantId] = 'eur03b.ps.compliance.protection.outlook.com'
+$ccCalls = New-Object System.Collections.Generic.List[object]
+function Get-AsoIppsToken($Tenant, $Resource = 'ipps') { @{ AccessToken = "tok-$Resource"; Expires = (Get-Date).AddHours(1) } }
+function Invoke-RestMethod { param($Method, $Uri, $Headers, $Body, $ContentType, $TimeoutSec, $ErrorAction)
+    $j = [Text.Encoding]::UTF8.GetString($Body) | ConvertFrom-Json; $n = $j.CmdletInput.CmdletName; $ccCalls.Add([pscustomobject]@{ Uri = $Uri; Anchor = $Headers['X-AnchorMailbox']; Cmd = $n; P = $j.CmdletInput.Parameters })
+    if ($n -eq 'Get-AdminAuditLogConfig') { return [pscustomobject]@{ value = @([pscustomobject]@{ UnifiedAuditLogIngestionEnabled = $false }) } }
+    if ($n -eq 'Get-DlpSensitiveInformationType') { if ($Uri -notlike '*page2*') { return [pscustomobject]@{ value = @([pscustomobject]@{ Name = 'Credit Card Number' }); '@odata.nextLink' = "$Uri`?page2" } }; return [pscustomobject]@{ value = @([pscustomobject]@{ Name = 'Sweden National ID' }) } }
+    if ($n -like 'Get-*' -and $j.CmdletInput.Parameters.Identity) { throw '{"error":{"details":[{"message":"The object could not be found."}]}}' }
+    [pscustomobject]@{ value = @([pscustomobject]@{ Name = 'ok' }) } }
+$ccLog = Join-Path $DataDir 'cc.log'; Set-Content -LiteralPath $ccLog -Value ''
+$dc = New-AsoPurviewNativeDeployCommand -Tenant $rt -Options @{} -WhatIf $false; Invoke-AsoPurviewRestBody -Tenant $rt -Body $dc.Body -Log $ccLog
+$ccTxt = Get-Content -LiteralPath $ccLog -Raw
+$audit = @($ccCalls | Where-Object Cmd -eq 'Set-AdminAuditLogConfig')[0]; $lbl = @($ccCalls | Where-Object Cmd -eq 'New-Label')[0]
+$okAudit = $audit -and $audit.Uri -like 'https://outlook.office365.com/adminapi/beta/11111111-*/InvokeCommand' -and $audit.Anchor -like 'APP:SystemMailbox{8cc370d3-*}@11111111-*'
+$okCc = $lbl -and $lbl.Uri -like 'https://eur03b.ps.compliance.protection.outlook.com/*' -and $lbl.Anchor -eq 'UPN:SystemMailbox{bb558c35-97f1-4cb9-8ff7-d53741dc928c}@gdapco.onmicrosoft.com'
+$okPage = @($ccCalls | Where-Object { $_.Cmd -eq 'Get-DlpSensitiveInformationType' }).Count -eq 2
+$okDone = $ccTxt -match '##DONE##' -and $ccTxt -match 'Done: 8 created' -and $ccTxt -notmatch 'Failed '
+Remove-Item Function:\Invoke-RestMethod, Function:\Get-AsoIppsToken -ErrorAction SilentlyContinue
+$whOk = (Get-Command Write-Host).CommandType -eq 'Cmdlet'
+$px = @{}; $ccCalls.Clear(); function Invoke-AsoComplianceCmd { param($Tenant, $Cmdlet, $Params) $ccCalls.Add($Params) }; $script:AsoCcTenant = $rt
+Invoke-AsoCcProxy 'Remove-RetentionCompliancePolicy' @('-Identity', 'abc', '-ForceDeletion', '-Confirm:', $false, '-ErrorAction', 'Stop'); $pp = $ccCalls[0]
+$okProxy = $pp.Identity -eq 'abc' -and $pp.ForceDeletion -eq $true -and -not $pp.ContainsKey('Confirm') -and -not $pp.ContainsKey('ErrorAction')
+Remove-Item Function:\Invoke-AsoComplianceCmd -ErrorAction SilentlyContinue; . (Join-Path $root 'src/Integrations/PurviewRest.ps1')
+Write-Host "Purview admin API: audit log via Exchange anchor=$okAudit, compliance host+anchor=$okCc, paging=$okPage, deploy ok=$okDone, proxy args=$okProxy, Write-Host restored=$whOk"
+if (-not ($okAudit -and $okCc -and $okPage -and $okDone -and $okProxy -and $whOk)) { Write-Host $ccTxt; $fail++ }
+# Azure: GDAP customer without CSP subscriptions but with an Azure Lighthouse delegation in the partner tenant
+(Get-AsoAuthState).Sessions["Arm|$($rt.Via)"] = @{ RefreshToken = 'x' }
+function Invoke-AsoArm { param($Tenant, $Path, $ApiVersion) @() }
+function Get-AsoPartnerAzureSubscriptions([string]$PartnerTenantId) { @([pscustomobject]@{ subscriptionId = 'sub-lh-1'; tenantId = '11111111-2222-3333-4444-555555555555'; state = 'Enabled' }, [pscustomobject]@{ subscriptionId = 'sub-other'; tenantId = '99999999-2222-3333-4444-555555555555'; state = 'Enabled' }) }
+$pc = Invoke-AsoAzurePrecheck -Tenant (Get-AsoCustomer $rt.TenantId) -Force -NoPrompt; $cz = Get-AsoCustomer $rt.TenantId
+$okLh = $pc.Count -eq 1 -and $cz.AzureAccess -eq 'Lighthouse' -and $cz.AzureStatus -eq 'Connected' -and $cz.AzureMessage -like '*Lighthouse*'
+function Get-AsoPartnerAzureSubscriptions([string]$PartnerTenantId) { @() }
+$pc2 = Invoke-AsoAzurePrecheck -Tenant (Get-AsoCustomer $rt.TenantId) -Force -NoPrompt; $cz2 = Get-AsoCustomer $rt.TenantId
+$okNone = $pc2.Count -eq 0 -and $cz2.AzureStatus -eq 'NoSubscriptions' -and $cz2.AzureMessage -like '*Lighthouse*'
+Remove-Item Function:\Invoke-AsoArm, Function:\Get-AsoPartnerAzureSubscriptions -ErrorAction SilentlyContinue; . (Join-Path $root 'src/Core/Graph.ps1'); . (Join-Path $root 'src/Core/Auth.ps1')
+Write-Host "Azure via GDAP: Lighthouse subscription found=$okLh, none -> partner hint=$okNone"
+if (-not ($okLh -and $okNone)) { $fail++ }
+Remove-AsoCustomer -TenantId $rt.TenantId -DeleteData
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

@@ -188,7 +188,7 @@ function Cut([string]$t, [int]$n = 140) { if ($t.Length -gt $n) { $t.Substring(0
 $items = New-Object System.Collections.Generic.List[object]
 function Add-Item($kind, $o, [string]$state = '', [string]$info = '', [bool]$ro = $false, [string]$name = '') {
     $n = if ($name) { $name } else { [string]$o.Name }
-    $items.Add([pscustomobject]@{ kind = $kind; name = $n; identity = [string]$o.Identity; guid = [string]$o.Guid; info = (Cut ($info + ' ' + [string]$o.Comment + [string]$o.Description).Trim()); managed = [bool](Test-Managed $o); state = $state; readonly = $ro })
+    $items.Add([pscustomobject]@{ kind = $kind; name = $n; identity = $(if ([string]$o.Guid -match '^[0-9a-fA-F\-]{36}$') { [string]$o.Guid } elseif ($o.Identity -is [string]) { [string]$o.Identity } elseif ($o.Name) { [string]$o.Name } else { [string]$o.Identity }); guid = [string]$o.Guid; info = (Cut ($info + ' ' + [string]$o.Comment + [string]$o.Description).Trim()); managed = [bool](Test-Managed $o); state = $state; readonly = $ro })
 }
 $st = @{ no = 0 }; $areaTotal = __TOTAL__; $started = Get-Date
 function Save-Out { ConvertTo-Json -InputObject $items.ToArray() -Depth 4 | Set-Content -LiteralPath '__OUT__' -Encoding UTF8 }

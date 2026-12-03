@@ -54,7 +54,7 @@ function waitJobs(prefix, minMs) {
     var t0 = Date.now(), seen = false;
     (function wait() {
       api('GET', 'state').then(function (s) {
-        S.state = s; var run = (s.jobs || []).filter(function (j) { return j.name.indexOf(prefix) === 0 && j.state === 'running'; }).length;
+        S.state = s; var run = (s.jobs || []).filter(function (j) { return j.name.indexOf(prefix) === 0 && (j.state === 'running' || j.state === 'queued'); }).length;
         if (run) { seen = true; }
         if ((!run && (seen || Date.now() - t0 > (minMs || 4000))) || Date.now() - t0 > 300000) { resolve(!run); } else { setTimeout(wait, 1500); }
       });
@@ -86,7 +86,7 @@ function waitConsentJobs(prefix, t0) {
     (function wait() {
       api('GET', 'state').then(function (st) {
         S.state = st; var js = (st.jobs || []).filter(function (j) { return j.name.indexOf(prefix) === 0 && Date.parse(j.started) >= t0 - 3000; });
-        var run = js.filter(function (j) { return j.state === 'running'; }).length; if (run) { seen = true; }
+        var run = js.filter(function (j) { return (j.state === 'running' || j.state === 'queued'); }).length; if (run) { seen = true; }
         if (S.activeWz && S.activeWz.alive && S.activeWz.alive() && run) { S.activeWz.setStatus('Waiting for you in the browser window: sign in and accept the permissions there. (Cancel stops waiting.)  ' + Math.round((Date.now() - start) / 1000) + ' s', 'busy'); }
         if ((!run && (seen || Date.now() - start > 8000)) || Date.now() - start > 600000) { resolve({ errors: js.filter(function (j) { return j.state === 'failed' && j.error; }).map(function (j) { return j.error; }), timedOut: !!run }); }
         else { setTimeout(wait, 1500); }
@@ -131,7 +131,7 @@ function act(path, body) {
               Promise.all([api('GET', 'apps'), api('GET', 'state')]).then(function (x) {
                 var st = x[0] && x[0].status, jobs = (x[1] && x[1].jobs) || []; var job = jobs.filter(function (j) { return j.name === 'Register ALSecuro apps'; })[0];
                 if (job && job.state === 'failed') { resolve({ error: job.error || 'unknown error' }); }
-                else if (st && st.Registered && !st.NeedsUpdate && (!job || job.state !== 'running')) { resolve({ ok: true }); }
+                else if (st && st.Registered && !st.NeedsUpdate && (!job || (job.state !== 'running' && job.state !== 'queued'))) { resolve({ ok: true }); }
                 else if (Date.now() - t0 > 420000) { resolve({ error: 'Timed out waiting for the registration.' }); }
                 else { setTimeout(wait, 2000); }
               });
@@ -246,9 +246,11 @@ function updateChrome() {
   $('#syncstatus').textContent = s.sync;
   var bn = $('#banner'); var pu = s.policyUpdates || [];
   if (pu.length) { bn.classList.remove('hidden'); bn.textContent = ''; bn.appendChild(el('span', { text: 'Updated policies are available on GitHub: ' + pu.join(', ') + '. ' })); bn.appendChild(btn('Update now', 'sm primary', function () { act('sync', { force: true }); })); } else { bn.classList.add('hidden'); }
-  var pr = s.progress || {}; var running = (s.jobs || []).filter(function (j) { return j.state === 'running'; });
+  var pr = s.progress || {}; var running = (s.jobs || []).filter(function (j) { return (j.state === 'running' || j.state === 'queued'); });
   $('#progressfill').style.width = running.length ? (pr.value > 0 ? pr.value : 35) + '%' : '0';
   var tray = $('#jobtray'); tray.textContent = '';
+  var queuedN = running.filter(function (j) { return j.state === 'queued'; }).length; running = running.filter(function (j) { return j.state === 'running'; });
+  if (queuedN) { tray.appendChild(el('div', { class: 'job' }, [el('b', { text: queuedN + ' job' + (queuedN === 1 ? '' : 's') + ' waiting' }), el('span', { class: 'muted', text: 'At most a few run at the same time so the PC and Microsoft are not overloaded - the rest start automatically.' })])); }
   running.forEach(function (j) { var kids = [el('b', {}, [el('span', { class: 'spin' }), document.createTextNode(j.name)]), el('span', { class: 'muted', text: pr.text || 'working...' })]; if (/sign-in|Enable changes|More permissions|Re-authenticate|Grant access/i.test(j.name)) { kids.push(btn('Cancel sign-in', 'sm', function () { api('POST', 'signin/cancel', {}); toast('Sign-in cancelled.'); })); } tray.appendChild(el('div', { class: 'job' }, kids)); });
   if (s.queue && /^(Running|Queued)/.test(s.queue)) { tray.appendChild(el('div', { class: 'job' }, [el('b', { text: 'Console queue' }), el('span', { class: 'muted', text: s.queue })])); }
   try { msgFromJobs(s.jobs); msgBadge(); } catch (e) { }
@@ -264,7 +266,7 @@ function poll() {
     if (!r || r.ok === false) { S.timer = setTimeout(poll, 4000); return; }
     S.state = r; var finished = false;
     (r.jobs || []).forEach(function (j) {
-      if (j.state === 'running') { return; }
+      if ((j.state === 'running' || j.state === 'queued')) { return; }
       if (S.seen[j.id]) { return; } S.seen[j.id] = true;
       if (S.first) { return; }
       finished = true;
@@ -538,7 +540,7 @@ function azureInfo(r) {
   modal('Azure - ' + r.name, msg, { ok: connect ? 'Connect / re-check Azure' : 'Re-check Azure', cancel: 'Close' }).then(function (ok) {
     if (!ok) { return; }
     toast('Checking Azure - if Microsoft asks, sign in in the browser window.');
-    api('POST', connect ? 'azuresignin' : 'azure/check', { tenantIds: [r.tenantId] }).then(function () { return waitJobs(connect ? 'Azure sign-in' : 'Azure subscriptions check'); }).then(function () { return api('GET', 'state'); }).then(function (s) { S.state = s; refreshPage(); var c = (customerRows().filter(function (x) { return x.tenantId === r.tenantId; })[0]) || {}; azureInfo(c); });
+    api('POST', connect ? 'azuresignin' : 'azure/check', { tenantIds: [r.tenantId] }).then(function () { return waitJobs(connect ? (r.source === 'GDAP' ? 'Azure for GDAP' : 'Azure sign-in') : 'Azure subscriptions check'); }).then(function () { return api('GET', 'state'); }).then(function (s) { S.state = s; refreshPage(); var c = (customerRows().filter(function (x) { return x.tenantId === r.tenantId; })[0]) || {}; azureInfo(c); });
   });
 }
 function sessionCell(td, r) {
@@ -789,7 +791,7 @@ var pageBuilders = {
   },
   customers: function (m) {
     m.appendChild(heading('CUSTOMERS', 'Customers', 'Select the customers the other pages work on. Sign-ins are remembered encrypted on this PC (read-only) - see Settings for exactly where.'));
-    m.appendChild(el('div', { class: 'toolbar' }, [btn('+ Sign in to a customer', 'primary', function () { act('signin'); }), btn('Partner sign-in (GDAP import)', '', function () { act('partner'); }), btn('Assess selected', '', function () { var s = needSel(); if (s.length) { act('assess', { tenantIds: s, skipSignedOut: true }); } }), btn('Assess all', '', function () { act('assess', { all: true, skipSignedOut: true }); }), btn('Load demo customers', '', function () { act('demo'); }), btn('Remove selected', 'danger', function () { var s = needSel(); if (s.length) { act('remove', { tenantIds: s }); } }), btn('Sign out everywhere', '', function () { act('signout'); })]));
+    m.appendChild(el('div', { class: 'toolbar' }, [btn('+ Sign in to a customer', 'primary', function () { act('signin'); }), btn('Partner sign-in (GDAP import)', '', function () { act('partner'); }), btn('Connect Azure for GDAP customers', '', function () { modal('Azure for GDAP customers', 'One Azure sign-in with your PARTNER account reaches the Azure of every GDAP customer: Azure plan (CSP) subscriptions through GDAP / Admin Agents and subscriptions delegated with Azure Lighthouse. ALSecuro then checks every GDAP customer and shows in the Azure column who has Azure. Nothing is changed.', { ok: 'Sign in and check', cancel: 'Cancel' }).then(function (ok) { if (ok) { act('partner/azure'); } }); }), btn('Assess selected', '', function () { var s = needSel(); if (s.length) { act('assess', { tenantIds: s, skipSignedOut: true }); } }), btn('Assess all', '', function () { act('assess', { all: true, skipSignedOut: true }); }), btn('Load demo customers', '', function () { act('demo'); }), btn('Remove selected', 'danger', function () { var s = needSel(); if (s.length) { act('remove', { tenantIds: s }); } }), btn('Sign out everywhere', '', function () { act('signout'); })]));
     view.tbl = makeTable({ key: 'tenantId', select: 'multi', columns: CUSTCOLS, empty: 'No customers yet. Sign in to a customer, import your GDAP customers, or load the demo customers.', onChange: function (ids) { S.selected = {}; ids.forEach(function (i) { S.selected[i] = true; }); persistSelected(); updateChrome(); } });
     m.appendChild(view.tbl.el);
     view.custwarn = el('div'); m.appendChild(view.custwarn);
@@ -997,7 +999,7 @@ function wzWaitJob(namePrefix, t0, onTick) {
     (function wait() {
       api('GET', 'state').then(function (s) {
         S.state = s; var js = (s.jobs || []).filter(function (j) { return j.name.indexOf(namePrefix) === 0 && Date.parse(j.started) >= t0 - 3000; });
-        var run = js.filter(function (j) { return j.state === 'running'; })[0]; if (run) { seen = true; }
+        var run = js.filter(function (j) { return (j.state === 'running' || j.state === 'queued'); })[0]; if (run) { seen = true; }
         if (onTick) { onTick(run, s.progress || {}, Date.now() - start); }
         if (!run && (seen || Date.now() - start > 6000)) { resolve(js.sort(function (a, b) { return b.id - a.id; })[0] || null); }
         else if (Date.now() - start > 3600000) { resolve(null); } else { setTimeout(wait, 1200); }
@@ -1978,7 +1980,7 @@ function msgBadge() {
 }
 function msgFromJobs(jobs) {
   (jobs || []).forEach(function (j) {
-    if (j.state === 'running' || !j.finished) { return; }
+    if ((j.state === 'running' || j.state === 'queued') || !j.finished) { return; }
     var key = 'job-' + j.name + '-' + j.started; var bad = j.state === 'failed';
     logMessage(bad ? 'error' : 'ok', 'job', j.name, bad ? (j.error || 'Failed') : (j.summary || 'Finished'), j.finished, key);
   });

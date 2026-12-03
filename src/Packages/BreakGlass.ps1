@@ -60,8 +60,25 @@ function Invoke-AsoBreakGlassSetup {
             foreach ($i in 1..$Accounts) {
                 $upn = ('{0}{1:00}@{2}' -f $pre, $i, $domain); $name = ('Emergency Access {0:00}' -f $i)
                 $exists = @($st.Accounts | Where-Object { $_ -ieq $upn }).Count -gt 0
-                if ($exists) { $rows.Add((& $mk 'BreakGlassUser' $upn 'Skipped' 'Account already exists (password unchanged)')); continue }
-                if ($WhatIf) { $rows.Add((& $mk 'BreakGlassUser' $upn 'WhatIf' 'Would create a cloud-only account with a long random password, Global Administrator, member of the break-glass group')); continue }
+                if ($exists -or $WhatIf) {
+                    # preview and re-runs list EXACTLY what the deploy does: account, Global Administrator role, group membership (existing accounts get missing role / membership added)
+                    $uid = ''; $isGa = $false; $isMember = $false
+                    if ($exists) {
+                        $rows.Add((& $mk 'BreakGlassUser' $upn 'Skipped' 'Account already exists (password unchanged)'))
+                        try { $uid = [string](Invoke-AsoGraph -Tenant $Tenant -Uri "/users/$([uri]::EscapeDataString($upn))?`$select=id").id } catch { }
+                        if ($uid) {
+                            try { $isGa = @(Invoke-AsoGraph -Tenant $Tenant -Uri "/roleManagement/directory/roleAssignments?`$filter=principalId eq '$uid' and roleDefinitionId eq '$($script:AsoGlobalAdminRoleId)'").Count -gt 0 } catch { }
+                            if ($gid -and $gid -ne 'planned') { try { $isMember = @(Invoke-AsoGraph -Tenant $Tenant -Uri "/groups/$gid/members?`$select=id" | Where-Object { [string]$_.id -eq $uid }).Count -gt 0 } catch { } }
+                        }
+                    } else { $rows.Add((& $mk 'BreakGlassUser' $upn 'WhatIf' 'Would create a cloud-only account with a long random password (shown once)')) }
+                    if ($isGa) { $rows.Add((& $mk 'BreakGlassRole' $upn 'Skipped' 'Already Global Administrator')) }
+                    elseif ($WhatIf) { $rows.Add((& $mk 'BreakGlassRole' $upn 'WhatIf' 'Would assign Global Administrator (permanent)')) }
+                    elseif ($uid) { try { [void](Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri '/roleManagement/directory/roleAssignments' -Body @{ principalId = $uid; roleDefinitionId = $script:AsoGlobalAdminRoleId; directoryScopeId = '/' } -Write); $rows.Add((& $mk 'BreakGlassRole' $upn 'Created' 'Global Administrator assigned (permanent)')) } catch { $rows.Add((& $mk 'BreakGlassRole' $upn 'Failed' (Get-AsoErrText $_))) } }
+                    if ($isMember) { $rows.Add((& $mk 'BreakGlassMember' $upn 'Skipped' 'Already in the break-glass group')) }
+                    elseif ($WhatIf) { $rows.Add((& $mk 'BreakGlassMember' $upn 'WhatIf' "Would add to the group $($script:AsoBgGroupName)")) }
+                    elseif ($uid -and $gid -and $gid -ne 'planned') { try { [void](Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri "/groups/$gid/members/`$ref" -Body @{ '@odata.id' = "https://graph.microsoft.com/v1.0/directoryObjects/$uid" } -Write); $rows.Add((& $mk 'BreakGlassMember' $upn 'Created' 'Added to the break-glass group')) } catch { $rows.Add((& $mk 'BreakGlassMember' $upn 'Failed' (Get-AsoErrText $_))) } }
+                    continue
+                }
                 if ($OnProgress) { & $OnProgress "Creating $upn" }
                 $pw = New-AsoRandomPassword 32
                 $u = Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri '/users' -Body @{ accountEnabled = $true; displayName = $name; mailNickname = ('{0}{1:00}' -f $pre, $i); userPrincipalName = $upn; passwordPolicies = 'DisablePasswordExpiration'; passwordProfile = @{ forceChangePasswordNextSignIn = $false; password = $pw } } -Write

@@ -23,16 +23,33 @@ function Initialize-AsoApp {
 }
 
 # ---------- jobs ----------
+function Get-AsoJobCap { $n = 6; try { $x = [int](Get-AsoConfig).jobs.maxParallel; if ($x -ge 1) { $n = $x } } catch { }; $n }
 function Add-AsoWebJob {
-    param([string]$Name, [scriptblock]$Script, [hashtable]$Arguments = @{}, [scriptblock]$OnDone, [switch]$Quiet)
-    $job = Start-AsoJob -Name $Name -Script $Script -Arguments $Arguments -Queue $script:JobQueue
+    # Jobs never flood the PC: at most Get-AsoJobCap (default 6) run at the same time, the rest wait in order ("queued") and start as slots free up (Invoke-AsoTick).
+    # -Immediate is for tiny UI look-ups (Start-AsoAsync) that must not wait behind long runs.
+    param([string]$Name, [scriptblock]$Script, [hashtable]$Arguments = @{}, [scriptblock]$OnDone, [switch]$Quiet, [switch]$Immediate)
     $script:JobSeq++
-    $info = [pscustomobject]@{ id = $script:JobSeq; name = $Name; state = 'running'; summary = ''; error = ''; started = (Get-Date).ToUniversalTime().ToString('o'); finished = ''; quiet = [bool]$Quiet }
-    $script:Progress.text = 'Starting...'
-    $job | Add-Member -NotePropertyName OnDone -NotePropertyValue $OnDone -Force
-    $job | Add-Member -NotePropertyName Info -NotePropertyValue $info -Force
+    $info = [pscustomobject]@{ id = $script:JobSeq; name = $Name; state = 'queued'; summary = ''; error = ''; started = (Get-Date).ToUniversalTime().ToString('o'); finished = ''; quiet = [bool]$Quiet }
+    $job = [pscustomobject]@{ Name = $Name; Pending = $true; Script = $Script; Arguments = $Arguments; Immediate = [bool]$Immediate; PowerShell = $null; Handle = $null; Runspace = $null; Started = $null; Reported = $false; OnDone = $OnDone; Info = $info }
     [void]$script:ActiveJobs.Add($job)
+    if ($Immediate -or @($script:ActiveJobs | Where-Object { -not $_.Pending -and -not $_.Immediate }).Count -lt (Get-AsoJobCap)) { Start-AsoPendingJob $job }
+    else { $info.summary = 'Waiting - ' + @($script:ActiveJobs | Where-Object { $_.Pending }).Count + ' job(s) in the queue, they start automatically' }
     $info.id
+}
+function Start-AsoPendingJob($Job) {
+    $r = Start-AsoJob -Name $Job.Name -Script $Job.Script -Arguments $Job.Arguments -Queue $script:JobQueue
+    $Job.PowerShell = $r.PowerShell; $Job.Handle = $r.Handle; $Job.Runspace = $r.Runspace; $Job.Started = $r.Started; $Job.Pending = $false; $Job.Script = $null
+    $Job.Info.state = 'running'; $Job.Info.summary = ''; $Job.Info.started = (Get-Date).ToUniversalTime().ToString('o')
+    if (-not $Job.Info.quiet) { $script:Progress.text = 'Starting...' }
+}
+function Start-AsoQueuedJobs {
+    $cap = Get-AsoJobCap; $run = @($script:ActiveJobs | Where-Object { -not $_.Pending -and -not $_.Immediate }).Count
+    $wait = @($script:ActiveJobs | Where-Object { $_.Pending })
+    $i = 0
+    foreach ($j in $wait) {
+        if ($run -lt $cap) { try { Start-AsoPendingJob $j } catch { [void]$script:ActiveJobs.Remove($j); $j.Info.state = 'failed'; $j.Info.error = $_.Exception.Message; $j.Info.finished = (Get-Date).ToUniversalTime().ToString('o') }; $run++; continue }
+        $i++; $j.Info.summary = "Waiting - $i in line, starts automatically"
+    }
 }
 
 function Get-AsoJobHistoryFile { Join-Path (Get-AsoDataDir) 'job-history.json' }
@@ -58,7 +75,7 @@ function Invoke-AsoTick {
         if ($m -like 'PROGRESS|*') { $p = $m.Split('|'); $script:Progress.value = [double]$p[1]; $script:Progress.text = $p[2] } else { $script:Progress.text = $m }
     }
     foreach ($j in @($script:ActiveJobs)) {
-        if (-not $j.Handle.IsCompleted) { continue }
+        if ($j.Pending -or -not $j.Handle -or -not $j.Handle.IsCompleted) { continue }
         [void]$script:ActiveJobs.Remove($j)
         $st = Get-AsoJobState $j; $j.Info.finished = (Get-Date).ToUniversalTime().ToString('o')
         if ($st.Failed) { $j.Info.state = 'failed'; $j.Info.error = [string]$st.Error; Write-AsoLog "$($j.Name) failed: $($st.Error)" 'ERROR' } else { $j.Info.state = 'done' }
@@ -66,6 +83,7 @@ function Invoke-AsoTick {
         if (-not $j.Info.quiet -or $st.Failed) { Add-AsoJobHistoryPersisted $j.Info; $script:JobHistory.Insert(0, $j.Info); if ($script:JobHistory.Count -gt 25) { $script:JobHistory.RemoveAt(25) } }
         if (@($script:ActiveJobs | Where-Object { -not $_.Info.quiet }).Count -eq 0) { $script:Progress.value = 0 }
     }
+    Start-AsoQueuedJobs
     if ($script:ConsoleProc -and $script:ConsoleProc.HasExited) { $script:ConsoleProc = $null; if ($script:ConsoleOnExit) { $cb = $script:ConsoleOnExit; $script:ConsoleOnExit = $null; try { & $cb } catch { Write-AsoLog "Console exit hook: $($_.Exception.Message)" 'WARN' } } }
     if (-not $script:ConsoleProc -and $script:ConsoleQueue.Count -gt 0) {
         $task = $script:ConsoleQueue.Dequeue()
@@ -304,7 +322,10 @@ function Invoke-AsoApi {
             foreach ($c in $t) { Remove-AsoCustomer -TenantId $c.TenantId -DeleteData }; return @{ ok = $true }
         }
         'POST signout' { Disconnect-AsoAll; return @{ ok = $true } }
-        'POST azuresignin' { $na = New-AsoNeedApps; if ($na) { return $na }; foreach ($c in (Get-AsoTenantsFromBody $Body)) { [void](Add-AsoWebJob -Name "Azure sign-in $($c.DisplayName)" -Arguments @{ T = $c.TenantId } -Script { $tt = Get-AsoCustomer $AsoArgs.T; try { Connect-AsoAzure -TenantId $AsoArgs.T -LoginHint ([string]$tt.SignedInAs) | Out-Null } catch { $o = Get-AsoAzureOutcome -Text $_.Exception.Message; [void](Set-AsoCustomer -TenantId $AsoArgs.T -AzureStatus $o.Status -AzureMessage $o.Message); Send-AsoMessage $o.Message; return }; $r = Invoke-AsoAzurePrecheck -Tenant $tt -Force; Send-AsoMessage $r.Message } -OnDone { param($s) 'Azure sign-in finished - see the Azure status of the customer.' }) }; return @{ ok = $true } }
+        'POST partner/azure' { $na = New-AsoNeedApps; if ($na) { return $na }; return (Start-AsoPartnerAzure -Write:([bool]$Body.write)) }
+        'POST azuresignin' { $na = New-AsoNeedApps; if ($na) { return $na }
+            $sel = @(Get-AsoTenantsFromBody $Body); if (@($sel | Where-Object { $_.Via }).Count) { [void](Start-AsoPartnerAzure) }   # GDAP customers: one partner sign-in reaches all of them
+            foreach ($c in @($sel | Where-Object { -not $_.Via })) { [void](Add-AsoWebJob -Name "Azure sign-in $($c.DisplayName)" -Arguments @{ T = $c.TenantId } -Script { $tt = Get-AsoCustomer $AsoArgs.T; try { Connect-AsoAzure -TenantId $AsoArgs.T -LoginHint ([string]$tt.SignedInAs) | Out-Null } catch { $o = Get-AsoAzureOutcome -Text $_.Exception.Message; [void](Set-AsoCustomer -TenantId $AsoArgs.T -AzureStatus $o.Status -AzureMessage $o.Message); Send-AsoMessage $o.Message; return }; $r = Invoke-AsoAzurePrecheck -Tenant $tt -Force; Send-AsoMessage $r.Message } -OnDone { param($s) 'Azure sign-in finished - see the Azure status of the customer.' }) }; return @{ ok = $true } }
         'POST writesignin' { $na = New-AsoNeedApps; if ($na) { return $na };
             $t = @(Get-AsoTenantsFromBody $Body | Where-Object { $_.Source -ne 'Demo' }); if (-not $t.Count) { return @{ ok = $true; message = 'Demo customers need no write sign-in.' } }
             if (-not $Body.confirmed) { return New-AsoNeedConfirm 'This asks for the WRITE permission needed for this change only, for the selected customers. Sign in with an admin of each customer. Continue?' }
@@ -334,7 +355,7 @@ function Invoke-AsoApi {
         'POST apps/ids' { try { Set-AsoAppIds -AssessmentAppId ([string]$Body.assessmentAppId).Trim() -EnforceAppId ([string]$Body.enforceAppId).Trim(); return @{ ok = $true; message = 'ALSecuro apps saved.' } } catch { return New-AsoErr $_.Exception.Message } }
         'POST apps/reset' { if (-not $Body.confirmed) { return New-AsoNeedConfirm 'Go back to the generic Microsoft Graph Command Line Tools sign-in? Customer sign-ins are cleared.' }; Reset-AsoApps; return @{ ok = $true; message = 'Using the generic sign-in again.' } }
         'GET apps/consent' { $out = foreach ($id in @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' })) { $c = Get-AsoCustomer $id; [pscustomobject]@{ tenant = $(if ($c) { $c.DisplayName } else { $id }); links = @(Get-AsoConsentLinks $id) } }; return @{ ok = $true; rows = @($out); registered = (Get-AsoAppStatus).Registered } }
-        'POST azurewritesignin' { $na = New-AsoNeedApps; if ($na) { return $na }; foreach ($c in (Get-AsoTenantsFromBody $Body)) { [void](Add-AsoWebJob -Name "Azure changes sign-in $($c.DisplayName)" -Arguments @{ T = $c.TenantId; U = [string]$c.SignedInAs } -Script { Connect-AsoAzureWrite -TenantId $AsoArgs.T -LoginHint $AsoArgs.U | Out-Null } -OnDone { param($s) 'Azure changes sign-in complete.' }) }; return @{ ok = $true } }
+        'POST azurewritesignin' { $na = New-AsoNeedApps; if ($na) { return $na }; $sel = @(Get-AsoTenantsFromBody $Body); if (@($sel | Where-Object { $_.Via }).Count) { [void](Start-AsoPartnerAzure -Write) }; foreach ($c in @($sel | Where-Object { -not $_.Via })) { [void](Add-AsoWebJob -Name "Azure changes sign-in $($c.DisplayName)" -Arguments @{ T = $c.TenantId; U = [string]$c.SignedInAs } -Script { Connect-AsoAzureWrite -TenantId $AsoArgs.T -LoginHint $AsoArgs.U | Out-Null } -OnDone { param($s) 'Azure changes sign-in complete.' }) }; return @{ ok = $true } }
         'POST consent' { $na = New-AsoNeedApps; if ($na) { return $na }; $t = @(Get-AsoTenantsFromBody $Body | Where-Object { $_.Source -ne 'Demo' }); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
             foreach ($c in $t) { [void](Add-AsoWebJob -Name "Grant access $($c.DisplayName)" -Arguments @{ T = $c } -Script { Grant-AsoConsent -Tenant $AsoArgs.T -Kind Graph } -OnDone { param($s) 'Access granted.' }) }; return @{ ok = $true; message = 'A browser window opens: sign in with your partner account and approve the app for the customer.' } }
         'GET vulns' { return Api-Vulns }
@@ -362,9 +383,15 @@ function Invoke-AsoApi {
             $tn = @($ids | ForEach-Object { Get-AsoCustomer $_ } | Where-Object { $_ }); $nw = New-AsoNeedWrite $tn $ty; if ($nw) { return $nw }; return @{ ok = $true } }
         'POST purview/run' { return Api-PurviewRun $Body }
         'POST purview/signin' {
-            foreach ($c in @(Get-AsoPurviewTenants $Body | Where-Object { $_.Source -ne 'Demo' })) { $script:IppsTried[[string]$c.TenantId] = $true; [void](Add-AsoWebJob -Name "Purview sign-in $($c.DisplayName)" -Arguments @{ T = $c.TenantId; U = [string]$c.SignedInAs } -Script { [void](Connect-AsoIpps -TenantId $AsoArgs.T -LoginHint $AsoArgs.U) } -OnDone { param($s) if ($s.Failed) { 'The ALSecuro Purview sign-in did not work - the Microsoft sign-in is used instead.' } else { 'Signed in to Purview.' } }) }
+            $sel = @(Get-AsoPurviewTenants $Body | Where-Object { $_.Source -ne 'Demo' })
+            # GDAP customers: ONE Purview sign-in with the partner account (in the partner tenant) reaches all of them
+            foreach ($v in @($sel | Where-Object { $_.Via } | ForEach-Object { ([string]$_.Via).ToLowerInvariant() } | Select-Object -Unique)) {
+                $script:IppsTried["via|$v"] = $true; $pa = (Get-AsoAuthState).Sessions["Graph|$v"]
+                [void](Add-AsoWebJob -Name 'Purview sign-in (partner, all GDAP customers)' -Arguments @{ T = $v; U = $(if ($pa) { [string]$pa.Account } else { '' }) } -Script { [void](Connect-AsoIpps -TenantId $AsoArgs.T -LoginHint $AsoArgs.U) } -OnDone { param($s) if ($s.Failed) { 'The partner Purview sign-in did not work - the Microsoft sign-in is used instead.' } else { 'Signed in to Purview for your GDAP customers.' } })
+            }
+            foreach ($c in @($sel | Where-Object { -not $_.Via })) { $script:IppsTried[[string]$c.TenantId] = $true; [void](Add-AsoWebJob -Name "Purview sign-in $($c.DisplayName)" -Arguments @{ T = $c.TenantId; U = [string]$c.SignedInAs } -Script { [void](Connect-AsoIpps -TenantId $AsoArgs.T -LoginHint $AsoArgs.U) } -OnDone { param($s) if ($s.Failed) { 'The ALSecuro Purview sign-in did not work - the Microsoft sign-in is used instead.' } else { 'Signed in to Purview.' } }) }
             return @{ ok = $true } }
-        'POST purview/warm' { foreach ($c in @(Get-AsoPurviewTenants $Body | Where-Object { $_.Source -ne 'Demo' -and (Get-AsoAuthState).Sessions.ContainsKey("Ipps|$(([string]$_.TenantId).ToLowerInvariant())") })) { try { Start-AsoPurviewWorker $c } catch { } }; return @{ ok = $true } }   # only pre-starts when no sign-in window would appear by surprise
+        'POST purview/warm' { return @{ ok = $true } }   # nothing to pre-start: Purview runs over Microsoft's admin API (the module worker only starts when that is not possible)   # only pre-starts when no sign-in window would appear by surprise
         'POST purview/list' { return Api-PurviewList $Body }
         'GET purview/rows' { return Api-PurviewRows $Query }
         'POST purview/remove' { return Api-PurviewRemove $Body }
@@ -587,7 +614,18 @@ function Api-Dashboard {
     $defsAll = Get-AsoDrillDefs; $cntTiles = @((Get-AsoCategoryConfig).tiles | Where-Object { $_.drill -and $defsAll[[string]$_.drill] -and -not $defsAll[[string]$_.drill].NoCount -and $_.field -and ([string]$_.field) -notlike '@*' })
     $needIds = @(@('EnterpriseApps', 'SecurityAlerts', 'TenantSettings', 'AuthMethods', 'SecurityAssessment', 'Roles', 'ConditionalAccess', 'Devices', 'AzureBaseline', 'SecureScore', 'Vulnerabilities', 'SitesGroups') + @($cntTiles | ForEach-Object { [string]$defsAll[[string]$_.drill].R }) | Select-Object -Unique)
     $att = New-Object System.Collections.Generic.List[object]; $alerts = New-Object System.Collections.Generic.List[object]
+    if (-not $script:AsoDashFrag) { $script:AsoDashFrag = @{} }
     foreach ($r in $rows) {
+        # per-customer fragment cache: at 500 customers only the customers whose results changed are re-read (one folder time per customer otherwise)
+        $c0 = Get-AsoCustomer $r.tenantId
+        $fsig = "$(Get-AsoTenantSig $r.tenantId)|$($c0.AzureSubCount)|$($c0.AzureCheckedUtc)|$($r.name)|$($r.domain)|$($r.plan)"
+        $fr = $script:AsoDashFrag[$r.tenantId]
+        if ($fr -and $fr.sig -eq $fsig) {
+            $mo = $fr.mo; foreach ($k in 'session', 'action', 'score', 'critical', 'high', 'm365Score', 'm365Critical', 'm365High', 'lastAssessed', 'ageMinutes') { $mo.$k = $r.$k }
+            $mo.stale = ($null -ne $r.ageMinutes -and $r.ageMinutes -gt ($ah * 90))
+            $matrix.Add($mo); foreach ($x in $fr.att) { $att.Add($x) }; foreach ($x in $fr.alerts) { $alerts.Add($x) }; continue
+        }
+        $attStart = $att.Count; $alStart = $alerts.Count
         $res = @{}; foreach ($id in $needIds) { $res[$id] = Get-AsoResult $r.tenantId $id }
         $az = Get-AsoKpiMap $res.AzureBaseline; $azHigh = 0; if ($res.AzureBaseline) { $azt = @($res.AzureBaseline.Tables | Where-Object { $_.Id -eq 'findings' })[0]; $azHigh = @($azt.Rows | Where-Object { $_.Status -eq 'NonCompliant' -and $_.Severity -in 'High', 'Critical' }).Count }
         $ssk = Get-AsoKpiMap $res.SecureScore; $vk = Get-AsoKpiMap $res.Vulnerabilities; $ro = Get-AsoKpiMap $res.Roles; $rp = Get-AsoRolePeople $res.Roles; $ca = Get-AsoKpiMap $res.ConditionalAccess; $dv = Get-AsoKpiMap $res.Devices
@@ -613,7 +651,9 @@ function Api-Dashboard {
         }
         $tbl = @($res.SecurityAlerts.Tables | Where-Object { $_.Id -eq 'alerts' })[0]
         foreach ($a in @($tbl.Rows)) { if ($a.Open -and $a.Severity -in 'high', 'critical') { $alerts.Add([pscustomobject]@{ tenant = $r.name; severity = [string]$a.Severity; title = $a.Title; source = $a.Source; ageHours = $a.AgeHours; created = $a.Created; status = $a.Status; link = $a.Link }) } }
+        $script:AsoDashFrag[$r.tenantId] = @{ sig = $fsig; mo = $mo; att = @(if ($att.Count -gt $attStart) { $att.GetRange($attStart, $att.Count - $attStart).ToArray() }); alerts = @(if ($alerts.Count -gt $alStart) { $alerts.GetRange($alStart, $alerts.Count - $alStart).ToArray() }) }
     }
+    $live = @{}; foreach ($r in $rows) { $live[[string]$r.tenantId] = 1 }; foreach ($k in @($script:AsoDashFrag.Keys)) { if (-not $live.ContainsKey([string]$k)) { $script:AsoDashFrag.Remove($k) } }
     $attSorted = @($att | Sort-Object @{e = { Get-AsoSevRank $_.severity } }, @{e = { -$_.count } } | Select-Object -First 200)
     $alertSorted = @($alerts | Sort-Object @{e = { Get-AsoSevRank $_.severity } }, @{e = { [int]$_.ageHours } } | Select-Object -First 40)
     $assessed = @($rows | Where-Object { $null -ne $_.score })
@@ -784,11 +824,30 @@ function Api-TSettings($Query) {
 }
 
 $script:AsyncResults = @{}
+function Start-AsoPartnerAzure([switch]$Write) {
+    # ONE partner Azure sign-in, then every GDAP customer is checked for Azure subscriptions (CSP / AOBO and Azure Lighthouse) and flagged on the Customers page and the dashboard.
+    $gs = (Get-AsoAuthState).Sessions; $hint = ''; $ptid = 'organizations'
+    $via = @(Get-AsoCustomers | Where-Object { $_.Via } | ForEach-Object { ([string]$_.Via).ToLowerInvariant() } | Select-Object -Unique)
+    if ($via.Count -eq 1) { $ptid = $via[0]; $p = $gs["Graph|$ptid"]; if ($p) { $hint = [string]$p.Account } }
+    $jn = if ($Write) { 'Azure changes for GDAP customers' } else { 'Azure for GDAP customers' }
+    if (Test-AsoJobRunning $jn) { return @{ ok = $true; message = 'Already running.' } }
+    [void](Add-AsoWebJob -Name $jn -Arguments @{ H = $hint; P = $ptid; W = [bool]$Write } -Script {
+            $ptid = Connect-AsoPartnerAzure -LoginHint $AsoArgs.H -PartnerTenantId $AsoArgs.P -Write:$AsoArgs.W
+            if ($AsoArgs.W) { return }
+            $cs = @(Get-AsoCustomers | Where-Object { ([string]$_.Via).ToLowerInvariant() -eq $ptid }); $i = 0; $with = 0
+            foreach ($c in $cs) {
+                $i++; Send-AsoMessage ("PROGRESS|{0}|Checking Azure for {1} ({2}/{3})" -f [int](100 * $i / [math]::Max(1, $cs.Count)), $c.DisplayName, $i, $cs.Count)
+                $r = Invoke-AsoAzurePrecheck -Tenant (Get-AsoCustomer $c.TenantId) -Force -NoPrompt; if ($r.Count -gt 0) { $with++ }
+            }
+            [pscustomobject]@{ AzureGdap = $true; Checked = $cs.Count; With = $with }
+        } -OnDone { param($s) $o = @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['AzureGdap'] })[0]; if ($s.Failed) { '' } elseif ($o) { "Azure connected: $($o.With) of $($o.Checked) GDAP customer(s) have Azure subscriptions your partner account can reach (see the Azure column)." } else { 'Azure changes enabled for your GDAP customers (this session).' } })
+    @{ ok = $true }
+}
 function Start-AsoAsync([string]$Name, [scriptblock]$Script, [hashtable]$Arguments) {
     # slow network reads (many Graph / ARM calls) run as a quiet background job, never on the server thread; the app polls GET async?key=
     $key = [guid]::NewGuid().ToString('N'); $script:AsyncResults[$key] = @{ done = $false; at = Get-Date }
     $done = [scriptblock]::Create("param(`$s) `$script:AsyncResults['$key'] = @{ done = `$true; at = Get-Date; failed = [bool]`$s.Failed; error = [string]`$s.Error; rows = @(`$s.Output | Where-Object { `$_ -and -not (`$_ -is [string]) }) }; ''")
-    [void](Add-AsoWebJob -Quiet -Name $Name -Arguments $Arguments -Script $Script -OnDone $done)
+    [void](Add-AsoWebJob -Quiet -Immediate -Name $Name -Arguments $Arguments -Script $Script -OnDone $done)
     foreach ($old in @($script:AsyncResults.Keys | Where-Object { ((Get-Date) - $script:AsyncResults[$_].at).TotalMinutes -gt 30 })) { $script:AsyncResults.Remove($old) }
     @{ ok = $true; pending = $true; key = $key }
 }
@@ -1307,13 +1366,22 @@ function Start-AsoPurviewWorker($Tenant) {
 $script:IppsTried = @{}
 function New-AsoNeedPurviewSignIn($Tenants) {
     # ALSecuro's own Purview sign-in first (once per customer per app run); when it was tried and did not work, the module's sign-in is used instead.
-    $n = @($Tenants | Where-Object { $_.Source -ne 'Demo' -and -not (Test-AsoPurviewWorkerAlive ([string]$_.TenantId)) -and -not (Get-AsoAuthState).Sessions.ContainsKey("Ipps|$(([string]$_.TenantId).ToLowerInvariant())") -and -not $script:IppsTried[[string]$_.TenantId] })
+    $n = @($Tenants | Where-Object { $_.Source -ne 'Demo' -and -not (Test-AsoPurviewWorkerAlive ([string]$_.TenantId)) -and -not (Get-AsoIppsSessionKey $_) -and -not $script:IppsTried[$(if ($_.Via) { 'via|' + ([string]$_.Via).ToLowerInvariant() } else { [string]$_.TenantId })] })
     if (-not $n.Count) { return $null }
     @{ ok = $false; needsPurviewSignIn = $true; tenantIds = @($n | ForEach-Object { $_.TenantId }); error = "Sign in to Purview for: $(($n | ForEach-Object { $_.DisplayName }) -join ', ')" }
 }
 function Send-AsoPurviewJob($Cmd) {
     # list / remove jobs go to ONE hidden worker per customer that stays signed in to Security & Compliance (no new sign-in per step)
     $tid = [string]$Cmd.Tenant.TenantId; $dir = Get-AsoPurviewJobDir $tid
+    if (Test-AsoPurviewRest $Cmd.Tenant) {
+        # the CIPP way: Microsoft's admin API with ALSecuro's own (or the partner's GDAP) sign-in - no module, no PowerShell window, starts in seconds
+        $base = Join-Path (Get-AsoPurviewDir) ((([IO.Path]::GetFileNameWithoutExtension([string]$Cmd.Log)) -replace '-\d{15,}$', '') + '.txt')
+        $Cmd.Log = New-AsoPurviewJobLog $base
+        [IO.File]::WriteAllText($Cmd.Log, "Connecting to Security & Compliance...`r`n", (New-Object Text.UTF8Encoding($false))); if (-not $script:PurviewRestLogs) { $script:PurviewRestLogs = @{} }; $script:PurviewRestLogs[$Cmd.Log] = $true
+        [void](Add-AsoWebJob -Name ($Cmd.Title -replace '^ALSecuro - ', '') -Arguments @{ T = $Cmd.Tenant; B = [string]$Cmd.Body; L = $Cmd.Log } -Script { Invoke-AsoPurviewRestBody -Tenant $AsoArgs.T -Body $AsoArgs.B -Log $AsoArgs.L } -OnDone ([scriptblock]::Create("param(`$s) if (`$s.Failed) { try { [IO.File]::AppendAllText($(ConvertTo-AsoPsLiteral $Cmd.Log), ('ERROR: ' + `$s.Error + [Environment]::NewLine + '##DONE##' + [Environment]::NewLine)) } catch { } }; ''")))
+        Write-AsoLog "Purview job started (admin API): $($Cmd.Title)"
+        return
+    }
     Start-AsoPurviewWorker $Cmd.Tenant
     $base = Join-Path (Get-AsoPurviewDir) ((([IO.Path]::GetFileNameWithoutExtension([string]$Cmd.Log)) -replace '-\d{15,}$', '') + '.txt')
     $Cmd.Log = New-AsoPurviewJobLog $base
@@ -1333,7 +1401,7 @@ function Get-AsoPurviewLogInfo([string]$Kind, [string]$TenantId) {
     $f = Get-AsoPurviewLogFile $Kind $TenantId; if (-not (Test-Path -LiteralPath $f)) { return [pscustomobject]@{ exists = $false; done = $false; failed = $false; text = '' } }
     $raw = Read-AsoSharedText $f
     $done = $raw -match '##DONE##'; $txt = ($raw -replace '##DONE##', '').Trim(); if ($txt.Length -gt 12000) { $txt = '...' + $txt.Substring($txt.Length - 12000) }
-    if (-not $done -and $Kind -in 'list', 'remove', 'run') {
+    if (-not $done -and $Kind -in 'list', 'remove', 'run' -and -not ($script:PurviewRestLogs -and $script:PurviewRestLogs.ContainsKey($f))) {
         # the hidden Purview session ended (sign-in failed / cancelled) before it picked the job up: show why instead of waiting forever
         $wf = Get-AsoPurviewLogFile 'worker' $TenantId
         if (Test-Path -LiteralPath $wf) { $wr = Read-AsoSharedText $wf; if ($wr -match '##DONE##') { $wt = ($wr -replace '##DONE##', '').Trim(); return [pscustomobject]@{ exists = $true; done = $true; failed = $true; text = ("ERROR: The Purview sign-in did not complete.`n" + $(if ($wt) { $wt } else { 'Press Try again and finish the Microsoft sign-in in the browser window.' })) } } }
