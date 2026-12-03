@@ -559,7 +559,7 @@ function Api-Security {
 
 function Get-AsoApiState {
     @{
-        ok = $true; customers = @(Get-AsoCustomerRows)
+        ok = $true; customers = @(Get-AsoCustomerRows); refreshHours = $(try { $rc = (Get-AsoConfig).refresh; if ($rc -and $rc.assessmentHours) { [double]$rc.assessmentHours } else { 6 } } catch { 6 })
         jobs = (@($script:ActiveJobs | Where-Object { -not $_.Info.quiet } | ForEach-Object { $_.Info }) + $script:JobHistory.ToArray())
         progress = $script:Progress; queue = $script:QueueText; sync = $script:SyncText
         assessments = @(Get-AsoAssessmentCatalog | ForEach-Object { [pscustomobject]@{ id = $_.Id; title = $_.Title } })

@@ -4,7 +4,7 @@
   "TS-BG": {
    "auto": "breakglass",
    "steps": [
-    "Remediation / Deployment > Guided deployment/remediation > choose the customer > Break-glass accounts: creates the two emergency accounts (svr_ea_01 / svr_ea_02), the exclusion group and a restricted admin unit.",
+    "Remediation / Deployment > Guided deployment / remediation > choose the customer > Break-glass accounts: creates the two emergency accounts (svr_ea_01 / svr_ea_02), the exclusion group and a restricted admin unit.",
     "Store the passwords offline in two separate places and register a FIDO2 key for at least one account."
    ],
    "links": [
