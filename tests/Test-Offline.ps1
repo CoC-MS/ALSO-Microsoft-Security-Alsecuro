@@ -939,4 +939,18 @@ if ($gdErr -or -not ($gStatusOk -and $gTextOk -and $gRolesOk -and $gLiveOk -and 
 }
 Remove-AsoCustomers -TenantIds (@($gC.Values) + $gOld + $gP) | Out-Null
 foreach ($k in @($st.Sessions.Keys | Where-Object { $_ -like "*|$gP" })) { $st.Sessions.Remove($k) }; foreach ($k in @($st.Tokens.Keys | Where-Object { $_ -like "*$gP*" -or $_ -like '*cccccccc-0000-4000*' })) { $st.Tokens.Remove($k) }
+# ---- Backup integrity: checksum written, changed / damaged files refused, one bad file does not hide the others, old files still usable ----
+$biT = @(Get-AsoCustomers | Where-Object DisplayName -like 'Contoso*')[0]; Set-AsoDemoTenant $biT; $script:AsoCurrentTenantId = $biT.TenantId
+$bi1 = New-AsoTenantBackup -Tenant $biT -Types @('ConditionalAccessPolicy')
+$biOk1 = (Test-AsoBackupIntegrity $bi1.File) -eq 'ok'
+$biCopy = $bi1.File -replace 'backup-', 'backup-00changed-'; Copy-Item $bi1.File $biCopy; Copy-Item (Get-AsoBackupHashFile $bi1.File) (Get-AsoBackupHashFile $biCopy); Add-Content -LiteralPath $biCopy -Value ' '
+$biBad = $bi1.File -replace 'backup-', 'backup-00damaged-'; Set-Content -LiteralPath $biBad -Value '{ not json'
+$biOld = $bi1.File -replace 'backup-', 'backup-00old-'; Copy-Item $bi1.File $biOld
+$biList = @(); $biListErr = ''; try { $biList = @(Get-AsoBackups -Tenant $biT) } catch { $biListErr = $_.Exception.Message }
+$biCmp = @(Compare-AsoBackupWithLive -Tenant $biT -BackupFile $biCopy)
+$biCmp2 = @(Compare-AsoBackupWithLive -Tenant $biT -BackupFile $biBad)
+$biOkAll = $biOk1 -and -not $biListErr -and $biList.Count -ge 4 -and (@($biList | Where-Object { $_.Integrity -eq 'damaged' }).Count -eq 1) -and ((Test-AsoBackupIntegrity $biCopy) -eq 'changed') -and ((Test-AsoBackupIntegrity $biOld) -eq 'unverified') -and $biCmp.Count -eq 1 -and $biCmp[0].State -eq 'Unreadable' -and $biCmp[0].Detail -match 'changed' -and $biCmp2[0].Detail -match 'damaged'
+Write-Host ("Backup integrity: saved ok={0}; list with damaged file={1} ({2}); changed refused={3}; damaged refused={4}; old file unverified={5}" -f $biOk1, $biList.Count, $biListErr, ($biCmp[0].State -eq 'Unreadable'), ($biCmp2[0].Detail -match 'damaged'), ((Test-AsoBackupIntegrity $biOld) -eq 'unverified'))
+if (-not $biOkAll) { Write-Host '  Backup integrity check FAILED' -ForegroundColor Red; $fail++ }
+foreach ($x in $biCopy, $biBad, $biOld, $bi1.File) { Remove-Item -LiteralPath $x, (Get-AsoBackupHashFile $x) -Force -ErrorAction SilentlyContinue }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

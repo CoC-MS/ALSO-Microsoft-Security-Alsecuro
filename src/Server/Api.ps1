@@ -287,7 +287,7 @@ function Register-AsoRow($Row, [string]$Kind) {
 }
 function Get-AsoRowsByIds($Ids) { @($Ids | ForEach-Object { $script:RowIndex[[string]$_] } | Where-Object { $_ }) }
 
-function Test-AsoGuid([string]$s) { (-not $s) -or ($s -match '^[0-9a-fA-F\-]{36}$') }
+function Test-AsoGuid([string]$s) { (-not $s) -or ($s -match '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$') }   # empty = optional, otherwise a real GUID
 
 # ---------- API router ----------
 function Invoke-AsoApi {

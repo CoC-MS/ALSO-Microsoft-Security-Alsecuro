@@ -89,6 +89,9 @@ function Handle-AsoRequest($Ctx) {
         $script:Web.LastPing = Get-Date
 
         if ($path.StartsWith('/api/')) {
+            # API reads also need the app's header (a link or image on another site carries the cookie but never this header).
+            # Only plain download links opened by the console itself are allowed without it.
+            if ($method -eq 'GET' -and [string]$req.Headers['X-ALSecuro'] -ne '1' -and $path -notin '/api/golden/export') { Send-AsoText $Ctx 'Forbidden (missing header).' 'text/plain' 403; return }
             $body = if ($method -eq 'GET') { @{} } else { Read-AsoRequestBody $Ctx }
             $q = @{}; foreach ($k in $req.QueryString.AllKeys) { if ($k) { $q[$k] = $req.QueryString[$k] } }
             $result = Invoke-AsoApi -Method $method -Path $path.Substring(5) -Body $body -Query $q -Ctx $Ctx

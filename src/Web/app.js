@@ -1270,7 +1270,7 @@ var pageBuilders = {
     view.rep = makeTable({ key: 'tenantId', select: 'single', max: 260, columns: [{ k: 'name', l: 'Customer' }, { k: 'score', l: 'Findings score (100 = no findings)', t: 'score', go: function (r) { openReport(r.tenantId); } }, { k: 'critical', l: 'Critical', num: true, go: function (r) { openReport(r.tenantId); } }, { k: 'high', l: 'High', num: true, go: function (r) { openReport(r.tenantId); } }, { k: 'lastAssessed', l: 'Last assessed', render: lastAssessedCell }, { k: 'tenantId', l: 'Report', render: reportCell }], empty: 'No customers yet.', onChange: function (ids) { if (ids.length) { openReport(ids[0]); } } });   // reports always open in their own browser tab
     m.appendChild(view.rep.el);
     view.repbar = el('div', { class: 'toolbar' }); m.appendChild(view.repbar);
-    view.repframe = el('iframe', { class: 'iframe tall', title: 'Customer report' }); view.repbox = el('div', { class: 'card flush', style: 'display:none' }, [view.repframe]); m.appendChild(view.repbox);
+    view.repframe = el('iframe', { class: 'iframe tall', title: 'Customer report', sandbox: 'allow-scripts allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals allow-top-navigation-by-user-activation' });   /* the report runs without access to the console's API */ view.repbox = el('div', { class: 'card flush', style: 'display:none' }, [view.repframe]); m.appendChild(view.repbox);
   },
   docs: function (m) {
     m.appendChild(heading('DOCUMENTATION', 'Document customer configuration', 'Create a complete, setting-level document of what is configured in a customer tenant.'));

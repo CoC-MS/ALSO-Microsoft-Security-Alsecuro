@@ -988,11 +988,26 @@ function Undo-AsoCloneApply {
 }
 
 # ---------- backups ----------
+function Get-AsoBackupHashFile([string]$File) { $File -replace '\.json$', '.sha256' }
+function Test-AsoBackupIntegrity([string]$File) {
+    <# 'ok' = the file is exactly as ALSecuro saved it; 'unverified' = saved by an older version (no checksum); 'changed' = differs from what was saved; 'damaged' = cannot be read #>
+    $doc = $null; try { $doc = Read-AsoJson $File } catch { }
+    if ($null -eq $doc -or -not $doc.PSObject.Properties['resources']) { return 'damaged' }
+    $hf = Get-AsoBackupHashFile $File
+    if (-not (Test-Path -LiteralPath $hf)) { return 'unverified' }
+    $want = ''; try { $want = ([IO.File]::ReadAllText($hf)).Trim() } catch { }
+    $have = (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash
+    if ($want -and $want -ieq $have) { 'ok' } else { 'changed' }
+}
 function Get-AsoBackups {
     param([Parameter(Mandatory)]$Tenant)
     Get-AsoBackupFileList $Tenant | ForEach-Object {
-        $d = Read-AsoJson $_.FullName
-        [pscustomobject]@{ File = $_.FullName; Created = ([datetime]$d.createdUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm'); Resources = @($d.resources).Count; SizeKB = [int]($_.Length / 1KB); Types = (@($d.types) -join ', ') }
+        # one damaged file must not hide every other backup of the customer
+        $d = $null; try { $d = Read-AsoJson $_.FullName } catch { }
+        $chk = Test-AsoBackupIntegrity $_.FullName
+        $when = $_.LastWriteTime.ToString('yyyy-MM-dd HH:mm'); try { if ($d -and $d.createdUtc) { $when = ([datetime]$d.createdUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm') } } catch { }
+        [pscustomobject]@{ File = $_.FullName; Created = $when; Resources = $(if ($d) { @($d.resources).Count } else { 0 }); SizeKB = [int]($_.Length / 1KB)
+            Types = $(if ($chk -eq 'damaged') { '(damaged - cannot be read)' } elseif ($chk -eq 'changed') { '(changed after it was saved - not used)' } else { (@($d.types) -join ', ') }); Integrity = $chk }
     }
 }
 
@@ -1002,8 +1017,10 @@ function New-AsoTenantBackup {
     $doc = Export-AsoTenantSnapshot -Tenant $Tenant -Types $Types -Mode Backup -Name "Backup $($Tenant.DisplayName)" -OnProgress $OnProgress
     $bdir = Get-AsoBackupFilesDir $Tenant; $f = Join-Path $bdir ("backup-{0}.json" -f (Get-Date).ToString('yyyyMMdd-HHmmss'))
     Save-AsoJson -Object $doc -Path $f -Depth 40
+    # checksum next to the backup: a restore refuses a file that was damaged or changed after it was saved
+    try { [IO.File]::WriteAllText((Get-AsoBackupHashFile $f), (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash) } catch { Write-AsoLog "Backup checksum could not be written: $($_.Exception.Message)" 'WARN' }
     $all = @(Get-ChildItem -LiteralPath $bdir -Filter 'backup-*.json' | Sort-Object LastWriteTime -Descending)
-    if ($all.Count -gt $Keep) { $all | Select-Object -Skip $Keep | Remove-Item -Force }
+    if ($all.Count -gt $Keep) { $all | Select-Object -Skip $Keep | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force; Remove-Item -LiteralPath (Get-AsoBackupHashFile $_.FullName) -Force -ErrorAction SilentlyContinue } }
     Write-AsoLog "Backup saved for $($Tenant.DisplayName): $($doc.resources.Count) resources"
     [pscustomobject]@{ File = $f; Resources = @($doc.resources).Count; Errors = @($doc.errors); NotIncluded = @($doc.notIncluded) }
 }
@@ -1012,6 +1029,14 @@ function Compare-AsoBackupWithLive {
     param([Parameter(Mandatory)]$Tenant, [string]$BackupFile, [scriptblock]$OnProgress)
     if (-not $BackupFile) { $BackupFile = (Get-AsoBackups -Tenant $Tenant | Select-Object -First 1).File }
     if (-not $BackupFile) { return , @([pscustomobject]@{ Tenant = $Tenant.DisplayName; TenantId = $Tenant.TenantId; Type = 'Backup'; Name = '(no backup)'; State = 'Unreadable'; Detail = 'No backup exists for this customer yet. Run "Back up now" first.'; Diff = @(); Risk = 'Info'; Resource = $null; CurrentId = '' }) }
+    $chk = Test-AsoBackupIntegrity $BackupFile
+    if ($chk -in 'damaged', 'changed') {
+        # never compare against / restore from a file that is not what ALSecuro saved: nothing is changed in the tenant
+        $why = if ($chk -eq 'damaged') { 'The backup file is damaged and cannot be read - nothing was restored. Choose another backup.' } else { 'The backup file was changed after ALSecuro saved it (checksum does not match) - nothing was restored. Choose another backup.' }
+        Write-AsoLog "Backup $([IO.Path]::GetFileName($BackupFile)) for $($Tenant.DisplayName): $chk - not used" 'WARN'
+        return , @([pscustomobject]@{ Tenant = $Tenant.DisplayName; TenantId = $Tenant.TenantId; Type = 'Backup'; Name = [IO.Path]::GetFileName($BackupFile); State = 'Unreadable'; Detail = $why; Diff = @(); Risk = 'Info'; Resource = $null; CurrentId = '' })
+    }
+    if ($chk -eq 'unverified') { Write-AsoLog "Backup $([IO.Path]::GetFileName($BackupFile)) was saved by an older version without a checksum - used without verification" 'INFO' }
     $snap = Read-AsoJson $BackupFile
     $rows = Test-AsoTenantAgainstSnapshot -Tenant $Tenant -Snapshot $snap -OnProgress $OnProgress
     [void](Save-AsoCloneStateResult -Tenant $Tenant -Rows $rows -Kind 'Backup' -Name 'last backup')
