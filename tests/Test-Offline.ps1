@@ -1278,4 +1278,42 @@ $rdOk7 = $rdMis.Count -eq 0
 $rdInvPhr = [string](& $rdKv $rdRs.UsersInventory 'adminsNoPhishResistant'); $rdOk8 = $rdInvPhr -eq (& $rdKv $rdRs.AuthMethods 'adminNoPhishRes')
 Write-Host "Report details 1.1.16: permanent = direct + standing group members (paged), not PIM-activated=$rdOk1 [$($rdPerm -join ',')]; effective PIM-group state=$rdOk2; eligible kept=$rdOk3; method strength=$rdOk4; method names=$rdOk5; admins from roles + live methods=$rdOk6; boxes = report KPIs=$rdOk7 $($rdMis -join '; '); inventory = auth methods admins=$rdOk8"
 if (-not ($rdOk1 -and $rdOk2 -and $rdOk3 -and $rdOk4 -and $rdOk5 -and $rdOk6 -and $rdOk7 -and $rdOk8)) { Write-Host '  report details check FAILED' -ForegroundColor Red; $fail++ }
+# ---- 1.1.17: Purview label names + retention removal, Exchange read summary, Defender for Endpoint consent read / write, GUI changes ----
+$v6List = Join-Path $pvDir 'v6-list.json'; Remove-Item $v6List -Force -ErrorAction SilentlyContinue
+$v6Job = New-AsoPurviewListCommand -Tenant $pvT -OutFile $v6List -All
+try { & ([scriptblock]::Create($plStub + "`n" + $v6Job.Body)) *> $null } catch { }
+$v6L = @(@(Get-Content $v6List -Raw | ConvertFrom-Json) | Where-Object kind -eq 'Sensitivity label')[0]
+$v6aOk = $v6L.name -eq 'Label 1' -and $v6L.oname -eq 'lab1'
+$v6In = Join-Path $pvDir 'v6-rm-in.json'; $v6Res = Join-Path $pvDir 'v6-rm-res.json'; $v6Bk = Join-Path $pvDir 'v6-rm-bk.json'; Remove-Item $v6Res, $v6Bk -Force -ErrorAction SilentlyContinue
+@(@{ kind = 'Retention policy'; name = 'Normal'; identity = 'rN' }, @{ kind = 'Retention policy'; name = 'Pending'; identity = 'rP' }) | ConvertTo-Json | Set-Content $v6In
+$v6Stub = @'
+$global:v6Calls = @()
+function Get-RetentionCompliancePolicy { param($Identity, $ErrorAction) if ($Identity -eq 'rP') { [pscustomobject]@{ Name = 'Pending'; Mode = 'PendingDeletion' } } elseif ($Identity) { [pscustomobject]@{ Name = $Identity; Mode = 'Enforce'; DistributionStatus = 'Success' } } }
+function Remove-RetentionCompliancePolicy { param($Identity, [switch]$ForceDeletion, $Confirm) $global:v6Calls += "$Identity|$([bool]$ForceDeletion)" }
+'@
+$v6Rm = New-AsoPurviewRemoveCommand -Tenant $pvT -InFile $v6In -ResultFile $v6Res -BackupFile $v6Bk -WhatIf $false
+try { & ([scriptblock]::Create($v6Stub + "`n" + $v6Rm.Body)) *> $null } catch { }
+$v6bOk = (($global:v6Calls -join ',') -eq 'rN|False,rP|True') -and @(@(Get-Content $v6Res -Raw | ConvertFrom-Json) | Where-Object Outcome -eq 'Deleted').Count -eq 2
+# Defender for Endpoint: read approval alone (read app), write approval alone (change app)
+$v6Sv = @{}; foreach ($f in 'Invoke-AsoBrowserSignIn', 'Close-AsoBrowserTab', 'ConvertFrom-AsoJwt', 'Write-AsoLog') { $v6Sv[$f] = Get-Item "function:$f" -ErrorAction SilentlyContinue }
+$global:v6Si = New-Object System.Collections.Generic.List[object]
+function global:Invoke-AsoBrowserSignIn { param($ClientId, $Scopes, $Authority, $LoginHint, $Prompt, $StepTitle, $StepText, [switch]$HoldTab, [switch]$UseTab) $global:v6Si.Add([pscustomobject]@{ C = $ClientId; P = $Prompt; H = [bool]$HoldTab; U = [bool]$UseTab }); @{ id_token = 'x' } }
+function global:Close-AsoBrowserTab { param($Title, $Lines, $Text) }; function global:ConvertFrom-AsoJwt { param($t) [pscustomobject]@{ preferred_username = 'admin@v6.test' } }; function global:Write-AsoLog { param($Message, $Level) }
+[void](Grant-AsoMdeConsent -Tenant $v5T -Mode Read); $v6r = $global:v6Si.ToArray(); $global:v6Si.Clear()
+[void](Grant-AsoMdeConsent -Tenant $v5T -Mode Write); $v6w = $global:v6Si.ToArray()
+foreach ($f in @($v6Sv.Keys)) { Remove-Item "function:global:$f" -ErrorAction SilentlyContinue; if ($v6Sv[$f]) { Set-Item "function:global:$f" -Value $v6Sv[$f].ScriptBlock } }
+$v6cOk = $v6r.Count -eq 1 -and $v6r[0].C -eq (Get-AsoClientId 'Graph') -and $v6r[0].P -eq 'consent' -and $v6w.Count -eq 1 -and $v6w[0].C -eq (Get-AsoClientId 'GraphWrite') -and $v6w[0].H -and -not $v6w[0].U
+# asked automatically: only when Microsoft says 'not approved', never for demo customers, once per 10 minutes
+$script:MdeAsked = @{}; & $fx 'New-AsoNeedMdeConsent' $apiF
+$v6TokSv = Get-Item function:Get-AsoToken -ErrorAction SilentlyContinue
+function global:Get-AsoToken { param($Tenant, $Resource) if ($Tenant.TenantId -eq $v5T.TenantId) { throw "MdeNotAvailable: Defender for Endpoint has not been approved for ALSecuro in this customer yet." }; 'tok' }
+$v6n1 = New-AsoNeedMdeConsent @($v5T, $v5D) -Write; $v6n2 = New-AsoNeedMdeConsent @($v5T) -Write; $v6n3 = New-AsoNeedMdeConsent @($v5T)
+Remove-Item function:global:Get-AsoToken -ErrorAction SilentlyContinue; if ($v6TokSv) { Set-Item function:global:Get-AsoToken -Value $v6TokSv.ScriptBlock }
+$v6dOk = $v6n1.needsMdeConsent -and $v6n1.mode -eq 'write' -and @($v6n1.tenantIds).Count -eq 1 -and $null -eq $v6n2 -and $v6n3.mode -eq 'read'
+$v6Api = Get-Content $apiF -Raw; $v6Ui = Get-Content (Join-Path $root 'src/Web/app.js') -Raw
+$v6eOk = $v6Api -match "transport -eq 'mde' \}\)\.Count\) \{ \`$nm = New-AsoNeedMdeConsent" -and $v6Api -match 'New-AsoNeedMdeConsent \$Tenants -Write' -and $v6Ui -match 'r\.needsMdeConsent' -and $v6Api -match 'ReadInfo = ' -and $v6Api -match 'info = @\(\$script:InvInfo'
+$v6fOk = $v6Ui -notmatch "text: 'High impact'" -and $v6Ui -notmatch 'Save / print as HTML report' -and $v6Ui -match "\{ on: false, tier: 'auto' \}" -and $v6Ui -match 'pv: false, mi: false' -and $v6Ui.IndexOf("class: 'wzcompare'") -lt $v6Ui.IndexOf("var treeBox = el('div')") -and $v6Ui.IndexOf("class: 'wzcompare'") -gt 0 -and
+    $v6Ui -match "subTool\('packages', 'manual'\)" -and $v6Ui -match "subTool\('undo', 'delete'\)" -and $v6Ui -match "subTool\('clone', 'restore'\)" -and $v6Ui -match 'SUBTOOLS\[p\]\[a\.open\]\(\)'
+Write-Host ("Fixes 1.1.17: label display name (internal name kept)={0}; retention policy -ForceDeletion only when PendingDeletion={1}; Defender approval read / write separately={2}; asked automatically before read / change={3}; wired (read tab, delete, GUI, Exchange read summary)={4}; GUI (no High impact badge, no report link, nothing pre-ticked, compare on top, tools in new tab)={5}" -f $v6aOk, $v6bOk, $v6cOk, $v6dOk, $v6eOk, $v6fOk)
+if (-not ($v6aOk -and $v6bOk -and $v6cOk -and $v6dOk -and $v6eOk -and $v6fOk)) { Write-Host '  fixes 1.1.17 check FAILED' -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

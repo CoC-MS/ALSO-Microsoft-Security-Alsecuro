@@ -205,7 +205,7 @@ function Cut([string]$t, [int]$n = 140) { if ($t.Length -gt $n) { $t.Substring(0
 $items = New-Object System.Collections.Generic.List[object]
 function Add-Item($kind, $o, [string]$state = '', [string]$info = '', [bool]$ro = $false, [string]$name = '') {
     $n = if ($name) { $name } else { [string]$o.Name }
-    $items.Add([pscustomobject]@{ kind = $kind; name = $n; identity = $(if ([string]$o.Guid -match '^[0-9a-fA-F\-]{36}$') { [string]$o.Guid } elseif ($o.Identity -is [string]) { [string]$o.Identity } elseif ($o.Name) { [string]$o.Name } else { [string]$o.Identity }); guid = [string]$o.Guid; info = (Cut ($info + ' ' + [string]$o.Comment + [string]$o.Description).Trim()); managed = [bool](Test-Managed $o); msdefault = [bool](Test-MsDefault $o); changed = (Get-When $o); parent = [string]$o.ParentId; state = $state; readonly = $ro })
+    $items.Add([pscustomobject]@{ kind = $kind; name = $n; identity = $(if ([string]$o.Guid -match '^[0-9a-fA-F\-]{36}$') { [string]$o.Guid } elseif ($o.Identity -is [string]) { [string]$o.Identity } elseif ($o.Name) { [string]$o.Name } else { [string]$o.Identity }); guid = [string]$o.Guid; info = (Cut ($info + ' ' + [string]$o.Comment + [string]$o.Description).Trim()); managed = [bool](Test-Managed $o); msdefault = [bool](Test-MsDefault $o); changed = (Get-When $o); parent = [string]$o.ParentId; oname = [string]$o.Name; state = $state; readonly = $ro })
 }
 $st = @{ no = 0 }; $areaTotal = __TOTAL__; $started = Get-Date
 function Save-Out { ConvertTo-Json -InputObject $items.ToArray() -Depth 4 | Set-Content -LiteralPath '__OUT__' -Encoding UTF8 }
@@ -219,7 +219,7 @@ function Read-Area([string]$label, [scriptblock]$sb) {
 Read-Area 'DLP policies' { foreach ($o in @(Get-DlpCompliancePolicy)) { if ($all -or (Test-Managed $o)) { $kind = if ([string]$o.Name -match 'DSPM for AI|Copilot') { 'DSPM for AI policy' } else { 'DLP policy' }; Add-Item $kind $o ([string]$o.Mode) } } }
 Read-Area 'auto-labeling policies' { foreach ($o in @(Get-AutoSensitivityLabelPolicy)) { if ($all -or (Test-Managed $o)) { Add-Item 'Auto-labeling policy' $o ([string]$o.Mode) ([string]$o.ApplySensitivityLabel) } } }
 Read-Area 'label policies' { foreach ($o in @(Get-LabelPolicy)) { if ($all -or (Test-Managed $o)) { Add-Item 'Label policy' $o ([string]$(if ($o.Enabled -eq $false) { 'Disabled' } else { 'Published' })) } } }
-Read-Area 'sensitivity labels' { foreach ($o in @(Get-Label)) { if ($all -or (Test-Managed $o)) { Add-Item 'Sensitivity label' $o ([string]$(if ($o.Disabled) { 'Disabled' } else { 'Active' })) ([string]$o.DisplayName) } } }
+Read-Area 'sensitivity labels' { foreach ($o in @(Get-Label)) { if ($all -or (Test-Managed $o)) { Add-Item 'Sensitivity label' $o ([string]$(if ($o.Disabled) { 'Disabled' } else { 'Active' })) $(if ($o.DisplayName -and [string]$o.DisplayName -ne [string]$o.Name) { 'Internal name: ' + [string]$o.Name } else { '' }) $false ([string]$(if ($o.DisplayName) { $o.DisplayName } else { $o.Name })) } } }   # labels made in the portal have a GUID as Name: show the name people know
 Read-Area 'retention policies' { foreach ($o in @(Get-RetentionCompliancePolicy)) { if ($all -or (Test-Managed $o)) { $lock = [bool]$o.RestrictiveRetention; Add-Item 'Retention policy' $o ([string]$(if ($lock) { 'Preservation Lock' } elseif ($o.Enabled -eq $false) { 'Disabled' } else { 'Enabled' })) $(if ($lock) { 'Preservation Lock - Microsoft does not allow this policy to be deleted' } else { '' }) $lock } } }
 if ($all) {
     Read-Area 'retention labels' { foreach ($o in @(Get-ComplianceTag)) { Add-Item 'Retention label' $o ([string]$o.RetentionAction) } }
@@ -269,11 +269,11 @@ function Show-Step([string]$text) {
     if (Get-Command Write-AsoLog -ErrorAction SilentlyContinue) { Write-AsoLog ('Purview __TENANT__: ' + $text) 'INFO' }
 }
 foreach ($t in $sorted) {
-    $r = [ordered]@{ Type = $t.kind; Name = $t.name; Outcome = ''; Detail = '' }
+    $r = [ordered]@{ Type = $t.kind; Name = $t.name; Outcome = ''; Detail = '' }; $itemStart = Get-Date
     $stepNo++; Show-Step ("{0} {1}: {2} ({3} of {4})" -f $(if ($whatIf) { 'Checking' } else { 'Removing' }), $t.kind, $t.name, $stepNo, $sorted.Count)
     try {
         if ($t.kind -eq 'Sensitivity label') {
-            $pub = Get-PubLabels; $in = @(); foreach ($k in @(([string]$t.name), ([string]$t.identity), ([string]$t.guid)) | Where-Object { $_ }) { $in += @($pub[$k.ToLowerInvariant()]) }
+            $pub = Get-PubLabels; $in = @(); foreach ($k in @(([string]$t.name), ([string]$t.oname), ([string]$t.identity), ([string]$t.guid)) | Where-Object { $_ }) { $in += @($pub[$k.ToLowerInvariant()]) }
             $other = @($in | Where-Object { $_ -and $_ -notin $selPol } | Select-Object -Unique)
             if ($other.Count) { $r.Outcome = 'Skipped'; $r.Detail = 'Still published in label policy: ' + ($other -join ', ') + '. Remove it from that policy (or select the policy too), then run again.'; Write-Host ("{0,-9} {1}: {2}" -f $r.Outcome, $t.kind, $t.name); $results.Add([pscustomobject]$r); continue }
             if (-not $whatIf -and $removedLp.Count -and -not $waitedLp) { $waitedLp = $true; if (-not (Wait-Gone 'Get-LabelPolicy' $removedLp)) { Write-Host 'Label policy deletion is still pending at Microsoft.' } }
@@ -290,7 +290,12 @@ foreach ($t in $sorted) {
                 'DLP policy' { $backup.Add((Get-DlpCompliancePolicy -Identity $t.identity | Select-Object *)); Get-DlpComplianceRule -Policy $t.identity -ErrorAction SilentlyContinue | ForEach-Object { $backup.Add($_) }; Save-Backup; Remove-DlpCompliancePolicy -Identity $t.identity -Confirm:$false }
                 'Label policy' { $backup.Add((Get-LabelPolicy -Identity $t.identity | Select-Object *)); Save-Backup; Remove-LabelPolicy -Identity $t.identity -Confirm:$false; $removedLp += [string]$t.identity }
                 'Sensitivity label' { $backup.Add((Get-Label -Identity $t.identity | Select-Object *)); Save-Backup; Remove-Label -Identity $t.identity -Confirm:$false }
-                'Retention policy' { $backup.Add((Get-RetentionCompliancePolicy -Identity $t.identity | Select-Object *)); Save-Backup; Remove-RetentionCompliancePolicy -Identity $t.identity -ForceDeletion -Confirm:$false; $removedRp += [string]$t.identity }
+                'Retention policy' {
+                    $rpo = Get-RetentionCompliancePolicy -Identity $t.identity; $backup.Add(($rpo | Select-Object *))
+                    # Microsoft accepts -ForceDeletion only for a policy that is already in PendingDeletion; a normal policy is removed without it
+                    $fp = @{ Identity = $t.identity; Confirm = $false }; if (@($rpo.Mode, $rpo.DistributionStatus) | Where-Object { [string]$_ -match 'PendingDeletion' }) { $fp['ForceDeletion'] = $true }
+                    Save-Backup; Remove-RetentionCompliancePolicy @fp
+                    $removedRp += [string]$t.identity }
             }
             $r.Outcome = 'Deleted'; $r.Detail = 'Removed (a JSON copy is saved to __BACKUP__)'
         }
@@ -299,7 +304,9 @@ foreach ($t in $sorted) {
         # the request timed out but Microsoft shows the object as being deleted: not a failure, and never sent again
         if ($r.Detail -match '^PendingDeletion') { $r.Outcome = 'Deleting'; $r.Detail = 'Microsoft accepted the deletion and is still processing it (the request itself timed out). It disappears from Purview by itself - check again in a few minutes; do not delete it again.' }
         elseif ($t.kind -in 'Sensitivity label', 'Retention label' -and $r.Detail -match 'publish|in use|pending|policy') { $r.Detail += ' - the policy that published it may still be being deleted at Microsoft; run Delete again in a few minutes.' } }
-    Write-Host ("{0,-9} {1}: {2}" -f $r.Outcome, $t.kind, $t.name)
+    $secs = [int]((Get-Date) - $itemStart).TotalSeconds
+    Write-Host ("{0,-9} {1}: {2} ({3} s)" -f $r.Outcome, $t.kind, $t.name, $secs)
+    if (-not $whatIf -and $secs -ge 30) { $r.Detail += " ($secs s at Microsoft)" }
     $results.Add([pscustomobject]$r)
 }
 if ($backup.Count) { ConvertTo-Json -InputObject $backup.ToArray() -Depth 6 | Set-Content -LiteralPath '__BACKUP__' -Encoding UTF8 }

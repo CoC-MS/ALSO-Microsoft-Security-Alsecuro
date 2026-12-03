@@ -1054,21 +1054,26 @@ function Grant-AsoConsent {
 
 $script:AsoMdeConsentScope = 'https://api.securitycenter.microsoft.com/Ti.ReadWrite'   # Defender for Endpoint delegated permission for custom indicators (list, create, delete)
 function Grant-AsoMdeConsent {
-    <# Microsoft's own consent screen, in the browser, for Defender for Endpoint custom indicators ('Ti.ReadWrite') - for ALSecuro's read app and then its
-       change app, in ONE browser tab. An administrator of the customer must approve it; nothing is approved without that screen. Afterwards the Defender
-       tokens are requested again with the existing sign-in. Returns the account that approved. #>
-    param([Parameter(Mandatory)]$Tenant)
-    $state = Get-AsoAuthState; $tid = ([string]$Tenant.TenantId).ToLowerInvariant(); $who = ''
+    <# Microsoft's own consent screen, in the browser, for Defender for Endpoint custom indicators ('Ti.ReadWrite'). -Mode Read = ALSecuro's read app
+       (asked when indicators are first read), Write = its change app (asked right before indicators are created or deleted), Both = one after the other
+       in one tab. An administrator of the customer must approve it; nothing is approved without that screen. Returns the account that approved. #>
+    param([Parameter(Mandatory)]$Tenant, [ValidateSet('Read', 'Write', 'Both')][string]$Mode = 'Both')
+    $state = Get-AsoAuthState; $tid = ([string]$Tenant.TenantId).ToLowerInvariant(); $who = [string]$Tenant.SignedInAs
+    $done = 'Go back to ALSecuro - it continues by itself.'
     try {
-        $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Graph') -Scopes @($script:AsoMdeConsentScope) -Authority $tid -LoginHint ([string]$Tenant.SignedInAs) -Prompt 'consent' -HoldTab -StepTitle 'Step 1 of 2 done' -StepText 'Defender for Endpoint approved for reading. Continue with step 2 (making changes) in this tab.'
-        $id = ConvertFrom-AsoJwt $tok.id_token; $who = [string]$id.preferred_username
-        [void](Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'GraphWrite') -Scopes @($script:AsoMdeConsentScope) -Authority $tid -LoginHint $who -Prompt 'consent' -UseTab)
-        Close-AsoBrowserTab -Title 'Defender for Endpoint approved' -Text 'Go back to ALSecuro and press Read again: custom indicators can now be read, imported and deleted for this customer.'
+        if ($Mode -in 'Read', 'Both') {
+            $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Graph') -Scopes @($script:AsoMdeConsentScope) -Authority $tid -LoginHint $who -Prompt 'consent' -HoldTab -StepTitle $(if ($Mode -eq 'Both') { 'Step 1 of 2 done' } else { 'Defender for Endpoint approved for reading' }) -StepText $(if ($Mode -eq 'Both') { 'Defender for Endpoint approved for reading. Continue with step 2 (making changes) in this tab.' } else { $done })
+            $id = ConvertFrom-AsoJwt $tok.id_token; if ($id.preferred_username) { $who = [string]$id.preferred_username }
+        }
+        if ($Mode -in 'Write', 'Both') {
+            [void](Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'GraphWrite') -Scopes @($script:AsoMdeConsentScope) -Authority $tid -LoginHint $who -Prompt 'consent' -UseTab:($Mode -eq 'Both') -HoldTab:($Mode -eq 'Write'))
+        }
+        Close-AsoBrowserTab -Title $(if ($Mode -eq 'Write') { 'Defender for Endpoint approved for changes' } else { 'Defender for Endpoint approved' }) -Text $done
     } catch { Close-AsoBrowserTab -Title 'Defender for Endpoint was not approved' -Text 'Go back to ALSecuro. Nothing was changed.'; throw }
     # forget the Defender tokens and refusals of this customer: the next call asks Microsoft again and gets the approved permission
     foreach ($k in @($state.Tokens.Keys | Where-Object { $_ -match "^(Graph|GraphWrite)\|$([regex]::Escape($tid))\|mde" })) { $state.Tokens.Remove($k) }
     if ($script:AsoTokFail) { foreach ($k in @($script:AsoTokFail.Keys | Where-Object { $_ -like "$tid|mde*" })) { $script:AsoTokFail.Remove($k) } }
-    Write-AsoLog "Defender for Endpoint (custom indicators) approved for tenant $tid by $who" 'INFO'
+    Write-AsoLog "Defender for Endpoint (custom indicators, $($Mode.ToLower())) approved for tenant $tid by $who" 'INFO'
     $who
 }
 

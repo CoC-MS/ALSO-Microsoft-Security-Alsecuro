@@ -296,7 +296,7 @@ function New-AsoNeedWriteFor($Tenants, [string[]]$Types = @(), [switch]$SessionO
     $all = @($Types | Where-Object { $_ }); $g = @($all | Where-Object { $_ -notmatch '^(Exo|Mde|Pv)' })
     if ($g.Count -or -not $all.Count) { $nw = New-AsoNeedWrite $Tenants $g -SessionOnly:$SessionOnly; if ($nw) { return $nw } }
     if (@($all | Where-Object { $_ -match '^(Exo|Pv)' }).Count) { $np = New-AsoNeedPurviewSignIn $Tenants; if ($np) { $np.error = "Sign in to Exchange Online / Purview for: $(($np.tenantIds | ForEach-Object { (Get-AsoCustomer $_).DisplayName }) -join ', ')"; return $np } }
-    if (@($all | Where-Object { $_ -like 'Mde*' }).Count -and (Get-Command New-AsoNeedMde -ErrorAction SilentlyContinue)) { $nm = New-AsoNeedMde $Tenants -Write; if ($nm) { return $nm } }
+    if (@($all | Where-Object { $_ -like 'Mde*' }).Count -and (Get-Command New-AsoNeedMde -ErrorAction SilentlyContinue)) { $nm = New-AsoNeedMde $Tenants -Write; if ($nm) { return $nm }; $nc = New-AsoNeedMdeConsent $Tenants -Write; if ($nc) { return $nc } }
     $null
 }
 function Test-AsoNeedWrite($Tenants) { @($Tenants | Where-Object { $_.Source -ne 'Demo' -and -not (Test-AsoSignedIn -Tenant $_ -Client GraphWrite) } | ForEach-Object { $_.DisplayName }) }
@@ -528,7 +528,7 @@ function Invoke-AsoApi {
         'POST purview/remove' { return Api-PurviewRemove $Body }
         'GET purview/result' { return Api-PurviewResult $Query }
         'POST tenant/inventory' { return Api-TenantInventory $Body }
-        'GET tenant/policies' { $sec = [string]$Query['section']; return @{ ok = $true; rows = @($script:InvUi | Where-Object { -not $sec -or $_.section -eq $sec }); errors = @($script:InvErr[$sec]) } }
+        'GET tenant/policies' { $sec = [string]$Query['section']; return @{ ok = $true; rows = @($script:InvUi | Where-Object { -not $sec -or $_.section -eq $sec }); errors = @($script:InvErr[$sec]); info = @($script:InvInfo[$sec]) } }
         'POST tenant/delete' { return Api-TenantDelete $Body }
         'GET categories' { return @{ ok = $true; categories = @((Get-AsoCategoryConfig).categories) } }
         'GET breakglass' { return Api-BreakGlassState $Query }
@@ -1283,11 +1283,25 @@ function Api-MdeConsent($Body) {
     # Microsoft's consent screen for Defender for Endpoint custom indicators, one customer after the other (each opens its own browser tab); never approves anything by itself
     $t = @(Get-AsoTenantsFromBody $Body | Where-Object { $_.Source -ne 'Demo' }); if (-not $t.Count) { return New-AsoErr 'Select customers first (demo customers need no approval).' }
     # ONE job, customers one after the other: two consent tabs at the same time would confuse which customer is being approved
-    [void](Add-AsoWebJob -Name 'Defender for Endpoint approval' -Arguments @{ T = @($t) } -Script {
-            $failed = @(); foreach ($c in @($AsoArgs.T)) { Send-AsoMessage "Waiting for the Defender for Endpoint approval of $($c.DisplayName) in the browser"; try { [void](Grant-AsoMdeConsent -Tenant $c) } catch { $failed += "$($c.DisplayName): $($_.Exception.Message)"; Write-AsoLog "Defender for Endpoint approval for $($c.DisplayName) not completed: $($_.Exception.Message)" 'WARN' } }
+    $mode = switch ([string]$Body.mode) { 'read' { 'Read' } 'write' { 'Write' } default { 'Both' } }
+    [void](Add-AsoWebJob -Name 'Defender for Endpoint approval' -Arguments @{ T = @($t); Mode = $mode } -Script {
+            $failed = @(); foreach ($c in @($AsoArgs.T)) { Send-AsoMessage "Waiting for the Defender for Endpoint approval ($($AsoArgs.Mode.ToLower())) of $($c.DisplayName) in the browser"; try { [void](Grant-AsoMdeConsent -Tenant $c -Mode $AsoArgs.Mode) } catch { $failed += "$($c.DisplayName): $($_.Exception.Message)"; Write-AsoLog "Defender for Endpoint approval for $($c.DisplayName) not completed: $($_.Exception.Message)" 'WARN' } }
             if ($failed.Count) { throw ('Not approved - ' + ($failed -join ' | ')) }
         } -OnDone { param($s) if ($s.Failed) { 'Defender for Endpoint was not approved for every customer - nothing else was changed. See the activity log.' } else { 'Defender for Endpoint approved - press Read again.' } })
-    @{ ok = $true; message = "A Microsoft consent tab opens for $(($t | ForEach-Object { $_.DisplayName }) -join ', ') - an administrator of the customer approves Defender for Endpoint there (two short steps per customer)." }
+    @{ ok = $true; message = "A Microsoft consent tab opens for $(($t | ForEach-Object { $_.DisplayName }) -join ', ') - an administrator of the customer approves Defender for Endpoint $(switch ($mode) { 'Read' { 'for reading' } 'Write' { 'for changes' } default { 'there (two short steps per customer)' } })." }
+}
+$script:MdeAsked = @{}
+function New-AsoNeedMdeConsent($Tenants, [switch]$Write) {
+    # Defender for Endpoint custom indicators need Microsoft's consent for ALSecuro's read app (asked when they are first read) and for its change app
+    # (asked right before indicators are created or deleted). Only a refusal that says 'not approved' asks; once per customer and step per 10 minutes.
+    $res = if ($Write) { 'mdewrite' } else { 'mde' }
+    $n = @($Tenants | Where-Object {
+            $x = $_; if ($x.Source -eq 'Demo') { return $false }
+            $k = "$($x.TenantId)|$res"; if ($script:MdeAsked[$k] -and ((Get-Date) - $script:MdeAsked[$k]).TotalMinutes -lt 10) { return $false }
+            try { [void](Get-AsoToken -Tenant $x -Resource $res); $false } catch { [string]$_.Exception.Message -match 'not been approved' } })
+    if (-not $n.Count) { return $null }
+    foreach ($x in $n) { $script:MdeAsked["$($x.TenantId)|$res"] = Get-Date }
+    @{ ok = $false; needsMdeConsent = $true; mode = $(if ($Write) { 'write' } else { 'read' }); tenantIds = @($n | ForEach-Object { $_.TenantId }); error = "Defender for Endpoint is not approved $(if ($Write) { 'for changes' } else { 'for reading' }) for: $(($n | ForEach-Object { $_.DisplayName }) -join ', ')" }
 }
 function New-AsoNeedMde($Tenants, [switch]$Write) {
     # indicators are written with the 'Enable changes' sign-in of the customer (Defender for Endpoint resource of the same app)
@@ -1312,8 +1326,10 @@ function Api-MdeImport($Body) {
     $imp = $script:MdeImports[[string]$Body.id]; if (-not $imp) { return New-AsoErr 'Pick the indicator file again (the upload expired).' }
     $dry = [bool]$Body.dry
     $need = Test-AsoNeedSignIn $t; if ($need.Count) { return New-AsoErr "Sign in first: $($need -join ', ')" }
+    $nr = New-AsoNeedMdeConsent $t; if ($nr) { return $nr }
     if (-not $dry) {
         $nw = New-AsoNeedMde $t -Write; if ($nw) { return $nw }
+        $nc = New-AsoNeedMdeConsent $t -Write; if ($nc) { return $nc }
         if (-not $Body.confirmed) { return New-AsoNeedConfirm "Import $(@($imp.Indicators).Count) Defender for Endpoint indicator(s) into $($t.Count) customer(s)? Existing indicators with the same value are updated; the previous values are saved so you can undo (Undo also deletes the new ones)." }
     }
     [void](Add-AsoWebJob -Name $(if ($dry) { 'Defender indicators preview' } else { 'Import Defender indicators' }) -Arguments @{ Tenants = @($t); Ind = @($imp.Indicators); Dry = $dry; Label = "Defender for Endpoint indicators$(if ($imp.Name) { ': ' + $imp.Name })" } -Script {
@@ -1779,15 +1795,16 @@ function Api-BreakGlassSetup($Body) {
     @{ ok = $true }
 }
 
-$script:InvUi = @(); $script:InvRun = @{}; $script:InvErr = @{}
+$script:InvUi = @(); $script:InvRun = @{}; $script:InvErr = @{}; $script:InvInfo = @{}
 function Api-TenantInventory($Body) {
     $t = @(Get-AsoTenantsFromBody $Body); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
     $section = [string]$Body.section; if ($section -notmatch '^[A-Za-z ]+$') { return New-AsoErr 'Unknown section.' }
     $need = Test-AsoNeedSignIn $t; if ($need.Count) { return New-AsoErr "Sign in first: $($need -join ', ')" }
     $skey = 'Inv' + ($section -replace ' ', ''); if ($script:AsoSectionScopes.ContainsKey($skey)) { $ns = New-AsoNeedScopes $t @($skey); if ($ns) { return $ns } }
     if (@(Get-AsoInventoryTypes | Where-Object { $_.section -eq $section -and [string]$_.transport -eq 'exo' }).Count) { $nx = New-AsoNeedExoSignIn $t; if ($nx) { return $nx } }
+    if (@(Get-AsoInventoryTypes | Where-Object { $_.section -eq $section -and [string]$_.transport -eq 'mde' }).Count) { $nm = New-AsoNeedMdeConsent $t; if ($nm) { return $nm } }
     $script:InvUi = @($script:InvUi | Where-Object { $_.section -ne $section })
-    $script:InvErr[$section] = @()
+    $script:InvErr[$section] = @(); $script:InvInfo[$section] = @()
     $run = [guid]::NewGuid().ToString('n'); $script:InvRun[$section] = $run   # only the newest read of a section fills the list (an older, slower read for other customers is dropped)
     [void](Add-AsoWebJob -Name "Read tenant: $section" -Arguments @{ Tenants = @($t); Section = $section; Run = $run } -Script {
             $types = @(Get-AsoInventoryTypes | Where-Object { $_.section -eq $AsoArgs.Section })
@@ -1799,6 +1816,8 @@ function Api-TenantInventory($Body) {
                         # Exchange Online / Defender for Office 365 custom policies and mail flow rules (Exchange admin API, Exchange / Purview sign-in); Microsoft's built-in and preset policies are never listed
                         $xd = Get-AsoCloneType ([string]$d.id)
                         try { $items = @(Get-AsoExoObjects $t $xd) } catch { $m = [string]$_.Exception.Message; if (-not (Get-AsoExoNotAvailable $m) -or $xd.Id -notin 'ExoSafeLinksPolicy', 'ExoSafeAttachmentPolicy') { [pscustomobject]@{ ReadError = "$($d.title) in $($t.DisplayName): $(Get-AsoErrText $_)" } }; continue }
+                        $nb = @($items | Where-Object { $_.IsDefault }).Count; $nl = @($items | Where-Object { -not $_.IsDefault }).Count
+                        [pscustomobject]@{ ReadInfo = "$($t.DisplayName): $($d.title) - $nl found$(if ($nb) { " ($nb built-in, not listed)" })" }   # shows what was read, so an empty tab can be checked against the admin center
                         foreach ($i in @($items | Where-Object { -not $_.IsDefault })) {
                             $rs = if ($xd.IsRule) { [string]$i.State } elseif ($i._rule) { "rule $([string]$i._rule.State)" } else { 'no rule' }
                             [pscustomobject]@{ Tenant = $t.DisplayName; TenantId = $t.TenantId; State = 'Present'; Type = $d.id; TypeTitle = [string]$d.title; Section = $AsoArgs.Section; Name = [string]$i.Name; CurrentId = [string]$i.Name; Detail = [string]$(if ($i.WhenChangedUTC) { ([datetime]$i.WhenChangedUTC).ToString('yyyy-MM-dd') } else { '' }); Info = $rs; Restore = 'recreate'; Risk = ''; Family = ''; Tier = '' }
@@ -1830,6 +1849,7 @@ function Api-TenantInventory($Body) {
             Stop-AsoDemo } -OnDone { param($s, $job)
             if ($job -and $script:InvRun[[string]$job.Arguments.Section] -ne [string]$job.Arguments.Run) { return 'Replaced by a newer read.' }
             $script:InvErr[[string]$job.Arguments.Section] = @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['ReadError'] } | ForEach-Object { [string]$_.ReadError })
+            $script:InvInfo[[string]$job.Arguments.Section] = @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['ReadInfo'] } | ForEach-Object { [string]$_.ReadInfo })
             $ui = New-Object System.Collections.Generic.List[object]
             foreach ($r in @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['CurrentId'] })) {
                 $u = Register-AsoRow $r 'inv'
