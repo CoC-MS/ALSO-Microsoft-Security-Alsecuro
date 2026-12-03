@@ -1033,4 +1033,13 @@ $m3Ok = $hxG.calls -ge 8 -and $hxG.network -ge 2 -and $hxG.errors4xx -ge 1 -and 
 Remove-Item function:Invoke-WebRequest, function:Start-Sleep; Set-Item function:Get-AsoToken -Value $hxTokOrig.ScriptBlock; $script:AsoHttpHandler = $hxOrigH
 Write-Host ("API audit H7/M1/M2/M3: 401 renews token once={0}; network error: GET retried, POST not={1}; throttled batch items re-sent together after one wait={2}; metrics without query/token={3}" -f $h7Ok, $m1Ok, $m2Ok, $m3Ok)
 if (-not ($h7Ok -and $m1Ok -and $m2Ok -and $m3Ok)) { Write-Host ("  API audit H7/M1/M2/M3 check FAILED: n=" + (($script:hxN.Keys | ForEach-Object { "$_=$($script:hxN[$_])" }) -join ',') + " sleep=$($script:hxSleep -join ',') tok=$($script:hxTok) g=$($hxG | ConvertTo-Json -Compress) m1b=$m1bErr") -ForegroundColor Red; $fail++ }
+# ---- API audit H5: one Purview token renewal at a time per sign-in (two real background jobs race for it) ----
+$h5s = Get-AsoAuthState; $h5s.Remove('H5Done'); $h5s.Remove('H5N')
+$h5sb = { Use-AsoRefreshLock 'Ipps|Ipps|h5test' { $s = Get-AsoAuthState; if (-not $s['H5Done']) { [Threading.Thread]::Sleep(1500); $s['H5N'] = 1 + [int]$s['H5N']; $s['H5Done'] = $true } } }
+$h5j = @(1, 2 | ForEach-Object { Start-AsoJob -Name "h5-$_" -Script $h5sb })
+$h5t0 = Get-Date; while (@($h5j | Where-Object { -not $_.Handle.IsCompleted }).Count -and ((Get-Date) - $h5t0).TotalSeconds -lt 120) { [Threading.Thread]::Sleep(200) }
+$h5Err = @($h5j | ForEach-Object { (Get-AsoJobState $_).Error } | Where-Object { $_ })
+$h5Ok = [int]$h5s['H5N'] -eq 1 -and -not $h5Err.Count -and (Get-Content (Join-Path $root 'src/Core/Auth.ps1') -Raw) -match 'Use-AsoRefreshLock "Ipps\|\$key"'
+Write-Host ("API audit H5: renewals under one lock={0} (renewals done={1}{2})" -f $h5Ok, [int]$h5s['H5N'], $(if ($h5Err.Count) { '; errors: ' + ($h5Err -join ' | ') }))
+if (-not $h5Ok) { Write-Host '  API audit H5 check FAILED' -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

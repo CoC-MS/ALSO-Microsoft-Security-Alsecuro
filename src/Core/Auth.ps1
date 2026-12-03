@@ -233,6 +233,13 @@ function ConvertTo-AsoScopeNames([string]$Scope) {
     @($Scope -split ' ' | ForEach-Object { $_ -replace '^https://graph\.microsoft\.com/', '' } | Where-Object { $_ -and $_ -notin 'openid', 'profile', 'offline_access', 'email', '.default' })
 }
 function Get-AsoRefreshLocks { $s = Get-AsoAuthState; if (-not $s.ContainsKey('RefreshLocks') -or $null -eq $s.RefreshLocks) { $s.RefreshLocks = [hashtable]::Synchronized(@{}) }; $s.RefreshLocks }
+function Use-AsoRefreshLock([string]$Key, [scriptblock]$Script) {
+    <# Runs $Script while holding the per-key renewal lock (shared by every job through the auth state); returns its output. #>
+    $locks = Get-AsoRefreshLocks; $lk = $locks[$Key]
+    if (-not $lk) { [System.Threading.Monitor]::Enter($locks.SyncRoot); try { $lk = $locks[$Key]; if (-not $lk) { $lk = New-Object object; $locks[$Key] = $lk } } finally { [System.Threading.Monitor]::Exit($locks.SyncRoot) } }
+    $taken = $false
+    try { [System.Threading.Monitor]::Enter($lk, [ref]$taken); & $Script } finally { if ($taken) { [System.Threading.Monitor]::Exit($lk) } }
+}
 function Get-AsoBlocked { $s = Get-AsoAuthState; if (-not $s.ContainsKey('Blocked') -or $null -eq $s.Blocked) { $s.Blocked = [hashtable]::Synchronized(@{}) }; $s.Blocked }
 function Test-AsoTenantBlocked($Tenant, [int]$Minutes = 30) {
     <# a customer refused the partner sign-in (MFA / Conditional Access of the customer): background polls leave it alone for a while instead of retrying every 90 s #>
@@ -766,7 +773,11 @@ function Get-AsoIppsToken($Tenant, [ValidateSet('ipps', 'exo')][string]$Resource
     $state = Get-AsoAuthState; $tid = ([string]$Tenant.TenantId).ToLowerInvariant()
     $c = $state.Tokens["Ipps|$tid|$Resource"]; if ($c -and $c.Expires -gt (Get-Date).AddMinutes(20)) { return @{ AccessToken = $c.AccessToken; Expires = $c.Expires } }
     $key = Get-AsoIppsSessionKey $Tenant; if (-not $key) { return $null }
-    $sess = $state.Sessions[$key]
+    # one renewal per Purview sign-in at a time: Microsoft rotates the refresh token, and two renewals with the same old one
+    # (parallel jobs, or many GDAP customers on ONE partner sign-in) can make the sign-in invalid
+    Use-AsoRefreshLock "Ipps|$key" {
+    $c = $state.Tokens["Ipps|$tid|$Resource"]; if ($c -and $c.Expires -gt (Get-Date).AddMinutes(20)) { return @{ AccessToken = $c.AccessToken; Expires = $c.Expires } }
+    $sess = $state.Sessions[$key]; if (-not $sess) { return $null }
     $scope = if ($Resource -eq 'exo') { 'https://outlook.office365.com/.default' } else { $script:AsoIppsScope }
     $ProgressPreference = 'SilentlyContinue'
     try { $r = Invoke-RestMethod -TimeoutSec 30 -Method Post -Uri "https://login.microsoftonline.com/$tid/oauth2/v2.0/token" -Body @{ client_id = $script:AsoIppsClient; grant_type = 'refresh_token'; refresh_token = $sess.RefreshToken; scope = "$scope offline_access" } }
@@ -781,6 +792,7 @@ function Get-AsoIppsToken($Tenant, [ValidateSet('ipps', 'exo')][string]$Resource
     if ($r.refresh_token -and $r.refresh_token -ne $sess.RefreshToken) { $sess.RefreshToken = $r.refresh_token; Save-AsoTokenCache }
     $e = (Get-Date).AddSeconds([int]$r.expires_in - 120); $state.Tokens["Ipps|$tid|$Resource"] = @{ AccessToken = $r.access_token; Expires = $e }
     @{ AccessToken = $r.access_token; Expires = $e }
+    }
 }
 function Get-AsoArmFallbackSession($Tenant) {
     # Azure READ access without a second sign-in: when Azure and Graph use the same (ALSecuro Assessment) app, the remembered read-only customer sign-in can be redeemed for Azure Resource Manager too.
