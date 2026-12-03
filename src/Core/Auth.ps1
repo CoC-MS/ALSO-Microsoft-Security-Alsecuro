@@ -1,6 +1,7 @@
 # Interactive sign-in (OAuth2 auth-code + PKCE, loopback redirect, system browser).
 # - No web server is exposed: a one-shot listener on 127.0.0.1 receives the sign-in redirect and closes.
-# - Access/refresh tokens live ONLY in memory (never written to disk) and die with the process.
+# - Access tokens live only in memory. Refresh tokens of read-only Graph and Exchange/Purview sessions are, on Windows and when
+#   'remember sign-ins' is on, saved encrypted with DPAPI for this Windows user (Save-AsoTokenCache); write and Azure sessions never are.
 # - Supports direct customer sign-in and partner (GDAP) sign-in that reaches many customer tenants.
 
 $script:AsoClients = @{
