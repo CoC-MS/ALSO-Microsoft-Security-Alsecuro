@@ -17,7 +17,7 @@ Everything you set up is remembered when you close and re-open the window (selec
 
 | | |
 |---|---|
-| **Dashboard** | One wide page: critical and high Defender alerts first, then findings sorted critical → high, then every customer sorted by risk (score, critical/high, alerts, apps with owners, tenant-setting drift, MFA, Azure, freshness). Updates itself. |
+| **Dashboard** | Customizable **Security Assessment** console with a collapsible navigation tree: **Overview** (connection status, headline counters, combined **Microsoft 365** & **Azure** posture score cards with transparent component scores & info popovers, and **Priority actions**), **Microsoft 365** (2×2 security pillars — Identity, Devices, Data, Applications — expanding into numbered collapsible sub-category groups), **Azure** (segmented **ALSO Azure baseline findings** and **Microsoft Defender for Cloud recommendations**, severity chips, category-by-severity summary matrix, multi-facet AND filters for category / severity / subscription / resource type / recommendation or control ID / search, paged sortable findings table with remembered column visibility, and local **CSV** & **Excel (.xlsx)** export with formula-injection guard), plus a shared right-hand **Details side panel** (Copy Resource ID, Previous / Next, Esc, Microsoft Learn docs). Everything is driven by `config/dashboard-cards.json` and `config/report-categories.json` with a live-preview **Card catalogue** (+ Add card, remove, drag-and-drop reorder, Small / Medium / Wide resize, custom card creator, reset to default). |
 | **Customer picker** | The "N customers selected" button in the header opens a list on any page; Clone & Backup also shows the customers directly. |
 | **Customers** | Sign-in state per customer. **Re-authenticate** button for direct customers whose sign-in expired (GDAP customers use your partner sign-in and never need it). |
 | **Assessment** | One score per customer from tenant-wide settings (incl. SPF/DMARC/DKIM), enterprise apps and permissions, who owns which apps, admin roles, MFA methods, inactive users/guests, sites and groups, devices, Conditional Access, licences and Defender alerts. Azure is checked automatically for customers that have subscriptions (skipped for those that do not) using the Azure REST APIs only - Azure Resource Graph and Azure Resource Manager, no PowerShell modules; the full 47-control script baseline runs with the deep scan. |
@@ -120,22 +120,54 @@ Add or remove repositories in `config/app.json` → `policySources`.
 
 ```
 Start.cmd / Start-ALSecuro.ps1   launcher
-src/Core         auth, store, jobs, demo transport
+src/Core         auth, store, jobs, demo transport, posture score engine (Posture.ps1), CSV/XLSX exporter (Export.ps1), category rules (Categories.ps1)
 src/Server       local web server and JSON API
-src/Web          the user interface (plain HTML/CSS/JS)
+src/Web          the user interface (plain HTML/CSS/JS: index.html, app.css, app.js, dashboard.js)
 src/Assessments  read-only assessments
 src/Packages     licence detection, policy packages, remediation plan
 src/Clone        snapshot / compare / apply / undo engine
 src/Integrations policy sync, Azure baseline, Purview
 vendor/azure     Azure audit / remediation / rollback scripts
 vendor/zerotrust PowerShell modules shipped with the tool (Exchange Online, Az ...), reused by the Purview toolkit and the Azure audit
-config           thresholds, licence map, package map, remediation map
+config           thresholds, licence map, package map, remediation map, dashboard-cards.json, report-categories.json, finding-docs.json
 tests            Test-Offline.ps1, Test-Packages.ps1
 ```
+
+## Security posture score calculation
+
+Combined posture scores are computed in one function (`Get-AsoPostureScore` in `src/Core/Posture.ps1`) with all weights, finding penalties, thresholds and user-facing info popover texts stored in `config/dashboard-cards.json` (`posture`):
+
+- **Microsoft 365 posture**: equal weight (`50% / 50%` by default) of **ALSecuro Score M365** (`max(0, 100 - (8 × Critical + 3 × High + 1 × Medium + 0.25 × Low))` across Microsoft 365 findings) and **Microsoft Secure Score** (Microsoft Graph `current / max` as a percentage).
+- **Azure posture**: equal weight (`50% / 50%` by default) of **ALSecuro Score Cloud** (same finding-weight formula on failing ALSO Azure baseline controls) and **Microsoft Defender for Cloud Secure Score** (single subscription percentage, or `sum(current) / sum(max) × 100` across multiple active subscriptions). When Defender for Cloud is not enabled or reports no score, **ALSecuro Score Cloud** is used alone (`100%`) and explicitly noted next to the score.
+- **Missing data & multi-customer averaging**: a missing source is shown as `n/a` (never `0`) with its reason. Across multiple customers, averages include only customers with data and display `N of M customers with data`. Component scores are always shown alongside the combined score, and every score has an info (`i`) popover explaining the source, formula, weights and refresh time.
+
+## How to add a dashboard card (no JS changes)
+
+1. Ensure the metric property exists on each customer row returned by `Api-Dashboard` in `src/Server/Api.ps1` (and optionally add a matching drill definition in `Get-AsoDrillDefs`).
+2. Add an entry to `tiles` in `config/report-categories.json` (or `overviewCards` in `config/dashboard-cards.json`):
+
+```json
+{
+  "key": "myNewMetric",
+  "label": "My new security metric",
+  "field": "myNewMetric",
+  "agg": "sum",
+  "sev": "warn",
+  "cat": "M365",
+  "sub": "Identity",
+  "drill": "myNewMetric",
+  "description": "Short explanation shown in the card catalogue.",
+  "defaultHidden": false
+}
+```
+
+Reload ALSecuro: the card appears automatically in the **Card catalogue** (marked `New`) with a live preview value, drag-and-drop ordering, size controls (`Small` / `Medium` / `Wide`), and click drill-down — no JavaScript edits needed.
 
 ## Known limits
 
 - Azure **remediation and rollback** need `lib\*.ps1`, `handlers\RemediationHandlers.ps1` and `config\remediation.json` next to the scripts in `vendor/azure/`. The audit works without them.
+- Defender for Cloud recommendations have no custom-script area; ALSecuro derives their Azure category and resource type from `AffectedResources` (ARM resource IDs) first and falls back to keyword matching on the recommendation title via `mdcCategoryRules` in `config/report-categories.json`.
+- Filtered Azure findings export writes UTF-8 CSV (with BOM) and a pure-PowerShell OpenXML `.xlsx` workbook (zero external modules). Every cell starting with `=`, `+`, `-`, `@`, tab or CR is prefixed with `'` to guard against spreadsheet formula injection.
 - Sign-in activity needs Entra ID P1/P2, PIM data and Identity Protection (risky users) need P2/Governance, Intune data needs Intune; the Exchange and Purview reports need the Purview / Exchange sign-in, Defender indicators need the ALSecuro apps (version 6); sections degrade with a note. Inbox rules are scanned for the first 100 user mailboxes per customer (`thresholds.inboxRuleScanMax`), guest memberships for the first 1,500 guests.
 - Remembered sign-ins use Windows DPAPI; on other operating systems sign-ins stay in memory only.
 - Tested against a fake Graph and the real policy content (`tests/`) and by driving the UI in a browser. **Not yet verified against live tenants on Windows**: treat first use as a smoke test.
@@ -145,6 +177,6 @@ tests            Test-Offline.ps1, Test-Packages.ps1
 Policy packages come from the CoC-MS ALSO repositories. See `LICENSE`.
 
 
-**Dashboard and reports in two sections.** The Dashboard and the customer reports are grouped as **Microsoft 365** (Identity, Devices, Apps, Data) and **Azure** (sub-categories by area), with filters for category, sub-category and customer. The top strip "Security posture across your customers" holds four score cards: Microsoft Secure Score, Cloud Secure Score (Defender for Cloud), ALSecuro Score M365 and ALSecuro Score Cloud (custom Azure script). Findings and alerts are shown per category in a "findings and alerts" block: Microsoft 365 (Critical, High, High alerts) and Azure (custom baseline findings, Defender for Cloud recommendations, Defender for Cloud alerts). Every card opens its list; the list has sub-category buttons that filter it. Azure custom-script findings are placed in Compute / Networking / Storage / Key Vault / Databases by the script's area (`areaRules`) or, where an area spans several services, by control id (`controlRules`) in `config/report-categories.json`. Devices include encryption per OS and devices not updated (behind the newest OS version in the same customer) next to the Intune and vulnerability data. The grouping lives in `config/report-categories.json` - move a result, an area, a control or a tile to another category there; no re-assessment is needed. A tile with `"defaultHidden": true` is off until a user ticks it in "Customize dashboard boxes".
+**Dashboard and reports in two sections.** The Dashboard uses a collapsible **Security Assessment** tree (`Overview`, `Microsoft 365` with Identity / Devices / Data / Applications pillars and numbered collapsible groups, `Azure` with Identity & Access / Compute / Network / Storage & Data / Governance & Compliance / Defender for Cloud, `Security Alerts` combining Defender XDR and Defender for Cloud alerts, and `Reports & History` combining customer reports with existing `.history.json` trends and restore-point remediation progress). Azure custom-script findings are placed into the 6 Azure categories by `controlRules` and `areaRules`, and Defender for Cloud recommendations by `mdcCategoryRules` in `config/report-categories.json`.
 
-**Alerts** can be filtered like the Defender portal: customer, status, severity, service source, detection source, category, classification, determination, assigned to, tags, impacted asset, incident ID and time range, with removable filter chips, presets and CSV export.
+**Alerts** can be filtered like the Defender portal: customer, status, severity, service source (Microsoft Defender XDR and Microsoft Defender for Cloud), detection source, category, classification, determination, assigned to, tags, impacted asset, incident ID and time range, with removable filter chips, presets and CSV export.

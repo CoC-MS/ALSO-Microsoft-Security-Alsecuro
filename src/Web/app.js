@@ -296,6 +296,7 @@ function makeTable(o) {
 
 /* ---------- chrome ---------- */
 function buildNav() {
+  if (window.AsoDash && window.AsoDash.buildNav) { window.AsoDash.buildNav(); return; }
   var nav = $('#nav'); nav.textContent = '';
   var GRP = { home: 'Overview', customers: 'Customers', alerts: 'Monitoring', packages: 'Changes' };
   PAGES.forEach(function (p) { if (GRP[p[0]]) { nav.appendChild(el('div', { class: 'navgrp', 'aria-hidden': 'true', text: GRP[p[0]] })); } var a = el('a', { href: '#' + p[0], 'data-p': p[0], title: p[1] }); a.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true">' + (NAVICON[p[0]] || '') + '</svg>'; a.appendChild(el('span', { text: p[1] })); if (p[0] === 'settings') { a.classList.add('navlow'); } nav.appendChild(a); });   // Settings + Security info sit at the bottom of the menu
@@ -320,7 +321,7 @@ function updateChrome() {
   running.forEach(function (j) { var isSign = /sign-in|Enable changes|More permissions|Re-authenticate|Grant access/i.test(j.name); var kids = [el('b', {}, [el('span', { class: 'spin' }), document.createTextNode(j.name)]), el('span', { class: 'muted', text: isSign && s.signin ? 'Waiting for you to sign in in the browser window (' + (s.signin.step || 'sign-in') + ').' : (pr.text || 'working...') })]; if (isSign) { if (s.signin && s.signin.url) { kids.push(signinAgainBtn(s.signin)); } kids.push(btn('Cancel sign-in', 'sm', function () { api('POST', 'signin/cancel', {}); toast('Sign-in cancelled.'); })); } tray.appendChild(el('div', { class: 'job' }, kids)); });
   if (s.queue && /^(Running|Queued)/.test(s.queue)) { tray.appendChild(el('div', { class: 'job' }, [el('b', { text: 'Console queue' }), el('span', { class: 'muted', text: s.queue })])); } }
   try { msgFromJobs(s.jobs); msgBadge(); } catch (e) { }
-  var al = S.cache.alertsHigh; $$nav('alerts', al ? 'Alerts (' + al + ')' : 'Alerts');
+  var al = S.cache.alertsHigh; $$nav('alerts', al ? 'Security Alerts (' + al + ')' : 'Security Alerts');
 }
 function $$nav(p, label) { var a = $('#nav a[data-p="' + p + '"] span'); if (a) { a.textContent = label; } }
 function themeIcon(t) { var b = $('#themebtn'); b.innerHTML = t === 'dark' ? '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11z"/></svg>' : '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></svg>'; var l = t === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'; b.title = l; b.setAttribute('aria-label', l); }
@@ -359,11 +360,16 @@ function poll() {
 /* ---------- pages ---------- */
 var view = {};
 function show(p) {
+  if (window.AsoDash && window.AsoDash.closeFindingPanel) { window.AsoDash.closeFindingPanel(); }
   var hq = ''; if (p && p.indexOf('?') > 0) { hq = p.slice(p.indexOf('?') + 1); p = p.slice(0, p.indexOf('?')); }   // e.g. #packages?fix=azure&t=<tenant id> from a report
   if (!PAGES.some(function (x) { return x[0] === p; })) { p = 'home'; }
-  if (hq) { setTimeout(function () { openFromHash(p, hq); }, 0); try { history.replaceState(null, '', '#' + p); } catch (e) { } }
+  if (hq) {
+    if (window.AsoDash && window.AsoDash.handleHashParams) { window.AsoDash.handleHashParams(p, hq); }
+    setTimeout(function () { openFromHash(p, hq); }, 0); try { history.replaceState(null, '', '#' + p); } catch (e) { }
+  }
   S.page = p; saveUi({ page: p }); S.pageTitle = (PAGES.filter(function (x) { return x[0] === p; })[0] || [0, 'Home'])[1] + ' - ALSecuro'; if (p === 'alerts') { S.unseenAlerts = 0; } setAlertTitle();   // each browser tab says what it shows
-  Array.prototype.forEach.call(document.querySelectorAll('#nav a'), function (a) { a.classList.toggle('on', a.getAttribute('data-p') === p); });
+  if (window.AsoDash && window.AsoDash.syncNavActive) { window.AsoDash.syncNavActive(); }
+  else { Array.prototype.forEach.call(document.querySelectorAll('#nav a'), function (a) { a.classList.toggle('on', a.getAttribute('data-p') === p); }); }
   var main = $('#main'); main.textContent = ''; view = {}; S.cache.custSig = null; S.cache.repSig = null; S.cache.dsSig = null; S.cache.dsel2 = null; S.cache.cselSig = null; (pageBuilders[p] || pageBuilders.home)(main); refreshPage();
   if (S.autoAlerts) { clearInterval(S.autoAlerts); S.autoAlerts = null; }
 }
@@ -1291,6 +1297,7 @@ function renderAzureDashboard(sec, cat, r, rows, tids, TL, L, D, sum) {
   sec.appendChild(attnWrap);
 }
 function drawDashboard() {
+  if (window.AsoDash && window.AsoDash.drawDashboard) { window.AsoDash.drawDashboard(); return; }
   try { drawDashboardInner(); } catch (e) { if (view.dsections) { view.dsections.textContent = ''; view.dsections.appendChild(note('The dashboard could not be drawn: ' + (e && e.message ? e.message : e) + ' - press Reset filters, or Customize dashboard boxes > Reset to default.', 'warn')); } if (window.console) { console.error(e); } try { logMessage('error', 'Dashboard', 'Dashboard could not be drawn', String(e && e.message ? e.message : e)); } catch (x) { } }
 }
 function drawDashboardInner() {
@@ -1415,6 +1422,7 @@ var pageBuilders = {
     m.appendChild(note('Direct customers that need a new sign-in show a Re-authenticate button. GDAP customers never need one - they use your partner sign-in.'));
   },
   dashboard: function (m) {
+    if (window.AsoDash && window.AsoDash.buildDashboardPage) { window.AsoDash.buildDashboardPage(m); return; }
     var head = el('div', { class: 'dashhead' }, [heading('OVERVIEW', 'Security posture across your customers', null), el('div', { class: 'toolbar' }, [btn('Refresh now', 'primary', function () { act('assess', { all: true, skipSignedOut: true, limitToGranted: true }).then(function (r) { if (r && r.ok !== false && !r.message) { toast('Refreshing all signed-in customers in the background - nothing opens, the dashboard updates by itself.'); } }); }), btn('Printable report', '', function () { var w = null; try { w = window.open('about:blank', '_blank'); } catch (e) { w = null; } toast('Building the printable report in the background...'); api('POST', 'dashboard', {}).then(awaitAsync).then(function (r) { if (r && r.ok !== false && r.url) { if (w) { w.location = r.url; } else { location.href = r.url; } } else { try { w.close(); } catch (e) { } toast((r && r.error) || 'The printable report could not be built.', true); } }); }), btn('Reports folder', '', function () { api('POST', 'openfolder', { what: 'reports' }).then(handle); })])]);
     m.appendChild(head);
     m.appendChild(el('h2', { class: 'opsh', text: 'Needs attention' })); view.dops = el('div', { class: 'opsstrip' }); m.appendChild(view.dops); view.dopsSig = null; drawOpsStrip();
@@ -1457,6 +1465,7 @@ var pageBuilders = {
     m.appendChild(view.rep.el);
     view.repbar = el('div', { class: 'toolbar' }); m.appendChild(view.repbar);
     view.repframe = el('iframe', { class: 'iframe tall', title: 'Customer report', sandbox: 'allow-scripts allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals allow-top-navigation-by-user-activation' });   /* the report runs without access to the console's API */ view.repbox = el('div', { class: 'card flush', style: 'display:none' }, [view.repframe]); m.appendChild(view.repbox);
+    if (window.AsoDash && window.AsoDash.enhanceReportsPage) { window.AsoDash.enhanceReportsPage(m); }
   },
   docs: function (m) {
     m.appendChild(heading('DOCUMENTATION', 'Document customer configuration', 'Create a complete, setting-level document of what is configured in a customer tenant.'));
@@ -1583,7 +1592,8 @@ var pageRefresh = {
       if (!view.dtiles || !r) { return; }
       if (view.dlast && view.dfilter && (view.dfilter.querySelector('details[open]') || view.dfilter.contains(document.activeElement))) { return; }   // the user is choosing a filter: redraw on the next refresh
       if (view.dlast && view.dlast.generatedUtc && view.dlast.generatedUtc === r.generatedUtc && view.dsections && view.dsections.childNodes.length) { return; }   // same data: no redraw (keeps the screen and filters stable)
-      view.dlast = r; view.dstamp.textContent = 'Updated ' + (r.generatedUtc ? new Date(r.generatedUtc).toLocaleTimeString() : r.generated) + ' - data refreshes in the background every ' + r.refreshHours + ' h, Defender alerts every ~90 s.';
+      view.dlast = r;
+      if (view.dstamp) { view.dstamp.textContent = 'Updated ' + (r.generatedUtc ? new Date(r.generatedUtc).toLocaleTimeString() : r.generated) + ' - data refreshes in the background every ' + r.refreshHours + ' h, Defender alerts every ~90 s.'; }
       drawDashboard();
     });
   },
@@ -1703,6 +1713,24 @@ function driftDetail(r) {
 }
 
 /* ---------- boot ---------- */
+if (window.AsoDash && window.AsoDash.init) {
+  window.AsoDash.init({
+    $: $, el: el, btn: btn, note: note, card: card, heading: heading, api: api, act: act, toast: toast, modal: modal,
+    makeTable: makeTable, facetPicker: facetPicker, singlePicker: singlePicker, badgeClass: badgeClass, fmtLocal: fmtLocal,
+    ageText: ageText, reportCell: reportCell, openReport: openReport, dashDetail: dashDetail, dashAction: dashAction,
+    dashOpen: dashOpen, dashLayout: dashLayout, saveUi: saveUi, flushUi: flushUi, customerRows: customerRows, withStatus: withStatus,
+    isStaleRow: isStaleRow, jobBad: jobBad, setCustFilter: setCustFilter, S: S, getView: function () { return view; },
+    show: show, refreshPage: refreshPage, alertPretty: alertPretty, PAGES: PAGES, NAVICON: NAVICON,
+    openPrintableDashboard: function () {
+      var w = null; try { w = window.open('about:blank', '_blank'); } catch (e) { w = null; }
+      toast('Building the printable report in the background...');
+      api('POST', 'dashboard', {}).then(awaitAsync).then(function (r) {
+        if (r && r.ok !== false && r.url) { if (w) { w.location = r.url; } else { location.href = r.url; } }
+        else { try { if (w) { w.close(); } } catch (e) { } toast((r && r.error) || 'The printable report could not be built.', true); }
+      });
+    }
+  });
+}
 buildNav();
 themeIcon(document.documentElement.getAttribute('data-theme'));
 $('#themebtn').onclick = function () { setTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'); };
@@ -1711,6 +1739,7 @@ window.addEventListener('hashchange', function () { show(location.hash.replace('
 setInterval(function () { if (S.page === 'dashboard' || S.page === 'alerts') { refreshPage(); } }, 30000);
 Promise.all([api('GET', 'state'), api('GET', 'uistate')]).then(function (rs) {
   var r = rs[0]; S.state = r; S.ui = (rs[1] && rs[1].state) || {};
+  buildNav();
   (r.jobs || []).forEach(function (j) { S.seen[j.id] = true; }); if (r.alertSeq !== undefined) { S.alertSeq = r.alertSeq; }
   (S.ui.selected || []).forEach(function (i) { S.selected[i] = true; });
   var start = location.hash.replace('#', '') || ((r.customers || []).length ? S.ui.page : '') || 'home';

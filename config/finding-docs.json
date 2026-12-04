@@ -1,0 +1,424 @@
+{
+  "_comment": "Microsoft documentation links (HTTPS learn.microsoft.com only) and plain-language 'why this matters' context keyed by control id, result id, or keyword pattern. No outbound calls are made from the list view.",
+  "controls": {
+    "IAM-01": {
+      "why": "Too many subscription Owners increases the blast radius of a compromised account and makes privilege governance difficult; too few risks lockout.",
+      "docs": [
+        { "label": "Azure RBAC best practices", "url": "https://learn.microsoft.com/azure/role-based-access-control/best-practices" }
+      ]
+    },
+    "IAM-02": {
+      "why": "Custom RBAC roles with wildcard permissions effectively grant Owner-level control and bypass least privilege.",
+      "docs": [
+        { "label": "Azure custom roles", "url": "https://learn.microsoft.com/azure/role-based-access-control/custom-roles" }
+      ]
+    },
+    "IAM-03": {
+      "why": "External guest accounts holding Owner or Contributor privileges bypass internal lifecycle controls and expand supply-chain risk.",
+      "docs": [
+        { "label": "Manage external guest users in Entra ID", "url": "https://learn.microsoft.com/entra/external-id/what-is-b2b" }
+      ]
+    },
+    "IAM-04": {
+      "why": "Azure RBAC for Key Vault provides granular per-secret/key permissions, PIM support and unified audit logs compared to legacy vault access policies.",
+      "docs": [
+        { "label": "Provide access to Key Vault with Azure RBAC", "url": "https://learn.microsoft.com/azure/key-vault/general/rbac-guide" }
+      ]
+    },
+    "IAM-05": {
+      "why": "Standing permanent Owner/Contributor assignments stay active 24/7; PIM just-in-time activation drastically shrinks the window of exposure.",
+      "docs": [
+        { "label": "Privileged Identity Management for Azure resources", "url": "https://learn.microsoft.com/entra/id-governance/privileged-identity-management/pim-resource-roles-assign-roles" }
+      ]
+    },
+    "IAM-06": {
+      "why": "Privileged Azure accounts without MFA are the primary target of credential stuffing and phishing attacks.",
+      "docs": [
+        { "label": "Require MFA for Azure management", "url": "https://learn.microsoft.com/entra/identity/conditional-access/howto-conditional-access-policy-azure-management" }
+      ]
+    },
+    "IAM-07": {
+      "why": "Legacy Classic Administrator roles bypass modern Azure RBAC, PIM and Conditional Access controls.",
+      "docs": [
+        { "label": "Azure classic subscription administrators", "url": "https://learn.microsoft.com/azure/role-based-access-control/classic-administrators" }
+      ]
+    },
+    "CMP-01": {
+      "why": "Directly attached public IPs expose VM management and application ports to automated internet scanning and brute-force attacks.",
+      "docs": [
+        { "label": "Azure Bastion for secure VM access", "url": "https://learn.microsoft.com/azure/bastion/bastion-overview" }
+      ]
+    },
+    "CMP-02": {
+      "why": "Allowing public network access to managed disks permits direct export/import over the public internet if SAS URLs leak.",
+      "docs": [
+        { "label": "Restrict import/export access on managed disks", "url": "https://learn.microsoft.com/azure/virtual-machines/disks-enable-private-links-for-import-export-portal" }
+      ]
+    },
+    "CMP-03": {
+      "why": "Managed identities eliminate hard-coded credentials and keys in VM workloads when authenticating to Azure services.",
+      "docs": [
+        { "label": "Managed identities for Azure resources", "url": "https://learn.microsoft.com/entra/identity/managed-identities-azure-resources/overview" }
+      ]
+    },
+    "CMP-04": {
+      "why": "Allowing plain HTTP exposes session tokens, credentials and customer data to interception in transit.",
+      "docs": [
+        { "label": "Enforce HTTPS in Azure App Service", "url": "https://learn.microsoft.com/azure/app-service/configure-ssl-bindings#enforce-https" }
+      ]
+    },
+    "CMP-05": {
+      "why": "TLS versions below 1.2 and unencrypted FTP have known cryptographic weaknesses and expose deployment credentials.",
+      "docs": [
+        { "label": "Enforce TLS versions in Azure App Service", "url": "https://learn.microsoft.com/azure/app-service/configure-ssl-bindings#enforce-tls-versions" }
+      ]
+    },
+    "CMP-06": {
+      "why": "Encryption at rest protects VM disk data from unauthorized physical or snapshot access.",
+      "docs": [
+        { "label": "Overview of managed disk encryption options", "url": "https://learn.microsoft.com/azure/virtual-machines/disk-encryption-overview" }
+      ]
+    },
+    "CMP-07": {
+      "why": "Encryption at Host encrypts temporary disks, OS/data disk caches and data flowing between VM host and Azure Storage.",
+      "docs": [
+        { "label": "Encryption at host - end-to-end encryption for VM data", "url": "https://learn.microsoft.com/azure/virtual-machines/disks-enable-host-based-encryption-portal" }
+      ]
+    },
+    "CMP-08": {
+      "why": "Shared registry admin accounts cannot be audited per user and public registries risk unauthorized image pulls or supply-chain tampering.",
+      "docs": [
+        { "label": "Azure Container Registry authentication best practices", "url": "https://learn.microsoft.com/azure/container-registry/container-registry-authentication" }
+      ]
+    },
+    "NET-01": {
+      "why": "Inbound internet rules for SSH, RDP, WinRM or database ports are actively scanned and exploited within minutes of exposure.",
+      "docs": [
+        { "label": "Azure Network Security Groups overview", "url": "https://learn.microsoft.com/azure/virtual-network/network-security-groups-overview" }
+      ]
+    },
+    "NET-02": {
+      "why": "Subnets without an NSG have no Layer-4 filtering boundary to limit lateral movement inside the virtual network.",
+      "docs": [
+        { "label": "Filter network traffic with NSGs", "url": "https://learn.microsoft.com/azure/virtual-network/manage-network-security-group" }
+      ]
+    },
+    "NET-03": {
+      "why": "Requiring HTTPS and TLS 1.2 prevents downgrade attacks and protects storage traffic in transit.",
+      "docs": [
+        { "label": "Require secure transfer for Azure Storage", "url": "https://learn.microsoft.com/azure/storage/common/storage-require-secure-transfer" }
+      ]
+    },
+    "NET-04": {
+      "why": "Anonymous public blob access is a frequent cause of accidental data leaks when container permissions are misconfigured.",
+      "docs": [
+        { "label": "Prevent anonymous public read access to blob data", "url": "https://learn.microsoft.com/azure/storage/blobs/anonymous-read-access-prevent" }
+      ]
+    },
+    "NET-05": {
+      "why": "Restricting public network access ensures storage accounts are only reachable from approved virtual networks or private endpoints.",
+      "docs": [
+        { "label": "Configure Azure Storage firewalls and virtual networks", "url": "https://learn.microsoft.com/azure/storage/common/storage-network-security" }
+      ]
+    },
+    "NET-06": {
+      "why": "Open SQL firewall rules (0.0.0.0/0) and older TLS expose customer databases directly to the internet.",
+      "docs": [
+        { "label": "Azure SQL Database network access controls", "url": "https://learn.microsoft.com/azure/azure-sql/database/network-access-controls-overview" }
+      ]
+    },
+    "NET-07": {
+      "why": "Shared Key authorization grants full account-level access with static keys and bypasses Entra ID RBAC and Conditional Access.",
+      "docs": [
+        { "label": "Prevent Shared Key authorization for Azure Storage", "url": "https://learn.microsoft.com/azure/storage/common/shared-key-authorization-prevent" }
+      ]
+    },
+    "NET-08": {
+      "why": "Orphaned, Basic SKU or unapproved public IPs enlarge the external attack surface and incur unnecessary risk.",
+      "docs": [
+        { "label": "Public IP addresses in Azure", "url": "https://learn.microsoft.com/azure/virtual-network/ip-services/public-ip-addresses" }
+      ]
+    },
+    "LOG-01": {
+      "why": "Azure retains Activity Log events for only 90 days unless exported; long-term export is essential for forensics and compliance.",
+      "docs": [
+        { "label": "Azure Activity Log diagnostic settings", "url": "https://learn.microsoft.com/azure/azure-monitor/essentials/activity-log" }
+      ]
+    },
+    "LOG-02": {
+      "why": "Without Key Vault AuditEvent logs, unauthorized secret reads or key deletions cannot be detected or investigated.",
+      "docs": [
+        { "label": "Enable Key Vault logging", "url": "https://learn.microsoft.com/azure/key-vault/general/howto-logging" }
+      ]
+    },
+    "LOG-03": {
+      "why": "VNet Flow Logs record IP traffic metadata needed to investigate network intrusions and data exfiltration.",
+      "docs": [
+        { "label": "Virtual network flow logs overview", "url": "https://learn.microsoft.com/azure/network-watcher/vnet-flow-logs-overview" }
+      ]
+    },
+    "LOG-04": {
+      "why": "Short log retention leaves security teams blind during incident investigations that often span several months.",
+      "docs": [
+        { "label": "Configure data retention in Azure Monitor Logs", "url": "https://learn.microsoft.com/azure/azure-monitor/logs/data-retention-configure" }
+      ]
+    },
+    "LOG-05": {
+      "why": "Activity Log alerts notify administrators immediately when critical security controls, NSGs, policies or Key Vaults are changed or deleted.",
+      "docs": [
+        { "label": "Create Activity Log alerts", "url": "https://learn.microsoft.com/azure/azure-monitor/alerts/alerts-activity-log" }
+      ]
+    },
+    "RES-01": {
+      "why": "Purge protection stops an attacker or accidental deletion from permanently destroying keys and secrets during the retention period.",
+      "docs": [
+        { "label": "Azure Key Vault soft-delete and purge protection", "url": "https://learn.microsoft.com/azure/key-vault/general/soft-delete-overview" }
+      ]
+    },
+    "RES-02": {
+      "why": "Blob soft delete allows recovery of deleted or overwritten storage objects after ransomware or human error.",
+      "docs": [
+        { "label": "Soft delete for blobs", "url": "https://learn.microsoft.com/azure/storage/blobs/soft-delete-blob-overview" }
+      ]
+    },
+    "RES-03": {
+      "why": "Zone- or geo-redundant storage protects business data against single datacenter or regional outages.",
+      "docs": [
+        { "label": "Azure Storage redundancy", "url": "https://learn.microsoft.com/azure/storage/common/storage-redundancy" }
+      ]
+    },
+    "RES-04": {
+      "why": "Unbacked-up virtual machines cannot be recovered after ransomware, corruption or accidental deletion.",
+      "docs": [
+        { "label": "Back up Azure VMs with Azure Backup", "url": "https://learn.microsoft.com/azure/backup/backup-azure-arm-vms-prepare" }
+      ]
+    },
+    "RES-05": {
+      "why": "CanNotDelete locks prevent accidental or malicious deletion of critical infrastructure such as Key Vaults, SQL servers and VNets.",
+      "docs": [
+        { "label": "Lock your Azure resources", "url": "https://learn.microsoft.com/azure/azure-resource-manager/management/lock-resources" }
+      ]
+    },
+    "RES-06": {
+      "why": "Soft delete and network restrictions protect Key Vault secrets from both accidental destruction and public internet exposure.",
+      "docs": [
+        { "label": "Configure Azure Key Vault networking settings", "url": "https://learn.microsoft.com/azure/key-vault/general/network-security" }
+      ]
+    },
+    "RES-07": {
+      "why": "Recovery Services Vault soft delete, redundancy and immutability keep backups safe even if an attacker gains subscription access.",
+      "docs": [
+        { "label": "Security features in Azure Backup", "url": "https://learn.microsoft.com/azure/backup/security-overview" }
+      ]
+    },
+    "AKS-01": {
+      "why": "Local Kubernetes admin accounts bypass Entra ID authentication, MFA and Conditional Access.",
+      "docs": [
+        { "label": "AKS-managed Microsoft Entra integration", "url": "https://learn.microsoft.com/azure/aks/managed-aad" }
+      ]
+    },
+    "AKS-02": {
+      "why": "An unrestricted Kubernetes API server exposes the cluster control plane directly to the public internet.",
+      "docs": [
+        { "label": "Limit access to the AKS API server", "url": "https://learn.microsoft.com/azure/aks/api-server-authorized-ip-ranges" }
+      ]
+    },
+    "AKS-03": {
+      "why": "Without a Kubernetes network policy, all pods can communicate freely, simplifying lateral movement after a container compromise.",
+      "docs": [
+        { "label": "Secure traffic between pods using network policies in AKS", "url": "https://learn.microsoft.com/azure/aks/use-network-policies" }
+      ]
+    },
+    "AKS-04": {
+      "why": "Managed identities avoid expiring service principal secrets and reduce credential management risk in AKS.",
+      "docs": [
+        { "label": "Use managed identities in AKS", "url": "https://learn.microsoft.com/azure/aks/use-managed-identity" }
+      ]
+    },
+    "AKS-05": {
+      "why": "Container insights provide visibility into workload health, security events and anomalous cluster activity.",
+      "docs": [
+        { "label": "Enable Container insights for AKS", "url": "https://learn.microsoft.com/azure/azure-monitor/containers/container-insights-enable-aks" }
+      ]
+    },
+    "DB-01": {
+      "why": "Transparent Data Encryption protects SQL database files and backups at rest without application changes.",
+      "docs": [
+        { "label": "Transparent Data Encryption for Azure SQL", "url": "https://learn.microsoft.com/azure/azure-sql/database/transparent-data-encryption-tde-overview" }
+      ]
+    },
+    "DB-02": {
+      "why": "SQL Auditing tracks database access and schema changes needed to detect unauthorized queries and meet compliance obligations.",
+      "docs": [
+        { "label": "Auditing for Azure SQL Database", "url": "https://learn.microsoft.com/azure/azure-sql/database/auditing-overview" }
+      ]
+    },
+    "DB-03": {
+      "why": "Enforcing Entra-only authentication eliminates static SQL passwords and brings database access under MFA and Conditional Access.",
+      "docs": [
+        { "label": "Microsoft Entra-only authentication with Azure SQL", "url": "https://learn.microsoft.com/azure/azure-sql/database/authentication-aad-only-authentication" }
+      ]
+    },
+    "DB-04": {
+      "why": "PostgreSQL and MySQL Flexible Servers require TLS, restricted network access and Entra auth to protect data in transit and at rest.",
+      "docs": [
+        { "label": "Security in Azure Database for PostgreSQL", "url": "https://learn.microsoft.com/azure/postgresql/flexible-server/concepts-security" }
+      ]
+    },
+    "DB-05": {
+      "why": "Disabling Cosmos DB local keys, enforcing TLS 1.2 and restricting public access prevents key-leak compromises.",
+      "docs": [
+        { "label": "Security baseline for Azure Cosmos DB", "url": "https://learn.microsoft.com/azure/cosmos-db/database-security" }
+      ]
+    },
+    "MDC-01": {
+      "why": "Defender for Cloud workload protection plans detect active threats against servers, storage, SQL, Key Vault, containers and App Services.",
+      "docs": [
+        { "label": "Microsoft Defender for Cloud plans", "url": "https://learn.microsoft.com/azure/defender-for-cloud/defender-for-cloud-introduction" }
+      ]
+    },
+    "MDC-02": {
+      "why": "Configured security contacts ensure high-severity Azure alerts reach your security team promptly.",
+      "docs": [
+        { "label": "Configure email notifications for Defender for Cloud alerts", "url": "https://learn.microsoft.com/azure/defender-for-cloud/configure-email-notifications" }
+      ]
+    },
+    "STO-01": { "why": "Requires HTTPS transfer for storage accounts.", "docs": [{ "label": "Require secure transfer for Azure Storage", "url": "https://learn.microsoft.com/azure/storage/common/storage-require-secure-transfer" }] },
+    "STO-02": { "why": "Prevents anonymous public blob access.", "docs": [{ "label": "Prevent anonymous public read access", "url": "https://learn.microsoft.com/azure/storage/blobs/anonymous-read-access-prevent" }] },
+    "STO-03": { "why": "Enforces TLS 1.2 or newer on storage accounts.", "docs": [{ "label": "Enforce minimum TLS version", "url": "https://learn.microsoft.com/azure/storage/common/transport-layer-security-configure-minimum-version" }] },
+    "STO-04": { "why": "Denies public storage traffic by default.", "docs": [{ "label": "Configure Azure Storage firewalls", "url": "https://learn.microsoft.com/azure/storage/common/storage-network-security" }] },
+    "KV-01": { "why": "Purge protection guards against permanent secret destruction.", "docs": [{ "label": "Key Vault soft-delete and purge protection", "url": "https://learn.microsoft.com/azure/key-vault/general/soft-delete-overview" }] },
+    "KV-02": { "why": "Soft delete allows recovery of deleted Key Vault objects.", "docs": [{ "label": "Key Vault soft-delete overview", "url": "https://learn.microsoft.com/azure/key-vault/general/soft-delete-overview" }] },
+    "KV-03": { "why": "Restricts Key Vault network exposure.", "docs": [{ "label": "Configure Key Vault networking", "url": "https://learn.microsoft.com/azure/key-vault/general/network-security" }] },
+    "KV-04": { "why": "Uses Azure RBAC for Key Vault access control.", "docs": [{ "label": "Key Vault RBAC guide", "url": "https://learn.microsoft.com/azure/key-vault/general/rbac-guide" }] },
+    "SQL-01": { "why": "Disables public network access on Azure SQL servers.", "docs": [{ "label": "Azure SQL network access controls", "url": "https://learn.microsoft.com/azure/azure-sql/database/network-access-controls-overview" }] },
+    "SQL-02": { "why": "Enforces minimum TLS 1.2 on Azure SQL servers.", "docs": [{ "label": "Minimal TLS version in Azure SQL", "url": "https://learn.microsoft.com/azure/azure-sql/database/connectivity-settings#minimal-tls-version" }] },
+    "WEB-01": { "why": "Enforces HTTPS only on App Service apps.", "docs": [{ "label": "Enforce HTTPS in App Service", "url": "https://learn.microsoft.com/azure/app-service/configure-ssl-bindings#enforce-https" }] },
+    "WEB-02": { "why": "Requires TLS 1.2 or newer on App Service.", "docs": [{ "label": "Enforce TLS versions in App Service", "url": "https://learn.microsoft.com/azure/app-service/configure-ssl-bindings#enforce-tls-versions" }] },
+    "WEB-03": { "why": "Disables unencrypted FTP deployments.", "docs": [{ "label": "Enforce FTPS in App Service", "url": "https://learn.microsoft.com/azure/app-service/deploy-ftp#enforce-ftps" }] }
+  },
+  "results": {
+    "Roles": {
+      "why": "Excessive standing privileged roles and unmanaged Global Administrators are high-value targets for tenant takeover.",
+      "docs": [
+        { "label": "Best practices for Microsoft Entra roles", "url": "https://learn.microsoft.com/entra/identity/role-based-access-control/best-practices" },
+        { "label": "Privileged Identity Management overview", "url": "https://learn.microsoft.com/entra/id-governance/privileged-identity-management/pim-configure" }
+      ]
+    },
+    "AuthMethods": {
+      "why": "Weak or missing multifactor authentication allows credential theft and phishing to compromise user and administrator accounts.",
+      "docs": [
+        { "label": "Authentication methods in Microsoft Entra ID", "url": "https://learn.microsoft.com/entra/identity/authentication/concept-authentication-methods" },
+        { "label": "Phishing-resistant authentication strengths", "url": "https://learn.microsoft.com/entra/identity/authentication/concept-authentication-strengths" }
+      ]
+    },
+    "ConditionalAccess": {
+      "why": "Gaps or broad exclusions in Conditional Access leave sign-in paths unprotected against unauthorized access and legacy authentication.",
+      "docs": [
+        { "label": "Common Conditional Access policies", "url": "https://learn.microsoft.com/entra/identity/conditional-access/concept-conditional-access-policy-common" }
+      ]
+    },
+    "InactiveUsers": {
+      "why": "Stale user and admin accounts retain permissions and licences while rarely being monitored for compromise.",
+      "docs": [
+        { "label": "Manage inactive user accounts in Microsoft Entra ID", "url": "https://learn.microsoft.com/entra/identity/monitoring-health/howto-manage-inactive-user-accounts" }
+      ]
+    },
+    "UsersInventory": {
+      "why": "Unprotected licensed accounts and unresolved Identity Protection risk detections create direct entry points into the tenant.",
+      "docs": [
+        { "label": "Microsoft Entra ID Protection overview", "url": "https://learn.microsoft.com/entra/id-protection/overview-identity-protection" }
+      ]
+    },
+    "Guests": {
+      "why": "Inactive or privileged guest accounts expose tenant data and administrative functions to external identities outside your lifecycle controls.",
+      "docs": [
+        { "label": "B2B collaboration overview", "url": "https://learn.microsoft.com/entra/external-id/what-is-b2b" }
+      ]
+    },
+    "Devices": {
+      "why": "Non-compliant, unmanaged or stale devices weaken endpoint security posture and undermine device-based Conditional Access.",
+      "docs": [
+        { "label": "Device compliance policies in Microsoft Intune", "url": "https://learn.microsoft.com/mem/intune/protect/device-compliance-get-started" }
+      ]
+    },
+    "IntuneConfig": {
+      "why": "Unassigned Intune policies leave devices uncovered and failing app deployments leave security agents or patches missing.",
+      "docs": [
+        { "label": "Microsoft Intune security baselines", "url": "https://learn.microsoft.com/mem/intune/protect/security-baselines" }
+      ]
+    },
+    "Vulnerabilities": {
+      "why": "Known critical and exploitable CVEs on managed endpoints are actively targeted by ransomware and initial-access brokers.",
+      "docs": [
+        { "label": "Microsoft Defender Vulnerability Management", "url": "https://learn.microsoft.com/defender-vulnerability-management/defender-vulnerability-management" }
+      ]
+    },
+    "Defender": {
+      "why": "Devices not onboarded to Defender for Endpoint or with unhealthy sensors lack endpoint detection and response visibility.",
+      "docs": [
+        { "label": "Onboard devices to Microsoft Defender for Endpoint", "url": "https://learn.microsoft.com/defender-endpoint/onboarding" }
+      ]
+    },
+    "EnterpriseApps": {
+      "why": "Over-privileged applications, missing owners and expired or long-lived secrets create silent persistence paths.",
+      "docs": [
+        { "label": "Protect enterprise applications in Microsoft Entra ID", "url": "https://learn.microsoft.com/entra/identity/enterprise-apps/what-is-application-management" }
+      ]
+    },
+    "SitesGroups": {
+      "why": "Ownerless groups and stale SharePoint sites accumulate overshared files without anyone reviewing external access.",
+      "docs": [
+        { "label": "Microsoft 365 Groups governance", "url": "https://learn.microsoft.com/microsoft-365/solutions/manage-creation-of-groups" }
+      ]
+    },
+    "Exchange": {
+      "why": "External mail forwarding rules and weakened Exchange Online / Defender for Office 365 policies are common vectors for business email compromise and data exfiltration.",
+      "docs": [
+        { "label": "Recommended settings for EOP and Defender for Office 365", "url": "https://learn.microsoft.com/defender-office-365/recommended-settings-for-eop-and-office365" }
+      ]
+    },
+    "Purview": {
+      "why": "Missing audit logs, unenforced DLP policies and unpublished sensitivity labels leave sensitive business data unclassified and unmonitored.",
+      "docs": [
+        { "label": "Learn about Microsoft Purview Data Loss Prevention", "url": "https://learn.microsoft.com/purview/dlp-learn-about-dlp" }
+      ]
+    },
+    "TenantSettings": {
+      "why": "Tenant-wide baseline drift weakens default security boundaries across Entra ID, Intune, SharePoint and email authentication.",
+      "docs": [
+        { "label": "Microsoft 365 security best practices", "url": "https://learn.microsoft.com/microsoft-365/security/office-365-security/step-by-step-guides/security-roadmap" }
+      ]
+    },
+    "DriftWatch": {
+      "why": "Unreviewed configuration changes against your approved baseline may indicate unauthorized tampering or accidental weakening of controls.",
+      "docs": [
+        { "label": "Manage configuration drift in Microsoft 365", "url": "https://learn.microsoft.com/microsoft-365/enterprise/microsoft-365-overview" }
+      ]
+    },
+    "SecurityAlerts": {
+      "why": "Open high and critical Defender alerts indicate active or recent suspicious activity that requires immediate analyst triage.",
+      "docs": [
+        { "label": "Investigate alerts in Microsoft Defender XDR", "url": "https://learn.microsoft.com/defender-xdr/investigate-alerts" }
+      ]
+    },
+    "SecureScore": {
+      "why": "Microsoft Secure Score measures tenant alignment against Microsoft security controls across identity, devices, apps and data.",
+      "docs": [
+        { "label": "Microsoft Secure Score overview", "url": "https://learn.microsoft.com/defender-xdr/microsoft-secure-score" }
+      ]
+    },
+    "MdcRec": {
+      "why": "Microsoft Defender for Cloud recommendations highlight cloud misconfigurations and missing protections across Azure subscriptions.",
+      "docs": [
+        { "label": "Security recommendations in Defender for Cloud", "url": "https://learn.microsoft.com/azure/defender-for-cloud/review-security-recommendations" }
+      ]
+    },
+    "MdcAlert": {
+      "why": "Active Defender for Cloud security alerts indicate detected threats against Azure resources or control plane operations.",
+      "docs": [
+        { "label": "Manage and respond to security alerts in Defender for Cloud", "url": "https://learn.microsoft.com/azure/defender-for-cloud/managing-and-responding-alerts" }
+      ]
+    }
+  }
+}

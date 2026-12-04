@@ -3,7 +3,7 @@
 
 $script:Web = @{ Token = ''; Port = 0; Listener = $null; LastPing = $null; Running = $false; Started = $null }
 
-$script:AsoMime = @{ '.html' = 'text/html; charset=utf-8'; '.js' = 'text/javascript; charset=utf-8'; '.css' = 'text/css; charset=utf-8'; '.png' = 'image/png'; '.svg' = 'image/svg+xml'; '.json' = 'application/json; charset=utf-8'; '.csv' = 'text/csv; charset=utf-8'; '.ico' = 'image/x-icon'; '.woff2' = 'font/woff2'; '.docx' = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'; '.pdf' = 'application/pdf' }
+$script:AsoMime = @{ '.html' = 'text/html; charset=utf-8'; '.js' = 'text/javascript; charset=utf-8'; '.css' = 'text/css; charset=utf-8'; '.png' = 'image/png'; '.svg' = 'image/svg+xml'; '.json' = 'application/json; charset=utf-8'; '.csv' = 'text/csv; charset=utf-8'; '.xlsx' = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'; '.ico' = 'image/x-icon'; '.woff2' = 'font/woff2'; '.docx' = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'; '.pdf' = 'application/pdf' }
 
 function New-AsoSessionToken { $b = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); -join ($b | ForEach-Object { $_.ToString('x2') }) }
 
@@ -32,7 +32,7 @@ function Send-AsoBytes($Ctx, [byte[]]$Bytes, [string]$Type, [int]$Status = 200, 
     try { $r.OutputStream.Close() } catch { }
 }
 function Send-AsoText($Ctx, [string]$Text, [string]$Type = 'text/plain; charset=utf-8', [int]$Status = 200) { Send-AsoBytes $Ctx ([Text.Encoding]::UTF8.GetBytes($Text)) $Type $Status }
-function Send-AsoJson($Ctx, $Obj, [int]$Status = 200) { Send-AsoText $Ctx ($Obj | ConvertTo-Json -Depth 8 -Compress) 'application/json; charset=utf-8' $Status }
+function Send-AsoJson($Ctx, $Obj, [int]$Status = 200) { Send-AsoText $Ctx ($Obj | ConvertTo-Json -Depth 10 -Compress) 'application/json; charset=utf-8' $Status }
 function Send-AsoFile($Ctx, [string]$Path, [string]$Csp = $script:CspApp, [string]$DownloadName) {
     $ext = [IO.Path]::GetExtension($Path).ToLowerInvariant(); $type = if ($script:AsoMime.ContainsKey($ext)) { $script:AsoMime[$ext] } else { 'application/octet-stream' }
     Send-AsoBytes $Ctx ([IO.File]::ReadAllBytes($Path)) $type 200 $Csp $DownloadName
