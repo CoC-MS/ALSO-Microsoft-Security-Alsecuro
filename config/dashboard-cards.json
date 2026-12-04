@@ -1,0 +1,360 @@
+{
+  "_comment": "Dashboard configuration: Security Posture Score weights & info texts, Microsoft 365 pillar sub-category groups, and customizable card catalogue. Edit this file or config/report-categories.json to add cards without changing JS.",
+  "posture": {
+    "weights": {
+      "m365": {
+        "alsecuro": 0.5,
+        "microsoftSecureScore": 0.5
+      },
+      "azure": {
+        "alsecuro": 0.5,
+        "defenderForCloud": 0.5
+      }
+    },
+    "findingPenalties": {
+      "Critical": 8,
+      "High": 3,
+      "Medium": 1,
+      "Low": 0.25,
+      "Info": 0
+    },
+    "thresholds": {
+      "good": 70,
+      "warn": 50
+    },
+    "info": {
+      "m365Posture": {
+        "title": "Microsoft 365 Security Posture Score",
+        "source": "Combines ALSecuro Score M365 and Microsoft Secure Score (Microsoft Graph).",
+        "formula": "Equal weight (50% ALSecuro Score M365 + 50% Microsoft Secure Score) when both sources exist. ALSecuro Score M365 = max(0, 100 - (8 x Critical + 3 x High + 1 x Medium + 0.25 x Low)) across M365 assessment findings (Roles, Auth Methods, Conditional Access, Devices, Vulnerabilities, Apps, Sites & Groups, Exchange, Purview, Defender, Tenant Settings, Guests, Users, Drift Watch). Microsoft Secure Score = current points / max points (%).",
+        "missing": "If only one source is available for a customer, that source is used at 100% weight and noted next to the score. If neither source exists, 'n/a' is shown (never 0). Across multiple customers, the average includes only customers with data."
+      },
+      "azurePosture": {
+        "title": "Azure Security Posture Score",
+        "source": "Combines ALSecuro Score Cloud (ALSO Azure baseline findings) and Microsoft Defender for Cloud Secure Score (when applicable).",
+        "formula": "Equal weight (50% ALSecuro Score Cloud + 50% Microsoft Defender for Cloud Secure Score) when both sources exist. ALSecuro Score Cloud = max(0, 100 - (8 x Critical + 3 x High + 1 x Medium + 0.25 x Low)) across failing ALSO Azure baseline controls. Microsoft Defender for Cloud Secure Score = sum(current points) / sum(max points) (%) across active subscriptions.",
+        "missing": "If Defender for Cloud is not enabled or reports no score, ALSecuro Score Cloud is used alone (100% weight) and noted transparently. If a customer has no Azure assessment data, 'n/a' is shown (never 0). Across multiple customers, the average includes only customers with data."
+      },
+      "secureScore": {
+        "title": "Microsoft Secure Score",
+        "source": "Microsoft Graph Security API (/security/secureScores).",
+        "formula": "Current achieved points divided by maximum possible points, expressed as a percentage.",
+        "missing": "Shows 'n/a' when the customer has not been assessed or SecurityEvents.Read.All was not granted."
+      },
+      "mdcSecureScore": {
+        "title": "Cloud Secure Score (Defender for Cloud)",
+        "source": "Microsoft Defender for Cloud secure score collected via Azure Resource Graph.",
+        "formula": "Single subscription: exact Defender for Cloud percentage. Multiple subscriptions: sum(current points) / sum(max points) x 100.",
+        "missing": "Shows 'n/a' when the customer has no Azure subscriptions or Defender for Cloud is not enabled."
+      },
+      "m365Score": {
+        "title": "ALSecuro Score M365",
+        "source": "ALSecuro Microsoft 365 assessments.",
+        "formula": "max(0, 100 - (8 x Critical + 3 x High + 1 x Medium + 0.25 x Low)) across all Microsoft 365 findings for the customer.",
+        "missing": "Shows 'n/a' when Microsoft 365 assessments have not run yet."
+      },
+      "azureScore": {
+        "title": "ALSecuro Score Cloud",
+        "source": "ALSO Azure security baseline findings (47 controls).",
+        "formula": "max(0, 100 - (8 x Critical + 3 x High + 1 x Medium + 0.25 x Low)) across failing ALSO Azure baseline controls.",
+        "missing": "Shows 'n/a' when the customer has no Azure baseline results."
+      },
+      "azureRawScore": {
+        "title": "Azure Baseline Raw Technical Score",
+        "source": "ALSO Azure security baseline script (Summary.RawComplianceScore).",
+        "formula": "Compliant evaluated controls divided by total evaluated controls (%), excluding NotApplicable, Manual and Error checks.",
+        "missing": "Shows 'n/a' when no ALSO Azure baseline audit JSON has been imported yet."
+      }
+    }
+  },
+  "m365Pillars": [
+    {
+      "id": "Identity",
+      "title": "Identity",
+      "icon": "user",
+      "description": "Privileged access, MFA & authentication methods, Conditional Access, guests and identity risk.",
+      "groups": [
+        {
+          "id": "priv-access",
+          "number": 1,
+          "title": "Privileged Access",
+          "description": "Global Administrators, standing permanent roles and PIM activation governance.",
+          "results": ["Roles"],
+          "metrics": ["gaAll", "permPriv", "entraEligiblePriv"],
+          "catalogueMetrics": ["gaAll", "permPriv", "entraEligiblePriv", "globalAdmins", "gaEligible", "entraActivePriv", "pimGaps"]
+        },
+        {
+          "id": "authentication",
+          "number": 2,
+          "title": "Authentication",
+          "description": "MFA registration and phishing-resistant authentication methods for admins and licensed users.",
+          "results": ["AuthMethods", "UsersInventory"],
+          "metrics": ["adminNoMfa", "adminNoPhish", "usersNoMfa"],
+          "catalogueMetrics": ["adminNoMfa", "adminNoPhish", "usersNoMfa"]
+        },
+        {
+          "id": "conditional-access",
+          "number": 3,
+          "title": "Conditional Access",
+          "description": "Conditional Access policy coverage gaps, exclusions, baseline settings and drift.",
+          "results": ["ConditionalAccess", "TenantSettings", "DriftWatch"],
+          "metrics": ["caGaps", "configDrift", "driftIdentity"],
+          "catalogueMetrics": ["caGaps", "configDrift", "driftIdentity"]
+        },
+        {
+          "id": "identity-governance",
+          "number": 4,
+          "title": "Identity Governance & Risk",
+          "description": "Guest accounts, inactive identities, risky users and privileged guests.",
+          "results": ["Guests", "InactiveUsers", "UsersInventory"],
+          "metrics": ["riskyUsers", "guestsPrivileged", "guestsInactive"],
+          "catalogueMetrics": ["riskyUsers", "guestsPrivileged", "guestsInactive", "disabledLicensed"]
+        }
+      ]
+    },
+    {
+      "id": "Devices",
+      "title": "Devices",
+      "icon": "device",
+      "description": "Intune compliance, endpoint onboarding, Defender vulnerabilities and device settings.",
+      "groups": [
+        {
+          "id": "device-compliance",
+          "number": 1,
+          "title": "Compliance & Management",
+          "description": "Non-compliant devices, inactive managed devices and unassigned Intune policies.",
+          "results": ["Devices", "IntuneConfig"],
+          "metrics": ["nonCompliant", "inactiveDevices", "unassignedPolicies"],
+          "catalogueMetrics": ["nonCompliant", "inactiveDevices", "unassignedPolicies"]
+        },
+        {
+          "id": "encryption-updates",
+          "number": 2,
+          "title": "Encryption & Updates",
+          "description": "Endpoint Defender onboarding, sensor health and Intune app / update installation failures.",
+          "results": ["Defender", "IntuneConfig"],
+          "metrics": ["notOnboarded", "appFailures"],
+          "catalogueMetrics": ["notOnboarded", "appFailures", "mdeIndicators"]
+        },
+        {
+          "id": "vulnerabilities",
+          "number": 3,
+          "title": "Vulnerabilities",
+          "description": "Critical, high and actively exploitable CVEs detected by Defender Vulnerability Management.",
+          "results": ["Vulnerabilities"],
+          "metrics": ["vulnCritical", "vulnHigh", "vulnExploit"],
+          "catalogueMetrics": ["vulnCritical", "vulnHigh", "vulnExploit"]
+        },
+        {
+          "id": "device-baseline",
+          "number": 4,
+          "title": "Device settings baseline",
+          "description": "Device and enrollment settings drifting from the ALSO baseline.",
+          "results": ["TenantSettings"],
+          "metrics": ["driftDevices"],
+          "catalogueMetrics": ["driftDevices"]
+        }
+      ]
+    },
+    {
+      "id": "Data",
+      "title": "Data",
+      "icon": "mail",
+      "description": "SharePoint & Teams governance, email protection, external forwarding and Purview DLP/labels.",
+      "groups": [
+        {
+          "id": "sharing-sites",
+          "number": 1,
+          "title": "Sharing & Sites",
+          "description": "Inactive SharePoint sites, ownerless Microsoft 365 groups and inactive Teams.",
+          "results": ["SitesGroups"],
+          "metrics": ["inactiveSites", "m365NoOwner", "teamsInactive"],
+          "catalogueMetrics": ["inactiveSites", "m365NoOwner", "teamsInactive"]
+        },
+        {
+          "id": "email-collab",
+          "number": 2,
+          "title": "Email & Collaboration settings",
+          "description": "External email forwarding, EOP / Defender for Office 365 gaps, shared mailboxes and SharePoint/email baseline drift.",
+          "results": ["Exchange", "TenantSettings"],
+          "metrics": ["externalForwarding", "mdoGaps", "driftData"],
+          "catalogueMetrics": ["externalForwarding", "mdoGaps", "driftData", "sharedSignIn"]
+        },
+        {
+          "id": "data-protection",
+          "number": 3,
+          "title": "Data protection",
+          "description": "Microsoft Purview sensitivity labels, DLP policy enforcement, retention policies and audit logging.",
+          "results": ["Purview"],
+          "metrics": ["dlpNotEnforced"],
+          "catalogueMetrics": ["dlpNotEnforced"]
+        }
+      ]
+    },
+    {
+      "id": "Apps",
+      "title": "Applications",
+      "icon": "app",
+      "description": "Enterprise application permissions, expiring credentials, ownership and consent policies.",
+      "groups": [
+        {
+          "id": "app-permissions",
+          "number": 1,
+          "title": "App permissions",
+          "description": "Enterprise apps holding critical or dangerous application permissions.",
+          "results": ["EnterpriseApps"],
+          "metrics": ["criticalApps", "dangerousApps"],
+          "catalogueMetrics": ["criticalApps", "dangerousApps"]
+        },
+        {
+          "id": "app-credentials",
+          "number": 2,
+          "title": "Credentials",
+          "description": "Expired, expiring soon and long-lived application secrets and certificates.",
+          "results": ["EnterpriseApps"],
+          "metrics": ["expiredCreds"],
+          "catalogueMetrics": ["expiredCreds"]
+        },
+        {
+          "id": "app-ownership",
+          "number": 3,
+          "title": "Ownership & Governance",
+          "description": "Enterprise applications without assigned owners.",
+          "results": ["EnterpriseApps"],
+          "metrics": ["appsNoOwner"],
+          "catalogueMetrics": ["appsNoOwner"]
+        },
+        {
+          "id": "app-baseline",
+          "number": 4,
+          "title": "App settings baseline",
+          "description": "Application consent and policy settings drifting from the ALSO baseline.",
+          "results": ["TenantSettings"],
+          "metrics": ["driftApps"],
+          "catalogueMetrics": ["driftApps"]
+        }
+      ]
+    }
+  ],
+  "overviewCards": [
+    {
+      "id": "postureM365",
+      "title": "Microsoft 365",
+      "kind": "posture",
+      "domain": "m365",
+      "section": "Overview",
+      "pillar": "",
+      "metric": "m365PostureScore",
+      "agg": "posture",
+      "sev": "auto",
+      "size": "medium",
+      "action": "nav:m365",
+      "description": "Combined Microsoft 365 security posture score (ALSecuro Score M365 + Microsoft Secure Score).",
+      "defaultVisible": true
+    },
+    {
+      "id": "postureAzure",
+      "title": "Azure",
+      "kind": "posture",
+      "domain": "azure",
+      "section": "Overview",
+      "pillar": "",
+      "metric": "azurePostureScore",
+      "agg": "posture",
+      "sev": "auto",
+      "size": "medium",
+      "action": "nav:azure",
+      "description": "Combined Azure security posture score (ALSecuro Score Cloud + Defender for Cloud when applicable).",
+      "defaultVisible": true
+    },
+    {
+      "id": "priorityActions",
+      "title": "Priority actions",
+      "kind": "priority",
+      "section": "Overview",
+      "pillar": "",
+      "metric": "@priority",
+      "agg": "ops",
+      "sev": "info",
+      "size": "wide",
+      "action": "",
+      "description": "Cross-customer priority items: critical findings, high findings, outdated assessments, connection issues and failed operations (24 h).",
+      "defaultVisible": true
+    },
+    {
+      "id": "secureScoreAvg",
+      "title": "Microsoft Secure Score",
+      "kind": "metric",
+      "section": "Overview",
+      "pillar": "",
+      "metric": "secureScore",
+      "agg": "avg",
+      "sev": "auto",
+      "size": "small",
+      "drill": "customers",
+      "infoKey": "secureScore",
+      "description": "Average Microsoft Secure Score (%) from Microsoft Graph across customers with data.",
+      "defaultVisible": false
+    },
+    {
+      "id": "mdcSecureScoreAvg",
+      "title": "Cloud Secure Score",
+      "kind": "metric",
+      "section": "Overview",
+      "pillar": "",
+      "metric": "mdcSecureScore",
+      "agg": "avg",
+      "sev": "auto",
+      "size": "small",
+      "drill": "mdcRecs",
+      "infoKey": "mdcSecureScore",
+      "description": "Average Microsoft Defender for Cloud Secure Score (%) across customers with Azure Defender data.",
+      "defaultVisible": false
+    },
+    {
+      "id": "m365ScoreAvg",
+      "title": "ALSecuro Score M365",
+      "kind": "metric",
+      "section": "Overview",
+      "pillar": "",
+      "metric": "m365Score",
+      "agg": "avg",
+      "sev": "auto",
+      "size": "small",
+      "drill": "cat:M365|",
+      "infoKey": "m365Score",
+      "description": "Average ALSecuro health score (%) from Microsoft 365 assessment findings.",
+      "defaultVisible": false
+    },
+    {
+      "id": "cloudScoreAvg",
+      "title": "ALSecuro Score Cloud",
+      "kind": "metric",
+      "section": "Overview",
+      "pillar": "",
+      "metric": "azureScore",
+      "agg": "avg",
+      "sev": "auto",
+      "size": "small",
+      "drill": "azureFindings",
+      "infoKey": "azureScore",
+      "description": "Average ALSecuro health score (%) from ALSO Azure baseline findings.",
+      "defaultVisible": false
+    },
+    {
+      "id": "azureRawScoreAvg",
+      "title": "Azure Baseline Raw Score",
+      "kind": "metric",
+      "section": "Overview",
+      "pillar": "",
+      "metric": "azureRawScore",
+      "agg": "avg",
+      "sev": "auto",
+      "size": "small",
+      "drill": "azureFindings",
+      "infoKey": "azureRawScore",
+      "description": "Average raw technical compliance percentage from the ALSO Azure baseline script.",
+      "defaultVisible": false
+    }
+  ]
+}
