@@ -25,10 +25,10 @@ function ConvertTo-AsoTenantPortalUrl([string]$Url, [string]$TenantId) {
 }
 
 $script:AsoFixApp = @{
-    settings   = @{ Label = 'Fix in ALSecuro: Tenant-wide settings'; Where = 'Remediation / Deployment > Guided deployment / remediation > Tenant-wide settings (preview first, the previous value is saved for Undo)' }
-    azure      = @{ Label = 'Fix in ALSecuro: Azure remediation'; Where = 'Remediation / Deployment > Guided deployment / remediation > Azure remediation (preview first, a rollback snapshot is saved)' }
-    breakglass = @{ Label = 'Fix in ALSecuro: Break-glass accounts'; Where = 'Remediation / Deployment > Guided deployment / remediation > Break-glass accounts' }
-    guided     = @{ Label = 'Fix in ALSecuro: Guided deployment / remediation'; Where = 'Remediation / Deployment > Guided deployment / remediation (Conditional Access created OFF, Intune policies unassigned, every deployment can be undone)' }
+    settings   = @{ Label = 'Fix in ALSecuro: Tenant-wide settings'; Where = 'Remediation / Deployment > Automatic or Manually > Tenant-wide settings (preview first, the previous value is saved for Undo)' }
+    azure      = @{ Label = 'Fix in ALSecuro: Azure remediation'; Where = 'Remediation / Deployment > Automatic or Manually > Azure > Azure remediation (preview first, a rollback snapshot is saved)' }
+    breakglass = @{ Label = 'Fix in ALSecuro: Break-glass accounts'; Where = 'Remediation / Deployment > Automatic or Manually > Users and sign-in > Break-glass accounts' }
+    guided     = @{ Label = 'Fix in ALSecuro: Remediation / Deployment'; Where = 'Remediation / Deployment > Automatic or Manually (Conditional Access created OFF, Intune policies unassigned, every deployment can be undone)' }
 }
 
 function New-AsoFix([string]$Mode, [string]$Text, [string]$App, [string]$TenantId, $Steps, $Links) {

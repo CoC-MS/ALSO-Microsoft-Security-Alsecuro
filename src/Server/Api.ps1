@@ -349,7 +349,7 @@ function Test-AsoConfirmed($Body, [string]$Word = '') { [bool]$Body.confirmed -a
 
 function Register-AsoRow($Row, [string]$Kind) {
     # inventory rows: two objects with the same name (stale devices, copied policies) never share an id
-    $sha = [Security.Cryptography.SHA1]::Create(); $id = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("$($Row.TenantId)|$($Row.Family)|$($Row.Type)|$($Row.Name)|$Kind$(if (-not $Row.Family -and $Row.PSObject.Properties['CurrentId'] -and $Row.CurrentId) { '|' + [string]$Row.CurrentId })")) | ForEach-Object { $_.ToString('x2') }); $script:RowIndex[$id] = $Row
+    $sha = [Security.Cryptography.SHA1]::Create(); $id = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("$($Row.TenantId)|$($Row.Family)|$($Row.Type)|$($Row.Name)|$Kind$(if (-not $Row.Family -and $Row.PSObject.Properties['CurrentId'] -and $Row.CurrentId) { '|' + [string]$Row.CurrentId } elseif (-not $Row.Family -and $Row.PSObject.Properties['Resource'] -and $Row.Resource -and $Row.Resource.PSObject.Properties['sourceId'] -and $Row.Resource.sourceId) { '|src:' + [string]$Row.Resource.sourceId })")) | ForEach-Object { $_.ToString('x2') }); $script:RowIndex[$id] = $Row
     [pscustomobject]@{ id = $id; tenant = $Row.Tenant; tenantId = $Row.TenantId; state = $Row.State; type = $Row.Type; name = $Row.Name; risk = $Row.Risk; detail = $Row.Detail; family = [string]$Row.Family; familyTitle = $(if ($Row.Family -eq 'Import') { 'Imported folder' } elseif ($Row.Family) { [string](Get-AsoPackageFamily ([string]$Row.Family)).title } else { '' }); tier = [string]$Row.Tier; licenceNote = $(if ($Row.PSObject.Properties['LicenceNote']) { [string]$Row.LicenceNote } else { '' }); support = $(if ($Row.PSObject.Properties['Support'] -and $Row.Support) { Format-AsoSupport ([string]$Row.Support) } else { '' }); onboarding = [bool]($Row.PSObject.Properties['Resource'] -and $Row.Resource -and $Row.Resource.PSObject.Properties['onboarding'] -and $Row.Resource.onboarding); portal = (Get-AsoPortalUrl $Row.TenantId $Row.Type $Row.CurrentId) }
 }
 function Get-AsoRowsByIds($Ids) { @($Ids | ForEach-Object { $script:RowIndex[[string]$_] } | Where-Object { $_ }) }
@@ -1287,7 +1287,7 @@ function Api-TSettingsApply($Body) {
                 }
                 if ($AsoArgs.Pim -and $AsoArgs.Pim.choices.ContainsKey([string]$t.TenantId)) {
                     $cid = [string]$AsoArgs.Pim.choices[[string]$t.TenantId]; $info = Get-AsoPimAuthContextInfo -Tenant $t; $cx = @($info.contexts | Where-Object { [string]$_.id -eq $cid })[0]
-                    $skip = if (-not $info.p2) { 'Needs Entra ID P2 (PIM) - not changed.' } elseif (-not $cx) { "The authentication context $cid does not exist in this tenant." } elseif (-not $cx.ready) { "No Conditional Access policy requires the authentication context '$($cx.name)' yet - deploy the ALSO Conditional Access package (E5 tier, policy E5-ALSO-CA106-Tier0Admins-AllApps-AnyPlatform-Grant-RequirePhishingResistantMFAOnRoleActivation) first." } else { '' }
+                    $skip = if (-not $info.p2) { 'Needs Entra ID P2 (PIM) - not changed.' } elseif (-not $cx) { "The authentication context $cid does not exist in this tenant." } elseif (-not $cx.ready -and $cx.hasPolicy) { "The Conditional Access policy that requires the authentication context '$($cx.name)' is not switched On ($(@($cx.policies | Where-Object ok | ForEach-Object { "$($_.name): $($_.state)" }) -join '; ')). Not changed: PIM would drop its own MFA requirement while nothing enforces the context. Switch the policy On first, then run this again." } elseif (-not $cx.ready) { "No Conditional Access policy requires the authentication context '$($cx.name)' yet - deploy the ALSO Conditional Access package (E5 tier, policy E5-ALSO-CA106-Tier0Admins-AllApps-AnyPlatform-Grant-RequirePhishingResistantMFAOnRoleActivation) first." } else { '' }
                     foreach ($role in @(Get-AsoPimRoles | Where-Object { $_.name -in @($AsoArgs.Pim.roles) })) {
                         if ($skip) { [pscustomobject]@{ Type = 'PimRoleSetting'; Name = "PIM activation of $($role.name): authentication context $cid"; Action = ''; Outcome = 'Skipped'; Detail = $skip; Tenant = $t.DisplayName; TenantId = $t.TenantId; Id = '' }; continue }
                         Set-AsoPimAuthContext -Tenant $t -RoleName $role.name -RoleId $role.id -ContextId $cid -ContextName ([string]$cx.name) -Dry:([bool]$AsoArgs.Dry) -Rp $rp
@@ -1443,6 +1443,10 @@ function Api-HistoryUndo($Body) {
     # newest first: a later deployment is undone before an earlier one that changed the same objects, so the oldest saved state is the one that stays
     $sel = @($Body.ids | ForEach-Object { $script:HistIndex[[string]$_] } | Where-Object { $_ -and -not $_.Rp.Undone } | Sort-Object { [string]$_.Rp.CreatedUtc } -Descending); if (-not $sel.Count) { return New-AsoErr 'Select deployments that are still active.' }
     $dry = [bool]$Body.dry; $tenants = @($sel | ForEach-Object { $_.Tenant } | Group-Object TenantId | ForEach-Object { $_.Group[0] })
+    # a customer that was removed since the list was loaded is never touched; one undo at a time (a second window cannot undo the same restore point twice)
+    $known = @{}; foreach ($c in @(Get-AsoCustomers)) { $known[[string]$c.TenantId] = $true }
+    if (@($tenants | Where-Object { -not $known.ContainsKey([string]$_.TenantId) }).Count) { return New-AsoErr 'A selected customer is no longer in ALSecuro - reload the list and select again. Nothing was changed.' }
+    if (-not $dry -and (Test-AsoJobRunning 'Undo deployments')) { return New-AsoErr 'An undo is already running - wait until it has finished, then reload the list. Nothing was changed.' }
     if (-not $dry) {
         $nw = New-AsoNeedWriteFor $tenants @($sel | ForEach-Object { $_.Rp.Types } | Select-Object -Unique); if ($nw) { return $nw }
         $cr = ($sel | ForEach-Object { $_.Rp.Created_n } | Measure-Object -Sum).Sum; $up = ($sel | ForEach-Object { $_.Rp.Updated_n } | Measure-Object -Sum).Sum; $dn = [int](($sel | ForEach-Object { $_.Rp.Deleted_n } | Measure-Object -Sum).Sum)
@@ -1718,7 +1722,9 @@ function Api-AzureSnapshots {
             $d = Join-Path (Get-AsoTenantDir $c.TenantId) 'azure'; if (-not (Test-Path -LiteralPath $d)) { continue }
             $f = Get-ChildItem -LiteralPath $d -Filter 'RemediationSnapshot_*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
             if (-not $f) { continue }
-            [pscustomobject]@{ id = [string]$c.TenantId; tenantId = [string]$c.TenantId; tenant = $c.DisplayName; when = $f.LastWriteTime.ToString('yyyy-MM-dd HH:mm'); what = 'Azure remediation (resources put back to the saved values)' }
+            # rolled back already = a real (not preview) rollback result newer than the snapshot
+            $rb = Get-ChildItem -LiteralPath $d -Filter 'AzureSecurityRollback_*.json' -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike '*WhatIf*' -and $_.LastWriteTime -gt $f.LastWriteTime } | Select-Object -First 1
+            [pscustomobject]@{ id = [string]$c.TenantId; tenantId = [string]$c.TenantId; tenant = $c.DisplayName; when = $f.LastWriteTime.ToString('yyyy-MM-dd HH:mm'); whenUtc = $f.LastWriteTimeUtc.ToString('o'); status = $(if ($rb) { 'Undone' } else { 'Active' }); what = 'Azure remediation (resources put back to the saved values)' }
         })
     @{ ok = $true; rows = $rows }
 }
@@ -1795,13 +1801,18 @@ function Api-GoldenCreate($Body) {
     @{ ok = $true }
 }
 
+function Set-AsoCloneSets($Sets) {
+    # every comparison gets its own run id, stamped on its sets and rows: an apply can only use rows of the comparison that is current (another window comparing meanwhile never changes what is applied)
+    $run = [guid]::NewGuid().ToString('N'); $script:CloneRun = $run
+    foreach ($set in @($Sets)) { if (-not $set -or -not $set.Tenant) { continue }; $set | Add-Member -NotePropertyName RunId -NotePropertyValue $run -Force; foreach ($r in @($set.Rows)) { if ($r) { $r | Add-Member -NotePropertyName CloneRun -NotePropertyValue $run -Force } }; $script:CloneSets[$set.Tenant.TenantId] = $set }
+}
 function Api-ResultSet([string]$Kind) {
     $sets = if ($Kind -eq 'pkg') { $script:PkgSets } else { $script:CloneSets }
     $rows = New-Object System.Collections.Generic.List[object]
     foreach ($s in $sets.Values) { foreach ($r in $s.Rows) { $rows.Add((Register-AsoRow $r $Kind)) } }
     $sorted = @($rows | Sort-Object tenant, family, @{e = { switch ($_.state) { 'Drifted' { 0 } 'Missing' { 1 } 'NeedsMapping' { 2 } 'Unsupported' { 3 } 'Skipped' { 5 } default { 4 } } } }, type, name)
     $errs = @($sets.Values | Where-Object { $_.PSObject.Properties['Error'] -and $_.Error } | ForEach-Object { [pscustomobject]@{ tenantId = [string]$_.Tenant.TenantId; tenant = [string]$_.Tenant.DisplayName; error = [string]$_.Error } })
-    @{ ok = $true; rows = $sorted; errors = $errs }
+    @{ ok = $true; rows = $sorted; errors = $errs; run = $(if ($Kind -eq 'pkg') { '' } else { [string]$script:CloneRun }) }
 }
 
 function Api-CloneCompare($Body) {
@@ -1820,7 +1831,7 @@ function Api-CloneCompare($Body) {
                     [pscustomobject]@{ Tenant = $t; Snapshot = $AsoArgs.Golden; Rows = @($rows); Error = '' }
                 } catch { Write-AsoLog "Golden compare failed for $($t.DisplayName): $($_.Exception.Message)" 'ERROR'; [pscustomobject]@{ Tenant = $t; Snapshot = $AsoArgs.Golden; Rows = @(); Error = (Get-AsoErrText $_) } }
             }
-            Stop-AsoDemo } -OnDone { param($s) foreach ($set in @($s.Output)) { if ($set.Tenant) { $script:CloneSets[$set.Tenant.TenantId] = $set } }; 'Comparison finished.' })
+            Stop-AsoDemo } -OnDone { param($s) Set-AsoCloneSets @($s.Output); 'Comparison finished.' })
     @{ ok = $true }
 }
 
@@ -1841,7 +1852,7 @@ function Api-BackupCompare($Body) {
                     [pscustomobject]@{ Tenant = $t; Snapshot = $snap; Rows = @($rows); Error = '' }
                 } catch { Write-AsoLog "Backup compare failed for $($t.DisplayName): $($_.Exception.Message)" 'ERROR'; [pscustomobject]@{ Tenant = $t; Snapshot = $null; Rows = @(); Error = (Get-AsoErrText $_) } }
             }
-            Stop-AsoDemo } -OnDone { param($s) foreach ($set in @($s.Output)) { if ($set.Tenant) { $script:CloneSets[$set.Tenant.TenantId] = $set } }; 'Backup comparison finished.' })
+            Stop-AsoDemo } -OnDone { param($s) Set-AsoCloneSets @($s.Output); 'Backup comparison finished.' })
     @{ ok = $true }
 }
 
@@ -1971,13 +1982,16 @@ function Api-TenantInventory($Body) {
 function Api-TenantDelete($Body) {
     $rows = @(Get-AsoRowsByIds $Body.rowIds | Where-Object { $_.State -eq 'Present' }); if (-not $rows.Count) { return New-AsoErr 'Select items to delete first.' }
     $dry = [bool]$Body.dry; $tenants = @($rows | Group-Object TenantId | ForEach-Object { Get-AsoCustomer $_.Name })
-    $nUsers = @($rows | Where-Object { $_.Type -in 'User', 'Group' }).Count; $nBg = @($rows | Where-Object { [string]$_.Name -match '^(ALSO-CA-BreakGlass|svr_ea_)' }).Count
+    $nUsers = @($rows | Where-Object { $_.Type -in 'User', 'Group' }).Count; $bgRx = '^(ALSO-CA-BreakGlass|' + [regex]::Escape((Get-AsoBgPrefix)) + ')'; $nBg = @($rows | Where-Object { [string]$_.Name -match $bgRx }).Count
     if (-not $dry) {
         $nw = New-AsoNeedWriteFor $tenants @($rows | ForEach-Object { [string]$_.Type } | Select-Object -Unique) -SessionOnly:([bool]$Body.writeChecked); if ($nw) { return $nw }
-        if (-not (Test-AsoConfirmed $Body 'DELETE')) { return New-AsoNeedConfirm -Typed 'DELETE' ("DELETE $($rows.Count) item(s) from $($tenants.Count) customer tenant(s)? A copy is saved so Undo can restore them where Microsoft allows it (users and Microsoft 365 groups come back from the recycle bin; policies are recreated without assignments; devices and apps cannot be restored)." + $(if ($nUsers) { " This includes users / groups: members and access are lost for security groups." }) + $(if ($nBg) { " WARNING: this includes break-glass (emergency access) accounts or their group." })) }
+        if (-not (Test-AsoConfirmed $Body 'DELETE')) { return New-AsoNeedConfirm -Typed 'DELETE' ("DELETE $($rows.Count) item(s) from $($tenants.Count) customer tenant(s)? A copy is saved so Undo can restore them where Microsoft allows it (users and Microsoft 365 groups come back from the recycle bin; policies are recreated without assignments, Conditional Access policies switched OFF; devices and apps cannot be restored)." + $(if ($nUsers) { " This includes users / groups: members and access are lost for security groups." }) + $(if ($nBg) { " WARNING: this includes break-glass (emergency access) accounts or their group." })) }
     }
-    $payload = @($rows | Group-Object TenantId | ForEach-Object { @{ Tenant = (Get-AsoCustomer $_.Name); Rows = @($_.Group) } })
+    # Conditional Access policies go first, then what they use (strengths, locations, contexts, groups): Microsoft refuses to delete an object a policy still references
+    $delRank = { param($r) switch ([string]$r.Type) { 'ConditionalAccessPolicy' { 0 } 'AuthenticationStrength' { 2 } 'NamedLocation' { 2 } 'AuthenticationContext' { 2 } 'Group' { 3 } default { 1 } } }
+    $payload = @($rows | Group-Object TenantId | ForEach-Object { $n0 = 0; @{ Tenant = (Get-AsoCustomer $_.Name); Rows = @($_.Group | ForEach-Object { [pscustomobject]@{ R = $_; K = (& $delRank $_); I = ($n0++) } } | Sort-Object K, I | ForEach-Object { $_.R }) } })
     [void](Add-AsoWebJob -Name $(if ($dry) { 'Delete preview' } else { 'Delete policies' }) -Arguments @{ Groups = $payload; Dry = $dry } -Script {
+            Reset-AsoDeleteGuard   # signed-in account and Global Administrators are read fresh for every run
             foreach ($g in @($AsoArgs.Groups)) {
                 $t = $g.Tenant; if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
                 $rp = [ordered]@{ schema = 'alsecuro.restore-point/1'; tenantId = $t.TenantId; tenantName = $t.DisplayName; createdUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); snapshot = 'Deleted items'; whatIf = [bool]$AsoArgs.Dry; created = @(); updated = @(); deleted = @() }
@@ -2346,6 +2360,11 @@ function Api-ApplyRows($Body, [string]$Kind) {
     $xName = ([string]$Body.excludeGroupName).Trim(); if ($xName.Length -gt 256 -or $xName -match '[\x00-\x1f]') { return New-AsoErr 'The group name is not valid.' }
     $sets = if ($Kind -eq 'pkg') { $script:PkgSets } else { $script:CloneSets }
     $rows = @($rows | Where-Object { $sets.ContainsKey([string]$_.TenantId) })   # only rows of the LAST comparison: a customer that was unticked since then is never touched
+    if ($Kind -ne 'pkg') {
+        # rows of an older comparison (another window compared since, or this one was compared again) are refused as a whole - never applied against a different source
+        $old = @($rows | Where-Object { -not $_.PSObject.Properties['CloneRun'] -or [string]$_.CloneRun -ne [string]$sets[[string]$_.TenantId].RunId }).Count
+        if ($old -or ($Body.run -and [string]$Body.run -ne [string]$script:CloneRun)) { return New-AsoErr 'The comparison is out of date (a newer comparison has run since) - compare again, then tick what to apply. Nothing was changed.' }
+    }
     if (-not $rows.Count) { return New-AsoErr 'The comparison is out of date - compare again, then tick what to apply.' }
     $groups = @($rows | Group-Object TenantId, Family)
     $tenants = @($rows | Group-Object TenantId | ForEach-Object { Get-AsoCustomer $_.Name })

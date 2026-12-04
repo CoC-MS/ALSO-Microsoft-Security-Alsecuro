@@ -286,10 +286,10 @@ function Invoke-AsoLicensingAssessment {
     $res.Kpis.Add((New-AsoKpi 'addons' 'Add-ons detected' (@($p.Addons).Count) 'info'))
     $res.Kpis.Add((New-AsoKpi 'packagesEligible' 'Policy packages applicable' $eligible.Count 'info'))
     if ($p.Unmatched.Count) { $res.Notes.Add("SKUs not recognised as a base plan, add-on or server licence (check config/license-map.json): $($p.Unmatched -join ', '). If one of them is a server licence, set MDBS, MDES or DFS in the customer's licence override.") }
-    if (-not $p.Base) { $res.Notes.Add("No base plan could be determined. Active SKUs: $($p.ActiveSkus -join ', '). Choose the solutions and tiers manually in Remediation / Deployment > Guided deployment / remediation > Choose solutions.") }
+    if (-not $p.Base) { $res.Notes.Add("No base plan could be determined. Active SKUs: $($p.ActiveSkus -join ', '). Choose the solutions and tiers manually in Remediation / Deployment > Automatic or Manually > Choose solutions.") }
     foreach ($e in @($p.Evidence)) { $res.Notes.Add("Evidence - $e") }
     $res.Notes.Add("Detected: $($p.BaseLabel)$(if (@($p.Addons).Count) { ' + ' + (@($p.Addons) -join ' + ') })$(if ($p.Overridden) { ' (manual override)' })$(if ($p.Inferred) { ' (inferred from service plans - verify)' }). Detection is best-effort - verify against the customer's real licences. Capabilities: $($p.Capabilities -join ', ')")
-    if (-not $p.Base) { $res.Findings.Add((New-AsoFinding -Severity Info -Title 'No Microsoft 365 base plan recognised' -Recommendation 'Choose the tier manually in Remediation / Deployment (Guided deployment / remediation > Choose solutions).')) }
+    if (-not $p.Base) { $res.Findings.Add((New-AsoFinding -Severity Info -Title 'No Microsoft 365 base plan recognised' -Recommendation 'Choose the tier manually in Remediation / Deployment (Automatic or Manually > Choose solutions).')) }
     # server licences: own KPI, table and notes
     $slW = Get-AsoServerLicence $p 'Windows Server'
     $res.Kpis.Add((New-AsoKpi 'serverLicence' 'Server licence' $(if ($slW.Tag) { $slW.Tag } else { 'None found' }) $(if ($slW.Warn) { 'warn' } elseif ($slW.Tag) { 'info' } else { 'warn' })))

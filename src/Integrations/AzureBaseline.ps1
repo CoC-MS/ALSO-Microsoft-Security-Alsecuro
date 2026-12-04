@@ -171,7 +171,7 @@ function Import-AsoAzureReport {
     $nc = @($doc.Results | Where-Object { $_.Status -eq 'NonCompliant' })
     foreach ($grp in ($nc | Group-Object Area)) {
         $hi = @($grp.Group | Where-Object Severity -eq 'High').Count
-        $res.Findings.Add((New-AsoFinding -Severity $(if ($hi) { 'High' } else { 'Medium' }) -Title "Azure: $($grp.Name)" -Detail ((@($grp.Group | Select-Object -ExpandProperty ControlId -Unique | Select-Object -First 8)) -join ', ') -Count $grp.Count -Recommendation 'Use Remediation / Deployment > Guided deployment / remediation (Azure) to fix these, with a preview first.'))
+        $res.Findings.Add((New-AsoFinding -Severity $(if ($hi) { 'High' } else { 'Medium' }) -Title "Azure: $($grp.Name)" -Detail ((@($grp.Group | Select-Object -ExpandProperty ControlId -Unique | Select-Object -First 8)) -join ', ') -Count $grp.Count -Recommendation 'Use Remediation / Deployment > Automatic or Manually (Azure) to fix these, with a preview first.'))
     }
     # ---- Defender for Cloud insights (real MDC secure score, recommendations, alerts) ----
     $mdcAll = @($doc.DefenderForCloud | Where-Object { $_ })

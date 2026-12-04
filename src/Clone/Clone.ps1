@@ -167,6 +167,16 @@ function Get-AsoOwnAppIds {
     $script:AsoOwnAppIds = @($ids | Where-Object { $_ } | ForEach-Object { ([string]$_).ToLowerInvariant() } | Select-Object -Unique); $script:AsoOwnAppIdsAt = Get-Date
     $script:AsoOwnAppIds
 }
+function Reset-AsoDeleteGuard { $script:AsoDeleteGuard = @{} }
+function Get-AsoDeleteGuard($Tenant) {
+    <# Read once per delete run and customer: the signed-in account and the enabled Global Administrator users (documented Graph: /me, /directoryRoles(roleTemplateId=...)/members). When a read fails the check is skipped for that part - it never blocks on a guess. #>
+    if (-not $script:AsoDeleteGuard) { $script:AsoDeleteGuard = @{} }
+    $k = [string]$Tenant.TenantId; if ($script:AsoDeleteGuard.ContainsKey($k)) { return $script:AsoDeleteGuard[$k] }
+    $g = @{ Me = ''; Admins = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase) }
+    try { $me = Invoke-AsoGraph -Tenant $Tenant -Uri '/me?$select=id'; if ($me -and $me.id) { $g.Me = [string]$me.id } } catch { }
+    try { foreach ($m in @(Invoke-AsoGraph -Tenant $Tenant -Uri "/directoryRoles(roleTemplateId='62e90394-69f5-4237-9190-012177145e10')/members?`$select=id,accountEnabled")) { if ($m -and $m.id -and [string]$m.'@odata.type' -ne '#microsoft.graph.servicePrincipal' -and [string]$m.'@odata.type' -ne '#microsoft.graph.group' -and $m.accountEnabled -ne $false) { [void]$g.Admins.Add([string]$m.id) } } } catch { }
+    $script:AsoDeleteGuard[$k] = $g; $g
+}
 function Get-AsoInventoryDeleteBlock($Tenant, $T, $Row) {
     <# Server-side re-check before the Delete window deletes anything: built-in defaults and ALSecuro's own apps are refused even when a (stale or crafted) row asks for them. Returns the reason, '' = may be deleted. #>
     $n = [string]$Row.Name; $id = [string]$Row.CurrentId
@@ -178,6 +188,18 @@ function Get-AsoInventoryDeleteBlock($Tenant, $T, $Row) {
             $own = Get-AsoOwnAppIds
             if (($sp -and ([string]$sp.appId).ToLowerInvariant() -in $own) -or ($sp -and @($sp.tags) -contains 'ALSecuro') -or $n -match '^ALSecuro\b') { return 'This is ALSecuro''s own app in the customer tenant: deleting it would lock ALSecuro out. Remove it in Settings (app registration) if you really want to.' }
             if ($sp -and [string]$sp.appOwnerOrganizationId -in 'f8cdef31-a31e-4b4a-93e4-5f571e91255a', '72f988bf-86f1-41af-91ab-2d7cd011db47') { return 'A Microsoft first-party app cannot be deleted here.' }
+        }
+        'Application' {
+            $ap = $null; try { $ap = Invoke-AsoGraph -Tenant $Tenant -Uri "/applications/$id`?`$select=id,appId,displayName" } catch { }
+            if ($ap -and ([string]$ap.appId).ToLowerInvariant() -in @(Get-AsoOwnAppIds)) { return 'This is ALSecuro''s own app registration: deleting it would lock ALSecuro out of every customer. Remove it in Settings (app registration) if you really want to.' }
+        }
+        'User' {
+            $g = Get-AsoDeleteGuard $Tenant
+            if ($g.Me -and $id -eq $g.Me) { return 'This is the account ALSecuro is signed in with for this customer: it cannot delete itself.' }
+            if ($g.Admins.Contains($id)) {
+                if ($g.Admins.Count -le 1) { return 'This is the last active Global Administrator of the tenant: deleting it would lock everyone out. Not deleted.' }
+                [void]$g.Admins.Remove($id)   # counted as gone from here on, so a batch can never remove the last one
+            }
         }
         'ExoQuarantinePolicy' { if ($n -in 'AdminOnlyAccessPolicy', 'DefaultFullAccessPolicy', 'DefaultFullAccessWithNotificationPolicy', 'NotificationEnabledPolicy', 'DefaultGlobalTag') { return 'Built-in quarantine policy: it cannot be deleted.' } }
         'ExoRemoteDomain' { if ($n -eq 'Default' -or $id -eq 'Default') { return 'The built-in Default remote domain (*) cannot be deleted. Change it in Tenant-wide settings or the Exchange admin center instead.' } }
@@ -421,6 +443,8 @@ function Export-AsoTenantSnapshot {
     $defs = if ($Types) { @(Get-AsoAllCloneTypes | Where-Object { $Types -contains $_.Id -and -not $_.Unsupported -and $_.Backup -and ($Mode -ne 'Portable' -or -not $_.NoPortable) } | Sort-Object Order) } else { Get-AsoSnapshotTypes $Mode }
     $res = New-Object System.Collections.Generic.List[object]; $errors = New-Object System.Collections.Generic.List[string]
     $locNames = @{}; $skipped = New-Object System.Collections.Generic.List[string]; $exoNote = $false
+    # Conditional Access without "Named locations" ticked: the policies still store their locations by NAME (an id means nothing in another tenant)
+    if (@($defs | Where-Object { $_.Id -eq 'ConditionalAccessPolicy' }).Count -and -not @($defs | Where-Object { $_.Id -eq 'NamedLocation' }).Count) { try { foreach ($l in @(Invoke-AsoGraph -Tenant $Tenant -Uri '/identity/conditionalAccess/namedLocations')) { $locNames[[string]$l.id] = [string]$l.displayName } } catch { } }
     foreach ($d in $defs) {
         if ($OnProgress) { & $OnProgress "Reading $($d.Title)..." }
         try { $items = @(Get-AsoCloneResources -Tenant $Tenant -Type $d) }
@@ -465,7 +489,8 @@ function Get-AsoBackupFilesDir($Tenant) {
 }
 function Get-AsoBackupFileList($Tenant) {
     $dirs = @(Get-AsoBackupDir $Tenant); $b = Get-AsoBackupBase
-    if ($b) { $c = Join-Path $b ((ConvertTo-AsoSlug ([string]$Tenant.DisplayName)) + '-' + [string]$Tenant.TenantId); if (Test-Path -LiteralPath $c) { $dirs += $c } }
+    # found by tenant id: backups made before the customer was renamed stay in the list
+    if ($b -and (Test-Path -LiteralPath $b)) { $dirs += @(Get-ChildItem -LiteralPath $b -Directory -Filter ("*-" + [string]$Tenant.TenantId) -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }) }
     $dirs | Select-Object -Unique | ForEach-Object { Get-ChildItem -LiteralPath $_ -Filter 'backup-*.json' -ErrorAction SilentlyContinue } | Sort-Object LastWriteTime -Descending
 }
 function Test-AsoBackupLocation([string]$Path) {
@@ -479,8 +504,16 @@ function Test-AsoBackupLocation([string]$Path) {
     } catch { @{ ok = $false; error = "Cannot write to that folder: $($_.Exception.Message)" } }
 }
 
+function Get-AsoGoldenFile([string]$Name) {
+    <# File for a golden snapshot name. The same name replaces its own file (taking the snapshot again updates it); a DIFFERENT name that happens to
+       give the same file name (letters outside a-z are replaced: "Müller" / "Möller") gets its own file, and a very long name is shortened. #>
+    $slug = ConvertTo-AsoSlug $Name; if ($slug.Length -gt 80) { $slug = $slug.Substring(0, 80).TrimEnd('_') }
+    $f = Join-Path (Get-AsoGoldenDir) ($slug + '.json')
+    if (Test-Path -LiteralPath $f) { $old = $null; try { $old = Read-AsoJson $f } catch { }; if ($old -and [string]$old.name -cne [string]$Name) { $sha = [Security.Cryptography.SHA1]::Create(); $h = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Name)) | Select-Object -First 4 | ForEach-Object { $_.ToString('x2') }); $f = Join-Path (Get-AsoGoldenDir) ("$slug-$h.json") } }
+    $f
+}
 function Save-AsoGoldenSnapshot($Doc) {
-    $f = Join-Path (Get-AsoGoldenDir) ((ConvertTo-AsoSlug $Doc.name) + '.json')
+    $f = Get-AsoGoldenFile ([string]$Doc.name)
     Save-AsoJson -Object $Doc -Path $f -Depth 30; $f
 }
 function Get-AsoGoldenSnapshots {
@@ -493,7 +526,7 @@ function Import-AsoSnapshotFile([string]$Path) {
     $d = Read-AsoJson $Path
     if (-not $d -or $d.schema -ne $script:AsoCloneSchema) { throw 'Not an ALSecuro tenant-config document.' }
     if ($d.mode -ne 'Portable') { throw 'Only portable (golden) snapshots can be imported; backups are tied to their tenant.' }
-    $dest = Join-Path (Get-AsoGoldenDir) ((ConvertTo-AsoSlug $d.name) + '.json'); Copy-Item $Path $dest -Force; $dest
+    $dest = Get-AsoGoldenFile ([string]$d.name); Copy-Item $Path $dest -Force; $dest
 }
 
 # ---------- test (compare) ----------
@@ -514,6 +547,8 @@ function Test-AsoTenantAgainstSnapshot {
     $out = New-Object System.Collections.Generic.List[object]
     $locNames = @{}; if ($null -eq $Cache) { $Cache = @{} }   # the caller can pass a hashtable to get the live objects that were read (drift watch: 'added' objects)
     $typeIds = @($Snapshot.resources | ForEach-Object { ([string]$_.type).Split('/')[-1] } | Select-Object -Unique)
+    # Conditional Access without its named locations in the source: the location names of this tenant are still needed to compare policies
+    if ($typeIds -contains 'ConditionalAccessPolicy' -and $typeIds -notcontains 'NamedLocation') { try { foreach ($l in @(Invoke-AsoGraph -Tenant $Tenant -Uri '/identity/conditionalAccess/namedLocations')) { $locNames[[string]$l.id] = [string]$l.displayName } } catch { } }
     foreach ($d in (Get-AsoAllCloneTypes | Where-Object { $typeIds -contains $_.Id -and -not $_.Unsupported } | Sort-Object Order)) {
         if ($OnProgress) { & $OnProgress "Comparing $($d.Title) in $($Tenant.DisplayName)..." }
         try { $cache[$d.Id] = @(Get-AsoCloneResources -Tenant $Tenant -Type $d -NoSettings:($Snapshot.mode -eq 'Package' -and -not $Snapshot.compareContent)) }
@@ -528,6 +563,7 @@ function Test-AsoTenantAgainstSnapshot {
         }
         if ($d.Id -eq 'NamedLocation') { foreach ($l in $cache[$d.Id]) { $locNames[[string]$l.id] = [string]$l.displayName } }
     }
+    $usedLive = @{}
     foreach ($r in @($Snapshot.resources)) {
         $d = Get-AsoCloneType (([string]$r.type).Split('/')[-1]); if (-not $d) { continue }
         if ($d.Unsupported) { $out.Add([pscustomobject]@{ Tenant = $Tenant.DisplayName; TenantId = $Tenant.TenantId; Type = $d.Id; Name = [string]$r.key; State = 'Unsupported'; Detail = [string]$d.Note; Diff = @(); Risk = 'Info'; Resource = $r; CurrentId = '' }); continue }
@@ -539,8 +575,11 @@ function Test-AsoTenantAgainstSnapshot {
         $current = if ($d.Kind -eq 'singleton') { @($cache[$d.Id])[0] }
         else {
             # a backup matches its own object by id first (a renamed policy is 'changed', not 'deleted' + a duplicate on restore), then by name
-            $m = $null; if ($Snapshot.mode -eq 'Backup' -and $srcId) { $m = @($cache[$d.Id] | Where-Object { [string]$_.$idp -eq $srcId }) | Select-Object -First 1 }
-            if (-not $m) { $m = @($cache[$d.Id] | Where-Object { [string]$_.$($d.Key) -eq [string]$r.key }) | Select-Object -First 1 }
+            # one live object is matched by one source object only: two policies with the same name never share (and overwrite) the same target
+            if (-not $usedLive.ContainsKey($d.Id)) { $usedLive[$d.Id] = @{} }; $ul = $usedLive[$d.Id]
+            $m = $null; if ($Snapshot.mode -eq 'Backup' -and $srcId) { $m = @($cache[$d.Id] | Where-Object { [string]$_.$idp -eq $srcId -and -not $ul.ContainsKey([string]$_.$idp) }) | Select-Object -First 1 }
+            if (-not $m) { $m = @($cache[$d.Id] | Where-Object { [string]$_.$($d.Key) -eq [string]$r.key -and -not $ul.ContainsKey([string]$_.$idp) }) | Select-Object -First 1 }
+            if ($m -and [string]$m.$idp) { $ul[[string]$m.$idp] = $true }
             $m
         }
         if (-not $current) { $row.State = 'Missing'; $row.Detail = $(if ($d.NoCreate) { 'Not present and cannot be created' } else { 'Will be created' }); $out.Add([pscustomobject]$row); continue }
@@ -554,6 +593,8 @@ function Test-AsoTenantAgainstSnapshot {
             if ($d.Id -eq 'ConditionalAccessPolicy' -and $k -eq 'state' -and $Snapshot.mode -ne 'Backup') { continue }   # a golden config never forces the on/off state; a backup restores it
             if ($Snapshot.mode -eq 'Package' -and $d.Id -eq 'ConditionalAccessPolicy' -and $k -match '^(conditions\.users\.|conditions\.locations\.|grantControls\.authenticationStrength\.)') { continue }   # tenant-specific ids
             if ($Snapshot.mode -eq 'Package' -and $k -match '(^|\.)(id|createdDateTime|modifiedDateTime|lastModifiedDateTime)$') { continue }
+            # the strength a policy requires is compared by NAME: its id belongs to one tenant, its own timestamps and details belong to the strength (compared as its own row)
+            if ($d.Id -eq 'ConditionalAccessPolicy' -and $k -like 'grantControls.authenticationStrength.*' -and ($k -match '\.(createdDateTime|modifiedDateTime)$' -or ($Snapshot.mode -ne 'Backup' -and $k -ne 'grantControls.authenticationStrength.displayName'))) { continue }
             if ($d.Id -eq 'AdmxUpload' -and $k -match '(^|\.)content$') { continue }   # compared through its sha256 (the file itself is too long to show)
             $h = if ($have.ContainsKey($k)) { $have[$k] } else { '(not set)' }
             if ($h -ne $want[$k]) { $diff.Add([pscustomobject]@{ Property = $k; Desired = $want[$k]; Current = $h }) }
@@ -636,6 +677,7 @@ function Invoke-AsoCloneApply {
     $rp = [ordered]@{ schema = 'alsecuro.restore-point/1'; tenantId = $Tenant.TenantId; tenantName = $Tenant.DisplayName; createdUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); snapshot = $Snapshot.name; whatIf = [bool]$WhatIf; created = @(); updated = @() }
     $results = New-Object System.Collections.Generic.List[object]
     $targetLoc = @{}
+    $script:AsStrengthCache = $null   # read fresh for every run: a preview's planned strengths never reach a real run
     $graphRows = @($Rows | Where-Object { -not (Test-AsoExtType (Get-AsoCloneType ([string]$_.Type))) }).Count
     if ($graphRows) { try { foreach ($l in @(Invoke-AsoGraph -Tenant $Tenant -Uri '/identity/conditionalAccess/namedLocations')) { $targetLoc[[string]$l.displayName] = [string]$l.id } } catch { } }
     $isPackage = ($Snapshot.mode -eq 'Package')
@@ -758,7 +800,10 @@ function Invoke-AsoCloneApply {
                     $gpVals = $null; if ($d.GroupPolicy) { $gpVals = @($body['definitionValues']); $body.Remove('definitionValues') }
                     if ($d.Id -eq 'CrossTenantPartner' -and -not $body.Contains('tenantId')) { $body['tenantId'] = [string]$row.Name }
                     if ($Snapshot.mode -eq 'Portable' -and $body.Contains('roleScopeTagIds')) { $body['roleScopeTagIds'] = @('0') }
-                    if ($WhatIf) { $r.Outcome = 'WhatIf'; $r.Detail = 'Would create'; if ($targetMap.ContainsKey($d.Id)) { $targetMap[$d.Id][[string]$row.Name] = 'planned-' + [guid]::NewGuid().ToString() } }
+                    if ($WhatIf) { $r.Outcome = 'WhatIf'; $r.Detail = 'Would create'; if ($targetMap.ContainsKey($d.Id)) { $targetMap[$d.Id][[string]$row.Name] = 'planned-' + [guid]::NewGuid().ToString() }
+                        # the preview knows what this same run would create: a policy that uses a location / strength from the selection is not shown as failing
+                        if ($d.Id -eq 'NamedLocation') { $targetLoc[[string]$row.Name] = 'planned-' + [guid]::NewGuid().ToString() }
+                        if ($d.Id -eq 'AuthStrength') { if (-not $script:AsStrengthCache -or $script:AsStrengthFor -ne $Tenant.TenantId) { $script:AsStrengthCache = @{}; $script:AsStrengthFor = $Tenant.TenantId; try { foreach ($x in @(Invoke-AsoGraph -Tenant $Tenant -Uri '/policies/authenticationStrengthPolicies')) { $script:AsStrengthCache[[string]$x.displayName] = [string]$x.id } } catch { } }; $script:AsStrengthCache[[string]$row.Name] = '00000000-0000-0000-0000-0000000000ff' } }
                     else {
                         $new = $null; $try = 0
                         while ($true) {
@@ -788,6 +833,7 @@ function Invoke-AsoCloneApply {
                         if ($null -ne $gpVals) { try { Set-AsoGpoValues -Tenant $Tenant -ConfigId $newId -Values $gpVals } catch { $after += "the template settings could not be set: $(Get-AsoErrText $_)" } }; if ($d.Id -in 'Group', 'NamedLocation', 'AuthenticationContext') { $createdIds.Add([string]$new.id) }
                         if ($d.Id -eq 'NotificationTemplate' -and $locMsgs.Count) { $locFail = @(Set-AsoLocalizedMessages -Tenant $Tenant -Path "$($d.Create)/$($new.id)" -Messages $locMsgs -Beta:$useBeta -New); if ($locFail.Count) { $after += "$($locFail.Count) language text(s) failed: $($locFail -join ' | ')" } }
                         if ($d.Id -eq 'NamedLocation') { $targetLoc[[string]$row.Name] = [string]$new.id }
+                        if ($d.Id -eq 'AuthStrength' -and $new -and $new.id -and $script:AsStrengthCache -and $script:AsStrengthFor -eq $Tenant.TenantId) { $script:AsStrengthCache[[string]$row.Name] = [string]$new.id }
                         if ($targetMap.ContainsKey($d.Id)) { $targetMap[$d.Id][[string]$row.Name] = [string]$new.id }
                         $r.Id = [string]$new.id; $r.Outcome = $(if ($after.Count) { 'Partial' } else { 'Created' }); $r.Detail = $(if ($after.Count) { 'Created, but ' + ($after -join '; ') } elseif ($d.Id -eq 'ConditionalAccessPolicy' -and $isPackage) { "Created, state: $PackageCaState (review, pilot, then enable)" } elseif ($d.Id -eq 'ConditionalAccessPolicy' -and -not $RestoreOriginalState) { 'Created in REPORT-ONLY mode' } elseif ($d.Id -like 'Intune*' -or $d.Id -like 'AppProtection*') { 'Created without assignments' } else { 'Created' })
                         if ($manual.Count) { $r.Detail += ' | ' + ($manual -join ' ') }
@@ -958,7 +1004,12 @@ function Undo-AsoCloneApply {
         } catch { $o.Outcome = 'Failed'; $o.Detail = Get-AsoErrText $_ }
         $out.Add([pscustomobject]$o)
     }
-    foreach ($dl in @($rp.deleted | Where-Object { $_ })) {
+    # deleted items come back in dependency order: groups, locations, strengths and contexts first, Conditional Access policies last - with the new ids of what was recreated filled in
+    $undoRank = { param($x) switch ([string]$x.type) { 'Group' { 0 } 'NamedLocation' { 1 } 'AuthenticationStrength' { 1 } 'AuthenticationContext' { 1 } 'ConditionalAccessPolicy' { 3 } default { 2 } } }
+    $n1 = 0; $delOrdered = @($rp.deleted | Where-Object { $_ } | ForEach-Object { [pscustomobject]@{ X = $_; K = (& $undoRank $_); I = ($n1++) } } | Sort-Object K, I | ForEach-Object { $_.X })
+    $idMap = @{}; $notBack = @{}   # old id -> new id of recreated objects; old id -> name of objects that did not come back
+    foreach ($x in $delOrdered) { if ($x.PSObject.Properties['newId'] -and $x.newId -and $x.id) { $idMap[[string]$x.id] = [string]$x.newId } }
+    foreach ($dl in $delOrdered) {
         $o = [ordered]@{ Action = 'Restore deleted'; Type = $dl.type; Name = $dl.name; Outcome = ''; Detail = '' }
         try {
             if (& $isDone $dl) { $o.Outcome = 'Skipped'; $o.Detail = 'Already restored earlier.' }
@@ -980,10 +1031,19 @@ function Undo-AsoCloneApply {
                 $body = $dl.body | ConvertTo-Json -Depth 40 | ConvertFrom-Json -AsHashtable; $cid = [string]$dl.id; if (-not $cid) { throw 'The authentication context has no id (c1 - c99).' }
                 [void](Invoke-AsoGraph -Tenant $Tenant -Method PATCH -Uri "$([string]$dl.create)/$cid" -Body @{ displayName = [string]$body['displayName']; description = [string]$body['description']; isAvailable = $(if ($body -and $body.ContainsKey('isAvailable')) { [bool]$body['isAvailable'] } else { $true }) } -Write); $o.Outcome = 'Created'; $o.Detail = "Authentication context $cid set up again"; & $markDone $dl
             } else {
-                $body = $dl.body | ConvertTo-Json -Depth 40 | ConvertFrom-Json -AsHashtable
-                [void](Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri ([string]$dl.create) -Body $body -Write -Beta:([bool]$dl.beta)); $o.Outcome = 'Created'; $o.Detail = 'Recreated from the saved copy (new object id; assignments and members are not restored)'; & $markDone $dl
+                $json = $dl.body | ConvertTo-Json -Depth 40; $wasOn = $false
+                if ([string]$dl.type -eq 'ConditionalAccessPolicy') {
+                    # a policy never points at an object that did not come back, and it is never switched on by Undo
+                    $gone = @($notBack.Keys | Where-Object { $json -match [regex]::Escape($_) } | ForEach-Object { $notBack[$_] }); if ($gone.Count) { throw "Not recreated: it uses $($gone -join ', '), which could not be restored. Restore that first, then run Undo again." }
+                    foreach ($k in @($idMap.Keys)) { $json = $json.Replace($k, $idMap[$k]) }
+                }
+                $body = $json | ConvertFrom-Json -AsHashtable
+                if ([string]$dl.type -eq 'ConditionalAccessPolicy' -and [string]$body['state'] -eq 'enabled') { $body['state'] = 'disabled'; $wasOn = $true }
+                $nw = Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri ([string]$dl.create) -Body $body -Write -Beta:([bool]$dl.beta)
+                if ($nw -and $nw.id -and $dl.id -and [string]$nw.id -ne [string]$dl.id) { $idMap[[string]$dl.id] = [string]$nw.id; $dl | Add-Member -NotePropertyName newId -NotePropertyValue ([string]$nw.id) -Force }   # kept in the restore point: a later Undo run still knows the new id
+                $o.Outcome = 'Created'; $o.Detail = $(if ([string]$dl.type -eq 'ConditionalAccessPolicy') { "Recreated from the saved copy (new object id)$(if ($wasOn) { '. It was On when it was deleted - it is recreated OFF: check it and switch it on yourself.' })" } else { 'Recreated from the saved copy (new object id; assignments and members are not restored)' }); & $markDone $dl
             }
-        } catch { $o.Outcome = 'Failed'; $o.Detail = Get-AsoErrText $_ }
+        } catch { $o.Outcome = 'Failed'; $o.Detail = Get-AsoErrText $_; if ($dl.id -and [string]$dl.type -in 'Group', 'NamedLocation', 'AuthenticationStrength', 'AuthenticationContext') { $notBack[[string]$dl.id] = "$($dl.type) '$($dl.name)'" } }
         $out.Add([pscustomobject]$o)
     }
     if (-not $WhatIf) {
@@ -1021,6 +1081,8 @@ function New-AsoTenantBackup {
     <# Exact (non-portable) snapshot of the tenant configuration. Read-only against the tenant. Keeps the newest -Keep backups. #>
     param([Parameter(Mandatory)]$Tenant, [string[]]$Types, [int]$Keep = 30, [scriptblock]$OnProgress)
     $doc = Export-AsoTenantSnapshot -Tenant $Tenant -Types $Types -Mode Backup -Name "Backup $($Tenant.DisplayName)" -OnProgress $OnProgress
+    # nothing readable = no backup: an empty file would count as one of the kept backups and could never be restored
+    if (-not @($doc.resources).Count) { throw "Nothing could be read, so no backup was saved.$(if (@($doc.errors).Count) { ' ' + (@($doc.errors | Select-Object -First 3) -join ' | ') })" }
     $bdir = Get-AsoBackupFilesDir $Tenant; $f = Join-Path $bdir ("backup-{0}.json" -f (Get-Date).ToString('yyyyMMdd-HHmmss'))
     Save-AsoJson -Object $doc -Path $f -Depth 40
     # checksum next to the backup: a restore refuses a file that was damaged or changed after it was saved

@@ -1930,4 +1930,62 @@ $z1Chk = [ordered]@{
 $z1Bad = @($z1Chk.Keys | Where-Object { -not $z1Chk[$_] })
 Write-Host ("1.1.39: wizard state + error handling + Purview texts: {0}" -f ($(if ($z1Bad.Count) { 'FAILED ' + ($z1Bad -join ', ') } else { 'all True' })))
 if ($z1Bad.Count) { Write-Host "  1.1.39 check FAILED: $($z1Bad -join ', ')" -ForegroundColor Red; $fail++ }
+# ---- 1.1.40: bug sweep - PIM never drops MFA for an OFF policy, delete guards, Conditional Access undo (OFF + mapped ids), compare run id, same-name rows, golden file names, empty backup ----
+$a2Save = @{}; foreach ($f in 'Invoke-AsoGraph', 'Get-AsoLicenseProfile', 'Get-AsoPimPolicyId', 'Export-AsoTenantSnapshot') { $a2Save[$f] = Get-Item "function:$f" -ErrorAction SilentlyContinue }
+$a2T = [pscustomobject]@{ TenantId = 'a2000000-0000-0000-0000-000000000001'; DisplayName = 'Sweep Test'; Source = 'Direct' }
+function global:Get-AsoLicenseProfile { param($Tenant) [pscustomobject]@{ Capabilities = @('EntraP2') } }
+function global:Get-AsoPimPolicyId { param($Tenant, $RoleId) $null }
+$global:a2State = 'disabled'
+function global:Invoke-AsoGraph { param($Tenant, [string]$Uri, [string]$Method = 'GET', $Body, [switch]$Beta, [switch]$Write, [switch]$NoPaging, [switch]$Eventual, [int]$MaxItems)
+    if ($Uri -like '*authenticationContextClassReferences*') { return @([pscustomobject]@{ id = 'c1'; displayName = 'Tier 0 Admins'; isAvailable = $true }) }
+    if ($Uri -like '*conditionalAccess/policies*') { return @([pscustomobject]@{ displayName = 'CA106'; state = $global:a2State; conditions = [pscustomobject]@{ applications = [pscustomobject]@{ includeAuthenticationContextClassReferences = @('c1') } }; grantControls = [pscustomobject]@{ builtInControls = @('mfa') } }) }
+    @() }
+$a2Off = (Get-AsoPimAuthContextInfo -Tenant $a2T).contexts[0]; $global:a2State = 'enabled'; $a2On = (Get-AsoPimAuthContextInfo -Tenant $a2T).contexts[0]
+$a2Pim = (-not $a2Off.ready) -and $a2Off.hasPolicy -and $a2On.ready
+# delete guards: signed-in account, last Global Administrator (a batch can never remove the last one)
+function global:Invoke-AsoGraph { param($Tenant, [string]$Uri, [string]$Method = 'GET', $Body, [switch]$Beta, [switch]$Write, [switch]$NoPaging, [switch]$Eventual, [int]$MaxItems)
+    if ($Uri -like '/me*') { return [pscustomobject]@{ id = 'me-1' } }
+    if ($Uri -like '/directoryRoles*') { return @([pscustomobject]@{ id = 'ga-1'; accountEnabled = $true; '@odata.type' = '#microsoft.graph.user' }, [pscustomobject]@{ id = 'ga-2'; accountEnabled = $true; '@odata.type' = '#microsoft.graph.user' }, [pscustomobject]@{ id = 'ga-off'; accountEnabled = $false; '@odata.type' = '#microsoft.graph.user' }) }
+    @() }
+Reset-AsoDeleteGuard; $a2UT = @{ id = 'User' }
+$a2G = @('me-1', 'user-9', 'ga-1', 'ga-2') | ForEach-Object { [string](Get-AsoInventoryDeleteBlock -Tenant $a2T -T $a2UT -Row ([pscustomobject]@{ Name = 'x'; CurrentId = $_ })) }
+$a2Guard = ($a2G[0] -match 'signed in') -and ($a2G[1] -eq '') -and ($a2G[2] -eq '') -and ($a2G[3] -match 'last active Global Administrator')
+# undo of a deleted Conditional Access policy + its named location: location first, policy OFF with the new location id
+$a2Dir = Join-Path $DataDir 'a2'; New-Item -ItemType Directory -Path $a2Dir -Force | Out-Null; $a2Rp = Join-Path $a2Dir 'rp.json'
+$a2Old = '11111111-1111-1111-1111-111111111111'; $a2New = '22222222-2222-2222-2222-222222222222'
+@{ schema = 'alsecuro.restore-point/1'; tenantId = $a2T.TenantId; tenantName = 'Sweep Test'; createdUtc = '2026-01-01T00:00:00Z'; created = @(); updated = @()
+   deleted = @(
+     @{ type = 'ConditionalAccessPolicy'; name = 'CA1'; id = 'p-old'; create = '/identity/conditionalAccess/policies'; beta = $false; restore = 'recreate'; units = @(); body = @{ displayName = 'CA1'; state = 'enabled'; conditions = @{ locations = @{ includeLocations = @($a2Old) } } } },
+     @{ type = 'NamedLocation'; name = 'HQ'; id = $a2Old; create = '/identity/conditionalAccess/namedLocations'; beta = $false; restore = 'recreate'; units = @(); body = @{ displayName = 'HQ' } }) } | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $a2Rp
+$global:a2Posts = New-Object System.Collections.Generic.List[object]
+function global:Invoke-AsoGraph { param($Tenant, [string]$Uri, [string]$Method = 'GET', $Body, [switch]$Beta, [switch]$Write, [switch]$NoPaging, [switch]$Eventual, [int]$MaxItems)
+    if ($Method -eq 'POST') { $global:a2Posts.Add(@{ Uri = $Uri; Json = ($Body | ConvertTo-Json -Depth 20) }); if ($Uri -like '*namedLocations') { return [pscustomobject]@{ id = $global:a2NewId } } return [pscustomobject]@{ id = 'p-new' } }
+    @() }
+$global:a2NewId = $a2New; $a2U = @(Undo-AsoCloneApply -Tenant $a2T -RestorePointFile $a2Rp)
+$a2CaPost = @($global:a2Posts | Where-Object { $_.Uri -like '*policies' })[0]
+$a2Undo = ($global:a2Posts.Count -eq 2) -and ($global:a2Posts[0].Uri -like '*namedLocations') -and $a2CaPost -and ($a2CaPost.Json -match '"state":\s*"disabled"') -and ($a2CaPost.Json -match $a2New) -and ($a2CaPost.Json -notmatch $a2Old) -and (@($a2U | Where-Object { $_.Type -eq 'ConditionalAccessPolicy' })[0].Detail -match 'recreated OFF')
+# compare run id: rows of an older comparison are refused; two missing objects with the same name get their own row id
+$a2SaveSets = $script:CloneSets; $script:CloneSets = @{}
+$a2Row = { param($src) [pscustomobject]@{ Tenant = 'Sweep Test'; TenantId = $a2T.TenantId; Type = 'ConditionalAccessPolicy'; Name = 'Block legacy auth'; State = 'Missing'; Detail = ''; Diff = @(); Risk = 'High'; Family = ''; Tier = ''; CurrentId = ''; Resource = [pscustomobject]@{ sourceId = $src; key = 'Block legacy auth' } } }
+$a2R1 = & $a2Row 's1'; $a2R2 = & $a2Row 's2'
+Set-AsoCloneSets @([pscustomobject]@{ Tenant = $a2T; Snapshot = [pscustomobject]@{ mode = 'Portable' }; Rows = @($a2R1, $a2R2); Error = '' })
+$a2Ids = @((Register-AsoRow $a2R1 'clone').id, (Register-AsoRow $a2R2 'clone').id); $a2Run1 = [string]$script:CloneRun
+Set-AsoCloneSets @([pscustomobject]@{ Tenant = $a2T; Snapshot = [pscustomobject]@{ mode = 'Backup' }; Rows = @((& $a2Row 's3')); Error = '' })
+$a2Ap = Api-ApplyRows @{ rowIds = $a2Ids; dry = $true; bg = ''; run = $a2Run1 } 'clone'
+$a2RunOk = ($a2Ids[0] -ne $a2Ids[1]) -and ($a2Ap.ok -eq $false) -and ([string]$a2Ap.error -match 'out of date') -and ($a2Run1 -ne [string]$script:CloneRun)
+$script:CloneSets = $a2SaveSets
+# golden file names: a different name never lands in another snapshot's file; the same name updates its own file
+$a2F1 = Get-AsoGoldenFile 'Golden - Müller'; Save-AsoJson -Object @{ name = 'Golden - Müller' } -Path $a2F1 -Depth 3
+$a2F2 = Get-AsoGoldenFile 'Golden - Möller'; $a2F1b = Get-AsoGoldenFile 'Golden - Müller'; $a2Long = [IO.Path]::GetFileName((Get-AsoGoldenFile ('G' * 300)))
+Remove-Item -LiteralPath $a2F1 -Force -ErrorAction SilentlyContinue
+$a2Gold = ($a2F1 -ne $a2F2) -and ($a2F1 -eq $a2F1b) -and ($a2Long.Length -le 90)
+# an empty backup is not saved
+function global:Export-AsoTenantSnapshot { [pscustomobject]@{ resources = @(); errors = @('Conditional Access: HTTP 403'); notIncluded = @() } }
+$a2BkErr = ''; try { [void](New-AsoTenantBackup -Tenant $a2T) } catch { $a2BkErr = [string]$_.Exception.Message }
+$a2Bk = $a2BkErr -match 'no backup was saved'
+foreach ($f in $a2Save.Keys) { if ($a2Save[$f]) { Set-Item "function:global:$f" $a2Save[$f].ScriptBlock } else { Remove-Item "function:global:$f" -ErrorAction SilentlyContinue } }
+$a2Js = Get-Content -Raw (Join-Path $PSScriptRoot '..\src\Web\app.js')
+$a2Src = ($a2Js -match "if \(!job \|\| !job\.id\) \{ return Promise\.resolve\(\{ ok: false, unknown: true") -and ($a2Js -match 'function wzProblem\(rows, job\)') -and ($a2Js -match "OUTCOME_TXT = \{ Partial: 'Partly done'") -and ($a2Js -match 'function confirmText\(\)') -and ($a2Js -match "if \(r\.highImpact\) \{ skipped\+\+; \}") -and ($a2Js -match "diff\.filter\(function \(r\) \{ return r\.risk !== 'High'; \}\)") -and ($a2Js -match "run: W\.run, dry: false") -and ((Get-Content -Raw (Join-Path $PSScriptRoot '..\src\Reports\Fixes.ps1')) -notmatch 'Guided deployment')
+Write-Host ("1.1.40: PIM keeps MFA while its policy is OFF={0}; delete guards (self, last Global Administrator)={1}; Conditional Access undo OFF + new ids, location first={2}; older comparison refused + same-name rows={3}; golden file names={4}; empty backup not saved={5}; client result / confirm / high-risk checks={6}" -f $a2Pim, $a2Guard, $a2Undo, $a2RunOk, $a2Gold, $a2Bk, $a2Src)
+if (-not ($a2Pim -and $a2Guard -and $a2Undo -and $a2RunOk -and $a2Gold -and $a2Bk -and $a2Src)) { Write-Host "  1.1.40 check FAILED: guard=$($a2G -join ' / ') posts=$(($global:a2Posts | ForEach-Object { $_.Uri + ' ' + $_.Json }) -join ' || ') undo=$(($a2U | ForEach-Object { "$($_.Type):$($_.Outcome):$($_.Detail)" }) -join ' | ') apply=$($a2Ap | ConvertTo-Json -Compress) gold=$a2F1 | $a2F2 | $a2Long bk=$a2BkErr" -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

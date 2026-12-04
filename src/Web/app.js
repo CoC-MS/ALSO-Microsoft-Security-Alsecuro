@@ -449,7 +449,7 @@ function makeTSView() {
     var areas = [], by = {}; st.rows.forEach(function (r) { if (!by[r.area]) { by[r.area] = []; areas.push(r.area); } by[r.area].push(r); });
     areas.forEach(function (a) {
       var rows = by[a]; var det = el('details', { class: 'psolution' }); det.setAttribute('open', '');
-      var acb = el('input', { type: 'checkbox' }); acb.onclick = function (e) { e.stopPropagation(); }; acb.onchange = function () { rows.forEach(function (r) { if (acb.checked) { st.sel[r.id] = true; } else { delete st.sel[r.id]; } }); draw(); };
+      var acb = el('input', { type: 'checkbox' }); acb.onclick = function (e) { e.stopPropagation(); }; acb.onchange = function () { var skipped = 0; rows.forEach(function (r) { if (acb.checked) { if (r.highImpact) { skipped++; } else { st.sel[r.id] = true; } } else { delete st.sel[r.id]; } }); draw(); if (skipped) { toast(skipped + ' high-impact setting(s) in this area were not ticked - tick those one by one.'); } };   // like Select all: a high-impact setting is never ticked in bulk
       det.appendChild(el('summary', {}, [acb, el('b', { text: a }), el('span', { class: 'muted', text: '  ' + rows.length + ' setting(s)' })]));
       var tb = el('table', { class: 'ptable tstable' }, [el('colgroup', {}, [el('col', { style: 'width:32px' }), el('col', { style: 'width:36%' }), el('col', { style: 'width:38%' }), el('col')])]);
       rows.forEach(function (r) {
@@ -1718,7 +1718,18 @@ Promise.all([api('GET', 'state'), api('GET', 'uistate')]).then(function (rs) {
 });
 
 /* ---------- ALSO policy templates: guided deployment, manual (JSON) deployment and undo - Next / Back windows ---------- */
-function applyLog(job) { return api('GET', 'applylog' + (job && job.id ? '?job=' + job.id : '')); }
+// the rows of ONE job. Without a job (it was not found, or took over an hour) the result is unknown - never the rows of whatever ran last
+function applyLog(job) {
+  if (!job || !job.id) { return Promise.resolve({ ok: false, unknown: true, rows: [{ outcome: 'Failed', tenant: '', type: 'Result', name: 'Result not available', detail: 'ALSecuro could not find the job of this run, so its result is not known. See the activity log (bell) for what it did before you run it again.' }] }); }
+  return api('GET', 'applylog?job=' + job.id).then(function (a) { return a || { rows: [] }; }).catch(function (e) {
+    return { ok: false, unknown: true, rows: [{ outcome: 'Failed', tenant: '', type: 'Result', name: 'Result could not be read', detail: 'The run finished, but ALSecuro did not answer when its result was read (' + ((e && e.message) || 'connection lost') + '). See the activity log (bell) for what it did.' }] };
+  });
+}
+// what makes a result NOT plain "done": Partial rows and a job that ended with an error (also when it wrote no rows)
+function wzProblem(rows, job) {
+  var part = (rows || []).filter(function (x) { return x.outcome === 'Partial'; }).length, jf = !!(job && job.state === 'failed');
+  return { partial: part, jobFailed: jf, any: part > 0 || jf, text: (part ? part + ' only partly done (see Details)' : '') + (part && jf ? '; ' : '') + (jf ? 'the run ended with an error' : '') };
+}
 function wzWaitJob(namePrefix, t0, onTick, alive) {
   return new Promise(function (resolve) {
     var seen = false, start = Date.now(), net = {};
@@ -1832,7 +1843,7 @@ function wzResultTable(rows) {
   var t = makeTable({ key: 'k', search: false, max: 260, columns: [{ k: 'res', l: 'Result', t: 'badge' }, { k: 'tenant', l: 'Customer' }, { k: 'type', l: 'Type' }, { k: 'name', l: 'Item' }, { k: 'detail', l: 'Details', pre: true }], empty: 'No results.' });
   t.set((rows || []).map(function (x, i) { x.k = i; x.res = outcomeText(x.outcome); return x; }));
   // several customers: one line per customer first (done / failed / skipped), worst first - so a failure in one of 50 customers is seen at once
-  var by = {}; (rows || []).forEach(function (x) { var k = x.tenant || '-'; var b = by[k] = by[k] || { tenant: k, ok: 0, failed: 0, skipped: 0, other: 0, wi: 0 }; if (x.outcome === 'WhatIf') { b.wi++; } if (x.outcome === 'Failed') { b.failed++; } else if (x.outcome === 'Skipped' || x.outcome === 'AlreadyGone') { b.skipped++; } else if (/Created|Updated|Applied|Reverted|Deleted|Deleting|Remediated|RolledBack/.test(x.outcome || '')) { b.ok++; } else { b.other++; } });
+  var by = {}; (rows || []).forEach(function (x) { var k = x.tenant || '-'; var b = by[k] = by[k] || { tenant: k, ok: 0, failed: 0, skipped: 0, other: 0, wi: 0 }; if (x.outcome === 'WhatIf') { b.wi++; } if (x.outcome === 'Failed' || x.outcome === 'Partial') { b.failed++; } else if (x.outcome === 'Skipped' || x.outcome === 'AlreadyGone') { b.skipped++; } else if (/Created|Updated|Applied|Reverted|Deleted|Deleting|Remediated|RolledBack/.test(x.outcome || '')) { b.ok++; } else { b.other++; } });
   var keys = Object.keys(by);
   var mcb = mdeConsentBox((rows || []).map(function (x) { return (x.tenant || '') + ': ' + (x.detail || ''); }));
   if (mcb && keys.length <= 1) { return { el: el('div', {}, [mcb, t.el]), table: t, set: t.set }; }
@@ -1844,7 +1855,7 @@ function wzResultTable(rows) {
   return t;
 }
 // plain words for the result codes of the jobs (the code itself stays in the data)
-var OUTCOME_TXT = { WhatIf: 'Preview', AlreadyPresent: 'Already set', AlreadyGone: 'Already gone', NoChange: 'No change', RolledBack: 'Rolled back' };
+var OUTCOME_TXT = { Partial: 'Partly done', WhatIf: 'Preview', AlreadyPresent: 'Already set', AlreadyGone: 'Already gone', NoChange: 'No change', RolledBack: 'Rolled back' };
 function outcomeText(o) { return OUTCOME_TXT[o] || String(o || ''); }
 function wzCounts(rows) { var c = {}; (rows || []).forEach(function (r) { var k = r.outcome === 'WhatIf' ? 'would change' : outcomeText(r.outcome); c[k] = (c[k] || 0) + 1; }); return Object.keys(c).map(function (k) { return c[k] + ' ' + k.toLowerCase(); }).join(', '); }
 function wzCustomerStep(sh, W, next, hint) {
@@ -1931,9 +1942,9 @@ function openDeployWizard(opts) {
           else if (!(x.contexts || []).length) { td.appendChild(el('span', { class: 'muted', text: 'No authentication context exists yet - create one in Conditional Access > Authentication contexts first.' })); delete W.pim.choice[x.tenantId]; }
           else {
             var selEl = el('select', {}); selEl.appendChild(el('option', { value: '', text: 'Do not change' }));
-            x.contexts.forEach(function (c) { var pol = (c.policies || []).filter(function (p) { return p.hasGrant; }).map(function (p) { return p.name + (p.state === 'enabled' ? '' : p.state === 'disabled' ? ' - OFF' : ' - report-only'); }); selEl.appendChild(el('option', { value: c.ready ? c.id : '', text: c.id + ' - ' + c.name + (c.ready ? ' (required by: ' + pol.join(', ') + ')' : ' - no Conditional Access policy requires it yet (deploy ALSO Conditional Access E5: CA106)'), disabled: !c.ready })); });
+            x.contexts.forEach(function (c) { var pol = (c.policies || []).filter(function (p) { return p.hasGrant; }).map(function (p) { return p.name + (p.state === 'enabled' ? '' : p.state === 'disabled' ? ' - OFF' : ' - report-only'); }); selEl.appendChild(el('option', { value: c.ready ? c.id : '', text: c.id + ' - ' + c.name + (c.ready ? ' (required by: ' + pol.join(', ') + ')' : pol.length ? ' - its policy is not switched On yet (' + pol.join(', ') + ')' : ' - no Conditional Access policy requires it yet (deploy ALSO Conditional Access E5: CA106)'), disabled: !c.ready })); });
+            if (x.contexts.some(function (c) { return !c.ready && c.hasPolicy; })) { td.appendChild(el('div', { class: 'muted', text: 'A context can be chosen once the Conditional Access policy that requires it is switched On. Before that PIM would drop its own MFA requirement while nothing enforces the context.' })); }
             if (W.pim.choice[x.tenantId] === undefined) { var rd = x.contexts.filter(function (c) { return c.ready; }); var best = rd.filter(function (c) { return /tier\s*0/i.test(c.name) || (c.policies || []).some(function (p) { return /CA106/i.test(p.name); }); })[0] || rd[0]; W.pim.choice[x.tenantId] = best ? best.id : ''; }
-            var cx0 = x.contexts.filter(function (c) { return c.id === W.pim.choice[x.tenantId]; })[0]; if (cx0 && !(cx0.policies || []).some(function (p) { return p.hasGrant && p.state === 'enabled'; })) { td.appendChild(el('div', { class: 'muted', text: 'The policy that requires this context is not switched on yet - activations are only protected once it is On.' })); }
             selEl.value = W.pim.choice[x.tenantId] || ''; selEl.onchange = function () { W.pim.choice[x.tenantId] = selEl.value; }; td.appendChild(selEl);
             if (x.current) { td.appendChild(el('div', { class: 'muted', text: 'Now: ' + x.current })); }
           }
@@ -2094,7 +2105,7 @@ function openDeployWizard(opts) {
       if (risky.length) { s3.appendChild(note(risky.map(function (x) { return x.id + ' (' + x.impact + ')'; }).join(', ') + ': you will be asked to type YES before these are applied.', 'warn')); }
     }
     drawS1(); drawS2(); drawS3();
-    if (needs().some(function (n) { return n !== 'email' && n !== 'vmPlan'; })) { api('GET', 'azure/targets?tenants=' + encodeURIComponent(Object.keys(tenants).join(','))).then(awaitAsync).then(function (r) { if (r && r.rows) { r.tenants = r.rows; } targets = r || { tenants: [] }; if (sh.alive()) { drawS2(); } }); }
+    if (needs().some(function (n) { return n !== 'email' && n !== 'vmPlan'; })) { api('GET', 'azure/targets?tenants=' + encodeURIComponent(Object.keys(tenants).join(','))).then(awaitAsync).then(function (r) { if (r && r.rows) { r.tenants = r.rows; } targets = r || { tenants: [] }; if (r && r.ok === false) { sh.setStatus('The workspaces / storage accounts of the customers could not be read: ' + (r.error || 'unknown error') + ' - fixes that need one cannot be applied.', 'warn'); } if (sh.alive()) { drawS2(); } }).catch(function (e) { targets = { tenants: [] }; if (sh.alive()) { drawS2(); sh.setStatus('The workspaces / storage accounts of the customers could not be read (' + ((e && e.message) || 'no answer') + ') - go Back and Next to try again.', 'warn'); } }); }
     function run(whatIf) {
       var ctl = on().map(function (x) { return x.id; }); if (!ctl.length) { sh.setStatus('Tick at least one fix.', 'warn'); return; }
       if (!whatIf && needs().indexOf('vmPlan') >= 0 && !W.azVmPlan) { sh.setStatus('Choose the Defender for Servers plan (Plan 1 or Plan 2) first.', 'warn'); return; }
@@ -2236,7 +2247,7 @@ function openDeployWizard(opts) {
       sh.body.appendChild(el('div', { class: 'wzcompare' }, [cc.el]));   // on top: it changes what the check finds, so it is seen before the long list
       W.ccSync();
       var treeBox = el('div'); sh.body.appendChild(treeBox);
-      if (W.lib) { treeBox.appendChild(deployTree()); } else { treeBox.appendChild(el('p', { class: 'muted', text: 'Loading the list of solutions...' })); api('GET', 'library').then(function (r) { if (!sh.alive() || cur !== 'what') { return; } W.lib = r.rows || []; draw(); }); }
+      if (W.lib) { treeBox.appendChild(deployTree()); } else { treeBox.appendChild(el('p', { class: 'muted', text: 'Loading the list of solutions...' })); api('GET', 'library').then(function (r) { if (!sh.alive() || cur !== 'what') { return; } if (!r || r.ok === false) { treeBox.textContent = ''; treeBox.appendChild(note('The list of solutions could not be loaded: ' + ((r && r.error) || 'no answer from ALSecuro') + '. Go Back and Next to try again.', 'warn')); return; } W.lib = r.rows || []; draw(); }).catch(function (e) { if (!sh.alive() || cur !== 'what') { return; } treeBox.textContent = ''; treeBox.appendChild(note('The list of solutions could not be loaded: ' + ((e && e.message) || 'no answer from ALSecuro') + '. Go Back and Next to try again.', 'warn')); }); }
     }
     if (W.mode === 'import') {
       var info = el('p', { class: 'muted', text: W.importInfo });
@@ -2245,7 +2256,7 @@ function openDeployWizard(opts) {
         var fl = Array.prototype.filter.call(folderIn.files, function (f) { return /\.json$/i.test(f.name); }); if (!fl.length) { toast('No JSON files in that folder.', true); return; }
         var name = (fl[0].webkitRelativePath || '').split('/')[0] || 'folder'; var out = [], done = 0, total = 0; fl.forEach(function (f) { total += f.size; }); if (total > 38 * 1024 * 1024) { toast('That folder is too large (over 38 MB).', true); return; }
         info.textContent = 'Reading ' + fl.length + ' file(s)...';
-        fl.forEach(function (f) { var rd = new FileReader(); rd.onload = function () { out.push({ path: f.webkitRelativePath || f.name, content: String(rd.result) }); if (++done === fl.length) { api('POST', 'pkg/import', { name: name, files: out }).then(function (r) { if (r && r.ok) { S.importId = r.importId; W.importInfo = 'Imported "' + name + '": ' + r.summary; } else { W.importInfo = (r && r.error) || 'Import failed.'; toast(W.importInfo, true); } if (sh.alive() && cur === 'what') { draw(); } }); } }; rd.onerror = function () { if (done < 0) { return; } done = -1e9; W.importInfo = 'The file "' + f.name + '" could not be read - nothing was imported.'; toast(W.importInfo, true); if (sh.alive() && cur === 'what') { draw(); } }; rd.readAsText(f); });
+        fl.forEach(function (f) { var rd = new FileReader(); rd.onload = function () { out.push({ path: f.webkitRelativePath || f.name, content: String(rd.result) }); if (++done === fl.length) { api('POST', 'pkg/import', { name: name, files: out }).then(function (r) { if (r && r.ok) { S.importId = r.importId; W.importInfo = 'Imported "' + name + '": ' + r.summary; } else { W.importInfo = (r && r.error) || 'Import failed.'; toast(W.importInfo, true); } if (sh.alive() && cur === 'what') { draw(); } }).catch(function (e) { W.importInfo = 'Import failed: ' + ((e && e.message) || 'no answer from ALSecuro') + ' - nothing was imported.'; toast(W.importInfo, true); if (sh.alive() && cur === 'what') { draw(); } }); } }; rd.onerror = function () { if (done < 0) { return; } done = -1e9; W.importInfo = 'The file "' + f.name + '" could not be read - nothing was imported.'; toast(W.importInfo, true); if (sh.alive() && cur === 'what') { draw(); } }; rd.readAsText(f); });
         folderIn.value = '';
       };
       sh.body.appendChild(el('p', { class: 'muted', text: 'Choose a policy folder with export sub-folders such as ConditionalAccess, SettingsCatalog, CompliancePolicies, Groups, NamedLocations. Groups and named locations the policies need are created automatically.' }));
@@ -2366,7 +2377,7 @@ function openDeployWizard(opts) {
     function stale() { return W.checkTok !== tok || cur !== 'check' || !sh.alive(); }   // Back (and Next again) starts a new visit: answers of the old one are ignored
     function fail(msg) { if (stale()) { return; } sh.busy = false; if (S.lastConsentMsg) { msg = S.lastConsentMsg; S.lastConsentMsg = ''; } sh.setStatus(msg, 'warn'); sh.nav(prev('check'), function () { go('check'); }, 'Try again'); }
     if (fixes) {
-      api('POST', 'fix/build', { tenantIds: chosen() }).then(function (r) { if (stale()) { return; } sh.busy = false; if (!r || r.ok === false) { fail((r && r.error) || 'The remediation plan could not be built.'); return; } W.rows = r.rows || []; sh.setStatus(''); go('review'); });
+      api('POST', 'fix/build', { tenantIds: chosen() }).then(function (r) { if (stale()) { return; } sh.busy = false; if (!r || r.ok === false) { fail((r && r.error) || 'The remediation plan could not be built.'); return; } W.rows = r.rows || []; sh.setStatus(''); go('review'); }).catch(function (e) { fail('The remediation plan could not be built: ' + ((e && e.message) || 'no answer from ALSecuro') + '.'); });
       return;
     }
     var req = { tenantIds: chosen() };
@@ -2379,9 +2390,9 @@ function openDeployWizard(opts) {
         if (stale() || (job && job.gone)) { return; }
         fillEl.style.width = '100%';
         if (job && job.state === 'failed') { fail('The comparison failed: ' + (job.error || 'unknown error')); return; }
-        api('GET', 'pkg').then(function (p) { if (stale()) { return; } sh.busy = false; W.rows = p.rows || []; W.cmpErrs = p.errors || []; sh.setStatus(''); go('review'); });
+        return api('GET', 'pkg').then(function (p) { if (stale()) { return; } if (!p || p.ok === false) { fail('The comparison result could not be read: ' + ((p && p.error) || 'no answer from ALSecuro') + '.'); return; } sh.busy = false; W.rows = p.rows || []; W.cmpErrs = p.errors || []; sh.setStatus(''); go('review'); });
       });
-    });
+    }).catch(function (e) { fail('The comparison stopped: ' + ((e && e.message) || 'no answer from ALSecuro') + '. Nothing was changed.'); });
   }
   function selectable(r) { if (W.mode === 'fixes') { return r.kind === 'package'; } return r.state === 'Missing' || (r.state === 'Drifted' && r.type !== 'ConditionalAccessPolicy'); }
   function dReview() {
@@ -2469,11 +2480,35 @@ function openDeployWizard(opts) {
       bgState(tids).then(function (r) { if (!sh.alive()) { return; } W.bgInfo = r.rows || []; bgInfo.textContent = ''; var u = el('ul'); W.bgInfo.forEach(function (x) { u.appendChild(el('li', { text: x.tenant + ': ' + (x.unknown ? (x.error ? 'could not be checked - ' + x.error : 'not checked yet (sign in first)') : x.groupId ? 'group found' + (x.accounts.length ? ' (' + x.accounts.length + ' emergency account(s) exist)' : ' (no emergency accounts found)') : 'group does not exist yet') })); }); bgInfo.appendChild(u); if (W.bgInfo.every(function (x) { return x.groupId; }) && !W.bgChoice0) { bgSel.value = 'exclude'; W.bgChoice = 'exclude'; } W.bgChoice0 = true; }).catch(function (e) { if (sh.alive()) { bgInfo.textContent = 'The break-glass groups could not be checked (' + ((e && e.message) || 'no answer') + ') - the choice below still applies; ALSecuro checks again when it deploys.'; } });
     }
     var pv = el('div', { class: 'wzpreview' }); sh.body.appendChild(pv);
-    if (W.preview) { pv.appendChild(el('p', { class: 'muted', text: 'Preview result: ' + wzCounts(W.preview) + '. Nothing was changed.' })); pv.appendChild(wzResultTable(W.preview).el); }
+    if (W.preview) { pv.appendChild(el('p', { class: 'muted', text: 'Preview result: ' + wzCounts(W.preview) + '. Nothing was changed.' })); if (W.previewBg) { pv.appendChild(note('Not in the table below: ' + W.previewBg, 'warn')); } pv.appendChild(wzResultTable(W.preview).el); }
     function sync() { if (bgIn) { W.xName = bgIn.lastChild.value.trim(); } if (caSel) { W.caState = caSel.value; } }
+    // which customers get the break-glass group / emergency accounts created before the policies (from the check above)
+    function bgPlan() {
+      if (!hasCa || !W.bgChoice || W.bgChoice === 'none' || W.bgChoice === 'exclude') { return ''; }
+      var inf = W.bgInfo || [], acc = W.bgChoice === 'create';
+      var miss = inf.filter(function (x) { return !x.groupId || (acc && !(x.accounts || []).length); }).map(function (x) { return x.tenant; });
+      if (inf.length && !miss.length) { return ''; }
+      return 'BEFORE the policies: the break-glass group' + (acc ? ' and 2 emergency Global Administrator accounts (permanent, passwords shown once) are' : ' is') + ' created in ' + (inf.length ? miss.join(', ') : 'the customers where missing') + '.';
+    }
+    // the confirmation says what THIS deployment does - not a fixed sentence
+    function confirmText() {
+      var p = [];
+      if (W.mode === 'settings') { p.push('The ticked tenant-wide settings are changed. The old values are saved.'); }
+      else if (W.mode === 'breakglass') { p.push('The break-glass group' + ((W.bgAcc === undefined || W.bgAcc) ? ' and ' + (W.bgN || 2) + ' emergency Global Administrator account(s) are' : ' is') + ' created where missing. Existing ones are not changed.'); }
+      else if (W.mode === 'indicators') { p.push('New Defender for Endpoint indicators are created and changed ones updated.'); }
+      else {
+        var hasC = W.sel.some(function (r) { return r.type === 'ConditionalAccessPolicy'; }), hasO = W.sel.some(function (r) { return r.type !== 'ConditionalAccessPolicy'; });
+        if (hasC) { p.push('Conditional Access policies are created ' + (W.caState === 'report' ? 'in REPORT-ONLY mode' : 'OFF') + '.'); }
+        if (hasO) { p.push('Intune policies are created unassigned.'); }
+        var bp = bgPlan(); if (bp) { p.push(bp); }
+        if (hasC && W.bgChoice === 'none') { p.push('WARNING: no break-glass group is excluded from the new Conditional Access policies.'); }
+        p.push('Items that already exist are skipped.');
+      }
+      p.push('You can undo the deployment later.'); return p.join(' ');
+    }
     var total = W.mode === 'indicators' ? ((W.mdeParse || {}).valid || 0) : W.mode === 'settings' ? W.setIds.length + (pimBody() ? Object.keys(pimBody().choices).length : 0) : W.mode === 'breakglass' ? chosen().length : W.sel.length;
-    var nb = sh.nav(function () { go(short ? 'what' : 'review'); }, function () { sync(); modal('Deploy ' + total + ' item(s)?', 'Customer: ' + custNames(chosen()) + '\n\nConditional Access policies are created OFF and Intune policies unassigned. Items that already exist are skipped. You can undo the deployment later.', { ok: 'Deploy now' }).then(function (ok) { if (ok) { go('deploy'); } }); }, 'Deploy now');
-    sh.foot.insertBefore(btn('Preview (no changes)', '', function () { sync(); runApply(true, function (job, rows) { W.preview = rows; draw(); var bad = job && job.state === 'failed'; sh.setStatus(bad ? 'The preview failed: ' + job.error : 'Preview finished - nothing was changed.', bad ? 'warn' : 'ok'); }); }), nb);
+    var nb = sh.nav(function () { go(short ? 'what' : 'review'); }, function () { sync(); modal('Deploy ' + total + ' item(s)?', 'Customer: ' + custNames(chosen()) + '\n\n' + confirmText(), { ok: 'Deploy now' }).then(function (ok) { if (ok) { go('deploy'); } }); }, 'Deploy now');
+    sh.foot.insertBefore(btn('Preview (no changes)', '', function () { sync(); var bp0 = bgPlan(); runApply(true, function (job, rows) { W.preview = rows; W.previewBg = bp0; draw(); var bad = job && job.state === 'failed'; sh.setStatus(bad ? 'The preview failed: ' + job.error : 'Preview finished - nothing was changed.', bad ? 'warn' : 'ok'); }); }), nb);
   }
   function prepareBg() {
     var choice = W.bgChoice || 'none'; W.bgMap = [];
@@ -2529,14 +2564,17 @@ function openDeployWizard(opts) {
   function dResult() {
     var r = W.result || { rows: [] }; var failed = r.rows.filter(function (x) { return x.outcome === 'Failed'; }), skipped = r.rows.filter(function (x) { return x.outcome === 'Skipped'; }).length, okc = r.rows.filter(function (x) { return /Created|Updated|Applied|Reverted/.test(x.outcome); }).length;
     sh.body.appendChild(el('h4', { text: r.stopped ? 'Stopped' : 'Done' }));
-    sh.body.appendChild(note((failed.length ? okc + ' deployed, ' + failed.length + ' failed' : okc + ' item(s) deployed') + (skipped ? ', ' + skipped + ' skipped' : '') + '.  (' + wzCounts(r.rows) + ')', failed.length ? 'warn' : 'ok'));
+    var prb = wzProblem(r.rows, r.job);
+    sh.body.appendChild(note((failed.length ? okc + ' deployed, ' + failed.length + ' failed' : okc + ' item(s) deployed') + (skipped ? ', ' + skipped + ' skipped' : '') + (prb.any ? ', ' + prb.text : '') + '.  (' + wzCounts(r.rows) + ')', failed.length || prb.any ? 'warn' : 'ok'));
     if (r.job && r.job.state === 'failed') { sh.body.appendChild(note('The job reported an error: ' + r.job.error, 'warn')); }
     if (failed.length) { sh.body.appendChild(note('Failed items are listed below with the reason (often a missing role or licence). Fix it and deploy again - items that already exist are skipped.', 'warn')); }
-    if (W.mode === 'breakglass' && !r.stopped) { api('GET', 'breakglass/credentials').then(function (c) { if ((c.rows || []).length) { wzShowCreds(c.rows); } }); }
+    if (W.mode === 'breakglass' && !r.stopped) { api('GET', 'breakglass/credentials').then(function (c) { if (((c || {}).rows || []).length) { wzShowCreds(c.rows); } }).catch(function () { if (sh.alive()) { sh.body.insertBefore(note('The passwords of the new emergency accounts could not be shown (no answer from ALSecuro). They are shown only once - reset the passwords of the accounts in Entra and store them offline.', 'warn'), sh.body.firstChild); } }); }
     sh.body.appendChild(wzResultTable(r.rows).el); sh.body.appendChild(el('p', { class: 'muted', text: 'Everything can be undone later under Undo / Delete.' }));
     var undoBtn = sh.nav(null, function () { sh.close(); }, 'Close', false, 'Close'); sh.foot.firstChild.style.display = 'none';
-    if (!r.stopped) { addContinue(undoBtn); }
-    if (failed.length || skipped) { sh.foot.insertBefore(btn('Deploy again', '', function () { W.rows = []; go((W.mode === 'settings' || W.mode === 'breakglass' || W.mode === 'indicators') ? 'what' : 'check'); }), sh.foot.lastChild); }
+    // stopped: the rest of what was ticked did not run - say so, and still offer to go on
+    if (r.stopped && W.pending && W.pending.length) { sh.body.insertBefore(note('Stopped. Not run yet: ' + W.pending.map(function (k) { return ADDON_LABEL[k]; }).join(', ') + '.', 'warn'), sh.body.children[1] || null); }
+    addContinue(undoBtn);
+    if (failed.length || skipped || prb.any) { sh.foot.insertBefore(btn('Deploy again', '', function () { W.rows = []; go((W.mode === 'settings' || W.mode === 'breakglass' || W.mode === 'indicators') ? 'what' : 'check'); }), sh.foot.lastChild); }
     sh.setStatus('');
   }
   draw();
@@ -2597,7 +2635,7 @@ function openUndoWizard(opts) {
     }
     api('GET', 'history').then(function (r) { if (!sh.alive()) { return; } W.rows = (r && r.rows) || []; W.rows.forEach(function (x) { all.push(Object.assign({}, x, { id: 'd:' + x.id, kind: 'Deployment' })); }); done(); }, done);
     api('GET', 'purview/deployments').then(function (r) { if (!sh.alive()) { return; } ((r && r.rows) || []).forEach(function (x) { W.pvObj = W.pvObj || {}; W.pvObj[x.tenantId] = x.objects || []; all.push(Object.assign({}, x, { id: 'p:' + x.tenantId, kind: 'Purview', status: 'Active' })); }); done(); }, done);
-    api('GET', 'azure/snapshots').then(function (r) { if (!sh.alive()) { return; } W.azRows = (r && r.rows) || []; W.azRows.forEach(function (x) { all.push(Object.assign({}, x, { id: 'a:' + x.tenantId, kind: 'Azure', status: 'Active' })); }); done(); }, done);
+    api('GET', 'azure/snapshots').then(function (r) { if (!sh.alive()) { return; } W.azRows = (r && r.rows) || []; W.azRows.forEach(function (x) { all.push(Object.assign({}, x, { id: 'a:' + x.tenantId, kind: 'Azure', status: x.status || 'Active' })); }); done(); }, done);
   }
   function findPurview(tids) {
     // the Purview objects ALSecuro recorded as created for the ticked customer, read only now (the Purview row was ticked): only those are removed
@@ -2690,7 +2728,7 @@ function openUndoWizard(opts) {
   }
   function dResult() {
     var r = W.result || { rows: [] }; var failed = r.rows.filter(function (x) { return x.outcome === 'Failed'; }).length;
-    sh.body.appendChild(el('h4', { text: 'Done' })); sh.body.appendChild(note(failed ? failed + ' item(s) could not be undone.  (' + wzCounts(r.rows) + ')' : 'Undone.  (' + wzCounts(r.rows) + ')', failed ? 'warn' : 'ok'));
+    sh.body.appendChild(el('h4', { text: 'Done' })); sh.body.appendChild(note(failed ? failed + ' item(s) could not be undone.  (' + wzCounts(r.rows) + ')' : wzProblem(r.rows, r.job).any ? 'Not everything was undone: ' + wzProblem(r.rows, r.job).text + '.  (' + wzCounts(r.rows) + ')' : 'Undone.  (' + wzCounts(r.rows) + ')', failed || wzProblem(r.rows, r.job).any ? 'warn' : 'ok'));
     if (r.job && r.job.state === 'failed') { sh.body.appendChild(note('The job reported an error: ' + r.job.error, 'warn')); }
     sh.body.appendChild(wzResultTable(r.rows).el); sh.nav(null, function () { sh.close(); }, 'Close', false, 'Close'); sh.foot.firstChild.style.display = 'none'; sh.setStatus('');
   }
@@ -2935,7 +2973,7 @@ function openDeleteWizard() {
       sh.setStatus(dry ? 'Preparing the preview...' : 'Deleting...', 'busy'); var body = { rowIds: sp.tenant.map(function (r) { return r.id; }), dry: dry, writeChecked: !!W.writeChecked }; if (!dry) { body.confirmed = true; body.typed = 'DELETE'; }
       return act('tenant/delete', body).then(function (r) {
         if (!r || r.ok === false) { throw new Error((r && r.error) || 'Cancelled before anything was changed.'); }
-        return wzWaitJob(dry ? 'Delete preview' : 'Delete policies', t0, function (run2, pr, ms) { sh.setStatus((dry ? 'Preview: ' : 'Deleting: ') + (pr.text || 'working...') + '  (' + Math.round(ms / 1000) + ' s)', 'busy'); }).then(function (job) { return applyLog(job).then(function (a) { rows = rows.concat(a.rows || []); }); });
+        return wzWaitJob(dry ? 'Delete preview' : 'Delete policies', t0, function (run2, pr, ms) { sh.setStatus((dry ? 'Preview: ' : 'Deleting: ') + (pr.text || 'working...') + '  (' + Math.round(ms / 1000) + ' s)', 'busy'); }).then(function (job) { return applyLog(job).then(function (a) { rows = rows.concat(a.rows || []); if (job && job.state === 'failed') { rows.push({ outcome: 'Failed', tenant: '', type: 'Delete', name: dry ? 'The preview ended with an error' : 'The delete run ended with an error', detail: (job.error || 'Unknown error') + (dry ? '' : ' - items listed above as Deleted were deleted; the rest was not touched.') }); } }); });
       });
     }
     function stepPurview() {
@@ -2966,7 +3004,7 @@ function openDeleteWizard() {
     sh.body.appendChild(el('h4', { text: 'Deleting' })); sh.body.appendChild(el('p', { class: 'muted', text: 'Keep this window open. If Microsoft asks for a sign-in, approve it in the browser tab that opens.' }));
     var bar = el('div', { class: 'wzbar' }, [el('div', { class: 'wzfill' })]); sh.body.appendChild(bar); bar.firstChild.style.width = '10%'; sh.nav(null, null);
     var sp = splitSel(); var types = {}; sp.tenant.forEach(function (r) { types[r.type] = 1; });
-    var pre = Object.keys(types).length ? api('GET', 'writeneed?tenants=' + encodeURIComponent(chosen().join(',')) + '&types=' + encodeURIComponent(Object.keys(types).join(','))).then(function (r) {
+    var pre = Object.keys(types).length ? api('GET', 'writeneed?tenants=' + encodeURIComponent(Object.keys(sp.tenant.reduce(function (m, x) { if (x.tenantId) { m[x.tenantId] = 1; } return m; }, {})).join(',')) + '&types=' + encodeURIComponent(Object.keys(types).join(','))).then(function (r) {
       if (r && r.needsWrite) { sh.setStatus('Sign in once to allow the deletion...', 'busy'); sh.signingIn = true; return ensureWrite(r.tenantIds, r.scopes).then(function (ok) { sh.signingIn = false; W.writeChecked = ok && !sh.closed; return ok && !sh.closed; }); }
       W.writeChecked = true; return true; }) : Promise.resolve(true);
     pre.then(function (ok) {
@@ -2977,8 +3015,9 @@ function openDeleteWizard() {
   }
   function dResult() {
     var r = W.result || { rows: [] }; var failed = r.rows.filter(function (x) { return x.outcome === 'Failed'; }).length, del = r.rows.filter(function (x) { return x.outcome === 'Deleted'; }).length;
-    sh.body.appendChild(el('h4', { text: 'Done' })); sh.body.appendChild(note(del + ' deleted' + (failed ? ', ' + failed + ' failed' : '') + '.  (' + wzCounts(r.rows) + ')', failed ? 'warn' : 'ok'));
-    sh.body.appendChild(wzResultTable(r.rows).el); sh.body.appendChild(el('p', { class: 'muted', text: 'Changed your mind? Undo / Delete > Undo restores users and Microsoft 365 groups and recreates policies from the saved copy (without assignments). Devices, apps and Purview objects cannot be restored.' }));
+    sh.body.appendChild(el('h4', { text: 'Done' })); sh.body.appendChild(note(del + ' deleted' + (failed ? ', ' + failed + ' failed' : '') + (wzProblem(r.rows, r.job).any ? ', ' + wzProblem(r.rows, r.job).text : '') + '.  (' + wzCounts(r.rows) + ')', failed || wzProblem(r.rows, r.job).any ? 'warn' : 'ok'));
+    if (r.job && r.job.state === 'failed') { sh.body.appendChild(note('The job reported an error: ' + r.job.error, 'warn')); }
+    sh.body.appendChild(wzResultTable(r.rows).el); sh.body.appendChild(el('p', { class: 'muted', text: 'Changed your mind? Undo / Delete > Undo restores users and Microsoft 365 groups and recreates policies from the saved copy (without assignments; Conditional Access policies come back switched OFF). Devices, apps and Purview objects cannot be restored.' }));
     sh.nav(null, function () { sh.close(); }, 'Close', false, 'Close'); sh.foot.firstChild.style.display = 'none'; sh.setStatus('');
   }
   draw();
@@ -2991,7 +3030,7 @@ function wzRun(sh, prefix, label, path, body, done, back) {
   sh.foot.querySelectorAll('button').forEach(function (b) { if (b.textContent !== 'Cancel') { b.disabled = true; } });
   return act(path, body).then(function (r) {
     if (!r || r.ok === false) { sh.busy = false; sh.setStatus((r && r.error) || 'Cancelled before anything was changed.', r && r.error ? 'warn' : ''); back(); return; }
-    return wzWaitJob(prefix, t0, function (run, pr, ms) { sh.setStatus(label + ': ' + (pr.text || 'working...') + '  (' + Math.round(ms / 1000) + ' s)', 'busy'); }).then(function (job) { sh.busy = false; done(job); });
+    return wzWaitJob(prefix, t0, function (run, pr, ms) { sh.setStatus(label + ': ' + (pr.text || 'working...') + '  (' + Math.round(ms / 1000) + ' s)', 'busy'); }, function () { return sh.alive(); }).then(function (job) { sh.busy = false; if (job && job.gone) { return; } done(job); });   // window closed: stop polling - the job itself goes on and is in the activity log
   }).catch(function (e) {
     // no answer from ALSecuro (stopped, restarted, connection lost): never leave the window locked - the activity log shows what the job did
     sh.busy = false; if (!sh.alive()) { return; }
@@ -3078,7 +3117,7 @@ function openGoldenWizard() {
     }
     var nb = sh.nav(function () { go('customer'); }, function () { go('create'); }, 'Next: create', true);
     function upd() { nb.disabled = !W.name.trim() || !Object.keys(W.types).some(function (k) { return W.types[k]; }); }
-    if (W.typeList.length) { build(); } else { api('GET', 'golden').then(function (r) { W.typeList = r.types || []; if (sh.alive()) { build(); } }); }
+    if (W.typeList.length) { build(); } else { api('GET', 'golden').then(function (r) { W.typeList = (r || {}).types || []; if (sh.alive()) { build(); } }).catch(function (e) { if (sh.alive()) { sh.setStatus('The list of areas could not be loaded: ' + ((e && e.message) || 'no answer from ALSecuro') + '. Go Back and Next to try again.', 'warn'); } }); }
   }
   function dCreate() {
     sh.body.appendChild(el('h4', { text: 'Creating the snapshot' })); sh.body.appendChild(el('p', { class: 'muted', text: 'Reading ' + wzCustName(W.tenant) + ' (read-only). If Microsoft asks for a sign-in or permission, approve it in the browser window that opens.' })); sh.nav(null, null);
@@ -3111,7 +3150,7 @@ function openCompareWizard(mode) {
     var nb; W.items = W.items || [];
     var tb = makeTable({ key: 'id', select: 'single', max: 320, columns: [{ k: 'name', l: 'Golden configuration' }, { k: 'source', l: 'Source tenant' }, { k: 'created', l: 'Created' }, { k: 'resources', l: 'Resources', num: true }], empty: 'No golden configuration yet. Close this window and create one first.', onChange: function (ids) { if (nb) { nb.disabled = !ids.length; } } });
     sh.body.appendChild(el('div', { class: 'wzscroll' }, [tb.el])); nb = sh.nav(null, function () { var g = tb.selected()[0]; W.golden = g; W.goldenName = (W.items.filter(function (x) { return x.id === g; })[0] || {}).name || g; go('customers'); }, 'Next', true);
-    api('GET', 'golden').then(function (r) { if (!sh.alive()) { return; } W.items = r.items || []; tb.set(W.items); if (W.golden) { tb.setSelected([W.golden]); nb.disabled = false; } });
+    api('GET', 'golden').then(function (r) { if (!sh.alive()) { return; } W.items = (r || {}).items || []; tb.set(W.items); if (W.golden) { tb.setSelected([W.golden]); nb.disabled = false; } }).catch(function (e) { if (sh.alive()) { sh.setStatus('The golden snapshots could not be loaded: ' + ((e && e.message) || 'no answer from ALSecuro') + '.', 'warn'); } });
   }
   function dCusts() { wzCustomerStep(sh, W, function () { go('compare'); }); var back = btn('Back', '', function () { go('golden'); }); sh.foot.insertBefore(back, sh.foot.lastChild); }
   function dCust() { wzSinglePicker(sh, W, 'Which customer should be restored?', 'Only this customer is touched. You choose the backup next, and see every difference before anything is changed.', function () { go('backup'); }); }
@@ -3122,14 +3161,14 @@ function openCompareWizard(mode) {
     var nb; var tb = makeTable({ key: 'id', select: 'single', max: 320, onChange: function (ids) { var b = byId[ids[0]]; if (nb) { nb.disabled = !usable(b); } if (b && !usable(b)) { sh.setStatus(BKCHK[b.integrity][2] + ' Choose another backup.', 'warn'); } else { sh.setStatus('', ''); } }, columns: [{ k: 'created', l: 'Backup taken' }, { k: 'integrity', l: 'Check', render: function (td, r) { var c = BKCHK[r.integrity]; if (c) { td.appendChild(el('span', { class: c[1], text: c[0], title: c[2] })); } else { td.appendChild(el('span', { class: 'muted', text: 'not available' })); } } }, { k: 'resources', l: 'Resources', num: true }, { k: 'sizeKB', l: 'Size KB', num: true }, { k: 'where', l: 'Stored in' }, { k: 'types', l: 'Areas' }], empty: 'No backup exists for this customer yet. Close this window and make one first (Back up customers).' });
     sh.body.appendChild(el('p', { class: 'muted', text: 'A backup holds the configuration (policies and settings) only - not mailbox, SharePoint, OneDrive or Teams content.' }));
     sh.body.appendChild(el('div', { class: 'wzscroll' }, [tb.el])); nb = sh.nav(function () { go('customer'); }, function () { var b = byId[tb.selected()[0]]; if (!usable(b)) { return; } W.backup = b.id; go('compare'); }, 'Next: compare', true);
-    api('GET', 'backups?tenant=' + encodeURIComponent(W.tenant)).then(function (r) { if (!sh.alive()) { return; } var b = r.backups || []; b.forEach(function (x) { byId[x.id] = x; }); tb.set(b); var first = (byId[W.backup] && usable(byId[W.backup])) ? W.backup : (b.filter(usable)[0] || {}).id; if (first) { tb.setSelected([first]); nb.disabled = false; } });
+    api('GET', 'backups?tenant=' + encodeURIComponent(W.tenant)).then(function (r) { if (!sh.alive()) { return; } var b = r.backups || []; b.forEach(function (x) { byId[x.id] = x; }); tb.set(b); var first = (byId[W.backup] && usable(byId[W.backup])) ? W.backup : (b.filter(usable)[0] || {}).id; if (first) { tb.setSelected([first]); nb.disabled = false; } }).catch(function (e) { if (sh.alive()) { sh.setStatus('The backups could not be loaded: ' + ((e && e.message) || 'no answer from ALSecuro') + '. Go Back and Next to try again.', 'warn'); } });
   }
   function dCompare() {
     W.sel = []; W.preview = null; W.bgMapAll = null; W.bgMiss = null; W.bgTok = (W.bgTok || 0) + 1; W.bgWait = false;   // a new comparison: nothing from an earlier one (other customers) may stay ticked
     sh.body.appendChild(el('h4', { text: 'Comparing' })); sh.body.appendChild(el('p', { class: 'muted', text: 'Reading ' + chosen().length + ' customer(s) (read-only) and comparing with ' + (restore ? 'the backup' : '"' + W.goldenName + '"') + '. Microsoft may ask for a read permission the first time.' })); sh.nav(null, null);
     var body = restore ? { tenantIds: [W.tenant], file: W.backup } : { tenantIds: chosen(), golden: W.golden };
     wzRun(sh, restore ? 'Compare backup with live' : 'Compare with golden', 'Comparing', restore ? 'backup/compare' : 'clone/compare', body, function (job) {
-      api('GET', 'clone').then(function (r) { W.rows = r.rows || []; W.cmpErrs = r.errors || []; W.job = job; go('review'); });
+      api('GET', 'clone').then(function (r) { r = r || {}; W.rows = r.rows || []; W.cmpErrs = r.errors || []; W.run = r.run || ''; W.job = job; go('review'); }).catch(function (e) { sh.busy = false; if (sh.alive()) { go(restore ? 'backup' : 'customers'); sh.setStatus('The comparison result could not be read: ' + ((e && e.message) || 'no answer from ALSecuro') + '. Compare again.', 'warn'); } });
     }, function () { go(restore ? 'backup' : 'customers'); });
   }
   function dReview() {
@@ -3141,7 +3180,12 @@ function openCompareWizard(mode) {
     var cnt = {}; W.rows.forEach(function (r) { cnt[r.state] = (cnt[r.state] || 0) + 1; });
     sh.body.appendChild(el('p', { class: 'muted', text: Object.keys(cnt).map(function (k) { return cnt[k] + ' ' + k.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase(); }).join(', ') + '.  Tick what should be ' + (restore ? 'restored' : 'applied') + ' (Missing = not in the customer; Drifted = different). Nothing is deleted.' + (restore ? '' : ' New Conditional Access policies are created in report-only mode and Intune policies unassigned.') }));
     var nb, pvBox = el('div'); var tb = makeTable({ key: 'id', select: 'multi', max: 380, onChange: function (ids) { if (nb) { nb.disabled = !ids.length || !!W.bgWait; } if (W.preview) { W.preview = null; pvBox.textContent = ''; sh.setStatus('The selection changed - press Preview again to see what it does.', ''); } }, columns: [{ k: 'tenant', l: 'Customer' }, { k: 'state', l: 'State', t: 'badge' }, { k: 'type', l: 'Type' }, { k: 'name', l: 'Resource' }, { k: 'risk', l: 'Risk' }, { k: 'detail', l: 'Detail' }], empty: 'No differences - the customer already matches.' });
-    tb.set(W.rows); tb.setSelected(W.sel.length ? W.sel : diff.map(function (r) { return r.id; }));
+    tb.set(W.rows);
+    // ticked at first: what can be applied and is not high risk (security defaults, cross-tenant defaults ...) - those are ticked by hand
+    var canApply = {}; diff.forEach(function (r) { canApply[r.id] = 1; });
+    var hiN = diff.filter(function (r) { return r.risk === 'High'; }).length;
+    tb.setSelected(W.sel.length ? W.sel.filter(function (i) { return canApply[i]; }) : diff.filter(function (r) { return r.risk !== 'High'; }).map(function (r) { return r.id; }));
+    if (hiN && !W.sel.length) { sh.body.appendChild(note(hiN + ' high-risk change(s) are listed but not ticked (Risk = High). Tick them yourself if they should be ' + (restore ? 'restored' : 'applied') + '.', 'warn')); }
     sh.body.appendChild(el('div', { class: 'wzscroll' }, [tb.el]));
     var caT = {}; W.rows.forEach(function (r) { if (r.type === 'ConditionalAccessPolicy' && r.tenantId) { caT[r.tenantId] = 1; } });
     if (!restore && Object.keys(caT).length) {
@@ -3157,22 +3201,22 @@ function openCompareWizard(mode) {
       else { bgNote.textContent = (W.bgMiss || []).length ? 'No break-glass group in: ' + W.bgMiss.join(', ') + ' - create it first under Deployment > Break-glass accounts, or the new policies there exclude nobody.' : ''; }
     }
     function bgBusy() { if (!restore && W.bgUse && W.bgWait) { toast('Still checking the break-glass groups of the customers - a moment.', true); return true; } return false; }
-    nb = sh.nav(function () { go(restore ? 'backup' : 'customers'); }, function () { if (bgBusy()) { return; } W.sel = tb.selected(); go('apply'); }, 'Next: ' + verb.toLowerCase(), !diff.length || (!restore && !!W.bgWait));
+    nb = sh.nav(function () { go(restore ? 'backup' : 'customers'); }, function () { if (bgBusy()) { return; } W.sel = tb.selected().filter(function (i) { return canApply[i]; }); if (!W.sel.length) { toast('None of the ticked rows can be applied (only Missing and Drifted rows can).', true); return; } go('apply'); }, 'Next: ' + verb.toLowerCase(), !diff.length || (!restore && !!W.bgWait));
     sh.foot.insertBefore(btn('Preview (no changes)', '', function () {
       if (bgBusy()) { return; }
-      W.sel = tb.selected(); if (!W.sel.length) { toast('Tick at least one row.', true); return; }
-      wzRun(sh, 'Dry run', 'Preview', 'clone/apply', { rowIds: W.sel, dry: true, bg: '', bgMap: (!restore && W.bgUse) ? (W.bgMapAll || []) : [], skipGroups: false }, function (job) { applyLog(job).then(function (a) { W.preview = a.rows || []; go('review'); sh.setStatus('Preview finished - nothing was changed: ' + wzCounts(W.preview) + '.', 'ok'); }); }, function () { go('review'); });
+      W.sel = tb.selected().filter(function (i) { return canApply[i]; }); if (!W.sel.length) { toast('Tick at least one Missing or Drifted row.', true); return; }
+      wzRun(sh, 'Dry run', 'Preview', 'clone/apply', { rowIds: W.sel, run: W.run, dry: true, bg: '', bgMap: (!restore && W.bgUse) ? (W.bgMapAll || []) : [], skipGroups: false }, function (job) { applyLog(job).then(function (a) { W.preview = a.rows || []; go('review'); sh.setStatus('Preview finished - nothing was changed: ' + wzCounts(W.preview) + '.', 'ok'); }); }, function () { go('review'); });
     }), nb);
     sh.body.appendChild(pvBox); if (W.preview) { pvBox.appendChild(el('h4', { text: 'Preview result' })); pvBox.appendChild(wzResultTable(W.preview).el); }
   }
   function dApply() {
     sh.body.appendChild(el('h4', { text: (restore ? 'Restoring' : 'Applying') + ' ' + W.sel.length + ' item(s)' })); sh.body.appendChild(el('p', { class: 'muted', text: 'Keep this window open. If Microsoft asks for a sign-in, approve it in the browser tab that opens. A restore point is saved so this can be undone.' }));
     sh.body.appendChild(el('div', { class: 'wzbar' }, [el('div', { class: 'wzfill', style: 'width:10%' })])); sh.nav(null, null);
-    wzRun(sh, 'Apply configuration', (restore ? 'Restoring' : 'Applying'), 'clone/apply', { rowIds: W.sel, dry: false, bg: '', bgMap: (!restore && W.bgUse) ? (W.bgMapAll || []) : [], skipGroups: false }, function (job) { applyLog(job).then(function (a) { W.result = { job: job, rows: a.rows || [] }; go('result'); }); }, function () { go('review'); });
+    wzRun(sh, 'Apply configuration', (restore ? 'Restoring' : 'Applying'), 'clone/apply', { rowIds: W.sel, run: W.run, dry: false, bg: '', bgMap: (!restore && W.bgUse) ? (W.bgMapAll || []) : [], skipGroups: false }, function (job) { applyLog(job).then(function (a) { W.result = { job: job, rows: a.rows || [] }; go('result'); }); }, function () { go('review'); });
   }
   function dResult() {
     var r = W.result || { rows: [] }, failed = r.rows.filter(function (x) { return x.outcome === 'Failed'; }).length;
-    sh.body.appendChild(el('h4', { text: 'Done' })); sh.body.appendChild(note((failed ? failed + ' item(s) failed.  ' : '') + '(' + wzCounts(r.rows) + ')' + '  Changed your mind? Use Undo on the Undo / Delete page.', failed ? 'warn' : 'ok'));
+    sh.body.appendChild(el('h4', { text: 'Done' })); sh.body.appendChild(note((failed ? failed + ' item(s) failed.  ' : '') + (wzProblem(r.rows, r.job).any ? wzProblem(r.rows, r.job).text + '.  ' : '') + '(' + wzCounts(r.rows) + ')' + '  Changed your mind? Use Undo on the Undo / Delete page.', failed || wzProblem(r.rows, r.job).any ? 'warn' : 'ok'));
     if (r.job && r.job.state === 'failed') { sh.body.appendChild(note('The job reported an error: ' + r.job.error, 'warn')); }
     sh.body.appendChild(wzResultTable(r.rows).el); sh.nav(null, function () { sh.close(); }, 'Close', false, 'Close'); sh.foot.firstChild.style.display = 'none'; sh.setStatus('');
   }
@@ -3193,8 +3237,9 @@ function openBackupWizard() {
     wzRun(sh, 'Configuration backup', 'Backing up', 'backup', { tenantIds: ids }, function (job) { applyLog(job).then(function (a) { W.result = { job: job, rows: a.rows || [] }; go('result'); }); }, function () { go('customers'); });
   }
   function dResult() {
-    var r = W.result || { rows: [] }, failed = r.rows.filter(function (x) { return x.outcome === 'Failed'; }).length;
-    sh.body.appendChild(el('h4', { text: 'Done' })); sh.body.appendChild(note(failed ? failed + ' backup(s) failed.  (' + wzCounts(r.rows) + ')' : 'Backups saved.  (' + wzCounts(r.rows) + ')', failed ? 'warn' : 'ok'));
+    var r = W.result || { rows: [] }, failed = r.rows.filter(function (x) { return x.outcome === 'Failed'; }).length; var bkOdd = r.rows.filter(function (x) { return x.outcome === 'Partial' || (x.outcome === 'Skipped' && /^Not backed up/.test(x.detail || '')); }).length + (r.job && r.job.state === 'failed' ? 1 : 0);
+    sh.body.appendChild(el('h4', { text: 'Done' })); sh.body.appendChild(note(failed ? failed + ' backup(s) failed.  (' + wzCounts(r.rows) + ')' : bkOdd ? 'Backups saved, but not complete: ' + bkOdd + ' customer(s) were skipped or only partly read - see the rows below.  (' + wzCounts(r.rows) + ')' : 'Backups saved.  (' + wzCounts(r.rows) + ')', failed || bkOdd ? 'warn' : 'ok'));
+    if (r.job && r.job.state === 'failed') { sh.body.appendChild(note('The job reported an error: ' + r.job.error, 'warn')); }
     sh.body.appendChild(wzResultTable(r.rows).el); sh.nav(null, function () { sh.close(); }, 'Close', false, 'Close'); sh.foot.firstChild.style.display = 'none'; sh.setStatus('');
   }
   draw();
