@@ -108,7 +108,7 @@ $ErrorActionPreference = 'Stop'
 $whatIf = __WHATIF__; $o = __OPTS__; $tag = '__TAG__'
 $res = New-Object System.Collections.Generic.List[object]
 $runStart = Get-Date
-function Add-Res($area, $name, $outcome, $detail = '') { $r = [pscustomobject]@{ Area = $area; Name = $name; Outcome = $outcome; Detail = [string]$detail }; $res.Add($r); Write-Host ('{0,-14} {1}: {2} {3}' -f $outcome, $area, $name, $detail); Write-Host ('##ROW##' + (ConvertTo-Json -InputObject $r -Compress)) }
+function Add-Res($area, $name, $outcome, $detail = '', $obj = '') { $r = [pscustomobject]@{ Area = $area; Name = $name; Outcome = $outcome; Detail = [string]$detail; Object = [string]$obj }; $res.Add($r); Write-Host ('{0,-14} {1}: {2} {3}' -f $outcome, $area, $name, $detail); Write-Host ('##ROW##' + (ConvertTo-Json -InputObject $r -Compress)) }
 # one list call per kind of object (not one call per object): every admin API call takes seconds
 $have = @{}
 $dispOf = @{}
@@ -117,19 +117,23 @@ function Has([string]$cmd, [string]$name) {
     if ($have[$cmd] -is [string]) { return (Present { & $cmd -Identity $name -ErrorAction Stop }) }
     $have[$cmd] -contains $name
 }
-function Step($area, $name, [scriptblock]$exists, [scriptblock]$create) {
+function Step($area, $name, [scriptblock]$exists, [scriptblock]$create, [string]$obj = '') {
+    # $obj = the real object name in the tenant: Undo removes only the objects a run really created
     try {
-        if (& $exists) { Add-Res $area $name 'Exists' 'already there - not changed'; return $false }
-        if ($whatIf) { Add-Res $area $name 'Would create'; return $true }
-        & $create | Out-Null; Add-Res $area $name 'Created'; $true
-    } catch { Add-Res $area $name 'Failed' $_.Exception.Message; $false }
+        if (& $exists) { Add-Res $area $name 'Exists' 'already there - not changed' $obj; return $false }
+        if ($whatIf) { Add-Res $area $name 'Would create' '' $obj; return $true }
+        & $create | Out-Null; Add-Res $area $name 'Created' '' $obj; $true
+    } catch { Add-Res $area $name 'Failed' $_.Exception.Message $obj; $false }
 }
 function Present([scriptblock]$get) { try { [bool](& $get) } catch { $false } }
 if ($o.audit) {
     try { $c = Get-AdminAuditLogConfig; if ([bool]$c.UnifiedAuditLogIngestionEnabled) { Add-Res 'Audit log' 'Unified audit log' 'Exists' 'already on' }
           elseif ($whatIf) { Add-Res 'Audit log' 'Unified audit log' 'Would change' 'turn unified audit logging on' }
           else { Set-AdminAuditLogConfig -UnifiedAuditLogIngestionEnabled $true; Add-Res 'Audit log' 'Unified audit log' 'Changed' 'turned on (can take up to 60 minutes to start)' } }
-    catch { Add-Res 'Audit log' 'Unified audit log' 'Failed' ($_.Exception.Message + ' - turn it on in the Purview portal under Audit.') }
+    catch { $am = $_.Exception.Message
+        # prerequisite of the ALSO Purview toolkit: a new ("dehydrated") tenant must be customised once before the audit log can be switched on
+        if ($am -match 'Enable-OrganizationCustomization') { Add-Res 'Audit log' 'Unified audit log' 'Failed' 'This tenant must be prepared once first: run Enable-OrganizationCustomization in Exchange Online PowerShell, wait about an hour, then deploy again (or turn the audit log on in the Purview portal under Audit).' }
+        else { Add-Res 'Audit log' 'Unified audit log' 'Failed' ($am + ' - turn it on in the Purview portal under Audit.') } }
 }
 if ($o.labels) {
     $labels = @(
@@ -145,14 +149,17 @@ if ($o.labels) {
         $ok = Step 'Sensitivity label' $ln.d { Has 'Get-Label' $ln.n } {
             $p = @{ Name = $ln.n; DisplayName = $ln.d; Tooltip = $ln.t; Comment = $tag; ContentType = 'File, Email' }
             if ($ln.mark) { $p.ApplyContentMarkingFooterEnabled = $true; $p.ApplyContentMarkingFooterText = $ln.mark; $p.ApplyContentMarkingFooterFontSize = 10; $p.ApplyContentMarkingFooterAlignment = 'Center' }
-            New-Label @p }
+            New-Label @p } $ln.n
         if ($ok -or (Has 'Get-Label' $ln.n)) { $made += $ln.n }   # a label that could not be created is never put into the label policy
     }
+    # prerequisite of the ALSO Purview toolkit: labels only work on Office files in SharePoint and OneDrive once this is on. It is a SharePoint setting
+    # (Set-SPOTenant -EnableAIPIntegration) that the Security & Compliance admin API cannot read or change, so it is shown as a manual step
+    Add-Res 'Prerequisite' 'Sensitivity labels in SharePoint and OneDrive' 'Manual' 'Check once per customer: Purview portal > Information Protection > Sensitivity labels - if a banner offers "Turn on now", press it (or SharePoint Online PowerShell: Set-SPOTenant -EnableAIPIntegration $true).'
     $defId = ''; if (-not $whatIf) { try { $defId = [string](Get-Label -Identity 'BP-ALSO-General' -ErrorAction Stop).Guid } catch { } }
     if (-not $made.Count -and -not (Has 'Get-LabelPolicy' 'BP-ALSO-Label-Policy')) { Add-Res 'Label policy' 'ALSO label policy' 'Skipped' 'the customer already has its own labels with these names - no ALSO label policy is needed' }
     else { [void](Step 'Label policy' 'ALSO label policy' { Has 'Get-LabelPolicy' 'BP-ALSO-Label-Policy' } {
         $settings = @{ mandatory = 'false'; requiredowngradejustification = 'true' }; if ($defId) { $settings.defaultlabelid = $defId }
-        New-LabelPolicy -Name 'BP-ALSO-Label-Policy' -Labels $made -ExchangeLocation All -Comment $tag -Settings $settings }) }
+        New-LabelPolicy -Name 'BP-ALSO-Label-Policy' -Labels $made -ExchangeLocation All -Comment $tag -Settings $settings } 'BP-ALSO-Label-Policy') }
 }
 if ($o.dlp) {
     $ruleName = 'BP-ALSO-DLP-Rule-Financial-and-ID'; $ruleThere = Has 'Get-DlpComplianceRule' $ruleName
@@ -163,20 +170,20 @@ if ($o.dlp) {
     $created = Step 'DLP policy' $pol { Has 'Get-DlpCompliancePolicy' $pol } {
         $p = @{ Name = $pol; Comment = $tag; Mode = 'TestWithNotifications'; ExchangeLocation = 'All'; SharePointLocation = 'All'; OneDriveLocation = 'All' }
         if (-not $o.bp) { $p.TeamsLocation = 'All' }
-        New-DlpCompliancePolicy @p }
+        New-DlpCompliancePolicy @p } $pol
     if ($ruleThere) { Add-Res 'DLP rule' 'Financial and national ID data' 'Exists' 'already there - not changed' }
     elseif ($sits.Count -and ($created -or $whatIf -or (Has 'Get-DlpCompliancePolicy' $pol))) {
         [void](Step 'DLP rule' 'Financial and national ID data' { $false } {
-            New-DlpComplianceRule -Name 'BP-ALSO-DLP-Rule-Financial-and-ID' -Policy $pol -ContentContainsSensitiveInformation $sits -NotifyUser 'Owner' -Comment $tag })
+            New-DlpComplianceRule -Name 'BP-ALSO-DLP-Rule-Financial-and-ID' -Policy $pol -ContentContainsSensitiveInformation $sits -NotifyUser 'Owner' -Comment $tag } 'BP-ALSO-DLP-Rule-Financial-and-ID')
     } elseif (-not $sits.Count) { Add-Res 'DLP rule' 'Financial and national ID data' 'Skipped' 'none of the sensitive information types were found in this tenant' }
 }
 if ($o.retention) {
     # policy and rule are separate steps: a policy whose rule failed is reported as such, and the next run adds the missing rule
     $rpCreated = Step 'Retention policy' 'Mail 7 years' { Has 'Get-RetentionCompliancePolicy' 'BP-ALSO-Retention-Mail-7y' } {
-        New-RetentionCompliancePolicy -Name 'BP-ALSO-Retention-Mail-7y' -ExchangeLocation All -Enabled $true -Comment $tag }
+        New-RetentionCompliancePolicy -Name 'BP-ALSO-Retention-Mail-7y' -ExchangeLocation All -Enabled $true -Comment $tag } 'BP-ALSO-Retention-Mail-7y'
     if ($rpCreated -or $whatIf -or (Has 'Get-RetentionCompliancePolicy' 'BP-ALSO-Retention-Mail-7y')) {
         [void](Step 'Retention rule' 'Mail 7 years - keep' { Has 'Get-RetentionComplianceRule' 'BP-ALSO-Retention-Mail-7y-Rule' } {
-            New-RetentionComplianceRule -Name 'BP-ALSO-Retention-Mail-7y-Rule' -Policy 'BP-ALSO-Retention-Mail-7y' -RetentionDuration 2555 -RetentionComplianceAction Keep -ExpirationDateOption CreationAgeInDays })
+            New-RetentionComplianceRule -Name 'BP-ALSO-Retention-Mail-7y-Rule' -Policy 'BP-ALSO-Retention-Mail-7y' -RetentionDuration 2555 -RetentionComplianceAction Keep -ExpirationDateOption CreationAgeInDays } 'BP-ALSO-Retention-Mail-7y-Rule')
     }
 }
 # report

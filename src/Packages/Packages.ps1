@@ -33,7 +33,7 @@ function New-AsoPackageSnapshot {
     $root = if ($Root) { $Root } else { Get-AsoPackageRoot -Family $Family -Tier $Tier }
     $pt = Read-AsoJson (Join-Path (Get-AsoRoot) 'config/package-types.json')
     $typeByFolder = @{}; foreach ($p in $pt.types.PSObject.Properties) { $typeByFolder[$p.Name] = $p.Value }
-    $allTypes = Get-AsoAllCloneTypes; $tags = 'MDBS', 'MDES', 'DFS'
+    $allTypes = Get-AsoAllCloneTypes; $tags = 'MDBS', 'MDES', 'DFS'; $tagsSeen = New-Object System.Collections.Generic.HashSet[string]
     $migration = New-Object System.Collections.Generic.List[object]
     $res = New-Object System.Collections.Generic.List[object]; $skipped = New-Object System.Collections.Generic.List[string]
     foreach ($m in Get-ChildItem $root -Recurse -Filter 'MigrationTable.json' -File) { try { foreach ($o in @((Read-AsoJsonAuto $m.FullName).Objects)) { $migration.Add($o) } } catch { $skipped.Add("$($m.Name): migration table unreadable - groups and locations are not mapped") } }
@@ -43,13 +43,15 @@ function New-AsoPackageSnapshot {
         foreach ($f in Get-ChildItem $dir.FullName -Filter *.json -File) {
             if ($f.Name -in 'MigrationTable.json', 'build-manifest.json' -or $f.Name -like '*_Settings.json') { continue }
             if ($ServerTag) {
-                $has = @($tags | Where-Object { $f.Name -match "(?<![A-Za-z])$_(?![A-Za-z])" })
+                $has = @($tags | Where-Object { $f.Name -match "(?<![A-Za-z])$_(?![A-Za-z])" }); foreach ($h in $has) { [void]$tagsSeen.Add($h) }
                 if ($has.Count -and ($has -notcontains $ServerTag)) { continue }
             }
             try { $j = Read-AsoJsonAuto $f.FullName } catch { $skipped.Add("$($f.Name): not valid JSON"); continue }
             $typeId = [string]$cfg.id
             if ($cfg.special -eq 'appProtection') { $typeId = if ([string]$j.'@odata.type' -match 'ios') { 'AppProtectionIos' } elseif ([string]$j.'@odata.type' -match 'android') { 'AppProtectionAndroid' } elseif ([string]$j.'@odata.type' -match 'windowsManagedAppProtection') { 'AppProtectionWindows' } else { $null } }
             if (-not $typeId) { $skipped.Add("$($f.Name): unknown app protection type"); continue }
+            # Conditional Access is its own solution: the device platform packages (Windows, macOS, iOS / iPadOS, Android, Linux ...) do not deploy CA objects
+            if ($typeId -in 'ConditionalAccessPolicy', 'NamedLocation', 'AuthStrength', 'AuthenticationContext' -and [string]$Family.id -notin 'ConditionalAccess', 'Import') { continue }
             $t = $allTypes | Where-Object { $_.Id -eq $typeId } | Select-Object -First 1
             $keyProp = if ($t.Key) { [string]$t.Key } else { 'displayName' }
             $key = [string]$j.$keyProp; if (-not $key) { $key = [string]$j.displayName; if (-not $key) { $key = [string]$j.name } }; if (-not $key) { $key = [IO.Path]::GetFileNameWithoutExtension($f.Name) }
@@ -68,7 +70,7 @@ function New-AsoPackageSnapshot {
     }
     [pscustomobject][ordered]@{
         schema = 'alsecuro.tenant-config/1'; mode = 'Package'; compareContent = [bool]$CompareContent; name = $(if ($Name) { $Name } else { "ALSO $($Family.title) $Tier" })
-        package = [pscustomobject]@{ family = $Family.id; tier = $Tier; serverTag = $ServerTag }
+        package = [pscustomobject]@{ family = $Family.id; tier = $Tier; serverTag = $ServerTag; serverTagsInRepo = @($tagsSeen | Sort-Object) }
         source = [pscustomobject]@{ tenantId = ''; tenantName = "ALSO policy repository ($($Family.source))"; domain = '' }
         createdUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); types = @($res | ForEach-Object { ([string]$_.type).Split('/')[-1] } | Select-Object -Unique)
         errors = @($skipped); migration = $migration.ToArray(); resources = $res.ToArray()
@@ -97,6 +99,8 @@ function Get-AsoPackagePlan {
         try {
             $doc = New-AsoPackageSnapshot -CompareContent:$CompareContent -Family $f -Tier $tier -ServerTag $sTag
             $docs[$f.id] = $doc
+            # servers: the licence is fine, but the ALSO repo may not have policies for this variant yet - say so instead of showing nothing
+            if ($sTag -and -not @($doc.resources).Count) { $inRepo = @($doc.package.serverTagsInRepo); $rows.Add([pscustomobject]@{ Tenant = $Tenant.DisplayName; TenantId = $Tenant.TenantId; Type = $f.id; Name = [string]$f.title; State = 'Skipped'; Detail = "Server licence found: $sTag. The ALSO $($f.title) repository has no $sTag policies yet$(if ($inRepo.Count) { " (it has: $($inRepo -join ', '))" }) - nothing to deploy. The variants cannot be mixed on the same servers."; Diff = @(); Risk = 'Info'; Resource = $null; CurrentId = ''; Family = $f.id; Tier = '' }); continue }
             $ln = if ($TierOverride.ContainsKey($f.id)) { '' } else { [string]$rec.LicenceNote }   # mixed licences: the recommended tier does not fit every user
             foreach ($r in (Test-AsoTenantAgainstSnapshot -Tenant $Tenant -Snapshot $doc -OnProgress $OnProgress)) { $r | Add-Member -NotePropertyName Family -NotePropertyValue $f.id -Force; $r | Add-Member -NotePropertyName Tier -NotePropertyValue $tier -Force; $r | Add-Member -NotePropertyName LicenceNote -NotePropertyValue $ln -Force; $r | Add-Member -NotePropertyName Support -NotePropertyValue $(if ($TierOverride.ContainsKey($f.id)) { '' } else { [string]$rec.Support }) -Force; $rows.Add($r) }
         } catch { $rows.Add([pscustomobject]@{ Tenant = $Tenant.DisplayName; TenantId = $Tenant.TenantId; Type = $f.id; Name = "$($f.title) $tier"; State = 'Unreadable'; Detail = $_.Exception.Message; Diff = @(); Risk = 'Info'; Resource = $null; CurrentId = ''; Family = $f.id; Tier = $tier }) }

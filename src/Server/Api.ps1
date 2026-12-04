@@ -1670,23 +1670,31 @@ function Api-AzureTargets($Query) {
     $t = @(@(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' }) | ForEach-Object { Get-AsoCustomer $_ } | Where-Object { $_ })
     Start-AsoAsync 'Azure targets' { foreach ($c in @($AsoArgs.Tenants)) { Get-AsoAzureTargetsFor $c } } @{ Tenants = @($t) }
 }
+function Get-AsoPurviewObjectName([string]$Area, [string]$Name) {
+    # display name of a step in the Purview baseline run -> the object name it creates (fixed names, see Purview.ps1)
+    $map = @{ 'Public' = 'BP-ALSO-Public'; 'General' = 'BP-ALSO-General'; 'Confidential' = 'BP-ALSO-Confidential'; 'Highly Confidential' = 'BP-ALSO-Highly-Confidential'; 'ALSO label policy' = 'BP-ALSO-Label-Policy'
+        'Financial and national ID data' = 'BP-ALSO-DLP-Rule-Financial-and-ID'; 'Mail 7 years' = 'BP-ALSO-Retention-Mail-7y'; 'Mail 7 years - keep' = 'BP-ALSO-Retention-Mail-7y-Rule' }
+    if ($map.ContainsKey($Name)) { return $map[$Name] }; $Name
+}
 function Api-PurviewDeployments {
     # Undo: every customer the ALSO Purview baseline was deployed to (a real run that created something). Taken from the run logs and kept in the
-    # customer's folder (purview-deploys.json), so the record survives the log clean-up. Undo removes what carries the ALSO tag - found when it is previewed.
+    # customer's folder (purview-deploys.json), so the record survives the log clean-up. Undo removes only the objects a run really created (their names are recorded) - never other objects that carry the ALSO tag.
     $rows = @(foreach ($c in @(Get-AsoCustomers)) {
             $rec = Join-Path (Get-AsoTenantDir $c.TenantId) 'purview-deploys.json'
             $known = @(); if (Test-Path -LiteralPath $rec) { try { $known = @(Get-Content -LiteralPath $rec -Raw | ConvertFrom-Json) } catch { $known = @() } }
             $have = @{}; foreach ($k in $known) { $have[[string]$k.log] = $true }; $new = @()
             foreach ($f in @(Get-ChildItem -LiteralPath (Get-AsoPurviewDir) -Filter "log-run-$($c.TenantId)*.txt" -ErrorAction SilentlyContinue)) {
                 if ($have.ContainsKey($f.Name)) { continue }
-                $names = @(); foreach ($ln in @(Get-Content -LiteralPath $f.FullName -ErrorAction SilentlyContinue)) { if ($ln -like '##ROW##*') { try { $o = $ln.Substring(7) | ConvertFrom-Json; if ([string]$o.Outcome -eq 'Created') { $names += [string]$o.Name } } catch { } } }
-                if ($names.Count) { $new += [pscustomobject]@{ log = $f.Name; whenUtc = $f.LastWriteTimeUtc.ToString('o'); created = $names } }
+                $names = @(); $objs = @(); foreach ($ln in @(Get-Content -LiteralPath $f.FullName -ErrorAction SilentlyContinue)) { if ($ln -like '##ROW##*') { try { $o = $ln.Substring(7) | ConvertFrom-Json; if ([string]$o.Outcome -eq 'Created') { $names += [string]$o.Name; $objs += $(if ([string]$o.Object) { [string]$o.Object } else { Get-AsoPurviewObjectName ([string]$o.Area) ([string]$o.Name) }) } } catch { } } }
+                if ($names.Count) { $new += [pscustomobject]@{ log = $f.Name; whenUtc = $f.LastWriteTimeUtc.ToString('o'); created = $names; objects = $objs } }
             }
             if ($new.Count) { $known = @($known) + $new; try { Save-AsoJson -Object $known -Path $rec -Depth 4 } catch { } }
             if (-not $known.Count) { continue }
             $last = @($known | Sort-Object { [string]$_.whenUtc } -Descending)[0]; $all = @($known | ForEach-Object { @($_.created) } | Select-Object -Unique)
+            # the real object names ALSecuro created (records written before 1.1.29 only have the display names - mapped to the fixed ALSO object names)
+            $objs = @($known | ForEach-Object { $k = $_; if ($k.objects) { @($k.objects) } else { @($k.created) | ForEach-Object { Get-AsoPurviewObjectName '' ([string]$_) } } } | Where-Object { $_ } | Select-Object -Unique)
             [pscustomobject]@{ id = [string]$c.TenantId; tenantId = [string]$c.TenantId; tenant = $c.DisplayName; whenUtc = [string]$last.whenUtc; when = ([datetime]$last.whenUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm'); createdN = $all.Count
-                what = 'Purview baseline (labels, label policy, DLP, retention) - removes what carries the ALSO tag'; items = (@($all | Select-Object -First 8) -join '; ') + $(if ($all.Count -gt 8) { "; ... +$($all.Count - 8) more" } else { '' }) }
+                objects = $objs; what = 'Purview baseline - removes only what ALSecuro created'; items = (@($all | Select-Object -First 8) -join '; ') + $(if ($all.Count -gt 8) { "; ... +$($all.Count - 8) more" } else { '' }) }
         })
     @{ ok = $true; rows = $rows }
 }
@@ -2262,7 +2270,7 @@ function Api-PurviewRows($Query) {
             $u = Register-AsoRow $r 'purview'
             $script:PurviewIndex[$u.id] = @{ kind = [string]$x.kind; identity = [string]$x.identity; guid = [string]$x.guid; parent = [string]$x.parent; name = [string]$x.name; tenantId = $c.TenantId; readonly = [bool]$x.readonly }
             $u | Add-Member -NotePropertyName typeTitle -NotePropertyValue ([string]$x.kind) -Force; $u | Add-Member -NotePropertyName section -NotePropertyValue 'Purview' -Force; $u | Add-Member -NotePropertyName info -NotePropertyValue ([string]$x.info) -Force
-            $u | Add-Member -NotePropertyName source -NotePropertyValue $(if ($x.managed) { 'ALSO template' } elseif ($x.msdefault) { 'Microsoft default' } else { 'Existing' }) -Force; $u | Add-Member -NotePropertyName state -NotePropertyValue ([string]$x.state) -Force; $u | Add-Member -NotePropertyName preview -NotePropertyValue ([bool]$x.preview) -Force; $u | Add-Member -NotePropertyName modified -NotePropertyValue $(if ($x.changed -is [datetime]) { $x.changed.ToUniversalTime().ToString('o') } else { [string]$x.changed }) -Force; $u | Add-Member -NotePropertyName readonly -NotePropertyValue ([bool]$x.readonly) -Force; $rows.Add($u)
+            $u | Add-Member -NotePropertyName source -NotePropertyValue $(if ($x.managed) { 'ALSO template' } elseif ($x.msdefault) { 'Microsoft default' } else { 'Existing' }) -Force; $u | Add-Member -NotePropertyName state -NotePropertyValue ([string]$x.state) -Force; $u | Add-Member -NotePropertyName oname -NotePropertyValue ([string]$x.oname) -Force; $u | Add-Member -NotePropertyName preview -NotePropertyValue ([bool]$x.preview) -Force; $u | Add-Member -NotePropertyName modified -NotePropertyValue $(if ($x.changed -is [datetime]) { $x.changed.ToUniversalTime().ToString('o') } else { [string]$x.changed }) -Force; $u | Add-Member -NotePropertyName readonly -NotePropertyValue ([bool]$x.readonly) -Force; $rows.Add($u)
         }
     }
     @{ ok = $true; rows = $rows.ToArray(); pending = $pending; progress = $progress; errors = $errors }
@@ -2321,6 +2329,8 @@ function Api-ApplyRows($Body, [string]$Kind) {
     $dry = [bool]$Body.dry; $bg = [string]$Body.bg; if (-not (Test-AsoGuid $bg)) { return New-AsoErr 'Break-glass group id must be a GUID.' }
     $caState = if ($Body.caState -eq 'report') { 'enabledForReportingButNotEnforced' } else { 'disabled' }
     $bgMap = @{}; foreach ($m in @($Body.bgMap)) { if ($m.tenantId -and (Test-AsoGuid ([string]$m.groupId)) -and $m.groupId) { $bgMap[[string]$m.tenantId] = [string]$m.groupId } }
+    # one more group to exclude, given by NAME: looked up in each customer (a group id belongs to one tenant, a name works for many customers)
+    $xName = ([string]$Body.excludeGroupName).Trim(); if ($xName.Length -gt 256 -or $xName -match '[\x00-\x1f]') { return New-AsoErr 'The group name is not valid.' }
     $sets = if ($Kind -eq 'pkg') { $script:PkgSets } else { $script:CloneSets }
     $rows = @($rows | Where-Object { $sets.ContainsKey([string]$_.TenantId) })   # only rows of the LAST comparison: a customer that was unticked since then is never touched
     if (-not $rows.Count) { return New-AsoErr 'The comparison is out of date - compare again, then tick what to apply.' }
@@ -2349,12 +2359,18 @@ function Api-ApplyRows($Body, [string]$Kind) {
     }
     $payload = @($groups | ForEach-Object { $first = $_.Group[0]; $doc = if ($Kind -eq 'pkg') { $sets[$first.TenantId].Docs[$first.Family] } else { $sets[$first.TenantId].Snapshot }; @{ Tenant = (Get-AsoCustomer $first.TenantId); Rows = @($_.Group); Doc = $doc } })
     $stopFlag = [hashtable]::Synchronized(@{ stop = $false })   # this run's own flag: starting another apply never clears a Stop that was asked for
-    $jobId = (Add-AsoWebJob -Name $(if ($dry) { 'Dry run' } else { 'Apply configuration' }) -Arguments @{ Groups = $payload; Dry = $dry; Bg = $bg; BgMap = $bgMap; SkipGrp = [bool]$Body.skipGroups; Ca = $caState; Drift = $incDrift; Stop = $stopFlag } -Script {
+    $jobId = (Add-AsoWebJob -Name $(if ($dry) { 'Dry run' } else { 'Apply configuration' }) -Arguments @{ Groups = $payload; Dry = $dry; Bg = $bg; BgMap = $bgMap; XName = $xName; SkipGrp = [bool]$Body.skipGroups; Ca = $caState; Drift = $incDrift; Stop = $stopFlag } -Script {
             foreach ($g in @($AsoArgs.Groups)) {
                 $t = $g.Tenant; if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
-                $ex = if ($AsoArgs.BgMap -and $AsoArgs.BgMap.ContainsKey([string]$t.TenantId)) { @($AsoArgs.BgMap[[string]$t.TenantId]) } elseif ($AsoArgs.Bg) { @($AsoArgs.Bg) } else { @() }
+                # every exclusion counts: the break-glass group of this customer, a group id (single customer) and the group found by name
+                $ex = @(); if ($AsoArgs.BgMap -and $AsoArgs.BgMap.ContainsKey([string]$t.TenantId)) { $ex += [string]$AsoArgs.BgMap[[string]$t.TenantId] }; if ($AsoArgs.Bg) { $ex += [string]$AsoArgs.Bg }
+                $xr = @()
+                $hasCa = @($g.Rows | Where-Object { [string]$_.Type -eq 'ConditionalAccessPolicy' }).Count
+                if ($AsoArgs.XName -and $hasCa) { $xg = Resolve-AsoExcludeGroup -Tenant $t -Name ([string]$AsoArgs.XName); if ($xg.Id) { $ex += $xg.Id } else { $xr += $xg.Row } }
+                $ex = @($ex | Where-Object { $_ } | Select-Object -Unique)
                 try { $r = Invoke-AsoCloneApply -Tenant $t -Rows $g.Rows -Snapshot $g.Doc -ExcludeGroupIds $ex -PackageCaState $AsoArgs.Ca -IncludeDrifted:([bool]$AsoArgs.Drift) -WhatIf:([bool]$AsoArgs.Dry) -SkipExclusionGroups:([bool]$AsoArgs.SkipGrp) -StopFlag $AsoArgs.Stop -OnProgress { param($m) Send-AsoMessage $m } }
                 catch { $r = @([pscustomobject]@{ Type = 'Deployment'; Name = "All selected items for $($t.DisplayName)"; Action = ''; Outcome = 'Failed'; Detail = "Stopped for this customer: $(Get-AsoErrText $_)"; TenantId = $t.TenantId; Id = '' }) }
+                $r = @($xr) + @($r)
                 foreach ($x in $r) { $x | Add-Member -NotePropertyName Tenant -NotePropertyValue $t.DisplayName -Force; Write-AsoLog "Apply $($t.DisplayName): $($x.Type)/$($x.Name) -> $($x.Outcome) $($x.Detail)" }
                 $r
             }

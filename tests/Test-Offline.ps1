@@ -296,7 +296,7 @@ $audit = @($ccCalls | Where-Object Cmd -eq 'Set-AdminAuditLogConfig')[0]; $lbl =
 $okAudit = $audit -and $audit.Uri -like 'https://outlook.office365.com/adminapi/beta/11111111-*/InvokeCommand' -and $audit.Anchor -like 'APP:SystemMailbox{8cc370d3-*}@11111111-*'
 $okCc = $lbl -and $lbl.Uri -like 'https://eur03b.ps.compliance.protection.outlook.com/*' -and $lbl.Anchor -eq 'UPN:SystemMailbox{bb558c35-97f1-4cb9-8ff7-d53741dc928c}@gdapco.onmicrosoft.com'
 $okPage = @($ccCalls | Where-Object { $_.Cmd -eq 'Get-DlpSensitiveInformationType' }).Count -eq 2
-$okDone = $ccTxt -match '##DONE##' -and $ccTxt -match 'Done in \d+ s: 8 created' -and $ccTxt -notmatch 'Failed ' -and ([regex]::Matches($ccTxt, '##ROW##')).Count -eq 8 -and @($ccCalls | Where-Object { $_.Cmd -like 'Get-*' -and $_.P.Identity -and $_.Cmd -ne 'Get-Label' }).Count -eq 0 -and @($ccCalls | Where-Object Cmd -eq 'Get-Label').Count -eq 2
+$okDone = $ccTxt -match '##DONE##' -and $ccTxt -match 'Done in \d+ s: 8 created' -and $ccTxt -notmatch 'Failed ' -and ([regex]::Matches($ccTxt, '##ROW##')).Count -eq 9 -and $ccTxt -match '"Area":"Prerequisite","Name":"Sensitivity labels in SharePoint and OneDrive","Outcome":"Manual"' -and @($ccCalls | Where-Object { $_.Cmd -like 'Get-*' -and $_.P.Identity -and $_.Cmd -ne 'Get-Label' }).Count -eq 0 -and @($ccCalls | Where-Object Cmd -eq 'Get-Label').Count -eq 2
 Remove-Item Function:\Invoke-RestMethod, Function:\Get-AsoIppsToken -ErrorAction SilentlyContinue
 $whOk = (Get-Command Write-Host).CommandType -eq 'Cmdlet'
 $px = @{}; $ccCalls.Clear(); function Invoke-AsoComplianceCmd { param($Tenant, $Cmdlet, $Params) $ccCalls.Add($Params) }; $script:AsoCcTenant = $rt
@@ -1765,7 +1765,43 @@ $n1Del = $n1Js.Substring($n1Js.IndexOf("function dChoose() {"), 9000)
 $n1Undo = $n1Js.Substring($n1Js.IndexOf('function openUndoWizard'), 9000)
 $n1a = $n1Del -match "secs: \['Settings', 'Purview'\]" -and $n1Del -match "if \(k === 'Settings'\) \{ W.loaded.Settings = 'done'; \} else \{ load\(k\); \}" -and $n1Del -notmatch "x\[0\] === 'Settings' \|\| W.pick" -and $n1Del -notmatch "if \(x\[0\] === 'Settings'\) \{ return; \}"
 $n1b = $n1Undo -match 'function pickedIds\(\)' -and $n1Undo -match 'split\(pickedIds\(\)\)' -and $n1Undo -match 'W.pick = pickedIds\(\)' -and $n1Undo -notmatch 'split\(tb.selected\(\)\)' -and $n1Undo -match 'Show already undone'
-$n1c = $n1Js -match "typedConfirm" -and (Get-Content (Join-Path $root 'VERSION') -Raw).Trim() -eq '1.1.28'
+$n1c = $n1Js -match "typedConfirm" -and [version](Get-Content (Join-Path $root 'VERSION') -Raw).Trim() -ge [version]'1.1.28'
 Write-Host ("Fixes 1.1.28: delete wizard sections incl. tenant-wide settings as cards={0}; undo filters keep ticks={1}; confirmations kept, version={2}" -f $n1a, $n1b, $n1c)
 if (-not ($n1a -and $n1b -and $n1c)) { Write-Host "  1.1.28 check FAILED"; $fail++ }
+# ---------- 1.1.29: Purview undo removes only what ALSecuro created; plain confirmations; Purview prerequisites ----------
+$p1Tid = '29292929-2929-2929-2929-292929292929'
+[void](Set-AsoCustomer -TenantId $p1Tid -DisplayName 'P29' -Source Direct -SignedInAs 'admin@p29.example')
+$p1Dir = Get-AsoPurviewDir
+# an old run log (display names only) and a new one (with the real object name)
+Set-Content -LiteralPath (Join-Path $p1Dir "log-run-$p1Tid-1.txt") -Value @('Created  Retention policy: Mail 7 years', ('##ROW##' + (@{ Area = 'Retention policy'; Name = 'Mail 7 years'; Outcome = 'Created'; Detail = '' } | ConvertTo-Json -Compress)), ('##ROW##' + (@{ Area = 'Retention rule'; Name = 'Mail 7 years - keep'; Outcome = 'Created'; Detail = '' } | ConvertTo-Json -Compress)), ('##ROW##' + (@{ Area = 'Sensitivity label'; Name = 'Public'; Outcome = 'Exists'; Detail = '' } | ConvertTo-Json -Compress))) -Encoding UTF8
+Set-Content -LiteralPath (Join-Path $p1Dir "log-run-$p1Tid-2.txt") -Value @(('##ROW##' + (@{ Area = 'DLP policy'; Name = 'BP-ALSO-DLP-Sensitive-Information'; Outcome = 'Created'; Detail = ''; Object = 'BP-ALSO-DLP-Sensitive-Information' } | ConvertTo-Json -Compress))) -Encoding UTF8
+$p1Row = @((Api-PurviewDeployments).rows | Where-Object { $_.tenantId -eq $p1Tid })[0]
+$p1Obj = @($p1Row.objects)
+$p1a = $p1Row -and $p1Obj -contains 'BP-ALSO-Retention-Mail-7y' -and $p1Obj -contains 'BP-ALSO-Retention-Mail-7y-Rule' -and $p1Obj -contains 'BP-ALSO-DLP-Sensitive-Information' -and $p1Obj -notcontains 'BP-ALSO-Public' -and $p1Obj.Count -eq 3 -and $p1Row.what -match 'only what ALSecuro created'
+$p1Pv = Get-Content (Join-Path $root 'src/Integrations/Purview.ps1') -Raw
+$p1b = $p1Pv -match "Object = \[string\]\`$obj" -and $p1Pv -match "New-RetentionCompliancePolicy -Name 'BP-ALSO-Retention-Mail-7y' -ExchangeLocation All -Enabled \`$true -Comment \`$tag \} 'BP-ALSO-Retention-Mail-7y'" -and $p1Pv -match 'Enable-OrganizationCustomization' -and $p1Pv -match "'Manual' 'Check once per customer"
+$p1Js = Get-Content (Join-Path $root 'src/Web/app.js') -Raw
+$p1c = $p1Js -notmatch '[^\w.]confirm\(' -and $p1Js -match 'mine\[String\(r2.oname' -and $p1Js -match "W.pvObj\[x.tenantId\] = x.objects" -and $p1Js -match "WhatIf: 'Preview'" -and $p1Js -match 'function custNames\(ids\)'
+[void](Remove-AsoCustomers -TenantIds @($p1Tid)); Remove-Item -LiteralPath (Join-Path $p1Dir "log-run-$p1Tid-1.txt"), (Join-Path $p1Dir "log-run-$p1Tid-2.txt") -Force -ErrorAction SilentlyContinue
+Write-Host ("Fixes 1.1.29: Purview undo record holds only created object names (old + new logs)={0}; deploy rows carry the object name + prerequisites={1}; in-app confirmations, created-only filter, plain result words={2}" -f $p1a, $p1b, $p1c)
+if (-not ($p1a -and $p1b -and $p1c)) { Write-Host "  1.1.29 check FAILED (objects=$($p1Obj -join ',') what=$($p1Row.what))"; $fail++ }
+# --- 1.1.29: CA exclusion group by name (one lookup per customer), CA types only in the CA family, PIM card only for Entra ---
+$q1H = $script:AsoHttpHandler; $q1Res = @{}
+foreach ($case in 'one', 'none', 'two', 'err') {
+    Set-AsoHttpHandler ([scriptblock]::Create("param(`$m, `$u, `$b) if (`$u -notmatch '/groups\?') { throw 'unexpected ' + `$u }; switch ('$case') { 'one' { ConvertTo-DemoObj @{ value = @(@{ id = 'g-1'; displayName = 'Break Glass' }) } } 'none' { ConvertTo-DemoObj @{ value = @() } } 'two' { ConvertTo-DemoObj @{ value = @(@{ id = 'g-1'; displayName = 'Break Glass' }, @{ id = 'g-2'; displayName = 'Break Glass' }) } } 'err' { throw 'HTTP 403 GET /groups' } }"))
+    try { $q1Res[$case] = Resolve-AsoExcludeGroup -Tenant $mdT -Name 'Break Glass' } catch { $q1Res[$case] = @{ Id = 'THREW'; Row = $null } }
+}
+$script:AsoHttpHandler = $q1H
+$q1a = ($q1Res.one.Id -eq 'g-1' -and -not $q1Res.one.Row) -and ($q1Res.none.Id -eq '' -and $q1Res.none.Row.Outcome -eq 'Skipped') -and ($q1Res.two.Id -eq '' -and $q1Res.two.Row.Detail -match '^2 groups') -and ($q1Res.err.Id -eq '' -and $q1Res.err.Row.Outcome -eq 'Failed')
+$q1Pk = Get-Content (Join-Path $root 'src/Packages/Packages.ps1') -Raw; $q1Api = Get-Content (Join-Path $root 'src/Server/Api.ps1') -Raw
+$q1b = $q1Pk -match "'ConditionalAccessPolicy', 'NamedLocation', 'AuthStrength', 'AuthenticationContext' -and \[string\]\`$Family.id -notin 'ConditionalAccess', 'Import'" -and $q1Api -notmatch 'function Resolve-AsoExcludeGroup' -and $q1Api -match 'XName = \$xName'
+$q1c = $p1Js -match 'W.pimShown = !isMdo' -and $p1Js -match 'MDE Auto Onboarding' -and $p1Js -notmatch 'Policies that need named locations may fail' -and $p1Js -match "excludeGroupName: W.xName"
+$q1Dir = Join-Path ([IO.Path]::GetTempPath()) ("aso-srv-" + [guid]::NewGuid().ToString('N')); New-Item -ItemType Directory -Path (Join-Path $q1Dir 'SettingsCatalog') -Force | Out-Null
+'{"name":"ALSO - MI - MDBS - Basic - v1.0 - Windows Server - AV","platforms":"windows10","technologies":"mdm,microsoftSense","settings":[]}' | Set-Content -LiteralPath (Join-Path $q1Dir 'SettingsCatalog/ALSO - MI - MDBS - Basic - v1.0 - Windows Server - AV.json') -Encoding utf8
+$q1Fam = @(Get-AsoPackageFamilies | Where-Object id -eq 'WindowsServer')[0]
+$q1Mdes = New-AsoPackageSnapshot -Family $q1Fam -Tier 'ALL' -ServerTag 'MDES' -Root $q1Dir; $q1Mdbs = New-AsoPackageSnapshot -Family $q1Fam -Tier 'ALL' -ServerTag 'MDBS' -Root $q1Dir
+Remove-Item -LiteralPath $q1Dir -Recurse -Force -ErrorAction SilentlyContinue
+$q1d = (@($q1Mdes.resources).Count -eq 0) -and (@($q1Mdes.package.serverTagsInRepo) -join ',') -eq 'MDBS' -and (@($q1Mdbs.resources).Count -eq 1) -and ($q1Pk -match 'has no \$sTag policies yet')
+Write-Host ("Fixes 1.1.29b: exclusion group by name one/none/several/error={0}; CA policies only in the CA family, lookup runs in jobs={1}; PIM only with Entra, platform notes, no GUID box={2}; server variant without policies in the repo is reported={3}" -f $q1a, $q1b, $q1c, $q1d)
+if (-not ($q1a -and $q1b -and $q1c -and $q1d)) { Write-Host "  1.1.29b check FAILED ($(($q1Res.GetEnumerator() | ForEach-Object { $_.Key + '=' + $_.Value.Id }) -join ' '))"; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

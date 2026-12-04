@@ -100,3 +100,14 @@ function Invoke-AsoBreakGlassSetup {
     }
     $rows.ToArray()
 }
+
+function Resolve-AsoExcludeGroup($Tenant, [string]$Name) {
+    # the extra group to exclude from new Conditional Access policies, found by its exact name in this customer: one match = its id, else a result row saying why it is not excluded
+    $row = { param($o, $d) [pscustomobject]@{ Type = 'Group'; Name = $Name; Action = ''; Outcome = $o; Detail = $d; TenantId = $Tenant.TenantId; Id = '' } }
+    try {
+        $q = $Name.Replace("'", "''")
+        $hit = @(@(Invoke-AsoGraph -Tenant $Tenant -Uri ("/groups?`$filter=displayName eq '" + $q + "'&`$select=id,displayName")) | Where-Object { $_ -and [string]$_.displayName -eq $Name })
+        if ($hit.Count -eq 1) { return @{ Id = [string]$hit[0].id; Row = $null } }
+        return @{ Id = ''; Row = (& $row 'Skipped' $(if ($hit.Count) { "$($hit.Count) groups have this name - none of them is excluded. Use a unique name." } else { 'No group with this name in this customer - not excluded.' })) }
+    } catch { return @{ Id = ''; Row = (& $row 'Failed' "The group could not be looked up - not excluded: $(Get-AsoErrText $_)") } }
+}
