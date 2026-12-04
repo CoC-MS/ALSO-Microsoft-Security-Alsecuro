@@ -111,3 +111,14 @@ function Resolve-AsoExcludeGroup($Tenant, [string]$Name) {
         return @{ Id = ''; Row = (& $row 'Skipped' $(if ($hit.Count) { "$($hit.Count) groups have this name - none of them is excluded. Use a unique name." } else { 'No group with this name in this customer - not excluded.' })) }
     } catch { return @{ Id = ''; Row = (& $row 'Failed' "The group could not be looked up - not excluded: $(Get-AsoErrText $_)") } }
 }
+
+function Get-AsoInventorySource([string]$Type, [string]$Name) {
+    <# Source column of the Delete list. Break-glass: the emergency accounts (configured prefix, user name or UPN) and their exclusion group.
+       ALSO template: only object types ALSO ships as templates (policies, profiles, groups, locations ...) whose name carries ALSO as a word in
+       capitals (BP-ALSO-CA001, "ALSO - Compliance - ..."). Users and devices are never templates, so a domain such as alsosec.eu is not one. #>
+    $pre = Get-AsoBgPrefix
+    if ($Name -eq $script:AsoBgGroupName -or ($Type -eq 'User' -and $pre -and $Name.StartsWith($pre, [StringComparison]::OrdinalIgnoreCase))) { return 'Break-glass' }
+    if ($Type -in 'User', 'Device', 'ManagedDevice', 'Application', 'ServicePrincipal', 'MdeIndicator') { return 'Other' }
+    if ($Name -cmatch '(?<![A-Za-z])ALSO(?![A-Za-z])') { return 'ALSO template' }
+    'Other'
+}

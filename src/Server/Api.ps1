@@ -1946,10 +1946,9 @@ function Api-TenantInventory($Body) {
             $ui = New-Object System.Collections.Generic.List[object]
             foreach ($r in @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['CurrentId'] })) {
                 $u = Register-AsoRow $r 'inv'
-                $isBg = ([string]$r.Name -match '^(ALSO-CA-BreakGlass|svr_ea_)')
                 $u | Add-Member -NotePropertyName typeTitle -NotePropertyValue $r.TypeTitle -Force; $u | Add-Member -NotePropertyName section -NotePropertyValue $r.Section -Force
                 $u | Add-Member -NotePropertyName info -NotePropertyValue $r.Info -Force
-                $u | Add-Member -NotePropertyName source -NotePropertyValue $(if ($isBg) { 'Break-glass' } elseif ($r.Name -match 'ALSO') { 'ALSO template' } else { 'Other' }) -Force
+                $u | Add-Member -NotePropertyName source -NotePropertyValue (Get-AsoInventorySource ([string]$r.Type) ([string]$r.Name)) -Force
                 $u | Add-Member -NotePropertyName modified -NotePropertyValue $(if ($r.Detail -match '^\d{4}-\d\d-\d\d') { $r.Detail.Substring(0, 10) } else { '' }) -Force; $ui.Add($u)
             }
             $script:InvUi = @(@($script:InvUi) + @($ui.ToArray() | Sort-Object tenant, typeTitle, name))

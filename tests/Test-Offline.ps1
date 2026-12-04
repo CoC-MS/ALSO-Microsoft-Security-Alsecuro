@@ -1827,4 +1827,15 @@ $r1c = $r1Api -match 'onboarding = \[bool\]' -and $r1Js -match "planCategory\(r.
 $r1d = $r1Js -match "big\('Manually'," -and $r1Js -match "big\('Import your own JSON files', 'Your own policy JSON files for Intune, Defender and Entra" -and $r1Js -notmatch "'Choose solutions'" -and $r1Js -notmatch "isAuto \? null : \{ t: 'Defender'" -and $r1Js -match 'function queueBar\(\)' -and $r1Js -notmatch "big\('settings', 'Undo'" -and $r1Js -match "big\('Delete', 'Deletes or changes items" -and $r1Js -match "var pickBox = el\('div', \{ class: 'dtree rdpick' \}\)" -and $r1Js -notmatch "osIcon\(g\.icon\)" -and $r1Js -notmatch "if \(W.mode === 'auto'\) \{ sh.body.appendChild\(licPlanBox\(\)\); \}"
 Write-Host ("Fixes 1.1.30: device packages without CA groups / CA folders={0}; macOS Defender app created like a policy, onboarding flag, other apps manual={1}; review onboarding group + Azure scan before the list + plans={2}; Automatic / Manually / Import names, Defender in Automatic, queue bar, no licence table, Undo / Delete cards and Delete picker like deployment={3}" -f $r1a, $r1b, $r1c, $r1d)
 if (-not ($r1a -and $r1b -and $r1c -and $r1d)) { Write-Host "  1.1.30 check FAILED (types=$($r1T -join ','))"; $fail++ }
+# --- 1.1.31: Source column of the Delete list (users / devices are never ALSO templates; break-glass by its prefix), portal links only for one customer ---
+$s1Pre = Get-AsoBgPrefix
+$s1Cases = @(
+    @('User', 'mm@alsosec.eu', 'Other'), @('User', 'Also.User@contoso.com', 'Other'), @('User', "$($s1Pre)01@contoso.onmicrosoft.com", 'Break-glass'), @('Device', 'ALSO-LAPTOP-01', 'Other'),
+    @('Group', 'ALSO-CA-BreakGlass-Exclude', 'Break-glass'), @('Group', 'BP-ALSO-CA107-Admins - Exclude', 'ALSO template'), @('Group', 'Also Marketing', 'Other'),
+    @('ConditionalAccessPolicy', 'BP-ALSO-CA001-AllUsers', 'ALSO template'), @('IntuneSettingsCatalog', 'NS - ALSO – MI – BP – Basic', 'ALSO template'), @('IntuneSettingsCatalog', 'Webinar - Defender Exclusions', 'Other'), @('IntuneSettingsCatalog', 'alsosec baseline', 'Other'))
+$s1Bad = @($s1Cases | Where-Object { (Get-AsoInventorySource $_[0] $_[1]) -ne $_[2] } | ForEach-Object { "$($_[0])/$($_[1])=$(Get-AsoInventorySource $_[0] $_[1])" })
+$s1Js = Get-Content (Join-Path $root 'src/Web/app.js') -Raw; $s1Api = Get-Content (Join-Path $root 'src/Server/Api.ps1') -Raw
+$s1b = $s1Js -match "concat\(chosen\(\)\.length === 1 \? \[\{ k: 'portal'" -and $s1Api -match 'Get-AsoInventorySource \(\[string\]\$r\.Type\)' -and $s1Api -notmatch "elseif \(\`$r\.Name -match 'ALSO'\)"
+Write-Host ("Fixes 1.1.31: Delete list source - users / devices never templates, break-glass by prefix, ALSO as a capital word={0}; portal links only for one customer={1}" -f (-not $s1Bad.Count), $s1b)
+if ($s1Bad.Count -or -not $s1b) { Write-Host "  1.1.31 check FAILED ($($s1Bad -join '; '))"; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }
