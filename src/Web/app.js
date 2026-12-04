@@ -2030,7 +2030,15 @@ function openDeployWizard(opts) {
   function queueBar() {
     // several solutions were ticked: they run one after another - show all of them, which one is open now and which follow
     var now = W.addonStarted ? W.curAddon : 'policies', i = W.queueAll.indexOf(now), bar = el('div', { class: 'wzqueue' }, [el('span', { class: 'muted', text: 'Your choice, one after another:' })]);
-    W.queueAll.forEach(function (k, n) { bar.appendChild(el('span', { class: 'wzq' + (n < i ? ' done' : n === i ? ' now' : ''), text: (n < i ? '\u2713 ' : (n + 1) + '. ') + (k === 'policies' ? 'Policies' : ADDON_LABEL[k]) + (n === i ? ' (now)' : '') })); });
+    var sk = W.skipped || {};
+    W.queueAll.forEach(function (k, n) { bar.appendChild(el('span', { class: 'wzq' + (n < i ? ' done' : n === i ? ' now' : ''), text: (n < i ? (sk[k] ? '\u2013 ' : '\u2713 ') : (n + 1) + '. ') + (k === 'policies' ? 'Policies' : ADDON_LABEL[k]) + (n === i ? ' (now)' : n < i && sk[k] ? ' (skipped)' : '') })); });
+    // the next item can be reached without deploying this one (a preview alone must not be a dead end)
+    if (W.addonStarted && W.pending && W.pending.length && cur !== 'result' && cur !== 'deploy') {   // the policies step has its own 'Skip the policies' button
+      bar.appendChild(btn('Skip to: ' + ADDON_LABEL[W.pending[0]], 'sm', function () {
+        if (sh.busy) { toast('A run is still going - wait for it to finish.', true); return; }
+        W.skipped = W.skipped || {}; W.skipped[now] = true; startAddons(W.pending);
+      }));
+    }
     return bar;
   }
   function nextOf(n) { var f = flow(); return f[Math.min(f.length - 1, f.indexOf(n) + 1)]; }
@@ -2081,9 +2089,10 @@ function openDeployWizard(opts) {
   function pvOptions() { var p = W.pv || {}; return { skipTenantSettings: !p.tenantSettings, skipLabels: !p.labels, skipDlp: !p.dlp, applyRetention: !!p.retention, skipAi: !p.ai, adoptExisting: !!p.adopt, bpOnly: p.lic === 'bp', licAuto: (p.lic || 'auto') === 'auto' }; }
   function dPurviewOptions() {
     sh.body.appendChild(el('h4', { text: 'Preview and deploy Purview' })); api('POST', 'purview/warm', { tenantIds: chosen() });
-    sh.body.appendChild(note('Preview checks ' + chosen().length + ' customer(s) at the same time and changes nothing; the result appears here per customer. Deploy now creates only what is missing. Needs Compliance Administrator (and Exchange Administrator for the audit log).'));
+    sh.body.appendChild(note('The preview starts by itself: it checks ' + chosen().length + ' customer(s) at the same time and changes nothing; the result appears here per customer. Deploy now creates only what is missing. Needs Compliance Administrator (and Exchange Administrator for the audit log).'));
     var pv = el('div', { class: 'wzpreview' }); sh.body.appendChild(pv);
-    var starting = false;
+    var starting = false, nb = null, sig = chosen().join(',') + '|' + JSON.stringify(pvOptions());
+    var previewed = W.pvPrevSig === sig;   // Deploy is offered once a preview of exactly this choice was started
     function start(what) {
       if (starting) { return; } starting = true;   // a double click must never start two runs per customer
       sh.foot.querySelectorAll('button').forEach(function (b) { if (b.textContent !== 'Cancel') { b.disabled = true; } });
@@ -2091,15 +2100,20 @@ function openDeployWizard(opts) {
       act('purview/run', { tenantIds: chosen(), options: pvOptions(), whatIf: what, confirmed: !what }).then(function (r) {
         starting = false; sh.foot.querySelectorAll('button').forEach(function (b) { b.disabled = false; });
         sh.setStatus('');
-        if (!r || r.ok === false) { sh.setStatus((r && r.error) || 'Cancelled.', r && r.error ? 'warn' : ''); return; }
+        if (!r || r.ok === false) { if (nb) { nb.disabled = !previewed; } sh.setStatus((r && r.error) || 'Cancelled.', r && r.error ? 'warn' : ''); return; }
+        if (what) { previewed = true; W.pvPrevSig = sig; W.pvPrevMsg = r.message; W.pvPrevT = (r.reports || []).map(function (x) { return x.tenantId; }).filter(Boolean); }
+        if (nb) { nb.disabled = !previewed; }
         W.pvMsg = r.message; W.pvReports = r.reports || []; W.pvWhat = what;
         var runT = (r.reports || []).map(function (x) { return x.tenantId; }).filter(Boolean); W.pvRunT = runT;
         if (what) { pv.textContent = ''; pv.appendChild(note(r.message, runT.length ? 'ok' : 'warn')); if (runT.length) { pv.appendChild(purviewRunBox(runT, true)); } }
         else { go('result'); }
-      }).catch(function (e) { starting = false; if (!sh.alive()) { return; } sh.foot.querySelectorAll('button').forEach(function (b) { b.disabled = false; }); sh.setStatus('Purview: no answer from ALSecuro (' + ((e && e.message) || 'connection lost') + '). Check the activity log before you start it again.', 'warn'); });
+      }).catch(function (e) { starting = false; if (!sh.alive()) { return; } sh.foot.querySelectorAll('button').forEach(function (b) { b.disabled = false; }); if (nb) { nb.disabled = !previewed; } sh.setStatus('Purview: no answer from ALSecuro (' + ((e && e.message) || 'connection lost') + '). Check the activity log before you start it again.', 'warn'); });
     }
-    var nb = sh.nav(function () { go('what'); }, function () { modal('Deploy the Purview baseline?', 'Customer: ' + custNames(chosen()) + '\n\nThe ticked Purview items are created in the customer tenant. Objects that already exist are not changed. You can remove what ALSecuro created later under Undo.', { ok: 'Deploy now' }).then(function (ok) { if (ok) { start(false); } }); }, 'Deploy now');
-    sh.foot.insertBefore(btn('Preview (-WhatIf)', '', function () { start(true); }), nb);
+    nb = sh.nav(function () { go('what'); }, function () { modal('Deploy the Purview baseline?', 'Customer: ' + custNames(chosen()) + '\n\nThe ticked Purview items are created in the customer tenant. Objects that already exist are not changed. You can remove what ALSecuro created later under Undo.', { ok: 'Deploy now' }).then(function (ok) { if (ok) { start(false); } }); }, 'Deploy now');
+    sh.foot.insertBefore(btn('Preview again', '', function () { start(true); }), nb);
+    // the preview starts by itself: nobody has to find a button first. Coming back with the same customers and items shows the earlier preview.
+    if (previewed && (W.pvPrevT || []).length) { pv.appendChild(note(W.pvPrevMsg || 'Preview started.', 'ok')); pv.appendChild(purviewRunBox(W.pvPrevT, true)); }
+    else { nb.disabled = true; nb.title = 'The preview runs first'; setTimeout(function () { if (sh.alive() && cur === 'options' && W.mode === 'purview') { start(true); } }, 50); }
   }
   function dPurviewResult() {
     sh.body.appendChild(el('h4', { text: 'Purview deployment' })); sh.body.appendChild(note(W.pvMsg || 'Started.', 'ok'));

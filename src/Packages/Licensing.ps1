@@ -75,10 +75,16 @@ function Get-AsoLicenseProfile {
 $script:AsoMdcPlanNames = [ordered]@{ VirtualMachines = 'Defender for Servers'; SqlServers = 'Defender for Azure SQL Databases'; SqlServerVirtualMachines = 'Defender for SQL servers on machines'; OpenSourceRelationalDatabases = 'Defender for open-source relational databases'; CosmosDbs = 'Defender for Azure Cosmos DB'; StorageAccounts = 'Defender for Storage'; AppServices = 'Defender for App Service'; KeyVaults = 'Defender for Key Vault'; Arm = 'Defender for Resource Manager'; Dns = 'Defender for DNS'; Containers = 'Defender for Containers'; KubernetesService = 'Defender for Kubernetes (retired)'; ContainerRegistry = 'Defender for container registries (retired)'; CloudPosture = 'Defender CSPM'; Api = 'Defender for APIs'; AI = 'Defender for AI services' }
 function Get-AsoDefenderForCloudPlans($Tenant) {
     <# Every Microsoft Defender for Cloud plan per connected subscription (Pricings - List, Azure Resource Manager; needs Reader / Security Reader). Rows: Subscription, Plan, PlanName, On, Tier, SubPlan, Since. #>
-    $c = Get-AsoCustomer $Tenant.TenantId; $subs = @($c.AzureSubscriptionIds | Where-Object { $_ })
-    $out = [pscustomobject]@{ State = 'NotConnected'; Subscriptions = $subs.Count; Failed = @(); Rows = @() }
+    $c = Get-AsoCustomer $Tenant.TenantId
+    # the stored subscription list is from the last Azure check: when that is older than a day it is read again (no sign-in window), so a subscription
+    # that became visible since then is included
+    try {
+        if ($c -and [string]$c.Source -ne 'Demo' -and $c.AzureCheckedUtc -and ((Get-Date).ToUniversalTime() - ([datetime]$c.AzureCheckedUtc).ToUniversalTime()).TotalHours -gt 24 -and (Test-AsoSignedIn -Tenant $Tenant -Client Arm)) { [void](Invoke-AsoAzurePrecheck -Tenant $Tenant -Force -NoPrompt); $c = Get-AsoCustomer $Tenant.TenantId }
+    } catch { }
+    $subs = @($c.AzureSubscriptionIds | Where-Object { $_ })
+    $out = [pscustomobject]@{ State = 'NotConnected'; Subscriptions = $subs.Count; Failed = @(); FailedWhy = ''; Rows = @() }
     if (-not $subs.Count) { return $out }
-    $rows = New-Object System.Collections.Generic.List[object]; $failed = @()
+    $rows = New-Object System.Collections.Generic.List[object]; $failed = @(); $why = ''
     foreach ($sub in $subs) {
         try {
             foreach ($p in @(Invoke-AsoArm -Tenant $Tenant -Path "/subscriptions/$sub/providers/Microsoft.Security/pricings" -ApiVersion '2024-01-01')) {
@@ -86,9 +92,9 @@ function Get-AsoDefenderForCloudPlans($Tenant) {
                 $n = [string]$p.name; $tier = [string]$p.properties.pricingTier
                 $rows.Add([pscustomobject]@{ Subscription = $sub; Plan = $n; PlanName = $(if ($script:AsoMdcPlanNames.Contains($n)) { $script:AsoMdcPlanNames[$n] } else { "Defender plan $n" }); On = ($tier -eq 'Standard'); Tier = $tier; SubPlan = [string]$p.properties.subPlan; Since = [string]$p.properties.enablementTime; Deprecated = [bool]$p.properties.deprecated })
             }
-        } catch { $failed += $sub }
+        } catch { $failed += $sub; if (-not $why) { $m = ([string]$_.Exception.Message) -replace '\s+', ' '; $why = if ($m -match '\b403\b|AuthorizationFailed|does not have authorization|Forbidden') { 'no access (needs Reader or Security Reader on the subscription)' } else { $m.Substring(0, [math]::Min(140, $m.Length)) } } }
     }
-    $out.Rows = $rows.ToArray(); $out.Failed = $failed
+    $out.Rows = $rows.ToArray(); $out.Failed = $failed; $out.FailedWhy = $why
     $out.State = if ($failed.Count -eq $subs.Count) { 'Unknown' } elseif ($failed.Count) { 'Partial' } else { 'Read' }
     $out
 }
@@ -98,9 +104,21 @@ function Get-AsoDefenderForServersAzure($Tenant, $Plans) {
     $nSubs = [int]$Plans.Subscriptions
     if ($Plans.State -eq 'NotConnected') { return [pscustomobject]@{ State = 'NotConnected'; Plans = @(); Subscriptions = @(); Detail = 'Azure is not connected for this customer, so Defender for Servers (P1 / P2) could not be checked.' } }
     $on = @(@($Plans.Rows) | Where-Object { $_.Plan -eq 'VirtualMachines' -and $_.On } | ForEach-Object { [pscustomobject]@{ Subscription = $_.Subscription; Plan = $(if ($_.SubPlan) { $_.SubPlan } else { 'P2' }) } })
-    $plans = @($on | ForEach-Object { $_.Plan } | Select-Object -Unique | Sort-Object)
-    $state = if ($on.Count) { 'On' } elseif ($Plans.State -eq 'Unknown') { 'Unknown' } else { 'Off' }
-    [pscustomobject]@{ State = $state; Plans = $plans; Subscriptions = @($on | ForEach-Object { $_.Subscription }); Detail = $(switch ($state) { 'On' { "Defender for Servers $($plans -join ' / ') is on in $($on.Count) of $nSubs subscription(s)" } 'Off' { "Defender for Servers is off in all $nSubs connected subscription(s)$(if (@($Plans.Failed).Count) { " that could be read ($(@($Plans.Failed).Count) could not be read)" })" } default { 'Defender for Servers could not be read (no Azure Reader access?)' } }) }
+    # $tiers, NOT a lower-case 'plans': PowerShell names are case-insensitive, that would overwrite the Plans parameter
+    $tiers = @($on | ForEach-Object { $_.Plan } | Select-Object -Unique | Sort-Object)
+    # a subscription that could not be read is NOT 'off': the plan may be on exactly there
+    $nFail = @($Plans.Failed).Count; $read = @(@($Plans.Rows) | ForEach-Object { [string]$_.Subscription } | Select-Object -Unique)
+    $state = if ($on.Count) { 'On' } elseif ($nFail) { 'Unknown' } else { 'Off' }
+    $ids = { param($l) $l = @($l); (@($l | Select-Object -First 4) -join ', ') + $(if ($l.Count -gt 4) { " and $($l.Count - 4) more" } else { '' }) }
+    $detail = switch ($state) {
+        'On' { "Defender for Servers $($tiers -join ' / ') is on in $($on.Count) of $nSubs subscription(s)" + $(if ($nFail) { " ($nFail could not be read)" } else { '' }) }
+        'Off' { "Defender for Servers is off for the whole subscription in all $nSubs subscription(s) ALSecuro can see for this customer ($(& $ids $read)). If your plan is in another subscription, the signed-in account needs Reader on it (then press Re-check Azure on the Customers page); if it is switched on for single servers only, choose 'Defender for Servers (Azure)' as the tier yourself." }
+        default { "Defender for Servers could not be checked completely: $nFail of $nSubs subscription(s) could not be read ($(& $ids @($Plans.Failed)): $([string]$Plans.FailedWhy))$(if ($read.Count) { "; it is off in the $($read.Count) that could be read" }). Give the signed-in account Reader or Security Reader on the subscription, or choose 'Defender for Servers (Azure)' as the tier yourself." }
+    }
+    if (-not $script:AsoDfsLogged) { $script:AsoDfsLogged = @{} }
+    $lk = "$($Tenant.TenantId)|$state|$($tiers -join '/')|$nSubs|$nFail"
+    if (-not $script:AsoDfsLogged[$lk]) { $script:AsoDfsLogged[$lk] = $true; try { Write-AsoLog "Defender for Servers (Azure) for $($Tenant.DisplayName): $state$(if ($tiers.Count) { ' ' + ($tiers -join ' / ') }) - $nSubs subscription(s), $($read.Count) read, $nFail not readable$(if ($nFail) { ' (' + [string]$Plans.FailedWhy + ')' })" } catch { } }
+    [pscustomobject]@{ State = $state; Plans = $tiers; Subscriptions = @($on | ForEach-Object { $_.Subscription }); Detail = $detail }
 }
 function Get-AsoServerLicence($Profile, [string]$Os) {
     <# The server variant (MDBS / MDES / DFS) the ALSO server guides allow for this customer. They cannot be mixed: when more than one is found the result says so. #>
@@ -117,7 +135,7 @@ function Get-AsoServerLicence($Profile, [string]$Os) {
     if ($have -contains 'MDBS') { if ($mdbsBase) { $cand += 'MDBS' } else { $out.Warn += "Microsoft Defender for Business Servers found, but it needs Microsoft 365 Business Premium (or Defender for Business) (detected: $($Profile.BaseLabel)). " } }
     if ($dfsOn) { $cand += 'DFS' }
     if (-not $cand.Count) {
-        $out.Why = 'No server licence found. Servers are not covered by user licences: needs Microsoft Defender for Business Servers (with Business Premium), Microsoft Defender for Endpoint for Servers (with E3 / E5 / E7' + $(if ($Os -eq 'Linux') { ' / F3' }) + '), or Microsoft Defender for Servers P1 / P2 in Defender for Cloud (Azure / Arc servers).' + $(if ($Profile.AzureServers -and [string]$Profile.AzureServers.State -in 'NotConnected', 'Unknown') { ' ' + [string]$Profile.AzureServers.Detail } else { '' })
+        $out.Why = 'No server licence found. Servers are not covered by user licences: needs Microsoft Defender for Business Servers (with Business Premium), Microsoft Defender for Endpoint for Servers (with E3 / E5 / E7' + $(if ($Os -eq 'Linux') { ' / F3' }) + '), or Microsoft Defender for Servers P1 / P2 in Defender for Cloud (Azure / Arc servers).' + $(if ($Profile.AzureServers -and [string]$Profile.AzureServers.Detail) { ' Azure: ' + [string]$Profile.AzureServers.Detail } else { '' })
         return [pscustomobject]$out
     }
     $out.Tag = $cand[0]
