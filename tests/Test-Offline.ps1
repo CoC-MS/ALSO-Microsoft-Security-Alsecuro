@@ -1555,7 +1555,7 @@ $g1St.Sessions["Graph|$g1P"] = @{ RefreshToken = 'rt-p'; ClientId = 'alsecuro-ap
 [void](Set-AsoCustomer -TenantId $g1A -DisplayName 'GA' -Source GDAP -Via $g1P -GdapStatus active)
 [void](Set-AsoCustomer -TenantId $g1C -DisplayName 'GC' -Source GDAP -Via $g1P -GdapStatus active)
 [void](Set-AsoCustomer -TenantId $g1D -DisplayName 'GD' -Source Direct)
-$script:g1Posts = @(); $script:g1Fail403 = $g1E
+$script:g1Posts = @(); $script:g1Dels = @(); $script:g1Fail403 = $g1E
 $g1H = $script:AsoHttpHandler
 $script:AsoHttpHandler = {
     param($m, $u, $b)
@@ -1571,6 +1571,7 @@ $script:AsoHttpHandler = {
     if ($u -like '*transitiveMemberOf*') { return [pscustomobject]@{ value = @([pscustomobject]@{ id = 'grp-1' }) } }
     if ($u -like '*/organization*') { return [pscustomobject]@{ value = @([pscustomobject]@{ id = 'x' }) } }
     if ($u -like '*management.azure.com/subscriptions*') { return [pscustomobject]@{ value = @([pscustomobject]@{ subscriptionId = 's1' }) } }
+    if ($m -eq 'DELETE' -and $u -like '*api.partnercenter.microsoft.com/v1/customers/*/applicationconsents/*') { $script:g1Dels += $u; return $null }
     if ($u -like '*api.partnercenter.microsoft.com/v1/customers/*/applicationconsents') {
         $script:g1Posts += [pscustomobject]@{ u = $u; b = $b }
         if ($u -like "*$g1B*") { $e = New-Object System.Exception('HTTP 409 POST conflict'); $e.Data['StatusCode'] = 409; throw $e }
@@ -1593,8 +1594,9 @@ $g1Map = Get-AsoGdapConsentMap
 $g1Body = $script:g1Posts[0].b; $g1Graph = @($g1Body.applicationGrants | Where-Object { $_.enterpriseApplicationId -eq '00000003-0000-0000-c000-000000000000' })[0]
 $g1Write = @(Get-AsoAllWriteScopes | ForEach-Object { ([string]$_) -replace '^https://graph\.microsoft\.com/', '' }) | Where-Object { $_ -notin @(Get-AsoAllReadScopes -IncludeRefused) }
 $g1WriteIn = @(([string]$g1Graph.scope).Split(',') | Where-Object { $_ -in $g1Write })
-$g1Ok = $g1Ok -and $g1C1.Approved -eq 1 -and $g1C1.Already -eq 1 -and $g1C1.Failed -eq 1 -and $script:g1Posts.Count -eq 3 -and $g1Body.applicationId -eq 'alsecuro-app-1' -and $g1Graph.scope -match 'Directory\.Read\.All' -and -not $g1WriteIn.Count `
-    -and $script:g1PcScope -like 'https://api.partnercenter.microsoft.com/user_impersonation*' -and $g1Map[$g1A].state -eq 'approved' -and $g1Map[$g1B].state -eq 'exists' -and $g1Map[$g1E].state -eq 'failed' -and $g1Map[$g1E].why -match 'AdminAgents' -and -not $g1Map.ContainsKey($g1D) -and -not $g1Map.ContainsKey($g1C) -and -not $g1St.NeedsConsent.ContainsKey($g1A)
+# B answers 'already exists' without a record of ours: like CIPP it is re-approved once with the full list (DELETE, POST) - 4 POSTs, 1 DELETE
+$g1Ok = $g1Ok -and $g1C1.Approved -eq 1 -and $g1C1.Already -eq 1 -and $g1C1.Failed -eq 1 -and $script:g1Posts.Count -eq 4 -and @($script:g1Dels).Count -eq 1 -and $script:g1Dels[0] -like "*$g1B/applicationconsents/alsecuro-app-1" -and $g1Body.applicationId -eq 'alsecuro-app-1' -and $g1Graph.scope -match 'Directory\.Read\.All' -and -not $g1WriteIn.Count `
+    -and $script:g1PcScope -like 'https://api.partnercenter.microsoft.com/.default*' -and $g1Map[$g1A].state -eq 'approved' -and $g1Map[$g1B].state -eq 'exists' -and $g1Map[$g1E].state -eq 'failed' -and $g1Map[$g1E].why -match 'AdminAgents' -and -not $g1Map.ContainsKey($g1D) -and -not $g1Map.ContainsKey($g1C) -and -not $g1St.NeedsConsent.ContainsKey($g1A)
 $script:g1Posts = @(); $script:g1Fail403 = 'none'
 $g1C2 = Grant-AsoGdapAppConsent -PartnerTenantId $g1P
 $g1Ok = $g1Ok -and $g1C2.Skipped -eq 2 -and $script:g1Posts.Count -eq 1 -and $script:g1Posts[0].u -like "*$g1E*" -and (Get-AsoGdapConsentMap)[$g1E].state -eq 'approved'
@@ -1628,4 +1630,88 @@ $g1Ok = $g1Ok -and $g1NoJob
 foreach ($n in $g1Keep.Keys) { Set-AsoLocalSetting $n $(if ($null -eq $g1Keep[$n]) { $(if ($n -eq 'appsVersion') { 0 } elseif ($n -eq 'gdapAutoConsent') { $true } else { '' }) } else { $g1Keep[$n] }) }
 Write-Host ("Fixes 1.1.23: GDAP like CIPP - customer sync (new imported, ended kept, Direct stays)={0}; ALSecuro app approved through Partner Center (read only, 409/403 recorded, no retry, Microsoft app never)={1}; access check (roles via your groups, M365/Exchange/Azure, no tokens)={2}; dead partner sign-in, ALSecuro app only, scheduler={3}" -f $g1Ok1, $g1Ok2, $g1Ok3, $g1Ok)
 if (-not $g1Ok) { Write-Host "  1.1.23 check FAILED (ready=$g1Ready sync=$($g1Sync.Count) B=$($cB.Source)/$($cB.GdapStatus) C=$($cC.GdapStatus) D=$($cD.Source) rolesA=$(@($cA.GdapRoles).Count) c1=$($g1C1 | ConvertTo-Json -Compress) posts=$($script:g1Posts.Count) pcScope=$($script:g1PcScope) writeIn=$($g1WriteIn -join ',') c2=$($g1C2 | ConvertTo-Json -Compress) c3=$($g1C3 | ConvertTo-Json -Compress) aA=$($aA | ConvertTo-Json -Compress) aC=$($aC.graph) info=$($g1Info.Granted -join ',') dead=$g1Dead noJob=$g1NoJob)"; $fail++ }
+# ---------- 1.1.24: ALSecuro apps for everything (read, write, Exchange / Purview), Partner Center approval of both apps, automatic re-approval like CIPP ----------
+$h1Keep = @{}; foreach ($n in 'assessmentAppId', 'enforceAppId', 'appsVersion', 'appsScopeSig', 'appsMdeScopeA', 'appsMdeScopeE') { $h1Keep[$n] = Get-AsoLocalSetting $n $null }
+# 1) permission parity: every scope any code path asks for is in the app registration; the manifest carries Exchange.Manage (+ Partner Center for the read app)
+$h1A = @(Get-AsoAppScopesFor 'Assessment'); $h1E = @(Get-AsoAppScopesFor 'Enforce')
+$h1MissR = @(@(Get-AsoAllReadScopes -IncludeRefused) + $script:AsoGraphScopes + $script:AsoPartnerScopes | Where-Object { $_ -and $_ -notin $h1A })
+$h1MissW = @(@(Get-AsoAllWriteScopes) | Where-Object { $_ -and $_ -notin $h1E })
+$h1MA = Get-AsoAppManifest -Key Assessment; $h1ME = Get-AsoAppManifest -Key Enforce
+$h1Ok1 = -not $h1MissR.Count -and -not $h1MissW.Count -and $h1MA.Json -match '00000002-0000-0ff1-ce00-000000000000' -and $h1MA.Json -match 'ab4f2b77-0b06-4fc1-a9de-02113fc2ab7c' -and $h1MA.Json -match 'fa3d9a0c-3fb0-42cc-9193-47c7ecd2edbd' -and $h1MA.Json -match '1cebfa2a-fb4d-419e-b5f9-839b4383e05a' `
+    -and $h1ME.Json -match 'ab4f2b77-0b06-4fc1-a9de-02113fc2ab7c' -and $h1ME.Json -notmatch 'fa3d9a0c-3fb0-42cc-9193-47c7ecd2edbd' -and $script:AsoAppsVersion -ge 7
+# 2) client selection: Microsoft's apps before registration; the ALSecuro apps afterwards (also with entraApps.enabled off)
+foreach ($n in 'assessmentAppId', 'enforceAppId') { Set-AsoLocalSetting $n '' }; Set-AsoLocalSetting 'appsVersion' 0
+$h1Before = @('Graph', 'GraphWrite', 'Arm', 'ArmWrite', 'Ipps' | ForEach-Object { Get-AsoClientId $_ })
+Set-AsoLocalSetting 'assessmentAppId' 'alsecuro-read-1'; Set-AsoLocalSetting 'enforceAppId' 'alsecuro-write-1'; Set-AsoLocalSetting 'appsVersion' $script:AsoAppsVersion; Set-AsoLocalSetting 'appsScopeSig' (Get-AsoAppScopeSignature)
+$h1After = @('Graph', 'GraphWrite', 'Arm', 'ArmWrite', 'Ipps' | ForEach-Object { Get-AsoClientId $_ })
+$h1Ok2 = -not (Test-AsoOwnAppsEnabled) -and ($h1Before -join ',') -eq '14d82eec-204b-4c2f-b7e8-296a70dab67e,14d82eec-204b-4c2f-b7e8-296a70dab67e,1950a258-227b-4e31-a9cf-717495945fc2,1950a258-227b-4e31-a9cf-717495945fc2,fb78d390-0c51-40cd-8e17-fdbfab77341b' `
+    -and ($h1After -join ',') -eq 'alsecuro-read-1,alsecuro-write-1,alsecuro-read-1,alsecuro-write-1,alsecuro-read-1' -and -not (New-AsoNeedEnforceApp) -and -not (New-AsoNeedGdapApp) `
+    -and (@(Get-AsoGraphScopeList 'GraphWrite') -join ' ') -match '\.default'
+# an Exchange / Purview sign-in made earlier with Microsoft's Exchange app keeps renewing with THAT app (source check: the stored client is used)
+$h1AuthSrc = Get-Content (Join-Path $root 'src/Core/Auth.ps1') -Raw
+$h1Ok2 = $h1Ok2 -and ([regex]::Matches($h1AuthSrc, 'client_id = \$\(if \(\$sess\.ClientId\) \{ \[string\]\$sess\.ClientId \}')).Count -ge 2
+# write sign-ins of the Enforce app are never remembered
+$h1St = Get-AsoAuthState; $h1T = '24242424-0000-0000-0000-00000000000a'
+$h1St.Sessions["GraphWrite|$h1T"] = @{ RefreshToken = 'w'; ClientId = 'alsecuro-write-1' }; $h1St.Sessions["ArmWrite|$h1T"] = @{ RefreshToken = 'w'; ClientId = 'alsecuro-write-1' }
+$h1Ok2 = $h1Ok2 -and -not @((Get-AsoTokenCacheSessions).Keys | Where-Object { $_ -match 'Write' }).Count
+$h1St.Sessions.Remove("GraphWrite|$h1T"); $h1St.Sessions.Remove("ArmWrite|$h1T")
+# 3) what Partner Center approves: write permissions only for the write app; Azure + Exchange for both; Defender for Endpoint when picked at registration
+Set-AsoLocalSetting 'appsMdeScopeA' 'Machine.Read'; Set-AsoLocalSetting 'appsMdeScopeE' ''
+$h1GA = @(Get-AsoGdapConsentGrants -Key Assessment); $h1GE = @(Get-AsoGdapConsentGrants -Key Enforce)
+$h1GraphA = ([string](@($h1GA | Where-Object { $_.enterpriseApplicationId -eq '00000003-0000-0000-c000-000000000000' })[0].scope)).Split(','); $h1GraphE = ([string](@($h1GE | Where-Object { $_.enterpriseApplicationId -eq '00000003-0000-0000-c000-000000000000' })[0].scope)).Split(',')
+$h1Ok3 = 'Policy.ReadWrite.ConditionalAccess' -in $h1GraphE -and 'Policy.ReadWrite.ConditionalAccess' -notin $h1GraphA -and 'Directory.Read.All' -in $h1GraphA -and -not @($h1GraphA + $h1GraphE | Where-Object { $_ -match '^https?:|^offline_access$' }).Count `
+    -and @($h1GA | Where-Object { $_.enterpriseApplicationId -eq '00000002-0000-0ff1-ce00-000000000000' -and $_.scope -eq 'Exchange.Manage' }).Count -eq 1 -and @($h1GE | Where-Object { $_.enterpriseApplicationId -eq '00000002-0000-0ff1-ce00-000000000000' }).Count -eq 1 `
+    -and @($h1GA | Where-Object { $_.enterpriseApplicationId -eq '797f4846-ba00-4fd7-ba43-dac1f8f63013' }).Count -eq 1 -and @($h1GE | Where-Object { $_.enterpriseApplicationId -eq '797f4846-ba00-4fd7-ba43-dac1f8f63013' }).Count -eq 1 `
+    -and @($h1GA | Where-Object { $_.enterpriseApplicationId -eq 'fc780465-2017-40d4-a0c5-307022471b92' -and $_.scope -eq 'Machine.Read' }).Count -eq 1 -and -not @($h1GE | Where-Object { $_.enterpriseApplicationId -eq 'fc780465-2017-40d4-a0c5-307022471b92' }).Count `
+    -and (Get-AsoGdapConsentSignature -Key Assessment) -like 'alsecuro-read-1|*' -and (Get-AsoGdapConsentSignature -Key Enforce) -like 'alsecuro-write-1|*'
+# 4) both apps approved; a customer approved with an OLDER permission list is re-approved (DELETE then POST); a failed POST after the DELETE is flagged and the next run only POSTs
+$h1P = '24242424-0000-0000-0000-00000000aaaa'; $h1X = '24242424-0000-0000-0000-00000000000b'; $h1Y = '24242424-0000-0000-0000-00000000000c'
+$h1St.Sessions["Graph|$h1P"] = @{ RefreshToken = 'rt-p'; ClientId = 'alsecuro-read-1'; Account = 'gdap@partner.example'; HomeTenantId = $h1P }
+[void](Set-AsoCustomer -TenantId $h1T -DisplayName 'HT' -Source GDAP -Via $h1P -GdapStatus active)
+[void](Set-AsoCustomer -TenantId $h1X -DisplayName 'HX' -Source GDAP -Via $h1P -GdapStatus active)
+[void](Set-AsoCustomer -TenantId $h1Y -DisplayName 'HY' -Source GDAP -Via $h1P -GdapStatus active)
+Remove-Item -LiteralPath (Get-AsoGdapConsentPath) -Force -ErrorAction SilentlyContinue
+# HX was approved by 1.1.23 (read app, older list); HY is fully up to date
+Set-AsoGdapConsentResults @{ $h1X = [pscustomobject]@{ state = 'exists'; why = ''; utc = 'x'; sig = 'alsecuro-read-1|old-list' }
+    $h1Y = [pscustomobject]@{ state = 'approved'; why = ''; utc = 'x'; sig = (Get-AsoGdapConsentSignature -Key Assessment) }; "$h1Y|enforce" = [pscustomobject]@{ state = 'approved'; why = ''; utc = 'x'; sig = (Get-AsoGdapConsentSignature -Key Enforce) } }
+$script:h1Calls = @(); $script:h1FailPost = ''
+$h1H = $script:AsoHttpHandler; $h1RtOrig = (Get-Item Function:\Invoke-AsoRefreshToken).ScriptBlock
+Set-Item Function:\Invoke-AsoRefreshToken { param($Session, $Client, $Authority, $Scope) [pscustomobject]@{ access_token = 'pc-token'; refresh_token = 'rt-p'; expires_in = 3600 } }
+$script:AsoHttpHandler = {
+    param($m, $u, $b)
+    if ($u -like 'https://api.partnercenter.microsoft.com/v1/customers/*') {
+        $script:h1Calls += "$m $($u -replace '^https://api\.partnercenter\.microsoft\.com/v1/customers/', '')$(if ($b) { ' ' + $b.applicationId })"
+        if ($m -eq 'POST' -and $script:h1FailPost -and $u -like "*$($script:h1FailPost)*") { $e = New-Object System.Exception('HTTP 403 POST forbidden'); $e.Data['StatusCode'] = 403; throw $e }
+        return $null
+    }
+    throw "unexpected $m $u"
+}
+$h1C1 = Grant-AsoGdapAppConsent -PartnerTenantId $h1P
+$h1Map = Get-AsoGdapConsentMap
+$h1Ok4a = $h1C1.Approved -eq 3 -and $h1C1.Reapproved -eq 1 -and $h1C1.Skipped -eq 2 -and $h1C1.Failed -eq 0 `
+    -and @($script:h1Calls | Where-Object { $_ -like "* $h1Y/*" -or $_ -like "* $h1Y/applicationconsents*" }).Count -eq 0 `
+    -and (@($script:h1Calls | Where-Object { $_ -like "*$h1X/*" }) -join ';') -eq "DELETE $h1X/applicationconsents/alsecuro-read-1;POST $h1X/applicationconsents alsecuro-read-1;POST $h1X/applicationconsents alsecuro-write-1" `
+    -and (@($script:h1Calls | Where-Object { $_ -like "*$h1T/*" }) -join ';') -eq "POST $h1T/applicationconsents alsecuro-read-1;POST $h1T/applicationconsents alsecuro-write-1" `
+    -and $h1Map[$h1X].sig -eq (Get-AsoGdapConsentSignature -Key Assessment) -and $h1Map["$h1T|enforce"].state -eq 'approved' -and $h1Map["$h1T|enforce"].app -eq 'Enforce'
+# unchanged permissions: nothing is sent
+$script:h1Calls = @(); $h1C2 = Grant-AsoGdapAppConsent -PartnerTenantId $h1P; $h1Ok4b = $script:h1Calls.Count -eq 0 -and $h1C2.Skipped -eq 6
+# a newer version needs more permissions for the write app: re-approved; the POST fails after the DELETE -> flagged, never DELETEd again, next run only POSTs
+Set-AsoGdapConsentResults @{ "$h1T|enforce" = [pscustomobject]@{ state = 'approved'; why = ''; utc = 'x'; sig = 'alsecuro-write-1|old-list' } }
+$script:h1Calls = @(); $script:h1FailPost = $h1T
+$h1C3 = Grant-AsoGdapAppConsent -PartnerTenantId $h1P; $h1R = (Get-AsoGdapConsentMap)["$h1T|enforce"]
+$h1Ok4c = ($script:h1Calls -join ';') -eq "DELETE $h1T/applicationconsents/alsecuro-write-1;POST $h1T/applicationconsents alsecuro-write-1" -and $h1C3.Failed -eq 1 -and $h1R.state -eq 'removed' -and $h1R.why -match 're-approval failed' -and $h1R.why -match 'AdminAgents' -and $h1R.sig -eq 'alsecuro-write-1|old-list'
+$script:h1Calls = @(); $script:h1FailPost = ''
+$h1C4 = Grant-AsoGdapAppConsent -PartnerTenantId $h1P; $h1R = (Get-AsoGdapConsentMap)["$h1T|enforce"]
+$h1Ok4d = ($script:h1Calls -join ';') -eq "POST $h1T/applicationconsents alsecuro-write-1" -and $h1C4.Reapproved -eq 1 -and $h1R.state -eq 'approved' -and $h1R.sig -eq (Get-AsoGdapConsentSignature -Key Enforce)
+# the GDAP page shows both approvals, no tokens
+$h1View = Invoke-AsoApi -Method 'GET' -Path 'gdap/access' -Body $null; $h1Row = @($h1View.rows | Where-Object { $_.tenantId -eq $h1T })[0]; $h1J = $h1View | ConvertTo-Json -Depth 6
+$h1Ok4e = $h1Row.app -eq 'Approved' -and $h1Row.writeApp -eq 'Approved' -and $h1View.writeReady -and $h1J -notmatch 'pc-token|rt-p|RefreshToken|AccessToken'
+$h1Sum = Format-AsoGdapConsentSummary $h1C1
+$h1Ok4 = $h1Ok4a -and $h1Ok4b -and $h1Ok4c -and $h1Ok4d -and $h1Ok4e -and $h1Sum -match 're-approved'
+# clean up
+$script:AsoHttpHandler = $h1H; Set-Item Function:\Invoke-AsoRefreshToken $h1RtOrig; $h1St.Sessions.Remove("Graph|$h1P")
+[void](Remove-AsoCustomers -TenantIds @($h1T, $h1X, $h1Y) -DeleteData); Remove-Item -LiteralPath (Get-AsoGdapConsentPath) -Force -ErrorAction SilentlyContinue
+foreach ($n in $h1Keep.Keys) { Set-AsoLocalSetting $n $(if ($null -eq $h1Keep[$n]) { $(if ($n -eq 'appsVersion') { 0 } else { '' }) } else { $h1Keep[$n] }) }
+Write-Host ("Fixes 1.1.24: every permission in the app registrations, Exchange.Manage + Partner Center in the manifest={0}; Microsoft apps only before registration, then ALSecuro read / write apps for Graph, Azure, Exchange-Purview, write never remembered={1}; Partner Center grants per app (write only in the write app)={2}; both apps approved, re-approval DELETE->POST, failure flagged and POST-only retry, nothing sent when unchanged={3}" -f $h1Ok1, $h1Ok2, $h1Ok3, $h1Ok4)
+if (-not ($h1Ok1 -and $h1Ok2 -and $h1Ok3 -and $h1Ok4)) { Write-Host "  1.1.24 check FAILED (missR=$($h1MissR -join ',') missW=$($h1MissW -join ',') before=$($h1Before -join ',') after=$($h1After -join ',') gA=$($h1GA | ConvertTo-Json -Compress) gE=$($h1GE.enterpriseApplicationId -join ',') 4=$h1Ok4a/$h1Ok4b/$h1Ok4c/$h1Ok4d/$h1Ok4e c1=$($h1C1 | ConvertTo-Json -Compress) c3=$($h1C3 | ConvertTo-Json -Compress) c4=$($h1C4 | ConvertTo-Json -Compress) calls=$($script:h1Calls -join ';') r=$($h1R | ConvertTo-Json -Compress) row=$($h1Row | ConvertTo-Json -Compress) sum=$h1Sum)"; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

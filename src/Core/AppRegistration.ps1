@@ -10,7 +10,11 @@ $script:AsoAppDefs = @(
 $script:AsoGraphAppId = '00000003-0000-0000-c000-000000000000'
 $script:AsoArmAppId = '797f4846-ba00-4fd7-ba43-dac1f8f63013'          # Azure Service Management API
 $script:AsoArmScopeId = '41094075-9dad-400e-a0bd-54e686782033'         # user_impersonation (delegated)
-$script:AsoAppsVersion = 6   # 6: Defender for Endpoint indicators (WindowsDefenderATP delegated permission)
+$script:AsoAppsVersion = 7   # 7: Exchange.Manage (Exchange / Purview through the ALSecuro apps) and Partner Center (GDAP approval), like CIPP; 6: Defender for Endpoint indicators
+$script:AsoExoAppId = '00000002-0000-0ff1-ce00-000000000000'   # Office 365 Exchange Online (also the Security & Compliance / Purview admin API)
+$script:AsoExoScopeId = 'ab4f2b77-0b06-4fc1-a9de-02113fc2ab7c'   # Exchange.Manage (delegated)
+$script:AsoPcAppId = 'fa3d9a0c-3fb0-42cc-9193-47c7ecd2edbd'    # Microsoft Partner Center API
+$script:AsoPcScopeId = '1cebfa2a-fb4d-419e-b5f9-839b4383e05a'   # user_impersonation (delegated) - Assessment app only
 $script:AsoMdeAppId = 'fc780465-2017-40d4-a0c5-307022471b92'   # WindowsDefenderATP
 
 
@@ -21,7 +25,7 @@ function Get-AsoAppScopesFor([string]$Key) {
 }
 function Get-AsoAppScopeSignature {
     # changes whenever a permission is added or removed in a newer ALSecuro version -> "Update apps" is offered (no version number to remember)
-    $txt = ((@(Get-AsoAppScopesFor 'Assessment') | Sort-Object) -join ' ') + '|' + ((@(Get-AsoAppScopesFor 'Enforce') | Sort-Object) -join ' ') + '|mde|arm|nativeclient'
+    $txt = ((@(Get-AsoAppScopesFor 'Assessment') | Sort-Object) -join ' ') + '|' + ((@(Get-AsoAppScopesFor 'Enforce') | Sort-Object) -join ' ') + '|mde|arm|nativeclient|exo|partnercenter'
     $sha = [Security.Cryptography.SHA256]::Create(); try { -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($txt))[0..7] | ForEach-Object { $_.ToString('x2') }) } finally { $sha.Dispose() }
 }
 
@@ -41,6 +45,13 @@ function Get-AsoGdapAppId {
     $e = (Get-AsoConfig).entraApps; if ($e -and $e.PSObject.Properties['assessmentAppId']) { return [string]$e.assessmentAppId }
     ''
 }
+function Get-AsoEnforceAppId {
+    # the ALSecuro WRITE app ('Enforce/Delete'): this PC's registration, otherwise the shipped one - also when entraApps.enabled is off (like the read app)
+    $l = [string](Get-AsoLocalSetting 'enforceAppId' ''); if ($l) { return $l }
+    $e = (Get-AsoConfig).entraApps; if ($e -and $e.PSObject.Properties['enforceAppId']) { return [string]$e.enforceAppId }
+    ''
+}
+function Test-AsoEnforceAppReady { [bool](Get-AsoEnforceAppId) -and (Test-AsoGdapAppReady) }   # both apps are registered (and updated) together
 function Get-AsoGdapAppsVer {
     $l = [int](Get-AsoLocalSetting 'appsVersion' 0); if ($l -and [string](Get-AsoLocalSetting 'assessmentAppId' '')) { return $l }
     $e = (Get-AsoConfig).entraApps; if ($e -and $e.appsVersion) { return [int]$e.appsVersion }
@@ -97,6 +108,10 @@ function New-AsoAppRegistrations {
             publicClient = @{ redirectUris = @('http://localhost', 'https://login.microsoftonline.com/common/oauth2/nativeclient') }; requiredResourceAccess = @(@{ resourceAppId = $script:AsoGraphAppId; resourceAccess = $access }) }
         if ($true) { $body.requiredResourceAccess += @{ resourceAppId = $script:AsoArmAppId; resourceAccess = @(@{ id = $script:AsoArmScopeId; type = 'Scope' }) } }
         $mdePick = @($(if ($def.Key -eq 'Enforce') { 'Ti.ReadWrite.All', 'Ti.ReadWrite' } else { 'Ti.Read.All', 'Ti.ReadWrite' }) | Where-Object { $mdeScopes.ContainsKey($_) }) | Select-Object -First 1
+        # Exchange Online / Purview admin API (both apps) and Partner Center (Assessment: approves the apps in GDAP customers) - like CIPP's app
+        $body.requiredResourceAccess += @{ resourceAppId = $script:AsoExoAppId; resourceAccess = @(@{ id = $script:AsoExoScopeId; type = 'Scope' }) }
+        if ($def.Key -eq 'Assessment') { $body.requiredResourceAccess += @{ resourceAppId = $script:AsoPcAppId; resourceAccess = @(@{ id = $script:AsoPcScopeId; type = 'Scope' }) } }
+        $out["Mde$($def.Key)"] = [string]$mdePick
         if ($mdePick) { $body.requiredResourceAccess += @{ resourceAppId = $script:AsoMdeAppId; resourceAccess = @(@{ id = $mdeScopes[$mdePick]; type = 'Scope' }) } }
         elseif ($def.Key -eq 'Enforce') { $notes.Add('Defender for Endpoint permission skipped: Defender for Endpoint is not set up in your own tenant, so its permission cannot be added automatically. Add "WindowsDefenderATP > Ti.ReadWrite" (delegated) to the Enforce app by hand to import custom indicators.') }   # Azure sign-in for the Azure baseline: no separate Microsoft app needed
         $q = [uri]::EscapeDataString("displayName eq '$($def.Name -replace "'", "''")'")
@@ -113,7 +128,7 @@ function New-AsoAppRegistrations {
         }
         $out[$def.Key] = $appId
     }
-    [pscustomobject]@{ AssessmentAppId = $out['Assessment']; EnforceAppId = $out['Enforce']; Notes = $notes.ToArray() }
+    [pscustomobject]@{ AssessmentAppId = $out['Assessment']; EnforceAppId = $out['Enforce']; MdeAssessment = [string]$out['MdeAssessment']; MdeEnforce = [string]$out['MdeEnforce']; Notes = $notes.ToArray() }
 }
 
 function Register-AsoApps {
@@ -128,6 +143,7 @@ function Register-AsoApps {
     Set-AsoLocalSetting 'assessmentAppId' $r.AssessmentAppId; Set-AsoLocalSetting 'enforceAppId' $r.EnforceAppId; Set-AsoLocalSetting 'appsTenantId' ([string]$id.tid); Set-AsoLocalSetting 'appsVersion' $script:AsoAppsVersion; Set-AsoLocalSetting 'appsRegisteredUtc' ((Get-Date).ToUniversalTime().ToString('o'))
     Save-AsoAppConfig -AssessmentAppId $r.AssessmentAppId -EnforceAppId $r.EnforceAppId -TenantId ([string]$id.tid) -Version $script:AsoAppsVersion
     Set-AsoLocalSetting 'appsScopeSig' (Get-AsoAppScopeSignature)
+    Set-AsoLocalSetting 'appsMdeScopeA' ([string]$r.MdeAssessment); Set-AsoLocalSetting 'appsMdeScopeE' ([string]$r.MdeEnforce)   # what the apps may do in Defender for Endpoint - also approved in GDAP customers
     # only a NEW app id makes the earlier sign-ins useless; updating the permissions of the same apps keeps every customer signed in (new permissions are then approved per customer with Update permissions)
     if ($oldA -ne $r.AssessmentAppId -or $oldE -ne $r.EnforceAppId) {
         # only the sign-ins issued by the REPLACED apps stop working; sign-ins of other apps (direct sign-in with Microsoft's apps) are kept
@@ -157,9 +173,9 @@ function Get-AsoAppManifest {
     foreach ($n in $names) { $id = [string]$m.graph.$n; if ($id) { $graph += [ordered]@{ id = $id; type = 'Scope' } } else { $skipped += $n } }
     $o = [ordered]@{
         signInAudience = 'AzureADMultipleOrgs'; isFallbackPublicClient = $true; publicClient = [ordered]@{ redirectUris = @('http://localhost', 'https://login.microsoftonline.com/common/oauth2/nativeclient') }
-        requiredResourceAccess = @([ordered]@{ resourceAppId = $script:AsoGraphAppId; resourceAccess = $graph }, [ordered]@{ resourceAppId = [string]$m.arm.resourceAppId; resourceAccess = @([ordered]@{ id = [string]$m.arm.scopeId; type = 'Scope' }) })
+        requiredResourceAccess = @(@([ordered]@{ resourceAppId = $script:AsoGraphAppId; resourceAccess = $graph }, [ordered]@{ resourceAppId = [string]$m.arm.resourceAppId; resourceAccess = @([ordered]@{ id = [string]$m.arm.scopeId; type = 'Scope' }) }, [ordered]@{ resourceAppId = [string]$m.exo.resourceAppId; resourceAccess = @([ordered]@{ id = [string]$m.exo.scopeId; type = 'Scope' }) }) + @($(if ($Key -eq 'Assessment') { [ordered]@{ resourceAppId = [string]$m.partnerCenter.resourceAppId; resourceAccess = @([ordered]@{ id = [string]$m.partnerCenter.scopeId; type = 'Scope' }) } })))
     }
-    [pscustomobject]@{ Name = ($script:AsoAppDefs | Where-Object { $_.Key -eq $Key }).Name; Json = ($o | ConvertTo-Json -Depth 8); Permissions = $names.Count + 1; Skipped = $skipped }
+    [pscustomobject]@{ Name = ($script:AsoAppDefs | Where-Object { $_.Key -eq $Key }).Name; Json = ($o | ConvertTo-Json -Depth 8); Permissions = $names.Count + $(if ($Key -eq 'Assessment') { 3 } else { 2 }); Skipped = $skipped }
 }
 
 function Set-AsoAppIds {
