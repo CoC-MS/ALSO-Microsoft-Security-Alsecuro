@@ -1736,4 +1736,27 @@ $k1Ok = $k1Ok -and $k1Mdc -match 'Defender for Servers P2 \(1 of 2\)' -and (Form
 $k1Ok2 = $k1Js -match "\{ t: 'Azure', icon: 'azure', d: isAuto" -and $k1Js -notmatch "isAuto \? null : \{ t: 'Azure'" -and $k1Js -notmatch "var CUSTCOLS = [^\n]*Findings score" -and $k1Js -match "var pvAuto = \(W\.baseMode \|\| opts\.mode\) === 'auto'" -and $k1Js -match "\(pvAuto \? \[\] : \[\['auto'" -and $k1Js -match "if \(!pvAuto\) \{ sh\.body\.appendChild\(lic\); \}" -and $k1Js -match "if \(W\.mode === 'auto'\) \{ sh\.body\.appendChild\(licPlanBox\(\)\); \}"
 Write-Host ("Fixes 1.1.26: licence per platform (Windows, Windows Server, Linux, macOS, iOS / iPadOS, Android, Purview) from the guides, unassessed customer explained, no tokens={0}; no manual licence choice in the automatic flow={1}" -f $k1Ok, $k1Ok2)
 if (-not ($k1Ok -and $k1Ok2)) { Write-Host "  1.1.26 check FAILED (demo=$($k1Demo.DisplayName) cols=$($k1Cols -join ',') row=$($k1Row | ConvertTo-Json -Compress) rowN=$($k1RowN.licence) js=$k1Ok2)"; $fail++ }
+# ---------- 1.1.27: alert sources (Graph evolvable enums), unclassified alerts, missing vulnerability tables ----------
+$m1C = @(Get-AsoCustomers)[0]
+# 1) alerts are read with Prefer: include-unknown-enum-members (otherwise Microsoft answers 'unknownFutureValue' for Sentinel, Defender for Cloud, DLP ...)
+$m1H = $script:AsoHttpHandler; $script:m1Seen = @()
+$m1Orig = (Get-Item Function:\Invoke-AsoHttpAuthed).ScriptBlock
+Set-Item Function:\Invoke-AsoHttpAuthed { param($Tenant, $Resource, $Method, $Uri, $Headers, $Body) $script:m1Seen += [pscustomobject]@{ u = $Uri; p = [string]$Headers['Prefer'] }; [pscustomobject]@{ value = @() } }
+[void](Invoke-AsoGraph -Tenant $m1C -Uri "/security/alerts_v2?`$top=1" -Prefer $script:AsoAlertEnumPrefer)
+[void](Invoke-AsoGraph -Tenant $m1C -Uri '/organization')
+Set-Item Function:\Invoke-AsoHttpAuthed $m1Orig
+$m1Src = Get-Content (Join-Path $root 'src/Assessments/08-SecurityAlerts.ps1') -Raw
+$m1Ok = $script:AsoAlertEnumPrefer -eq 'include-unknown-enum-members' -and $script:m1Seen[0].p -eq 'include-unknown-enum-members' -and -not $script:m1Seen[1].p `
+    -and ([regex]::Matches($m1Src, '/security/alerts_v2\?[^\n]*-Prefer \$script:AsoAlertEnumPrefer')).Count -eq 2 -and $m1Src -match "-eq 'unknownFutureValue'"
+# 2) labels in the console: newer sources named, an unclassified alert says so
+$m1Js = Get-Content (Join-Path $root 'src/Web/app.js') -Raw
+$m1Ok2 = $m1Js -match "microsoftSentinel: 'Microsoft Sentinel'" -and $m1Js -match "customTi: 'Custom TI" -and $m1Js -match "'\(not classified yet\)'" -and $m1Js -notmatch "'\(not set\)'" -and (Get-Content (Join-Path $root 'src/Web/app.css') -Raw) -match '\.facets>select\{min-height:0' -and $m1Js -match 'function vulnDetail\(kind, label, total, quiet\)' -and $m1Js -match "vulnDetail\(x\[3\], x\[0\], x\[1\]\)"
+# 3) a customer without the DeviceTvm tables is 'not available', not an error
+$m1HuntOrig = (Get-Item Function:\Invoke-AsoHunt).ScriptBlock
+Set-Item Function:\Invoke-AsoHunt { param($Tenant, $Query) throw "HTTP 400 POST https://graph.microsoft.com/v1.0/security/runHuntingQuery { ""error"": { ""code"": ""BadRequest"", ""message"": ""'join' operator: Failed to resolve table or column expression named 'DeviceTvmSoftwareVulnerabilities'"" } }" }
+$m1V = Invoke-AsoVulnerabilitiesAssessment -Tenant $m1C -Config (Get-AsoConfig)
+Set-Item Function:\Invoke-AsoHunt $m1HuntOrig
+$m1Ok3 = $m1V.Status -eq 'Unavailable' -and (@($m1V.Notes) -join ' ') -match 'Defender for Endpoint Plan 2' -and (@($m1V.Notes) -join ' ') -notmatch 'HTTP 400'
+Write-Host ("Fixes 1.1.27: alerts read with the newer source values (Prefer header) and old 'unknownFutureValue' alerts re-read={0}; source names, 'not classified yet', filter box size, clickable vulnerability boxes={1}; missing vulnerability tables = not available={2}" -f $m1Ok, $m1Ok2, $m1Ok3)
+if (-not ($m1Ok -and $m1Ok2 -and $m1Ok3)) { Write-Host "  1.1.27 check FAILED (seen=$($script:m1Seen | ConvertTo-Json -Compress) js=$m1Ok2 v=$($m1V.Status) $(@($m1V.Notes) -join ' | '))"; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

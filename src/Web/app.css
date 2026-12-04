@@ -191,6 +191,7 @@ header.top .brand{align-items:center}header.top .pill{line-height:16px}
 .facets .btn.sm{padding:4px 12px;margin:0;font-size:13px;line-height:inherit}
 .bigbtns{grid-template-columns:repeat(auto-fill,minmax(300px,1fr))}.bigbtns .bigbtn{min-height:196px;margin:0}
 select{min-height:32px}
+.facets>select{min-height:0;height:auto;font-size:13px;line-height:inherit;padding:4px 10px;border:1px solid #8a8886;border-radius:4px;background-color:var(--panel)}
 
 
 /* "What to deploy" category tree */

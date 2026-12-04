@@ -148,7 +148,7 @@ function Invoke-AsoGraph {
     <# GET (default) with automatic paging. -Uri may be relative ('/users') or absolute. #>
     param(
         [Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)][string]$Uri,
-        [string]$Method = 'GET', $Body, [switch]$Beta, [switch]$NoPaging, [switch]$Eventual, [int]$MaxItems = 0, [switch]$Write
+        [string]$Method = 'GET', $Body, [switch]$Beta, [switch]$NoPaging, [switch]$Eventual, [int]$MaxItems = 0, [switch]$Write, [string]$Prefer = ''
     )
     if ($Uri -notmatch '^https?://') { $Uri = 'https://graph.microsoft.com/' + $(if ($Beta) { 'beta' } else { 'v1.0' }) + '/' + $Uri.TrimStart('/') }
     $items = New-Object System.Collections.Generic.List[object]
@@ -157,6 +157,7 @@ function Invoke-AsoGraph {
     while ($next) {
         $h = @{ Authorization = "Bearer $(Get-AsoToken -Tenant $Tenant -Resource $res)" }
         if ($Eventual) { $h['ConsistencyLevel'] = 'eventual' }
+        if ($Prefer) { $h['Prefer'] = $Prefer }   # e.g. include-unknown-enum-members (documented Graph header for evolvable enums)
         $r = Invoke-AsoHttpAuthed -Tenant $Tenant -Resource $res -Method $Method -Uri $next -Headers $h -Body $Body
         if ($null -eq $r) { break }
         if ($r.PSObject.Properties['value'] -and $Method -eq 'GET') {

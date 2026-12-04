@@ -604,6 +604,26 @@ function subChips(cc, cur, pick) {
   [{ id: '', title: 'All' }].concat(cat.subs || []).forEach(function (s) { wrap.appendChild(btn(s.title, 'sm' + (s.id === cur ? ' primary' : ''), function () { pick(s.id); })); });
   return wrap;
 }
+function vulnDetail(kind, label, total, quiet) {
+  // Vulnerabilities page: the rows behind a box, from the data already loaded (no extra read)
+  var box = view.vdetail, r = view.vlast; if (!box || !r) { return; }
+  view.vopen = { kind: kind, label: label, total: total };
+  var cveCols = [{ k: 'cve', l: 'CVE' }, { k: 'severity', l: 'Severity', t: 'badge' }, { k: 'cvss', l: 'CVSS', num: true }, { k: 'exploit', l: 'Exploit available' }, { k: 'customers', l: 'Customers', num: true }, { k: 'devices', l: 'Exposed devices', num: true }, { k: 'software', l: 'Software' }, { k: 'description', l: 'Description' }];
+  var devCols = [{ k: 'tenant', l: 'Customer' }, { k: 'device', l: 'Device' }, { k: 'os', l: 'OS' }, { k: 'critical', l: 'Critical CVEs', num: true }, { k: 'high', l: 'High CVEs', num: true }];
+  var rows = [], cols = cveCols, key = 'cve', note = '';
+  var sev = function (x, s) { return String(x.severity || '').toLowerCase() === s; };
+  if (kind === 'critical') { rows = (r.cves || []).filter(function (x) { return sev(x, 'critical'); }); }
+  else if (kind === 'high') { rows = (r.cves || []).filter(function (x) { return sev(x, 'high'); }); }
+  else if (kind === 'exploit') { rows = (r.cves || []).filter(function (x) { return /^(yes|true|1)$/i.test(String(x.exploit)); }); }
+  else if (kind === 'devCrit' || kind === 'devAny') { cols = devCols; key = 'k'; rows = (r.devices || []).filter(function (x) { return kind === 'devAny' || Number(x.critical) > 0; }).map(function (x, i) { var y = Object.assign({}, x); y.k = i; return y; }); }
+  else { cols = [{ k: 'name', l: 'Customer' }, { k: 'state', l: 'Status' }, { k: 'critical', l: 'Critical CVEs', num: true }, { k: 'high', l: 'High CVEs', num: true }, { k: 'exploitable', l: 'With known exploit', num: true }, { k: 'devicesCritical', l: 'Devices with a critical CVE', num: true }, { k: 'exposedDevices', l: 'Devices with any CVE', num: true }]; key = 'tenantId'; rows = r.customers || []; }
+  var n = Number(total); if (kind !== 'customers' && !isNaN(n) && rows.length < n) { note = 'Showing ' + rows.length + ' of ' + n + ': Defender sends the most important ones per customer (exploitable and highest CVSS first). The customer report lists them per customer.'; }
+  box.textContent = '';
+  box.appendChild(el('div', { class: 'detailhead' }, [el('h2', { text: label + ' (' + rows.length + ')' }), btn('Close', 'sm', function () { box.textContent = ''; view.vopen = null; })]));
+  if (note) { box.appendChild(el('p', { class: 'muted', text: note })); }
+  var t = makeTable({ key: key, max: 420, columns: cols, empty: 'Nothing to show.' }); t.set(rows); box.appendChild(t.el);
+  if (!quiet) { box.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+}
 function dashDetail(label, action, tid, fb) {
   var inT = function (x) { return !tid || (Array.isArray(tid) ? tid.indexOf(x) >= 0 : x === tid); };
   var box = view.ddetail; if (!box) { return; } var d = view.dlast || {};
@@ -784,10 +804,11 @@ var ALERT_RANGES = [['24h', 'Last 24 hours', 24], ['7d', 'Last 7 days', 168], ['
 function alertPretty(key, v) {
   v = String(v === null || v === undefined ? '' : v);
   if (key === 'status') { return { 'new': 'New', 'inProgress': 'In progress', 'resolved': 'Resolved' }[v] || v; }
-  if (key === 'source' || key === 'detectionSource') { if (!v) { return '(unknown)'; } var m = { microsoftDefenderForEndpoint: 'Microsoft Defender for Endpoint', microsoftDefenderForOffice365: 'Microsoft Defender for Office 365', microsoftDefenderForIdentity: 'Microsoft Defender for Identity', microsoftDefenderForCloudApps: 'Microsoft Defender for Cloud Apps', microsoftAppGovernance: 'App governance', azureAdIdentityProtection: 'Microsoft Entra ID Protection', microsoft365Defender: 'Microsoft Defender XDR', microsoftDataLossPrevention: 'Microsoft Data Loss Prevention', microsoftInsiderRiskManagement: 'Insider Risk Management', antivirus: 'Antivirus', customDetection: 'Custom detection', identityProtection: 'Identity Protection', manual: 'Manual' }; return m[v] || v.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, function (c) { return c.toUpperCase(); }); }
+  if (key === 'source' || key === 'detectionSource') { if (!v) { return '(unknown)'; } var m = { microsoftDefenderForEndpoint: 'Microsoft Defender for Endpoint', microsoftDefenderForOffice365: 'Microsoft Defender for Office 365', microsoftDefenderForIdentity: 'Microsoft Defender for Identity', microsoftDefenderForCloudApps: 'Microsoft Defender for Cloud Apps', microsoftAppGovernance: 'App governance', azureAdIdentityProtection: 'Microsoft Entra ID Protection', microsoft365Defender: 'Microsoft Defender XDR', microsoftDataLossPrevention: 'Microsoft Data Loss Prevention', microsoftInsiderRiskManagement: 'Insider Risk Management', antivirus: 'Antivirus', customDetection: 'Custom detection', identityProtection: 'Identity Protection', manual: 'Manual', customTi: 'Custom TI (indicators)', appGovernancePolicy: 'App governance policy', appGovernanceDetection: 'App governance detection', microsoftSentinel: 'Microsoft Sentinel', microsoftDefenderForCloud: 'Microsoft Defender for Cloud', microsoftThreatIntelligence: 'Microsoft Threat Intelligence', microsoftDefenderThreatIntelligenceAnalytics: 'Defender Threat Intelligence analytics', nrtAlerts: 'Sentinel near-real-time rule', scheduledAlerts: 'Sentinel scheduled rule', builtInMl: 'Built-in machine learning', automatedInvestigation: 'Automated investigation', cloudAppSecurity: 'Microsoft Defender for Cloud Apps', smartScreen: 'SmartScreen', microsoftTrustedSecurityPartners: 'Microsoft trusted security partners', unknownFutureValue: '(newer source - refreshed at the next alert read)', unknown: '(unknown)' }; return m[v] || v.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, function (c) { return c.toUpperCase(); }); }
   if (key === 'severity') { return v ? v.charAt(0).toUpperCase() + v.slice(1) : '(unknown)'; }
   if (key === 'assignedTo') { return v || '(unassigned)'; }
-  if (key === 'classification' || key === 'determination') { return v ? v.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, function (c) { return c.toUpperCase(); }) : '(not set)'; }
+  // empty / 'unknown' = nobody has classified the alert in Defender yet (by design - set by an analyst when resolving)
+  if (key === 'classification' || key === 'determination') { return v && v !== 'unknown' && v !== 'unknownFutureValue' ? v.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, function (c) { return c.toUpperCase(); }) : (key === 'classification' ? '(not classified yet)' : '(no determination yet)'); }
   if (key === 'category') { return v ? v.replace(/([a-z])([A-Z])/g, '$1 $2') : '(none)'; }
   if (key === 'tags') { return v; }
   return v || '(none)';
@@ -1440,6 +1461,7 @@ var pageBuilders = {
     m.appendChild(heading('MONITORING', 'Vulnerabilities across customers', 'Critical and high vulnerabilities (CVEs) that Microsoft Defender Vulnerability Management finds on your customers’ devices. Customers without Defender for Endpoint / Defender Vulnerability Management are skipped automatically.'));
     m.appendChild(el('div', { class: 'toolbar' }, [btn('Refresh now', 'primary', function () { var s = selIds(); act('assess', { tenantIds: s, all: !s.length, ids: ['Vulnerabilities', 'SecureScore'], skipSignedOut: true }); })]));
     view.vtiles = el('div', { class: 'tiles wide' }); m.appendChild(view.vtiles);
+    view.vdetail = el('div', { class: 'detail' }); m.appendChild(view.vdetail);   // a clicked box shows its details here (like the dashboard and the customer reports)
     m.appendChild(el('h2', { text: 'Customers - most critical first' }));
     view.vcust = makeTable({ key: 'tenantId', columns: [{ k: 'name', l: 'Customer' }, { k: 'critical', l: 'Critical CVEs', num: true, render: hot('critical', 'hotc') }, { k: 'high', l: 'High CVEs', num: true, render: hot('high', 'hoth') }, { k: 'exploitable', l: 'With known exploit', num: true, render: hot('exploitable', 'hotc') }, { k: 'devicesCritical', l: 'Devices with a critical CVE', num: true }, { k: 'exposedDevices', l: 'Devices with any CVE', num: true }, { k: 'state', l: 'Status' }, { k: 'updated', l: 'Updated' }, { k: 'tenantId', l: 'Report', render: reportCell }], empty: 'No customers yet.' });
     m.appendChild(view.vcust.el);
@@ -1566,7 +1588,13 @@ var pageRefresh = {
   vulns: function () {
     api('GET', 'vulns').then(function (r) {
       if (!view.vtiles || !r || r.ok === false) { return; } var t = r.totals; view.vtiles.textContent = '';
-      [['Critical vulnerabilities', t.critical, t.critical ? 'bad' : 'ok'], ['High vulnerabilities', t.high, t.high ? 'warn' : 'ok'], ['With a known exploit', t.exploitable, t.exploitable ? 'bad' : 'ok'], ['Devices with a critical CVE', t.devicesCritical, t.devicesCritical ? 'bad' : 'ok'], ['Devices with any CVE', t.exposedDevices, ''], ['Customers with data', t.withData + ' / ' + t.customers, 'first']].forEach(function (x) { view.vtiles.appendChild(el('div', { class: 'tile ' + (x[2] || '') }, [el('div', { class: 'v', text: String(x[1]) }), el('div', { class: 'l', text: x[0] })])); });
+      view.vlast = r;
+      [['Critical vulnerabilities', t.critical, t.critical ? 'bad' : 'ok', 'critical'], ['High vulnerabilities', t.high, t.high ? 'warn' : 'ok', 'high'], ['With a known exploit', t.exploitable, t.exploitable ? 'bad' : 'ok', 'exploit'], ['Devices with a critical CVE', t.devicesCritical, t.devicesCritical ? 'bad' : 'ok', 'devCrit'], ['Devices with any CVE', t.exposedDevices, '', 'devAny'], ['Customers with data', t.withData + ' / ' + t.customers, 'first', 'customers']].forEach(function (x) {
+        var tl = el('div', { class: 'tile click ' + (x[2] || ''), tabindex: '0', role: 'button', title: 'Click for details' }, [el('div', { class: 'v', text: String(x[1]) }), el('div', { class: 'l', text: x[0] }), el('div', { class: 'hint', text: 'Click for details' })]);
+        var go = function () { vulnDetail(x[3], x[0], x[1]); }; tl.onclick = go; tl.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } };
+        view.vtiles.appendChild(tl);
+      });
+      if (view.vopen) { vulnDetail(view.vopen.kind, view.vopen.label, view.vopen.total, true); }   // refreshed data: the open details follow
       view.vcust.set(r.customers || []); view.vcves.set(r.cves || []); view.vsoft.set(r.software || []); view.vdev.set((r.devices || []).map(function (x, i) { x.k = i; return x; }));
     });
   },

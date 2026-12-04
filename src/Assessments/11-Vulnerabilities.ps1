@@ -23,7 +23,9 @@ function Invoke-AsoVulnerabilitiesAssessment {
     catch {
         $m = [string]$_.Exception.Message
         $res.Status = 'Unavailable'
-        $res.Notes.Add($(if ($m -match 'HTTP 40[13]|Forbidden|Unauthorized|not (found|licensed)|Table.*(not|does)') { 'Defender Vulnerability Management data is not available for this customer: it needs Defender for Endpoint (Plan 2 or Defender Vulnerability Management) and the ThreatHunting.Read.All permission to be approved. Skipped.' } else { "Vulnerability data could not be read: $(($m -replace '\s+', ' ').Substring(0, [math]::Min(240, $m.Length)))" }))
+        # the hunting query ran but the device vulnerability tables do not exist in this tenant: no Defender Vulnerability Management data
+        if ($m -match 'Failed to resolve (table|column|scalar)|DeviceTvm\w* .*(resolve|not found)') { $res.Notes.Add('No device vulnerability data in this customer''s advanced hunting (the DeviceTvm tables do not exist): it needs Defender for Endpoint Plan 2 or Defender Vulnerability Management - with Defender for Business or Plan 1 vulnerabilities are shown only in the Defender portal. Skipped.'); return $res }
+        $res.Notes.Add($(if ($m -match 'HTTP 40[13]|Forbidden|Unauthorized|not (found|licensed)|Table.*(not|does)|Failed to resolve (table|column|scalar)|DeviceTvm\w* .*(resolve|not found)') { 'Defender Vulnerability Management data is not available for this customer: it needs Defender for Endpoint (Plan 2 or Defender Vulnerability Management) and the ThreatHunting.Read.All permission to be approved. Skipped.' } else { "Vulnerability data could not be read: $(($m -replace '\s+', ' ').Substring(0, [math]::Min(240, $m.Length)))" }))
         return $res
     }
     Add-AsoSafe $res 'Exposed devices' { $d.all = @(Invoke-AsoHunt -Tenant $Tenant -Query $q.all) }

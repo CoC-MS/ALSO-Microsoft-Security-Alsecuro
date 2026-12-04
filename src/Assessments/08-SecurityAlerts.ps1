@@ -1,3 +1,6 @@
+# Microsoft Graph returns 'unknownFutureValue' for alert sources added after an enum was published (Sentinel, Defender for Cloud, DLP, Insider Risk ...)
+# unless the client asks for them with this documented header (evolvable enums).
+$script:AsoAlertEnumPrefer = 'include-unknown-enum-members'
 # Microsoft Defender XDR alerts + incidents (Graph security API, read-only) for cross-customer monitoring.
 # A full pull runs with each assessment; Update-AsoAlertsIncremental then keeps it current by fetching only what changed (every ~90 s).
 
@@ -85,7 +88,7 @@ function Invoke-AsoSecurityAlertsAssessment {
     $notes = @(); $alerts = @(); $inc = @()
     $since = (Get-Date).ToUniversalTime().AddDays(-$days).ToString('yyyy-MM-ddTHH:mm:ssZ')
     $alertsOk = $true; $roleErr = $false
-    try { $alerts = @(Invoke-AsoGraph -Tenant $Tenant -Uri "/security/alerts_v2?`$filter=createdDateTime ge $since&`$top=500" -MaxItems 2000) }
+    try { $alerts = @(Invoke-AsoGraph -Tenant $Tenant -Uri "/security/alerts_v2?`$filter=createdDateTime ge $since&`$top=500" -MaxItems 2000 -Prefer $script:AsoAlertEnumPrefer) }
     catch {
         if ((Get-AsoStatusCode $_) -in 401, 403) { $alertsOk = $false; $roleErr = Test-AsoRoleError $_.Exception.Message
             $notes += $(if ($roleErr) { 'Alerts could not be read: the signed-in account has no active Security Reader / Global Reader role (for example an expired PIM activation).' } else { 'Alerts not available: needs Microsoft Defender XDR / Microsoft 365 E5-class licensing and the SecurityAlert.Read.All permission (re-authenticate to consent).' }) }
@@ -106,7 +109,9 @@ function Update-AsoAlertsIncremental {
     if (-not $Config) { $Config = Get-AsoConfig }
     $days = if ($Config.thresholds.alertLookbackDays) { [int]$Config.thresholds.alertLookbackDays } else { 30 }
     $rawPath = Get-AsoAlertsRawPath $Tenant; $prev = Get-AsoResult $Tenant.TenantId 'SecurityAlerts'
-    $oldFmt = $false; if (Test-Path $rawPath) { $peek = @(Read-AsoJson $rawPath); if ($peek.Count -and -not $peek[0].PSObject.Properties['detectionSource']) { $oldFmt = $true } }   # stored before the extra Defender fields existed: pull everything again once
+    $oldFmt = $false; if (Test-Path $rawPath) { $peek = @(Read-AsoJson $rawPath); if ($peek.Count -and -not $peek[0].PSObject.Properties['detectionSource']) { $oldFmt = $true } }
+    # read before ALSecuro asked for the newer source values: Microsoft answered 'unknownFutureValue' (e.g. Sentinel, Defender for Cloud, DLP) - pull everything again once
+    if (-not $oldFmt -and (Test-Path $rawPath) -and @($peek | Where-Object { [string]$_.serviceSource -eq 'unknownFutureValue' -or [string]$_.detectionSource -eq 'unknownFutureValue' }).Count) { $oldFmt = $true }   # stored before the extra Defender fields existed: pull everything again once
     if (-not (Test-Path $rawPath) -and $prev -and [string]$prev.Status -in 'Unavailable', 'Failed' -and ((Get-Date).ToUniversalTime() - ([datetime]$prev.GeneratedUtc).ToUniversalTime()).TotalMinutes -lt 60) { return [pscustomobject]@{ New = @() } }   # alerts not readable here (licence / role): retry hourly, not every poll
     if (-not (Test-Path $rawPath) -or -not $prev -or $oldFmt) { $r = Invoke-AsoSecurityAlertsAssessment -Tenant $Tenant -Config $Config; Save-AsoResult $r; return [pscustomobject]@{ New = @() } }
     $existing = @(Read-AsoJson $rawPath); $known = @{}; foreach ($a in $existing) { $known[[string]$a.id] = $a }
@@ -114,7 +119,7 @@ function Update-AsoAlertsIncremental {
     $stDir = Get-AsoSubDir 'state'; $stFile = Join-Path $stDir "alerts-poll-$(([string]$Tenant.TenantId).ToLowerInvariant()).json"; $st = Read-AsoJson $stFile
     $sinceBase = if ($st -and $st.pollUtc) { [datetime]$st.pollUtc } else { [datetime]$prev.GeneratedUtc }
     $since = $sinceBase.ToUniversalTime().AddMinutes(-10).ToString('yyyy-MM-ddTHH:mm:ssZ'); $pollUtc = (Get-Date).ToUniversalTime().ToString('o')
-    $changed = @(Invoke-AsoGraph -Tenant $Tenant -Uri "/security/alerts_v2?`$filter=lastUpdateDateTime ge $since&`$top=200" -MaxItems 1000)
+    $changed = @(Invoke-AsoGraph -Tenant $Tenant -Uri "/security/alerts_v2?`$filter=lastUpdateDateTime ge $since&`$top=200" -MaxItems 1000 -Prefer $script:AsoAlertEnumPrefer)
     $new = New-Object System.Collections.Generic.List[object]; $diffN = 0
     foreach ($c in $changed) {
         $raw = ConvertTo-AsoAlertRaw $c
