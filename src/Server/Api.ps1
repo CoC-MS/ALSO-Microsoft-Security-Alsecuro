@@ -33,6 +33,7 @@ function Add-AsoWebJob {
     $info = [pscustomobject]@{ id = $script:JobSeq; name = $Name; state = 'queued'; outcome = ''; summary = ''; error = ''; started = (Get-Date).ToUniversalTime().ToString('o'); finished = ''; quiet = [bool]$Quiet }
     $job = [pscustomobject]@{ Name = $Name; Pending = $true; Script = $Script; Arguments = $Arguments; Immediate = [bool]$Immediate; PowerShell = $null; Handle = $null; Runspace = $null; Started = $null; Reported = $false; OnDone = $OnDone; Info = $info }
     [void]$script:ActiveJobs.Add($job)
+    if (-not $Quiet -and -not $Immediate) { Write-AsoLog "Job started: $Name" }   # every operation the operator starts is in the activity log, not only its failures
     if ($Immediate -or @($script:ActiveJobs | Where-Object { -not $_.Pending -and -not $_.Immediate }).Count -lt (Get-AsoJobCap)) { Start-AsoPendingJob $job }
     else { $info.summary = 'Waiting - ' + @($script:ActiveJobs | Where-Object { $_.Pending }).Count + ' job(s) in the queue, they start automatically' }
     $info.id
@@ -110,6 +111,10 @@ function Invoke-AsoTick {
         try { $oc = Get-AsoJobOutcome $st; $j.Info.outcome = $oc.outcome; if ($oc.note) { $j.Info.summary = ((([string]$j.Info.summary).TrimEnd('.', ' ')) + $(if ($j.Info.summary) { ' - ' } else { '' }) + $oc.note).Trim() } } catch { $j.Info.outcome = '' }
         # results are kept per job: two runs finishing close together never show each other's rows
         if (-not [object]::ReferenceEquals($before, $script:LastApply)) { $script:ApplyById[[string]$j.Info.id] = $script:LastApply; while ($script:ApplyById.Count -gt 30) { $script:ApplyById.RemoveAt(0) } }
+        if (-not $j.Info.quiet -and -not $j.Immediate -and -not $st.Failed) {
+            $ls = [regex]::Replace([string]$j.Info.summary, 'eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{5,}', '[token removed]'); if ($ls.Length -gt 1500) { $ls = $ls.Substring(0, 1500) + '...' }
+            Write-AsoLog "Job finished: $($j.Name) - $(if ($j.Info.outcome) { $j.Info.outcome } else { 'done' })$(if ($ls) { ': ' + $ls })" $(if ($j.Info.outcome -in 'partial', 'failed') { 'WARN' } else { 'INFO' })
+        }
         if (-not $j.Info.quiet -or $st.Failed) { Add-AsoJobHistoryPersisted $j.Info; $script:JobHistory.Insert(0, $j.Info); if ($script:JobHistory.Count -gt 25) { $script:JobHistory.RemoveAt(25) } }
         if (@($script:ActiveJobs | Where-Object { -not $_.Info.quiet }).Count -eq 0) { $script:Progress.value = 0 }
     }

@@ -97,7 +97,13 @@ function Get-AsoTypeIdProp($Type) { if ($Type.IdProp) { [string]$Type.IdProp } e
 # ---------- Intune administrative templates (Group Policy): the values live in definitionValues, written with updateDefinitionValues ----------
 function Test-AsoHasKey($o, [string]$k) { if ($null -eq $o) { return $false }; if ($o -is [System.Collections.IDictionary]) { return $o.Contains($k) }; [bool]$o.PSObject.Properties[$k] }
 function Get-AsoGpoValues($Tenant, [string]$ConfigId) {
-    $vals = @(Invoke-AsoGraph -Tenant $Tenant -Uri "/deviceManagement/groupPolicyConfigurations/$ConfigId/definitionValues?`$expand=definition(`$select=id,displayName,classType,categoryPath),presentationValues(`$expand=presentation(`$select=id,label))" -Beta)
+    # Microsoft allows only ONE level of $expand here (a nested presentationValues($expand=presentation) answers HTTP 400 "expand path too deep"):
+    # the definitions in one call, then each value's presentation values with their presentation (one level) in its own call
+    $vals = @(Invoke-AsoGraph -Tenant $Tenant -Uri "/deviceManagement/groupPolicyConfigurations/$ConfigId/definitionValues?`$expand=definition(`$select=id,displayName,classType,categoryPath)" -Beta)
+    foreach ($dv in @($vals | Where-Object { $_ -and $_.definition -and $_.id })) {
+        $pv = @(Invoke-AsoGraph -Tenant $Tenant -Uri "/deviceManagement/groupPolicyConfigurations/$ConfigId/definitionValues/$($dv.id)/presentationValues?`$expand=presentation(`$select=id,label)" -Beta)
+        if ($dv -is [System.Collections.IDictionary]) { $dv['presentationValues'] = $pv } else { $dv | Add-Member -NotePropertyName presentationValues -NotePropertyValue $pv -Force }
+    }
     @($vals | Where-Object { $_ -and $_.definition } | ForEach-Object {
             $dv = $_
             $pvs = @(@($dv.presentationValues) | Where-Object { $_ } | ForEach-Object {
@@ -425,7 +431,7 @@ function Export-AsoTenantSnapshot {
             if ((Test-AsoExtType $d) -and $em -match '^(MdeNotAvailable|ApiNotAvailable):') { $skipped.Add("$($d.Title): $($em -replace '^(MdeNotAvailable|ApiNotAvailable):\s*', '')"); continue }
             $sc = Get-AsoStatusCode $_
             if ($d.Optional) { $skipped.Add("$($d.Title): $(if ($sc -eq 403) { 'not readable with the permissions approved for this customer' } else { 'not available in this tenant (Microsoft preview feature)' })"); Write-AsoLog "Snapshot: $($d.Title) not readable ($sc): $em" 'WARN'; continue }   # preview APIs: missing is normal, not a backup error
-            $errors.Add("$($d.Title): $em"); if ($sc -in 400, 403, 404) { Write-AsoLog "Snapshot: $($d.Title) not readable ($sc)" 'WARN' }; continue
+            $errors.Add("$($d.Title): $em"); Write-AsoLog "Snapshot $($Tenant.DisplayName): $($d.Title) not readable$(if ($sc) { " (HTTP $sc)" }): $(Get-AsoAadstsShort $em)" 'WARN'; continue
         }
         if ($d.Id -eq 'NamedLocation') { foreach ($l in $items) { $locNames[[string]$l.id] = [string]$l.displayName } }
         foreach ($it in $items) {

@@ -1009,15 +1009,44 @@ function Connect-AsoFollowUps {
     # Azure read: for a customer its own Azure sign-in; for the partner (GDAP, like CIPP) ONE partner Azure sign-in ("Arm|<partner tenant>", the same session
     # Partner Azure creates) that reaches the GDAP customers' Azure through the partner's Azure roles / CSP access - no separate click any more
     $az = $null; $azCid = if ($Partner -and (Get-AsoGdapAppsVer) -ge 2) { Get-AsoGdapAppId } else { '' }
-    try { $az = Connect-AsoAzure -TenantId $TenantId -LoginHint $LoginHint -Silent -InTab:$inTab -ClientId $azCid -StepTitle $(if ($Partner) { 'Azure connected for your GDAP customers' } else { 'Step 2 of 3 complete' }) } catch { $st["AzureSilentWhy|$tid"] = Get-AsoAadstsShort $_.Exception.Message }
+    try { $az = Connect-AsoAzure -TenantId $TenantId -LoginHint $LoginHint -Silent -InTab:$inTab -ClientId $azCid -StepTitle $(if ($Partner) { 'Azure connected for your GDAP customers' } else { 'Step 2 complete - Azure connected' }) } catch { $st["AzureSilentWhy|$tid"] = Get-AsoAadstsShort $_.Exception.Message }
     if (-not $az) { $miss += "Azure ($([string]$st["AzureSilentWhy|$tid"]))" }
     $lines += [pscustomobject]@{ Name = $(if ($Partner) { 'Azure (partner, all GDAP customers)' } else { 'Azure' }); Ok = [bool]$az; Why = $(if (-not $az) { "Not connected: $([string]$st["AzureSilentWhy|$tid"]). $(if ($Partner) { 'Use Partner Azure sign-in' } else { 'Use Connect Azure on the Customers page' }) when needed." } else { '' }) }
-    $ip = $false; try { $ip = Connect-AsoIpps -TenantId $TenantId -LoginHint $LoginHint -Silent -InTab:$([bool]$script:AsoTab) -StepTitle $(if ($Partner) { 'Exchange and Purview connected for your GDAP customers' } else { 'Step 3 of 3 complete - all done' }) } catch { $st["IppsSilentWhy|$tid"] = Get-AsoAadstsShort $_.Exception.Message }
+    $ip = $false; try { $ip = Connect-AsoIpps -TenantId $TenantId -LoginHint $LoginHint -Silent -InTab:$([bool]$script:AsoTab) -StepTitle $(if ($Partner) { 'Exchange and Purview connected for your GDAP customers' } else { 'Step 3 complete - Exchange and Purview connected' }) } catch { $st["IppsSilentWhy|$tid"] = Get-AsoAadstsShort $_.Exception.Message }
     if (-not $ip) { $miss += "Exchange / Purview ($([string]$st["IppsSilentWhy|$tid"]))" }
     $lines += [pscustomobject]@{ Name = 'Exchange Online and Purview'; Ok = [bool]$ip; Why = $(if (-not $ip) { "Not connected: $([string]$st["IppsSilentWhy|$tid"]). Use Sign in to Purview on the Customers page when needed." } else { '' }) }
+    if (-not $Partner) {
+        # Defender for Endpoint (custom indicators) has its own Microsoft API: its READ approval is part of onboarding, so later reads (Delete window,
+        # golden snapshots, deployments) do not stop for it. Asked only when Microsoft says it is not approved yet; skipped when the tenant has no
+        # Defender for Endpoint. The administrator approves it on Microsoft's own consent screen - nothing is approved without it.
+        $md = Connect-AsoMdeRead -TenantId $tid -LoginHint $LoginHint -InTab:([bool]$script:AsoTab)
+        if (-not $md.Ok) { $miss += "Defender for Endpoint reading ($($md.Why))" }
+        $lines += [pscustomobject]@{ Name = 'Defender for Endpoint (read)'; Ok = [bool]$md.Ok; Why = $md.Why }
+    }
     Close-AsoBrowserTab -Title $(if ($miss.Count) { 'Sign-in complete' } else { 'All done - everything is connected' }) -Lines $lines
     if ($miss.Count) { Write-AsoLog "Sign-in follow-up for tenant ${TenantId}: not connected - $($miss -join '; ')" 'WARN' }
     if ($miss.Count) { 'Not connected: ' + ($miss -join '; ') + '. Use Connect Azure / Sign in to Purview on the Customers page when needed.' } else { '' }
+}
+function Connect-AsoMdeRead {
+    <# Onboarding step: makes sure Defender for Endpoint may be READ for this customer. Never throws; returns Ok / Why for the sign-in summary.
+       Already approved -> nothing is shown. No Defender for Endpoint in the tenant -> skipped (Ok). Not approved -> Microsoft's consent screen
+       (Grant-AsoMdeConsent -Mode Read) in the sign-in tab. #>
+    param([Parameter(Mandatory)][string]$TenantId, [string]$LoginHint = '', [switch]$InTab)
+    $c = Get-AsoCustomer $TenantId
+    if (-not $c -or $c.Source -eq 'Demo') { return [pscustomobject]@{ Ok = $true; Why = '' } }   # not a registered customer (yet) / demo: nothing to check
+    $why = ''
+    try { [void](Get-AsoToken -Tenant $c -Resource mde); return [pscustomobject]@{ Ok = $true; Why = '' } } catch { $why = [string]$_.Exception.Message -replace '^\w+:\s*', '' }
+    if ($why -match 'not set up in this tenant') { Write-AsoLog "Defender for Endpoint reading for tenant ${TenantId}: skipped - $why"; return [pscustomobject]@{ Ok = $true; Why = 'Not set up in this tenant (no Defender for Endpoint) - nothing to approve.' } }
+    if ($why -notmatch 'not been approved') { Write-AsoLog "Defender for Endpoint reading for tenant ${TenantId}: not checked - $why" 'WARN'; return [pscustomobject]@{ Ok = $false; Why = "Not checked: $why" } }
+    try {
+        if ($LoginHint -and -not $c.SignedInAs) { $c | Add-Member -NotePropertyName SignedInAs -NotePropertyValue $LoginHint -Force }
+        [void](Grant-AsoMdeConsent -Tenant $c -Mode Read -InTab:$InTab)
+        [pscustomobject]@{ Ok = $true; Why = '' }
+    } catch {
+        $w = Get-AsoAadstsShort ([string]$_.Exception.Message)
+        Write-AsoLog "Defender for Endpoint reading for tenant ${TenantId} not approved during the sign-in: $w" 'WARN'
+        [pscustomobject]@{ Ok = $false; Why = "Not approved ($w). An administrator of the customer can approve it later - ALSecuro asks again when Defender for Endpoint is first read." }
+    }
 }
 function Get-AsoIppsSessionKey($Tenant) {
     # the customer's own Purview sign-in, or (GDAP) the partner's Purview sign-in: Microsoft's Exchange / Security & Compliance client honours GDAP, so ONE partner sign-in reaches every customer
@@ -1373,19 +1402,20 @@ function Grant-AsoMdeConsent {
     <# Microsoft's own consent screen, in the browser, for Defender for Endpoint custom indicators ('Ti.ReadWrite'). -Mode Read = ALSecuro's read app
        (asked when indicators are first read), Write = its change app (asked right before indicators are created or deleted), Both = one after the other
        in one tab. An administrator of the customer must approve it; nothing is approved without that screen. Returns the account that approved. #>
-    param([Parameter(Mandatory)]$Tenant, [ValidateSet('Read', 'Write', 'Both')][string]$Mode = 'Both')
+    # -InTab: a step of the customer sign-in (onboarding) - continues in its tab and leaves the tab open for the sign-in's summary page
+    param([Parameter(Mandatory)]$Tenant, [ValidateSet('Read', 'Write', 'Both')][string]$Mode = 'Both', [switch]$InTab)
     $state = Get-AsoAuthState; $tid = ([string]$Tenant.TenantId).ToLowerInvariant(); $who = [string]$Tenant.SignedInAs
     $done = 'Go back to ALSecuro - it continues by itself.'
     try {
         if ($Mode -in 'Read', 'Both') {
-            $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Graph') -Scopes @($script:AsoMdeConsentScope) -Authority $tid -LoginHint $who -Prompt 'consent' -HoldTab -StepTitle $(if ($Mode -eq 'Both') { 'Step 1 of 2 done' } else { 'Defender for Endpoint approved for reading' }) -StepText $(if ($Mode -eq 'Both') { 'Defender for Endpoint approved for reading. Continue with step 2 (making changes) in this tab.' } else { $done })
+            $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Graph') -Scopes @($script:AsoMdeConsentScope) -Authority $tid -LoginHint $who -Prompt 'consent' -HoldTab -UseTab:$InTab -StepTitle $(if ($Mode -eq 'Both') { 'Step 1 of 2 done' } else { 'Defender for Endpoint approved for reading' }) -StepText $(if ($Mode -eq 'Both') { 'Defender for Endpoint approved for reading. Continue with step 2 (making changes) in this tab.' } else { $done })
             $id = ConvertFrom-AsoJwt $tok.id_token; if ($id.preferred_username) { $who = [string]$id.preferred_username }
         }
         if ($Mode -in 'Write', 'Both') {
             [void](Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'GraphWrite') -Scopes @($script:AsoMdeConsentScope) -Authority $tid -LoginHint $who -Prompt 'consent' -UseTab:($Mode -eq 'Both') -HoldTab:($Mode -eq 'Write'))
         }
-        Close-AsoBrowserTab -Title $(if ($Mode -eq 'Write') { 'Defender for Endpoint approved for changes' } else { 'Defender for Endpoint approved' }) -Text $done
-    } catch { Close-AsoBrowserTab -Title 'Defender for Endpoint was not approved' -Text 'Go back to ALSecuro. Nothing was changed.'; throw }
+        if (-not $InTab) { Close-AsoBrowserTab -Title $(if ($Mode -eq 'Write') { 'Defender for Endpoint approved for changes' } else { 'Defender for Endpoint approved' }) -Text $done }
+    } catch { if (-not $InTab) { Close-AsoBrowserTab -Title 'Defender for Endpoint was not approved' -Text 'Go back to ALSecuro. Nothing was changed.' }; throw }
     # forget the Defender tokens and refusals of this customer: the next call asks Microsoft again and gets the approved permission
     foreach ($k in @($state.Tokens.Keys | Where-Object { $_ -match "^(Graph|GraphWrite)\|$([regex]::Escape($tid))\|mde" })) { $state.Tokens.Remove($k) }
     if ($script:AsoTokFail) { foreach ($k in @($script:AsoTokFail.Keys | Where-Object { $_ -like "$tid|mde*" })) { $script:AsoTokFail.Remove($k) } }

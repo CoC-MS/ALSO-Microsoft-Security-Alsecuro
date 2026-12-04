@@ -581,7 +581,7 @@ $fuOrig = ${function:Invoke-AsoBrowserSignIn}; $script:fuMode = 'ok'; $script:fu
 function Invoke-AsoBrowserSignIn { param($ClientId, $Scopes, $Authority, $LoginHint, $Prompt, $TimeoutSeconds, $StepTitle, $StepText, [switch]$RedirectNoSlash) $script:fuCalls += "$Prompt|$StepTitle"; if ($script:fuMode -eq 'noipps' -and $ClientId -eq $script:AsoIppsClient) { throw 'InteractionRequired: AADSTS50076: MFA required' }; [pscustomobject]@{ id_token = $raJwt; access_token = 'a'; refresh_token = 'r'; expires_in = 3600 } }
 $fuT = '22222222-aaaa-bbbb-cccc-000000000002'
 $fu1 = Connect-AsoFollowUps -TenantId $fuT -LoginHint 'a@x.example'
-$fuOk1 = (-not $fu1) -and (Get-AsoAuthState).Sessions.ContainsKey("Ipps|$fuT") -and (Get-AsoAuthState).Sessions.ContainsKey("Arm|$fuT") -and (($script:fuCalls -join ';') -match 'none\|Step 2 of 3.*;none\|Step 3 of 3')
+$fuOk1 = (-not $fu1) -and (Get-AsoAuthState).Sessions.ContainsKey("Ipps|$fuT") -and (Get-AsoAuthState).Sessions.ContainsKey("Arm|$fuT") -and (($script:fuCalls -join ';') -match 'none\|Step 2 complete.*;none\|Step 3 complete')
 (Get-AsoAuthState).Sessions.Remove("Ipps|$fuT"); $script:fuMode = 'noipps'; $script:fuCalls = @()
 $fu2 = Connect-AsoFollowUps -TenantId $fuT -LoginHint 'a@x.example'
 $fuWhy = Get-AsoIppsWhyText ([pscustomobject]@{ TenantId = $fuT })
@@ -1844,4 +1844,36 @@ $t1a = $t1Js -match "sh\.nav\(function \(\) \{ if \(pickWrap\.style\.display ===
 $t1b = $t1Js -match "if \(!r && sec === 'Defender'\) \{ W\.mdeNoConsent = true;" -and $t1Js -match "if \(sec === 'Defender' && W\.mdeNoConsent\) \{ var ab = btn\('Approve Defender for Endpoint access'" -and $t1Js -match "api\('POST', 'mde/consent', \{ tenantIds: chosen\(\), mode: 'read' \}\)"
 Write-Host ("Fixes 1.1.32: Delete Back goes to the reading choice first={0}; Defender for Endpoint approval explained + button={1}" -f $t1a, $t1b)
 if (-not ($t1a -and $t1b)) { Write-Host '  1.1.32 check FAILED'; $fail++ }
+# ---- 1.1.33: activity log keeps every line under parallel writes; ADMX values read with one $expand level; Defender for Endpoint read approval in onboarding; job start / finish logged ----
+$u1Dir = Join-Path ([IO.Path]::GetTempPath()) ("aso-u1-" + [guid]::NewGuid().ToString('n')); New-Item -ItemType Directory $u1Dir | Out-Null
+$u1Mods = (Get-ChildItem (Join-Path $PSScriptRoot '..\src\Core') -Filter *.ps1 | ForEach-Object { $_.FullName })
+$u1Jobs = 1..6 | ForEach-Object { $n = $_; Start-ThreadJob -ArgumentList $u1Mods, $u1Dir, $n -ScriptBlock { param($m, $d, $n) $env:ASO_DATA_DIR = $d; foreach ($f in $m) { . $f }; 1..150 | ForEach-Object { Write-AsoLog "u1 writer $n line $_" } } }
+$u1Jobs | Wait-Job -Timeout 120 | Out-Null; $u1Jobs | Remove-Job -Force
+$u1Lines = @(Get-ChildItem (Join-Path $u1Dir 'logs') -Filter 'aso-*.log' -ErrorAction SilentlyContinue | ForEach-Object { Get-Content $_.FullName } | Where-Object { $_ -match 'u1 writer' }).Count
+Remove-Item $u1Dir -Recurse -Force -ErrorAction SilentlyContinue
+$u1LogOk = ($u1Lines -eq 900)
+$u1Sv = ${function:Invoke-AsoGraph}; $global:u1Uris = New-Object System.Collections.Generic.List[string]
+function global:Invoke-AsoGraph { param($Tenant, $Uri, [switch]$Beta, $Method, $Body, [switch]$Write) $global:u1Uris.Add([string]$Uri)
+    if ($Uri -match 'presentationValues\(') { throw 'HTTP 400 expand path too deep' }
+    if ($Uri -match '/definitionValues/dv1/presentationValues') { return @([pscustomobject]@{ '@odata.type' = '#microsoft.graph.groupPolicyPresentationValueText'; value = 'abc'; presentation = [pscustomobject]@{ id = 'p1'; label = 'L' } }) }
+    if ($Uri -match '/definitionValues\?') { return @([pscustomobject]@{ id = 'dv1'; enabled = $true; definition = [pscustomobject]@{ id = 'd1'; displayName = 'Def'; classType = 'machine'; categoryPath = '\C' } }) }
+    @() }
+$u1Gpo = @(Get-AsoGpoValues -Tenant ([pscustomobject]@{ TenantId = 't' }) -ConfigId 'g1')
+Set-Item function:global:Invoke-AsoGraph $u1Sv
+$u1GpoOk = $u1Gpo.Count -eq 1 -and [string]$u1Gpo[0].definitionId -eq 'd1' -and @($u1Gpo[0].presentationValues).Count -eq 1 -and [string]$u1Gpo[0].presentationValues[0].presentationId -eq 'p1' -and [string]$u1Gpo[0].presentationValues[0].value -eq 'abc' -and -not @($global:u1Uris | Where-Object { $_ -match 'presentationValues\(' }).Count
+$u1Save = @{}; foreach ($f in 'Get-AsoCustomer', 'Get-AsoToken', 'Grant-AsoMdeConsent') { $u1Save[$f] = Get-Item "function:$f" -ErrorAction SilentlyContinue }
+function global:Get-AsoCustomer { param($TenantId) [pscustomobject]@{ TenantId = $TenantId; DisplayName = 'U1'; Source = 'Direct'; SignedInAs = 'a@u1.test' } }
+$global:u1Grant = 0; $global:u1Mode = 'consent'
+function global:Get-AsoToken { param($Tenant, $Resource) switch ($global:u1Mode) { 'ok' { 'tok' } 'none' { throw 'MdeNotAvailable: Defender for Endpoint is not set up in this tenant (no licence).' } default { throw "MdeNotAvailable: Defender for Endpoint has not been approved for ALSecuro in this customer yet." } } }
+function global:Grant-AsoMdeConsent { param($Tenant, $Mode, [switch]$InTab) $global:u1Grant++; $global:u1GrantArgs = "$Mode|$InTab"; if ($global:u1Mode -eq 'deny') { throw 'access_denied' }; 'a@u1.test' }
+$u1a = Connect-AsoMdeRead -TenantId 'u1' -InTab; $u1aG = $global:u1Grant; $u1aArgs = $global:u1GrantArgs
+$global:u1Mode = 'ok'; $u1b = Connect-AsoMdeRead -TenantId 'u1'
+$global:u1Mode = 'none'; $u1c = Connect-AsoMdeRead -TenantId 'u1'
+$global:u1Mode = 'deny'; $u1d = { try { Connect-AsoMdeRead -TenantId 'u1' } catch { 'THREW' } }.Invoke()[0]
+foreach ($f in $u1Save.Keys) { if ($u1Save[$f]) { Set-Item "function:global:$f" $u1Save[$f].ScriptBlock } else { Remove-Item "function:global:$f" -ErrorAction SilentlyContinue } }
+$u1MdeOk = $u1a.Ok -and $u1aG -eq 1 -and $u1aArgs -eq 'Read|True' -and $u1b.Ok -and $global:u1Grant -eq 2 -and $u1c.Ok -and $u1c.Why -match 'Not set up' -and $u1d -ne 'THREW' -and -not $u1d.Ok -and $u1d.Why -match 'Not approved'
+$u1Auth = Get-Content -Raw (Join-Path $PSScriptRoot '..\src\Core\Auth.ps1'); $u1Api = Get-Content -Raw (Join-Path $PSScriptRoot '..\src\Server\Api.ps1')
+$u1SrcOk = ($u1Auth -match "Connect-AsoMdeRead -TenantId \`$tid") -and ($u1Auth -match "Name = 'Defender for Endpoint \(read\)'") -and ($u1Api -match 'Write-AsoLog "Job started: \$Name"') -and ($u1Api -match 'Job finished: ')
+Write-Host ("1.1.33: log lines kept under parallel writes={0} ({1}/900); ADMX one-level expand={2}; Defender read in onboarding={3}; job start/finish logged={4}" -f $u1LogOk, $u1Lines, $u1GpoOk, $u1MdeOk, $u1SrcOk)
+if (-not ($u1LogOk -and $u1GpoOk -and $u1MdeOk -and $u1SrcOk)) { Write-Host '  1.1.33 check FAILED' -ForegroundColor Red; Write-Host "   uris=$($global:u1Uris -join ' ; ') a=$($u1a | ConvertTo-Json -Compress) c=$($u1c | ConvertTo-Json -Compress) d=$($u1d | ConvertTo-Json -Compress) args=$u1aArgs g=$($global:u1Grant)"; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

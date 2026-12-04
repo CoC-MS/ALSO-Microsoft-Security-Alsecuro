@@ -25,9 +25,22 @@ function Get-AsoSubDir([string]$Name) {
 function Write-AsoLog {
     param([string]$Message, [ValidateSet('INFO', 'WARN', 'ERROR', 'DEBUG')][string]$Level = 'INFO')
     $line = '{0} [{1}] {2}' -f (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'), $Level, $Message
+    # parallel jobs (each its own runspace) write the same file: a write that finds the file busy waits briefly and tries again
+    # instead of being dropped (before, a busy file silently lost the line, so the log missed operations)
     try {
         $f = Join-Path (Get-AsoSubDir 'logs') ('aso-{0}.log' -f (Get-Date).ToString('yyyyMMdd'))
-        Add-Content -Path $f -Value $line -Encoding UTF8
+        $f = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($f)
+        $bytes = [Text.Encoding]::UTF8.GetBytes($line + [Environment]::NewLine)
+        # one writer at a time: a named mutex shared by every runspace of the app (on Linux / macOS the file sharing flags alone do not stop two
+        # appends from overwriting each other); without the mutex (not available) each failure is retried, up to about 3 seconds
+        if ($null -eq $script:AsoLogMutex) { try { $script:AsoLogMutex = [System.Threading.Mutex]::new($false, 'ALSecuroActivityLog') } catch { $script:AsoLogMutex = $false } }
+        $held = $false; if ($script:AsoLogMutex) { try { $held = $script:AsoLogMutex.WaitOne(5000) } catch [System.Threading.AbandonedMutexException] { $held = $true } catch { } }
+        try {
+            for ($i = 1; $i -le 150; $i++) {
+                try { $fs = [IO.FileStream]::new($f, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::Read); try { $fs.Write($bytes, 0, $bytes.Length) } finally { $fs.Dispose() }; break }
+                catch { if ($i -eq 150) { throw }; Start-Sleep -Milliseconds (2 + (Get-Random -Maximum 30)) }
+            }
+        } finally { if ($held) { try { $script:AsoLogMutex.ReleaseMutex() } catch { } } }
     } catch { }
     if ($script:AsoUiLog) { try { [void]$script:AsoUiLog.Enqueue($line) } catch { } }
     if ($env:ASO_CONSOLE_LOG -eq '1') { Write-Host $line }
