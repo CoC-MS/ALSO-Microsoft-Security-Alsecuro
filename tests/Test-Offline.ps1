@@ -270,13 +270,13 @@ $ids = @(Get-AsoAssessmentCatalog | ForEach-Object { $_.Id }); $noCat = @($ids |
 $devR = Get-AsoResult (Get-AsoCustomers)[0].TenantId 'Devices'; $devTables = @($devR.Tables | ForEach-Object { $_.Id })
 $azSub = (Get-AsoCategory 'AzureBaseline' 'Key Vault').Sub; $rolesAz = (Get-AsoCategory 'Roles' -Table 'azure').Cat
 Write-Host ("Categories: {0} tiles, bad rules={1}, bad tiles={2}, results without category={3}; Devices tables: {4}; Key Vault -> {5}; Roles azure table -> {6}" -f @($catCfg.tiles).Count, $badRules, $badTiles, $noCat, ($devTables -join ','), $azSub, $rolesAz)
-if ($badRules -or $badTiles -or $noCat -or ($devTables -notcontains 'intune') -or ($devTables -contains 'encbyos') -or ($devTables -contains 'notupdated') -or $azSub -ne 'Key Vault' -or $rolesAz -ne 'Azure') { Write-Host '  category map check failed' -ForegroundColor Red; $fail++ }
+if ($badRules -or $badTiles -or $noCat -or ($devTables -notcontains 'intune') -or ($devTables -contains 'encbyos') -or ($devTables -contains 'notupdated') -or $azSub -ne 'Storage & Data' -or $rolesAz -ne 'Azure') { Write-Host '  category map check failed' -ForegroundColor Red; $fail++ }
 # ---- custom Azure script findings must land in their sub-categories (areas/controls of the script, not the native check) ----
 $azCount = @{}; foreach ($dc in (Get-AsoCustomers)) { $azr = Get-AsoResult $dc.TenantId 'AzureBaseline'; if (-not $azr) { continue }; $azf = @($azr.Tables | Where-Object { $_.Id -eq 'findings' })[0]; foreach ($ar in @($azf.Rows | Where-Object { $_.Status -eq 'NonCompliant' })) { $k = (Get-AsoCategory 'AzureBaseline' -Area ([string]$ar.Area) -Control ([string]$ar.ControlId)).Sub; $azCount[$k] = 1 + [int]$azCount[$k] } }
-$azMapped = @('Compute', 'Networking', 'Storage', 'Key Vault', 'Databases' | Where-Object { $azCount[$_] }).Count
+$azMapped = @('Identity & Access', 'Compute', 'Network', 'Storage & Data', 'Governance & Compliance', 'Defender for Cloud' | Where-Object { $azCount[$_] }).Count
 $azCtl = (Get-AsoCategory 'AzureBaseline' -Area 'Resilience & Recovery' -Control 'RES-04').Sub; $azArea = (Get-AsoCategory 'AzureBaseline' -Area 'Infrastructure & Networking' -Control 'NET-01').Sub
 Write-Host ("Azure sub-categories (demo): {0}; RES-04 -> {1}; NET-01 -> {2}" -f (($azCount.Keys | Sort-Object | ForEach-Object { "$_=$($azCount[$_])" }) -join ', '), $azCtl, $azArea)
-if ($azMapped -lt 2 -or $azCtl -ne 'Compute' -or $azArea -ne 'Networking') { Write-Host '  Azure sub-category mapping FAILED' -ForegroundColor Red; $fail++ }
+if ($azMapped -lt 2 -or $azCtl -ne 'Compute' -or $azArea -ne 'Network') { Write-Host '  Azure sub-category mapping FAILED' -ForegroundColor Red; $fail++ }
 # ---- Purview over Microsoft's admin API (CIPP way, direct + GDAP) and Azure through GDAP ----
 $rt = [pscustomobject]@{ TenantId = '11111111-2222-3333-4444-555555555555'; DisplayName = 'GDAP Co'; Source = 'GDAP'; Via = 'aaaaaaaa-2222-3333-4444-555555555555'; SignedInAs = 'admin@partner.com'; DefaultDomain = ''; InitialDomain = 'gdapco.onmicrosoft.com' }
 [void](Set-AsoCustomer -TenantId $rt.TenantId -DisplayName $rt.DisplayName -Source GDAP -Via $rt.Via -SignedInAs $rt.SignedInAs -InitialDomain $rt.InitialDomain)
@@ -528,24 +528,106 @@ $badDrill = @($newTiles | Where-Object { $t = $_; $tile = @($catCfg.tiles | Wher
 $rpOk = (-not $rpMissing.Count) -and $extC -ge 2 -and $extN -eq 0 -and $ruleFwd -ge 1 -and $sharedSi -ge 1 -and $mdoNl -eq 3 -and $dlpC -eq 0 -and $dlpN -eq 2 -and $noMfa -gt 0 -and $risky -gt 0 -and $mbxSize -gt 0 -and $gPriv -ge 1 -and $gInv -ge 1 -and $appFail -ge 1 -and $compSt -ge 1 -and $pimRows -ge 1 -and $pimGapN -eq 0 -and $teams -gt 0 -and $unavOk -and -not $badDrill.Count
 Write-Host ("Reports: missing tables={0}; external forwarding Contoso={1} (inbox rules {2}) Northwind={3}; shared sign-in={4}; MDO not licensed rows={5}; DLP Contoso={6} Northwind enforced={7}; users no MFA={8}, risky={9}, mailbox sizes={10}; guests privileged={11}, invited-by={12}; app failures={13}, compliance status rows={14}; PIM rows={15} (Northwind gaps {16}); teams={17}; no sign-in -> Unavailable={18}; tiles without report={19}" -f ($rpMissing -join ','), $extC, $ruleFwd, $extN, $sharedSi, $mdoNl, $dlpC, $dlpN, $noMfa, $risky, $mbxSize, $gPriv, $gInv, $appFail, $compSt, $pimRows, $pimGapN, $teams, $unavOk, ($badDrill -join ','))
 if (-not $rpOk) { Write-Host '  reports check FAILED' -ForegroundColor Red; @(@($exU.Notes) + @($pvU.Notes)) | ForEach-Object { Write-Host "   $_" }; $fail++ }
-# ---- Dashboard overview scores (4 cards) + Azure 3 categories / N/A areas / 3 Needs attention now scenarios ----
+# ---- Dashboard redesign: posture score combinations, card catalogue metrics, full Azure/MDC/M365 mapping, filter logic, CSV/XLSX export + formula guard, finding detail shape, Microsoft HTTPS docs ----
 . (Join-Path $root 'src/Server/Api.ps1')
 $script:AsoRowCache = @{}; $script:AsoDashFrag = @{}
-$dash = Api-Dashboard; $secA = Api-SecAssess
-$secMap = @{}; foreach ($sr in @($secA.rows)) { $secMap[$sr.tenantId] = $sr.overallPct }
-$dashScoreOk = $true
-foreach ($dc in @($dash.customers)) {
-    $azR = Get-AsoResult $dc.tenantId 'AzureBaseline'
-    $azK2 = Get-AsoKpiMap $azR
-    if ($null -ne $secMap[$dc.tenantId] -and $dc.m365Score -ne $secMap[$dc.tenantId]) { Write-Host "  m365Score mismatch for $($dc.name): $($dc.m365Score) vs $($secMap[$dc.tenantId])" -ForegroundColor Red; $dashScoreOk = $false }
-    if ($azR -and $dc.azureScore -ne $azK2['score']) { Write-Host "  azureScore mismatch for $($dc.name): $($dc.azureScore) vs $($azK2['score'])" -ForegroundColor Red; $dashScoreOk = $false }
-    if ($azR -and $dc.mdcSecureScore -ne $azK2['mdcSecureScore']) { Write-Host "  mdcSecureScore mismatch for $($dc.name): $($dc.mdcSecureScore) vs $($azK2['mdcSecureScore'])" -ForegroundColor Red; $dashScoreOk = $false }
+$dash = Api-Dashboard
+# 1. Posture score combination tests: both sources, ALSecuro only, external only, none, custom weights
+$psBoth   = Get-AsoPostureScore -Domain 'm365' -AlsecuroScore 80 -ExternalScore 60
+$psOneA   = Get-AsoPostureScore -Domain 'azure' -AlsecuroScore 75 -ExternalScore $null
+$psOneE   = Get-AsoPostureScore -Domain 'm365' -AlsecuroScore $null -ExternalScore 64
+$psNone   = Get-AsoPostureScore -Domain 'azure' -AlsecuroScore $null -ExternalScore $null
+$psCustom = Get-AsoPostureScore -Domain 'm365' -AlsecuroScore 80 -ExternalScore 40 -WeightsOverride @{ alsecuro = 0.75; microsoftSecureScore = 0.25 }
+$psOk = ($psBoth.Score -eq 70.0 -and $psBoth.Mode -eq 'combined' -and $psBoth.Status -eq 'ok') -and
+    ($psOneA.Score -eq 75.0 -and $psOneA.Mode -eq 'single' -and $psOneA.Note -match 'alone') -and
+    ($psOneE.Score -eq 64.0 -and $psOneE.Mode -eq 'single' -and $psOneE.Status -eq 'warn') -and
+    ($null -eq $psNone.Score -and $psNone.Mode -eq 'none' -and $psNone.Status -eq 'na') -and
+    ($psCustom.Score -eq 70.0)
+# 2. Card definitions reference existing metrics on dashboard customer rows
+$sampleCust = $dash.customers[0]; $custProps = @($sampleCust.PSObject.Properties.Name)
+$dCfg = Get-AsoDashboardConfig
+$missingCardMetrics = New-Object System.Collections.Generic.List[string]
+foreach ($oc in @($dCfg.overviewCards)) {
+    if ($oc.metric -and $oc.metric -notlike '@*' -and $oc.metric -notin $custProps) { $missingCardMetrics.Add("overview:$($oc.id)->$($oc.metric)") }
 }
-$kvNaCust = @($dash.customers | Where-Object { $_.azSubStats -and $_.azSubStats['Key Vault'] -and $_.azSubStats['Key Vault'].evaluated -eq 0 -and $_.azSubStats['Key Vault'].notApplicable -gt 0 })
-$kvDrill = Get-AsoDrillData 'azureChecks' 'Key Vault'
-$azAttnOk = ($dash.azureAttention.baselineHigh.Count -gt 0) -and ($dash.azureAttention.mdcHighRecs.Count -gt 0) -and ($dash.azureAttention.mdcHighAlerts.Count -gt 0)
-Write-Host ("Dashboard scores & Azure: scoresOk={0}; kvNaCustomers={1}; kvChecks={2}; azureAttention(base/recs/alerts)={3}/{4}/{5}" -f $dashScoreOk, $kvNaCust.Count, $kvDrill.rows.Count, $dash.azureAttention.baselineHigh.Count, $dash.azureAttention.mdcHighRecs.Count, $dash.azureAttention.mdcHighAlerts.Count)
-if (-not ($dashScoreOk -and $kvNaCust.Count -gt 0 -and $kvDrill.rows.Count -gt 0 -and $azAttnOk)) { Write-Host '  Dashboard scores / Azure dashboard check FAILED' -ForegroundColor Red; $fail++ }
+foreach ($tl in @((Get-AsoCategoryConfig).tiles)) {
+    if ($tl.field -and $tl.field -notlike '@*' -and $tl.field -notin $custProps) { $missingCardMetrics.Add("tile:$($tl.key)->$($tl.field)") }
+}
+# 3. Every 47 Azure control, MDC recommendation sample, and M365 assessment maps to a valid category / pillar / group
+$validAzCats = @('Identity & Access', 'Compute', 'Network', 'Storage & Data', 'Governance & Compliance', 'Defender for Cloud')
+$azCtrlUnmapped = New-Object System.Collections.Generic.List[string]
+foreach ($cf in (Get-ChildItem (Join-Path $root 'vendor/azure/checks') -Filter *.ps1)) {
+    $txt = Get-Content $cf.FullName -Raw
+    $area = if ($txt -match "\`$area\s*=\s*'([^']+)'") { $Matches[1] } else { '' }
+    foreach ($cid in ([regex]::Matches($txt, "-ControlId\s+'([A-Z]+-\d+)'") | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)) {
+        $mapped = Get-AsoCategory 'AzureBaseline' -Area $area -Control $cid
+        if ($mapped.Cat -ne 'Azure' -or $mapped.Sub -notin $validAzCats) { $azCtrlUnmapped.Add("$cid->$($mapped.Sub)") }
+    }
+}
+$mdcMapOk = ((Get-AsoMdcCategory -Recommendation 'Machines should have vulnerability assessment' -ResourceId '/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm1') -eq 'Compute') -and
+    ((Get-AsoMdcCategory -Recommendation 'Storage accounts should restrict network access' -ResourceId '/subscriptions/s/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/st1') -eq 'Storage & Data') -and
+    ((Get-AsoMdcCategory -Recommendation 'MFA should be enabled on accounts with owner permissions') -eq 'Identity & Access') -and
+    ((Get-AsoMdcCategory -Recommendation 'NSG should restrict management ports') -eq 'Network')
+$validGroups = @($dCfg.m365Pillars | ForEach-Object { $_.groups } | ForEach-Object { [string]$_.id })
+$m365Unmapped = New-Object System.Collections.Generic.List[string]
+foreach ($aid in @((Get-AsoAssessmentCatalog | ForEach-Object Id) | Where-Object { $_ -notin 'SecureScore', 'Licensing', 'SecurityAlerts' })) {
+    $mg = Get-AsoM365FindingGroup -ResultId $aid -Sub (Get-AsoCategory $aid).Sub
+    if (-not $mg -or $mg.Group -notin $validGroups) { $m365Unmapped.Add("$aid->$($mg.Group)") }
+}
+# 4. Filter logic (category, severity, subscription, resource type, recId, search)
+$fAll = @($dash.azureFindings)
+$fCat = @(Get-AsoFilteredAzureFindings -Rows $fAll -Categories @('Compute'))
+$fSub = @(Get-AsoFilteredAzureFindings -Rows $fAll -Subscriptions @('Prod'))
+$fRt  = @(Get-AsoFilteredAzureFindings -Rows $fAll -ResourceTypes @('Storage Accounts'))
+$fAnd = @(Get-AsoFilteredAzureFindings -Rows $fAll -Categories @('Storage & Data') -Severities @('High') -RecId 'NET-')
+$fltOk = ($fAll.Count -gt 0) -and (@($fCat | Where-Object { $_.category -ne 'Compute' }).Count -eq 0) -and
+    (@($fSub | Where-Object { $_.subscription -ne 'Prod' }).Count -eq 0) -and
+    (@($fRt | Where-Object { $_.resourceType -ne 'Storage Accounts' }).Count -eq 0) -and
+    (@($fAnd | Where-Object { $_.category -ne 'Storage & Data' -or $_.severity -ne 'High' -or $_.controlId -notlike '*NET-*' }).Count -eq 0)
+# 5. Export output (row count, formula-injection guard on =, +, -, @, valid CSV & XLSX)
+$exCols = @(@{ key = 'title'; label = 'Finding' }, @{ key = 'current'; label = 'Current' }, @{ key = 'resourceId'; label = 'Resource ID' })
+$exRows = @(
+    [pscustomobject]@{ title = '=HYPERLINK("http://bad","x")'; current = '+1+2'; resourceId = '/subscriptions/1' }
+    [pscustomobject]@{ title = '-cmd|calc'; current = '@SUM(A1)'; resourceId = '/subscriptions/2' }
+)
+$csvBytes = ConvertTo-AsoFindingsCsvBytes -Columns $exCols -Rows $exRows
+$csvTxt = [Text.Encoding]::UTF8.GetString($csvBytes)
+$csvLines = @($csvTxt.TrimStart([char]0xFEFF).Trim() -split "\r?\n")
+$xlsxBytes = ConvertTo-AsoFindingsXlsxBytes -Columns $exCols -Rows $exRows -SheetName 'Azure'
+$xlsxXml = ''
+Add-Type -AssemblyName System.IO.Compression | Out-Null
+$xms = New-Object IO.MemoryStream(, $xlsxBytes); $xzip = New-Object IO.Compression.ZipArchive($xms, [IO.Compression.ZipArchiveMode]::Read)
+try { $sr = New-Object IO.StreamReader($xzip.GetEntry('xl/worksheets/sheet1.xml').Open()); $xlsxXml = $sr.ReadToEnd(); $sr.Close() } finally { $xzip.Dispose(); $xms.Dispose() }
+$xDoc = [xml]$xlsxXml; $xCells = @($xDoc.worksheet.sheetData.row | ForEach-Object { $_.c } | ForEach-Object { [string]$_.is.InnerText })
+$expOk = ($csvBytes[0] -eq 0xEF -and $csvBytes[1] -eq 0xBB -and $csvBytes[2] -eq 0xBF) -and ($csvLines.Count -eq 3) -and
+    ($csvTxt -match [regex]::Escape("'=HYPERLINK")) -and ($csvTxt -match [regex]::Escape("'+1+2")) -and ($csvTxt -match [regex]::Escape("'-cmd")) -and ($csvTxt -match [regex]::Escape("'@SUM")) -and
+    ($xlsxBytes[0] -eq 0x50 -and $xlsxBytes[1] -eq 0x4B) -and ($xCells -contains "'=HYPERLINK(""http://bad"",""x"")") -and ($xCells -contains "'@SUM(A1)") -and ($xCells -contains "'+1+2") -and ($xCells -contains "'-cmd|calc")
+# 6. Finding-detail shape for Azure baseline, MDC recommendation, MDC alert, and M365 finding
+$azF0 = $dash.azureFindings[0]; $mdcR0 = $dash.mdcRecs[0]; $m365F0 = $dash.allM365Findings[0]
+$detAz = Api-FindingDetail @{ source = 'baseline'; tenantId = $azF0.tenantId; controlId = $azF0.controlId; resource = $azF0.resource; subscription = $azF0.subscription }
+$detMdc = Api-FindingDetail @{ source = 'mdcrec'; tenantId = $mdcR0.tenantId; controlId = $mdcR0.controlId; title = $mdcR0.title; subscription = $mdcR0.subscription }
+$detM365 = Api-FindingDetail @{ source = 'm365'; tenantId = $m365F0.tenantId; resultId = $m365F0.resultId; title = $m365F0.title; controlId = $m365F0.key }
+$detOk = $detAz.ok -and $detAz.finding.controlId -eq $azF0.controlId -and $detAz.finding.resource.resourceId -like '/subscriptions/*' -and
+    $detMdc.ok -and $detMdc.finding.controlId -eq $mdcR0.controlId -and $detMdc.finding.resource.affected.Count -gt 0 -and
+    $detM365.ok -and $detM365.finding.title -eq $m365F0.title -and $detM365.finding.docs.Count -gt 0
+# 7. Every doc link in config/finding-docs.json must be a Microsoft HTTPS URL
+$docsCfg = Get-AsoFindingDocsConfig; $badDocUrls = New-Object System.Collections.Generic.List[string]
+foreach ($secObj in @($docsCfg.controls, $docsCfg.results)) {
+    foreach ($p in $secObj.PSObject.Properties) {
+        foreach ($d in @($p.Value.docs)) {
+            if ([string]$d.url -notmatch '^https://(learn|docs)\.microsoft\.com/') { $badDocUrls.Add("$($p.Name):$($d.url)") }
+        }
+    }
+}
+$alBoth = Api-Alerts @{ filter = 'all' }; $alMdcCount = @($alBoth.rows | Where-Object { $_.source -eq 'microsoftDefenderForCloud' }).Count
+Write-Host ("Dashboard redesign: posture={0}; missingCardMetrics={1}; azUnmapped={2}; mdcMap={3}; m365Unmapped={4}; filters={5}; export={6}; detailShape={7}; badDocUrls={8}; mdcAlertsInUnified={9}" -f $psOk, $missingCardMetrics.Count, $azCtrlUnmapped.Count, $mdcMapOk, $m365Unmapped.Count, $fltOk, $expOk, $detOk, $badDocUrls.Count, $alMdcCount)
+if (-not ($psOk -and $missingCardMetrics.Count -eq 0 -and $azCtrlUnmapped.Count -eq 0 -and $mdcMapOk -and $m365Unmapped.Count -eq 0 -and $fltOk -and $expOk -and $detOk -and $badDocUrls.Count -eq 0 -and $alMdcCount -gt 0)) {
+    if ($missingCardMetrics.Count) { Write-Host ("  missing card metrics: $($missingCardMetrics -join ', ')") -ForegroundColor Red }
+    if ($azCtrlUnmapped.Count) { Write-Host ("  unmapped Azure controls: $($azCtrlUnmapped -join ', ')") -ForegroundColor Red }
+    if ($m365Unmapped.Count) { Write-Host ("  unmapped M365 assessments: $($m365Unmapped -join ', ')") -ForegroundColor Red }
+    if ($badDocUrls.Count) { Write-Host ("  bad doc URLs: $($badDocUrls -join ', ')") -ForegroundColor Red }
+    Write-Host '  Dashboard redesign check FAILED' -ForegroundColor Red; $fail++
+}
 # ---- Re-authentication: role errors collapse, silent Azure never fatal, code exchange before the 'complete' page ----
 $raR = [pscustomobject]@{ TenantName = 'Role Co'; Status = 'Completed'; Notes = (New-Object System.Collections.Generic.List[string]) }
 Add-AsoSafe $raR 'Users' { throw 'HTTP 403: Authentication_RequestFromUnsupportedUserRole' }

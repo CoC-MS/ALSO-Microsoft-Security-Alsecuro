@@ -43,34 +43,73 @@ function New-AsoDemoSecurityReports {
     $dir = Get-AsoTenantDir $Tenant.TenantId; $rng = New-Object System.Random([math]::Abs($Tenant.TenantId.GetHashCode()))
     if ($Azure) {
         $ad = Join-Path $dir 'azure'; New-Item -ItemType Directory -Path $ad -Force | Out-Null
-        $areas = 'Access & Identity', 'Compute', 'Infrastructure & Networking', 'Logging & Auditing', 'Resilience & Recovery', 'Clusters (AKS)', 'Databases', 'Defender for Cloud'
+        $demoControls = @(
+            @{ Id = 'IAM-01'; Area = 'Access & Identity'; Name = 'Subscription Owner count within baseline threshold'; Sev = 'High'; Rt = 'Subscription' }
+            @{ Id = 'IAM-02'; Area = 'Access & Identity'; Name = 'No custom RBAC roles with wildcard permissions'; Sev = 'High'; Rt = 'Microsoft.Authorization/roleDefinitions' }
+            @{ Id = 'IAM-03'; Area = 'Access & Identity'; Name = 'No Guest accounts assigned Owner or Contributor'; Sev = 'High'; Rt = 'Microsoft.Authorization/roleAssignments' }
+            @{ Id = 'IAM-04'; Area = 'Access & Identity'; Name = 'Key Vault uses Azure RBAC permission model'; Sev = 'Medium'; Rt = 'Microsoft.KeyVault/vaults' }
+            @{ Id = 'IAM-05'; Area = 'Access & Identity'; Name = 'Privileged RBAC roles activated via PIM'; Sev = 'High'; Rt = 'Microsoft.Authorization/roleAssignments' }
+            @{ Id = 'IAM-06'; Area = 'Access & Identity'; Name = 'MFA registered for privileged users'; Sev = 'High'; Rt = 'Subscription' }
+            @{ Id = 'CMP-01'; Area = 'Compute'; Name = 'Virtual Machines have no directly attached Public IP'; Sev = 'High'; Rt = 'Microsoft.Compute/virtualMachines' }
+            @{ Id = 'CMP-02'; Area = 'Compute'; Name = 'Managed Disks disable public network access'; Sev = 'Medium'; Rt = 'Microsoft.Compute/disks' }
+            @{ Id = 'CMP-04'; Area = 'Compute'; Name = 'App Services and Function Apps enforce HTTPS Only'; Sev = 'High'; Rt = 'Microsoft.Web/sites' }
+            @{ Id = 'CMP-05'; Area = 'Compute'; Name = 'App Services enforce Min TLS 1.2 and FTPS-only/Disabled'; Sev = 'High'; Rt = 'Microsoft.Web/sites' }
+            @{ Id = 'CMP-08'; Area = 'Compute'; Name = 'Container Registries disable admin user and restrict public access'; Sev = 'High'; Rt = 'Microsoft.ContainerRegistry/registries' }
+            @{ Id = 'NET-01'; Area = 'Infrastructure & Networking'; Name = 'NSGs block inbound Internet access to management & DB ports'; Sev = 'High'; Rt = 'Microsoft.Network/networkSecurityGroups' }
+            @{ Id = 'NET-02'; Area = 'Infrastructure & Networking'; Name = 'Subnets have a Network Security Group attached'; Sev = 'Medium'; Rt = 'Microsoft.Network/virtualNetworks' }
+            @{ Id = 'NET-03'; Area = 'Infrastructure & Networking'; Name = 'Storage Accounts enforce HTTPS Only and Min TLS 1.2'; Sev = 'High'; Rt = 'Microsoft.Storage/storageAccounts' }
+            @{ Id = 'NET-04'; Area = 'Infrastructure & Networking'; Name = 'Storage Accounts disable anonymous public blob access'; Sev = 'High'; Rt = 'Microsoft.Storage/storageAccounts' }
+            @{ Id = 'NET-05'; Area = 'Infrastructure & Networking'; Name = 'Storage Accounts restrict public network access'; Sev = 'Medium'; Rt = 'Microsoft.Storage/storageAccounts' }
+            @{ Id = 'NET-06'; Area = 'Infrastructure & Networking'; Name = 'Azure SQL Servers enforce Min TLS 1.2 and block open firewall rules'; Sev = 'High'; Rt = 'Microsoft.Sql/servers' }
+            @{ Id = 'NET-08'; Area = 'Infrastructure & Networking'; Name = 'Public IP exposure beyond VM NICs restricted'; Sev = 'Medium'; Rt = 'Microsoft.Network/publicIPAddresses' }
+            @{ Id = 'LOG-01'; Area = 'Logging & Auditing'; Name = 'Subscription Activity Log exported via Diagnostic Setting'; Sev = 'High'; Rt = 'Subscription' }
+            @{ Id = 'LOG-02'; Area = 'Logging & Auditing'; Name = 'Key Vault AuditEvent diagnostic logging enabled'; Sev = 'High'; Rt = 'Microsoft.KeyVault/vaults' }
+            @{ Id = 'LOG-03'; Area = 'Logging & Auditing'; Name = 'Virtual Networks have VNet Flow Logs enabled'; Sev = 'Medium'; Rt = 'Microsoft.Network/virtualNetworks' }
+            @{ Id = 'LOG-04'; Area = 'Logging & Auditing'; Name = 'Log Analytics Workspace retention >= 90 days'; Sev = 'Medium'; Rt = 'Microsoft.OperationalInsights/workspaces' }
+            @{ Id = 'LOG-05'; Area = 'Logging & Auditing'; Name = 'Activity Log Alert Rules configured for critical operations'; Sev = 'Medium'; Rt = 'Microsoft.Insights/activityLogAlerts' }
+            @{ Id = 'RES-01'; Area = 'Resilience & Recovery'; Name = 'Key Vault Purge Protection enabled'; Sev = 'High'; Rt = 'Microsoft.KeyVault/vaults' }
+            @{ Id = 'RES-02'; Area = 'Resilience & Recovery'; Name = 'Storage Account Blob Soft Delete enabled'; Sev = 'Medium'; Rt = 'Microsoft.Storage/storageAccounts' }
+            @{ Id = 'RES-04'; Area = 'Resilience & Recovery'; Name = 'Virtual Machines protected by Azure Backup'; Sev = 'High'; Rt = 'Microsoft.Compute/virtualMachines' }
+            @{ Id = 'RES-05'; Area = 'Resilience & Recovery'; Name = 'CanNotDelete lock applied to critical resources'; Sev = 'Medium'; Rt = 'Subscription' }
+            @{ Id = 'RES-06'; Area = 'Resilience & Recovery'; Name = 'Key Vault Soft Delete enabled and network access restricted'; Sev = 'High'; Rt = 'Microsoft.KeyVault/vaults' }
+            @{ Id = 'RES-07'; Area = 'Resilience & Recovery'; Name = 'Recovery Services Vault redundancy and Soft Delete configured'; Sev = 'Medium'; Rt = 'Microsoft.RecoveryServices/vaults' }
+            @{ Id = 'AKS-01'; Area = 'Clusters (AKS)'; Name = 'AKS enforces RBAC, Entra ID integration, and disables local accounts'; Sev = 'High'; Rt = 'Microsoft.ContainerService/managedClusters' }
+            @{ Id = 'AKS-02'; Area = 'Clusters (AKS)'; Name = 'AKS API server access restricted'; Sev = 'High'; Rt = 'Microsoft.ContainerService/managedClusters' }
+            @{ Id = 'AKS-05'; Area = 'Clusters (AKS)'; Name = 'AKS clusters have Container Monitoring enabled'; Sev = 'Medium'; Rt = 'Microsoft.ContainerService/managedClusters' }
+            @{ Id = 'DB-01'; Area = 'Databases'; Name = 'Azure SQL Databases have Transparent Data Encryption (TDE) enabled'; Sev = 'High'; Rt = 'Microsoft.Sql/servers' }
+            @{ Id = 'DB-02'; Area = 'Databases'; Name = 'Azure SQL Servers have Auditing enabled'; Sev = 'High'; Rt = 'Microsoft.Sql/servers' }
+            @{ Id = 'DB-03'; Area = 'Databases'; Name = 'Azure SQL Servers enforce Microsoft Entra-only authentication'; Sev = 'Medium'; Rt = 'Microsoft.Sql/servers' }
+            @{ Id = 'DB-04'; Area = 'Databases'; Name = 'PostgreSQL & MySQL Flexible Servers enforce TLS and restricted access'; Sev = 'High'; Rt = 'Microsoft.DBforPostgreSQL/flexibleServers' }
+            @{ Id = 'DB-05'; Area = 'Databases'; Name = 'Cosmos DB disables local auth and enforces Min TLS 1.2'; Sev = 'High'; Rt = 'Microsoft.DocumentDB/databaseAccounts' }
+            @{ Id = 'MDC-01'; Area = 'Defender for Cloud'; Name = 'Defender for Cloud plan coverage status'; Sev = 'Medium'; Rt = 'Microsoft.Security/pricings' }
+            @{ Id = 'MDC-02'; Area = 'Defender for Cloud'; Name = 'Security contact email and alert notifications configured'; Sev = 'Medium'; Rt = 'Microsoft.Security/securityContacts' }
+        )
+        $subList = @(
+            @{ Id = '00000000-0000-0000-0000-000000000001'; Name = 'Prod' },
+            @{ Id = '00000000-0000-0000-0000-000000000002'; Name = 'Staging' }
+        )
         $results = New-Object System.Collections.Generic.List[object]; $n = 0
-        foreach ($a in $areas) {
-            foreach ($i in 1..6) {
-                $n++; $bad = $rng.NextDouble() -gt $q
-                $cid = switch ($a) {
-                    'Access & Identity' { "IAM-0$i" }
-                    'Compute' { "CMP-0$i" }
-                    'Infrastructure & Networking' { "NET-0$i" }
-                    'Logging & Auditing' { "LOG-0$i" }
-                    'Resilience & Recovery' { "RES-0$i" }
-                    'Clusters (AKS)' { "AKS-0$i" }
-                    'Databases' { "DB-0$i" }
-                    default { "MDC-0$i" }
-                }
-                # Give Key Vault controls N/A on lower-quality demo customer so "No resources to evaluate - N/A" is verifiable offline
-                $isKvNa = ($q -lt 0.45 -and $cid -in 'IAM-04', 'LOG-02', 'RES-01', 'RES-06')
-                $st = if ($isKvNa) { 'NotApplicable' } elseif ($bad) { 'NonCompliant' } else { 'Compliant' }
-                $results.Add([pscustomobject]@{ ControlId = $cid; Status = $st; Severity = @('High', 'Medium', 'Low')[$i % 3]; Area = $a; ControlName = "$a control $i"; SubscriptionName = 'Prod'; ResourceName = $(if ($isKvNa) { '(none)' } else { "res-$n" }); CurrentValue = $(if ($isKvNa) { '0 resources found in scope' } elseif ($bad) { 'not configured' } else { 'configured' }); ExpectedValue = 'configured'; AutoRemediable = ($i % 2 -eq 0); ImpactLevel = @('Safe', 'Moderate', 'HighImpact')[$i % 3]; WaiverStatus = 'None'; RemediationHint = $(if ($isKvNa) { 'No resources to evaluate.' } else { 'Open Remediation / Deployment > Azure remediation.' }) })
-            }
+        foreach ($dc in $demoControls) {
+            $n++; $bad = $rng.NextDouble() -gt $q
+            $cid = $dc.Id; $a = $dc.Area; $rt = $dc.Rt
+            $subObj = $subList[$n % 2]
+            $rg = "rg-$($subObj.Name.ToLowerInvariant())-$($cid.Split('-')[0].ToLowerInvariant())"
+            $isKvNa = ($q -lt 0.45 -and $cid -in 'IAM-04', 'LOG-02', 'RES-01', 'RES-06')
+            $st = if ($isKvNa) { 'NotApplicable' } elseif ($bad) { 'NonCompliant' } else { 'Compliant' }
+            $rname = if ($isKvNa) { '(none)' } else { "res-$($cid.ToLowerInvariant())-$n" }
+            $rid = if ($isKvNa -or $rt -eq 'Subscription') { "/subscriptions/$($subObj.Id)" } else { "/subscriptions/$($subObj.Id)/resourceGroups/$rg/providers/$rt/$rname" }
+            $results.Add([pscustomobject]@{ SubscriptionId = $subObj.Id; SubscriptionName = $subObj.Name; ControlId = $cid; Status = $st; Severity = $dc.Sev; Area = $a; ControlName = $dc.Name; ResourceName = $rname; ResourceGroup = $(if ($rt -eq 'Subscription' -or $isKvNa) { '' } else { $rg }); ResourceType = $rt; ResourceId = $rid; CurrentValue = $(if ($isKvNa) { '0 resources found in scope' } elseif ($bad) { 'not configured' } else { 'configured' }); ExpectedValue = 'configured'; AutoRemediable = ($n % 2 -eq 0); ImpactLevel = @('Safe', 'Moderate', 'HighImpact')[$n % 3]; WaiverStatus = 'None'; DriftState = $(if ($bad -and $cid -eq 'NET-04') { 'NewNonCompliant' } else { 'Baseline' }); RemediationHint = $(if ($isKvNa) { 'No resources to evaluate.' } else { 'Open Remediation / Deployment > Azure remediation.' }) })
         }
         $nc = @($results | Where-Object Status -eq 'NonCompliant').Count; $cc = @($results | Where-Object Status -eq 'Compliant').Count; $na = @($results | Where-Object Status -eq 'NotApplicable').Count; $ev = $cc + $nc
         $mdcCur = [math]::Round(40 * (0.25 + $q * 0.6), 1); $mdcPct = [math]::Round(100.0 * $mdcCur / 40.0, 1)
-        $mdc = @([pscustomobject]@{ SubscriptionId = '00000000-0000-0000-0000-000000000000'; SubscriptionName = 'Prod'; Status = 'Active'; Tier = 'Defender plans enabled (3)'; SecureScore = [pscustomobject]@{ Available = $true; Current = $mdcCur; Max = 40; Percentage = $mdcPct }
+        $mdc = @([pscustomobject]@{ SubscriptionId = '00000000-0000-0000-0000-000000000001'; SubscriptionName = 'Prod'; Status = 'Active'; Tier = 'Defender plans enabled (3)'; SecureScore = [pscustomobject]@{ Available = $true; Current = $mdcCur; Max = 40; Percentage = $mdcPct }
             RecommendationSummary = [pscustomobject]@{ Definitions = 30; Unhealthy = [int](6 + 10 * (1 - $q)); Healthy = 20; NotApplicable = 4; UnhealthyResources = 25; High = [int](2 + 4 * (1 - $q)); Medium = 4; Low = 2 }
-            Recommendations = @([pscustomobject]@{ Recommendation = 'Machines should have a vulnerability assessment solution'; Severity = 'High'; UnhealthyResources = 6; HealthyResources = 2 }, [pscustomobject]@{ Recommendation = 'Storage accounts should restrict network access'; Severity = 'Medium'; UnhealthyResources = 4; HealthyResources = 9 })
+            Recommendations = @(
+                [pscustomobject]@{ RecommendationId = '1f655fb7-63ca-4980-91a3-56dbc2b715c6'; Recommendation = 'Machines should have a vulnerability assessment solution'; Severity = 'High'; AssessmentType = 'BuiltIn'; UnhealthyResources = 6; HealthyResources = 2; AffectedResources = @('/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-prod-cmp/providers/Microsoft.Compute/virtualMachines/vm-app-01', '/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-prod-cmp/providers/Microsoft.Compute/virtualMachines/vm-app-02') },
+                [pscustomobject]@{ RecommendationId = 'c34e6f2a-4c3b-4c5c-96bb-0a1d8d4a3a72'; Recommendation = 'Storage accounts should restrict network access'; Severity = 'Medium'; AssessmentType = 'BuiltIn'; UnhealthyResources = 4; HealthyResources = 9; AffectedResources = @('/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-prod-net/providers/Microsoft.Storage/storageAccounts/stproddata01') }
+            )
             AlertSummary = [pscustomobject]@{ Total = 3; Active = [int](1 + 2 * (1 - $q)); High = 1; Medium = 1; Low = 1; Informational = 0 }
-            Alerts = @([pscustomobject]@{ Alert = 'Suspicious Azure resource management activity'; Severity = 'High'; Status = 'Active'; TimeGeneratedUtc = (Get-Date).AddDays(-2).ToString('s'); CompromisedEntity = 'sub/Prod' }) })
+            Alerts = @([pscustomobject]@{ AlertId = 'mdc-alert-001'; Alert = 'Suspicious Azure resource management activity'; Severity = 'High'; Status = 'Active'; TimeGeneratedUtc = (Get-Date).AddDays(-2).ToString('s'); CompromisedEntity = 'sub/Prod'; Product = 'Microsoft Defender for Cloud'; Intent = 'PrivilegeEscalation'; AlertType = 'ARM_SuspiciousActivity'; Description = 'Anomalous Azure Resource Manager operation observed against subscription Prod.' }) })
         $drift = [pscustomobject]@{ SummaryCounts = [pscustomobject]@{ NewNonCompliant = [int](3 * (1 - $q)); Fixed = [int](2 + 3 * $q); Regressed = 0; ExpiredWaiver = 0; NewlyDiscoveredResource = 1; RemovedResource = 0; Unchanged = 20 }; Deltas = @([pscustomobject]@{ DriftState = 'NewNonCompliant'; ControlId = 'NET-04'; Area = 'Infrastructure & Networking'; ResourceName = 'res-7'; PreviousStatus = 'Compliant'; CurrentStatus = 'NonCompliant' }, [pscustomobject]@{ DriftState = 'Fixed'; ControlId = 'LOG-01'; Area = 'Logging & Auditing'; ResourceName = 'res-12'; PreviousStatus = 'NonCompliant'; CurrentStatus = 'Compliant' }) }
         Save-AsoJson -Object ([pscustomobject]@{ Summary = [pscustomobject]@{ RawComplianceScore = $(if ($ev) { [math]::Round(100.0 * $cc / $ev, 1) } else { 100.0 }); Evaluated = $ev; Compliant = $cc; NonCompliant = $nc; NotApplicable = $na; RiskAccepted = 0; FalsePositive = 0; ExpiredWaivers = 0; Errors = 0 }; DefenderForCloud = $mdc; Drift = $drift; Results = $results.ToArray() }) -Path (Join-Path $ad 'AzureSecurityAudit_Demo_20260101-000000.json') -Depth 6
         [void](Import-AsoAzureReport -Tenant $Tenant)

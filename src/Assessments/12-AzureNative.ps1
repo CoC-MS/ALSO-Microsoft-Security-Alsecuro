@@ -53,12 +53,12 @@ function Invoke-AsoAzureNativeAssessment {
     $subs = @($c.AzureSubscriptionIds | Where-Object { $_ }); if (-not $subs.Count) { return $null }
     $names = @{}; try { foreach ($s in @(Invoke-AsoArm -Tenant $Tenant -Path '/subscriptions' -ApiVersion '2022-12-01')) { $names[[string]$s.subscriptionId] = [string]$s.displayName } } catch { }
     $rows = New-Object System.Collections.Generic.List[object]; $errors = 0
-    $add = { param($Chk, $Status, $Sub, $Name, $Cur) $rows.Add([pscustomobject]@{ ControlId = $Chk.Id; Status = $Status; Severity = $Chk.Sev; Area = $Chk.Area; ControlName = $Chk.Name; SubscriptionName = $(if ($names[$Sub]) { $names[$Sub] } else { $Sub }); ResourceName = $Name; CurrentValue = $Cur; ExpectedValue = $Chk.Expect }) }
+    $add = { param($Chk, $Status, $Sub, $Name, $Cur, $Rid = '', $Rg = '') $rows.Add([pscustomobject]@{ ControlId = $Chk.Id; Status = $Status; Severity = $Chk.Sev; Area = $Chk.Area; ControlName = $Chk.Name; SubscriptionId = $Sub; SubscriptionName = $(if ($names[$Sub]) { $names[$Sub] } else { $Sub }); ResourceName = $Name; ResourceGroup = $Rg; ResourceId = $(if ($Rid) { $Rid } else { "/subscriptions/$Sub" }); ResourceType = $(if ($Rid -match '/providers/([^/]+/[^/]+)') { $Matches[1] } else { 'Subscription' }); CurrentValue = $Cur; ExpectedValue = $Chk.Expect }) }
     foreach ($chk in Get-AsoAzureNativeChecks) {
         try {
             $r = @(Invoke-AsoResourceGraph -Tenant $Tenant -Subscriptions $subs -Query $chk.Q)
-            if ($chk.Violations) { if ($r.Count) { foreach ($x in $r) { & $add $chk 'NonCompliant' ([string]$x.subscriptionId) ([string]$x.name) ([string]$x.cur) } } else { & $add $chk 'Compliant' $subs[0] '(no matching rule)' 'none' } }
-            else { foreach ($x in $r) { & $add $chk $(if ($x.ok -eq $true) { 'Compliant' } else { 'NonCompliant' }) ([string]$x.subscriptionId) ([string]$x.name) ([string]$x.cur) } }
+            if ($chk.Violations) { if ($r.Count) { foreach ($x in $r) { & $add $chk 'NonCompliant' ([string]$x.subscriptionId) ([string]$x.name) ([string]$x.cur) ([string]$x.id) ([string]$x.resourceGroup) } } else { & $add $chk 'Compliant' $subs[0] '(no matching rule)' 'none' '' '' } }
+            else { foreach ($x in $r) { & $add $chk $(if ($x.ok -eq $true) { 'Compliant' } else { 'NonCompliant' }) ([string]$x.subscriptionId) ([string]$x.name) ([string]$x.cur) ([string]$x.id) ([string]$x.resourceGroup) } }
         } catch { $errors++; Write-AsoLog "Azure check $($chk.Id) failed for $($Tenant.DisplayName): $($_.Exception.Message)" 'WARN' }
     }
     # Microsoft Defender for Cloud plans (Azure Resource Manager)

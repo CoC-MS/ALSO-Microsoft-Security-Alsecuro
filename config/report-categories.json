@@ -15,7 +15,7 @@
         },
         {
           "id": "Apps",
-          "title": "Apps"
+          "title": "Applications"
         },
         {
           "id": "Data",
@@ -32,36 +32,28 @@
       "title": "Azure",
       "subs": [
         {
-          "id": "Access",
-          "title": "Access (IAM / roles)"
+          "id": "Identity & Access",
+          "title": "Identity & Access"
         },
         {
           "id": "Compute",
-          "title": "Compute and App Service"
+          "title": "Compute"
         },
         {
-          "id": "Storage",
-          "title": "Storage"
+          "id": "Network",
+          "title": "Network"
         },
         {
-          "id": "Networking",
-          "title": "Networking"
+          "id": "Storage & Data",
+          "title": "Storage & Data"
         },
         {
-          "id": "Key Vault",
-          "title": "Key Vault"
-        },
-        {
-          "id": "Databases",
-          "title": "Databases (SQL)"
+          "id": "Governance & Compliance",
+          "title": "Governance & Compliance"
         },
         {
           "id": "Defender for Cloud",
           "title": "Defender for Cloud"
-        },
-        {
-          "id": "Other",
-          "title": "Other"
         }
       ]
     }
@@ -109,7 +101,7 @@
     },
     "AzureBaseline": {
       "cat": "Azure",
-      "sub": "Other"
+      "sub": "Governance & Compliance"
     },
     "SecureScore": {
       "cat": "Overview",
@@ -181,7 +173,7 @@
       "result": "AzureBaseline",
       "area": "Access",
       "cat": "Azure",
-      "sub": "Access"
+      "sub": "Identity & Access"
     },
     {
       "result": "AzureBaseline",
@@ -193,25 +185,25 @@
       "result": "AzureBaseline",
       "area": "Storage",
       "cat": "Azure",
-      "sub": "Storage"
+      "sub": "Storage & Data"
     },
     {
       "result": "AzureBaseline",
       "area": "Networking",
       "cat": "Azure",
-      "sub": "Networking"
+      "sub": "Network"
     },
     {
       "result": "AzureBaseline",
       "area": "Key Vault",
       "cat": "Azure",
-      "sub": "Key Vault"
+      "sub": "Storage & Data"
     },
     {
       "result": "AzureBaseline",
       "area": "SQL",
       "cat": "Azure",
-      "sub": "Databases"
+      "sub": "Storage & Data"
     },
     {
       "result": "AzureBaseline",
@@ -223,7 +215,7 @@
       "result": "AzureBaseline",
       "area": "Access & Identity",
       "cat": "Azure",
-      "sub": "Access"
+      "sub": "Identity & Access"
     },
     {
       "result": "AzureBaseline",
@@ -241,42 +233,68 @@
       "result": "AzureBaseline",
       "area": "Infrastructure & Networking",
       "cat": "Azure",
-      "sub": "Networking"
+      "sub": "Network"
     },
     {
       "result": "AzureBaseline",
       "area": "Databases",
       "cat": "Azure",
-      "sub": "Databases"
+      "sub": "Storage & Data"
+    },
+    {
+      "result": "AzureBaseline",
+      "area": "Logging & Auditing",
+      "cat": "Azure",
+      "sub": "Governance & Compliance"
+    },
+    {
+      "result": "AzureBaseline",
+      "area": "Resilience & Recovery",
+      "cat": "Azure",
+      "sub": "Governance & Compliance"
     }
   ],
   "_controlRulesComment": "The custom Azure script reports coarse areas (e.g. 'Infrastructure & Networking' also holds the storage and SQL network checks), so the control id decides first, then the area rules above.",
   "controlRules": [
-    { "result": "AzureBaseline", "control": "IAM-04", "cat": "Azure", "sub": "Key Vault" },
-    { "result": "AzureBaseline", "control": "NET-03", "cat": "Azure", "sub": "Storage" },
-    { "result": "AzureBaseline", "control": "NET-04", "cat": "Azure", "sub": "Storage" },
-    { "result": "AzureBaseline", "control": "NET-05", "cat": "Azure", "sub": "Storage" },
-    { "result": "AzureBaseline", "control": "NET-06", "cat": "Azure", "sub": "Databases" },
-    { "result": "AzureBaseline", "control": "NET-07", "cat": "Azure", "sub": "Storage" },
-    { "result": "AzureBaseline", "control": "LOG-01", "cat": "Azure", "sub": "Other" },
-    { "result": "AzureBaseline", "control": "LOG-02", "cat": "Azure", "sub": "Key Vault" },
-    { "result": "AzureBaseline", "control": "LOG-03", "cat": "Azure", "sub": "Networking" },
-    { "result": "AzureBaseline", "control": "LOG-04", "cat": "Azure", "sub": "Other" },
-    { "result": "AzureBaseline", "control": "LOG-05", "cat": "Azure", "sub": "Other" },
-    { "result": "AzureBaseline", "control": "RES-01", "cat": "Azure", "sub": "Key Vault" },
-    { "result": "AzureBaseline", "control": "RES-02", "cat": "Azure", "sub": "Storage" },
-    { "result": "AzureBaseline", "control": "RES-03", "cat": "Azure", "sub": "Storage" },
+    { "result": "AzureBaseline", "control": "IAM-04", "cat": "Azure", "sub": "Storage & Data" },
+    { "result": "AzureBaseline", "control": "NET-03", "cat": "Azure", "sub": "Storage & Data" },
+    { "result": "AzureBaseline", "control": "NET-04", "cat": "Azure", "sub": "Storage & Data" },
+    { "result": "AzureBaseline", "control": "NET-05", "cat": "Azure", "sub": "Storage & Data" },
+    { "result": "AzureBaseline", "control": "NET-06", "cat": "Azure", "sub": "Storage & Data" },
+    { "result": "AzureBaseline", "control": "NET-07", "cat": "Azure", "sub": "Storage & Data" },
+    { "result": "AzureBaseline", "control": "LOG-01", "cat": "Azure", "sub": "Governance & Compliance" },
+    { "result": "AzureBaseline", "control": "LOG-02", "cat": "Azure", "sub": "Storage & Data" },
+    { "result": "AzureBaseline", "control": "LOG-03", "cat": "Azure", "sub": "Network" },
+    { "result": "AzureBaseline", "control": "LOG-04", "cat": "Azure", "sub": "Governance & Compliance" },
+    { "result": "AzureBaseline", "control": "LOG-05", "cat": "Azure", "sub": "Governance & Compliance" },
+    { "result": "AzureBaseline", "control": "RES-01", "cat": "Azure", "sub": "Storage & Data" },
+    { "result": "AzureBaseline", "control": "RES-02", "cat": "Azure", "sub": "Storage & Data" },
+    { "result": "AzureBaseline", "control": "RES-03", "cat": "Azure", "sub": "Storage & Data" },
     { "result": "AzureBaseline", "control": "RES-04", "cat": "Azure", "sub": "Compute" },
-    { "result": "AzureBaseline", "control": "RES-05", "cat": "Azure", "sub": "Other" },
-    { "result": "AzureBaseline", "control": "RES-06", "cat": "Azure", "sub": "Key Vault" },
-    { "result": "AzureBaseline", "control": "RES-07", "cat": "Azure", "sub": "Other" }
+    { "result": "AzureBaseline", "control": "RES-05", "cat": "Azure", "sub": "Governance & Compliance" },
+    { "result": "AzureBaseline", "control": "RES-06", "cat": "Azure", "sub": "Storage & Data" },
+    { "result": "AzureBaseline", "control": "RES-07", "cat": "Azure", "sub": "Governance & Compliance" }
+  ],
+  "mdcCategoryRules": [
+    { "match": "resource", "pattern": "microsoft\\.(authorization|aad|managedidentity)|roleassignments|roledefinitions", "sub": "Identity & Access" },
+    { "match": "resource", "pattern": "microsoft\\.(compute|web|containerservice|containerregistry|batch|classiccompute)", "sub": "Compute" },
+    { "match": "resource", "pattern": "microsoft\\.(network|cdn|frontdoor)|networksecuritygroups|publicipaddresses|virtualnetworks|applicationgateways|firewalls", "sub": "Network" },
+    { "match": "resource", "pattern": "microsoft\\.(storage|keyvault|sql|dbforpostgresql|dbformysql|dbformariadb|documentdb|synapse|datalake|cache)", "sub": "Storage & Data" },
+    { "match": "resource", "pattern": "microsoft\\.(insights|operationalinsights|recoveryservices|dataprotection|policyinsights|management|blueprint)", "sub": "Governance & Compliance" },
+    { "match": "resource", "pattern": "microsoft\\.security", "sub": "Defender for Cloud" },
+    { "match": "text", "pattern": "\\b(mfa|multi-factor|rbac|owner|guest|classic admin|identity|iam|privileged|credential|active directory|entra|authentication|sign-in)\\b", "sub": "Identity & Access" },
+    { "match": "text", "pattern": "\\b(storage|blob|file share|key vault|secret|certificate|sql|database|postgres|mysql|cosmos|redis|data lake|synapse|tde|encryption at rest)\\b", "sub": "Storage & Data" },
+    { "match": "text", "pattern": "\\b(virtual machine|machines|vm|app service|function app|web app|container|kubernetes|aks|managed disk|disk|endpoint protection|vulnerability assessment|system updates)\\b", "sub": "Compute" },
+    { "match": "text", "pattern": "\\b(network|nsg|firewall|subnet|port|ddos|ip address|bastion|tls|ssl|https|vpn|gateway|waf|front door|private endpoint|public network)\\b", "sub": "Network" },
+    { "match": "text", "pattern": "\\b(audit|logging|diagnostic|monitor|activity log|retention|lock|policy|compliance|governance|recovery vault|backup|regulatory)\\b", "sub": "Governance & Compliance" },
+    { "match": "text", "pattern": "\\b(defender|security contact|threat|alert|pricing|security center|asc)\\b", "sub": "Defender for Cloud" }
   ],
   "tableRules": [
     {
       "result": "Roles",
       "table": "azure",
       "cat": "Azure",
-      "sub": "Access"
+      "sub": "Identity & Access"
     }
   ],
   "tiles": [
@@ -518,6 +536,15 @@
       "drill": "expiredCreds"
     },
     {
+      "key": "appsNoOwner",
+      "label": "Apps without owner",
+      "field": "appsNoOwner",
+      "sev": "warn",
+      "cat": "M365",
+      "sub": "Apps",
+      "drill": "appsNoOwner"
+    },
+    {
       "key": "driftApps",
       "label": "App settings off baseline",
       "field": "driftApps",
@@ -577,7 +604,7 @@
       "field": "azureActivePriv",
       "sev": "warn",
       "cat": "Azure",
-      "sub": "Access",
+      "sub": "Identity & Access",
       "drill": "azureActivePriv"
     },
     {
@@ -586,7 +613,7 @@
       "field": "azureEligiblePriv",
       "sev": "info",
       "cat": "Azure",
-      "sub": "Access",
+      "sub": "Identity & Access",
       "drill": "azureEligiblePriv"
     },
     {
@@ -595,7 +622,7 @@
       "field": "azureOwnerUaa",
       "sev": "warn",
       "cat": "Azure",
-      "sub": "Access",
+      "sub": "Identity & Access",
       "drill": "azureOwnerUaa"
     },
     {
@@ -604,7 +631,7 @@
       "field": "azureStandingOwner",
       "sev": "warn",
       "cat": "Azure",
-      "sub": "Access",
+      "sub": "Identity & Access",
       "drill": "azureOwners"
     },
     {
@@ -613,7 +640,7 @@
       "field": "azureEligible",
       "sev": "info",
       "cat": "Azure",
-      "sub": "Access",
+      "sub": "Identity & Access",
       "drill": "azureEligible"
     },
     {
