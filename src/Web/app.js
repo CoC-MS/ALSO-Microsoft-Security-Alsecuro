@@ -2836,7 +2836,7 @@ function openDeleteWizard() {
       }
       if (sec === 'Defender') { W.mdeNoConsent = false; }
       act('tenant/inventory', { tenantIds: chosen(), section: sec }).then(function (r) {
-        if (!r && sec === 'Defender') { W.mdeNoConsent = true; failSec(sec, 'Defender for Endpoint is not approved for reading in this customer yet. It has its own Microsoft API: an administrator of the customer approves ALSecuro once in a Microsoft consent tab. Nothing was read.'); return; }
+        if (!r && sec === 'Defender') { W.mdeNoConsent = true; failSec(sec, 'Defender for Endpoint is not approved for reading in this customer yet. Re-authenticate on the Customers page approves it on the same Microsoft screen as the sign-in - or press the button below. Nothing was read.'); return; }
         if (!r || r.ok === false) { failSec(sec, (r && r.error) || 'Could not read the tenants.'); return; }
         return wzWaitJob('Read tenant: ' + sec, t0, function (run, pr, ms) { if (W.cur === sec) { sh.setStatus((pr.text || 'Reading...') + '  (' + Math.round(ms / 1000) + ' s)', 'busy'); } }).then(function (job) {
           sh.setStatus(''); if (job && job.state === 'failed') { failSec(sec, 'Reading failed: ' + (job.error || 'unknown error')); return; }

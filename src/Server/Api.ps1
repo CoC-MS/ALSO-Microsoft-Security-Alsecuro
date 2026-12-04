@@ -486,6 +486,8 @@ function Invoke-AsoApi {
             $t = Get-AsoTenantsFromBody $Body; if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
             if (-not (Test-AsoConfirmed $Body 'DELETE')) { return New-AsoNeedConfirm -Typed 'DELETE' "Remove $($t.Count) customer(s) from ALSecuro and delete their stored data on this computer? Nothing changes in the tenants." }
             $bad = @(Remove-AsoCustomers -TenantIds @($t | ForEach-Object { $_.TenantId }) -DeleteData)
+            # a Defender for Endpoint approval still waiting in the browser belongs to a customer that is gone: stop it (no late consent tab)
+            $acs = Get-AsoAuthState; if ($acs.SignInWait -and [string]$acs.SignInWait.step -match 'Defender for Endpoint') { $acs.CancelSignIn = $true; Write-AsoLog 'Customers removed - the waiting Defender for Endpoint approval was stopped' }
             foreach ($c in $t) { if ($script:AsoDashFrag) { $script:AsoDashFrag.Remove([string]$c.TenantId) }; if ($script:AsoRowCache) { $script:AsoRowCache.Remove($c.TenantId) }; if ($script:AutoAssessed) { $script:AutoAssessed.Remove($c.TenantId) }; try { Set-AsoMissingPerms ([string]$c.TenantId) @() } catch { } }
             $left = @(Get-AsoCustomers | Where-Object { $_.TenantId -in @($t | ForEach-Object { $_.TenantId }) })
             if ($left.Count) { return New-AsoErr "$($left.Count) customer(s) could not be removed (the customer list was busy). Try again." }
@@ -1351,13 +1353,19 @@ $script:MdeImports = @{}
 function Api-MdeConsent($Body) {
     # Microsoft's consent screen for Defender for Endpoint custom indicators, one customer after the other (each opens its own browser tab); never approves anything by itself
     $t = @(Get-AsoTenantsFromBody $Body | Where-Object { $_.Source -ne 'Demo' }); if (-not $t.Count) { return New-AsoErr 'Select customers first (demo customers need no approval).' }
+    # GDAP customers: a partner account cannot approve an app on the customer's consent screen - Defender for Endpoint comes with the ALSecuro app approval (Partner Center)
+    $gd = @($t | Where-Object { $_.Source -eq 'GDAP' }); $t = @($t | Where-Object { $_.Source -ne 'GDAP' })
+    if (-not $t.Count) { return New-AsoErr (Get-AsoMdeGdapText) }
     # ONE job, customers one after the other: two consent tabs at the same time would confuse which customer is being approved
     $mode = switch ([string]$Body.mode) { 'read' { 'Read' } 'write' { 'Write' } default { 'Both' } }
     [void](Add-AsoWebJob -Name 'Defender for Endpoint approval' -Arguments @{ T = @($t); Mode = $mode } -Script {
-            $failed = @(); foreach ($c in @($AsoArgs.T)) { Send-AsoMessage "Waiting for the Defender for Endpoint approval ($($AsoArgs.Mode.ToLower())) of $($c.DisplayName) in the browser"; try { [void](Grant-AsoMdeConsent -Tenant $c -Mode $AsoArgs.Mode) } catch { $failed += "$($c.DisplayName): $($_.Exception.Message)"; Write-AsoLog "Defender for Endpoint approval for $($c.DisplayName) not completed: $($_.Exception.Message)" 'WARN' } }
+            $failed = @(); foreach ($c in @($AsoArgs.T)) {
+                if (-not (Get-AsoCustomer ([string]$c.TenantId))) { continue }   # removed meanwhile
+                try { [void](Get-AsoToken -Tenant $c -Resource $(if ($AsoArgs.Mode -eq 'Write') { 'mdewrite' } else { 'mde' })); if ($AsoArgs.Mode -ne 'Both') { Write-AsoLog "Defender for Endpoint is already approved for $($c.DisplayName) - no consent screen needed"; continue } } catch { }   # approved meanwhile (onboarding sign-in): no second screen
+                Send-AsoMessage "Waiting for the Defender for Endpoint approval ($($AsoArgs.Mode.ToLower())) of $($c.DisplayName) in the browser"; try { [void](Grant-AsoMdeConsent -Tenant $c -Mode $AsoArgs.Mode) } catch { $failed += "$($c.DisplayName): $($_.Exception.Message)"; Write-AsoLog "Defender for Endpoint approval for $($c.DisplayName) not completed: $($_.Exception.Message)" 'WARN' } }
             if ($failed.Count) { throw ('Not approved - ' + ($failed -join ' | ')) }
         } -OnDone { param($s) if ($s.Failed) { 'Defender for Endpoint was not approved for every customer - nothing else was changed. See the activity log.' } else { 'Defender for Endpoint approved - press Read again.' } })
-    @{ ok = $true; message = "A Microsoft consent tab opens for $(($t | ForEach-Object { $_.DisplayName }) -join ', ') - an administrator of the customer approves Defender for Endpoint $(switch ($mode) { 'Read' { 'for reading' } 'Write' { 'for changes' } default { 'there (two short steps per customer)' } })." }
+    @{ ok = $true; message = $(if ($gd.Count) { "$(Get-AsoMdeGdapText) " } else { '' }) + "A Microsoft consent tab opens for $(($t | ForEach-Object { $_.DisplayName }) -join ', ') - an administrator of the customer approves Defender for Endpoint $(switch ($mode) { 'Read' { 'for reading' } 'Write' { 'for changes' } default { 'there (two short steps per customer)' } })." }
 }
 $script:MdeAsked = @{}
 function New-AsoNeedMdeConsent($Tenants, [switch]$Write) {
@@ -1365,7 +1373,7 @@ function New-AsoNeedMdeConsent($Tenants, [switch]$Write) {
     # (asked right before indicators are created or deleted). Only a refusal that says 'not approved' asks; once per customer and step per 10 minutes.
     $res = if ($Write) { 'mdewrite' } else { 'mde' }
     $n = @($Tenants | Where-Object {
-            $x = $_; if ($x.Source -eq 'Demo') { return $false }
+            $x = $_; if ($x.Source -in 'Demo', 'GDAP') { return $false }   # GDAP: approved with the ALSecuro app (Partner Center) - the read reports it instead
             $k = "$($x.TenantId)|$res"; if ($script:MdeAsked[$k] -and ((Get-Date) - $script:MdeAsked[$k]).TotalMinutes -lt 10) { return $false }
             try { [void](Get-AsoToken -Tenant $x -Resource $res); $false } catch { [string]$_.Exception.Message -match 'not been approved' } })
     if (-not $n.Count) { return $null }

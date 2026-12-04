@@ -331,7 +331,9 @@ function Invoke-AsoBrowserSignIn {
         [string]$StepText = 'You can close this tab and go back to ALSecuro. Your customers and their status are on the Customers page.',
         [switch]$RedirectNoSlash,                    # clients registered with 'http://localhost' (no path), e.g. the Exchange / Security & Compliance PowerShell client
         [switch]$HoldTab,                            # keep the browser tab on ALSecuro's page afterwards: the next step (-UseTab) continues in the SAME tab (one tab for the whole customer sign-in)
-        [switch]$UseTab                              # continue in the tab kept by -HoldTab instead of opening a new one (falls back to a new tab when none is kept)
+        [switch]$UseTab,                             # continue in the tab kept by -HoldTab instead of opening a new one (falls back to a new tab when none is kept)
+        [string[]]$ConsentScopes = @()               # permissions of ANOTHER Microsoft API approved on the same Microsoft screen (authorize only - the token is for -Scopes):
+                                                     # e.g. Defender for Endpoint reading, so onboarding shows ONE consent screen instead of a second one later
     )
     $b64 = { param([byte[]]$b) [Convert]::ToBase64String($b).TrimEnd('=').Replace('+', '-').Replace('/', '_') }
     $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
@@ -343,8 +345,9 @@ function Invoke-AsoBrowserSignIn {
     $port = if ($held) { $held.Port } else { Get-Random -Minimum 49200 -Maximum 65000 }
     $listenPrefix = "http://localhost:$port/"; $redirect = if ($RedirectNoSlash) { "http://localhost:$port" } else { $listenPrefix }
     $scope = Get-AsoAuthorizeScopeString $Scopes
+    $authScope = (@($scope) + @($ConsentScopes | Where-Object { $_ })) -join ' '   # Microsoft records consent for every API named here; the code is redeemed for $scope only
     $q = "client_id=$ClientId&response_type=code&response_mode=query&redirect_uri=$([uri]::EscapeDataString($redirect))" +
-        "&scope=$([uri]::EscapeDataString($scope))&state=$state&code_challenge=$challenge&code_challenge_method=S256"
+        "&scope=$([uri]::EscapeDataString($authScope))&state=$state&code_challenge=$challenge&code_challenge_method=S256"
     if ($Prompt) { $q += "&prompt=$Prompt" }
     if ($LoginHint) { $q += "&login_hint=$([uri]::EscapeDataString($LoginHint))" }
     $authUrl = "https://login.microsoftonline.com/$Authority/oauth2/v2.0/authorize?$q"
@@ -422,6 +425,11 @@ function Invoke-AsoBrowserSignIn {
                 try { return Invoke-AsoBrowserSignIn -ClientId $ClientId -Scopes @($Scopes | Where-Object { ($_ -replace '^https://graph\.microsoft\.com/', '') -ine $bad }) -Authority $Authority -LoginHint $LoginHint -Prompt $Prompt -TimeoutSeconds $TimeoutSeconds -StepTitle $StepTitle -StepText $StepText -RedirectNoSlash:$RedirectNoSlash -HoldTab:$HoldTab -UseTab:$UseTab }
                 finally { $script:AsoScopeRetry = $false }
             }
+            # the extra API (Defender for Endpoint) does not exist in this tenant or cannot be approved: never block the sign-in for it - ask again without it
+            if (@($ConsentScopes).Count -and [string]$resp['error'] -ne 'access_denied' -and [string]$resp['error_description'] -match 'AADSTS(650057|500011|65002|650052|70011)') {
+                Write-AsoLog "Sign-in step '$StepTitle': the additional permission ($(@($ConsentScopes) -join ', ')) cannot be approved in this tenant ($(Get-AsoAadstsShort ([string]$resp['error_description']))) - signing in without it" 'WARN'
+                return Invoke-AsoBrowserSignIn -ClientId $ClientId -Scopes $Scopes -Authority $Authority -LoginHint $LoginHint -Prompt $Prompt -TimeoutSeconds $TimeoutSeconds -StepTitle $StepTitle -StepText $StepText -RedirectNoSlash:$RedirectNoSlash -HoldTab:$HoldTab -UseTab:$UseTab
+            }
             if ($Prompt -in 'none', '' -and ($resp['error'] -in 'login_required', 'interaction_required', 'consent_required', 'account_selection_required' -or [string]$resp['error_description'] -match 'AADSTS(65001|90094|50058|50076|50079)')) { throw "InteractionRequired: $($resp['error'])" }
             $raw = "$($resp['error']): $($resp['error_description'])"; $help = Get-AsoAuthErrorHelp $raw
             if ($help) { throw "$help (Microsoft said: $(([string]$resp['error_description'] -split "`n")[0]))" }
@@ -481,7 +489,8 @@ function Connect-AsoTenant {
     param([string]$TenantHint = 'organizations', [string]$LoginHint = '', [string[]]$Scopes = @(), [switch]$AzureFollows)
     $state = Get-AsoAuthState
     $scopes = Get-AsoGraphScopeList 'Graph'; if (-not $scopes) { $scopes = @(Get-AsoAllReadScopes) + @($Scopes | Where-Object { $_ }) | Select-Object -Unique | ForEach-Object { "https://graph.microsoft.com/$_" } }   # the full READ-ONLY set, once (no write scope)
-    $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Graph') -Scopes $scopes -Authority $TenantHint -LoginHint $LoginHint -HoldTab:$AzureFollows -StepTitle $(if ($AzureFollows) { 'Step 1 of 3 complete' } else { 'Sign-in complete' }) -StepText $(if ($AzureFollows) { 'Microsoft 365 / Entra is connected. Azure, then Exchange and Purview connect next in this same tab, by themselves - keep it open for a few seconds.' } else { 'You are signed in. Go back to ALSecuro.' })
+    # Defender for Endpoint reading is approved on the SAME Microsoft screen as Microsoft 365 (one consent screen for the whole onboarding)
+    $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Graph') -Scopes $scopes -ConsentScopes @($script:AsoMdeConsentScope) -Authority $TenantHint -LoginHint $LoginHint -HoldTab:$AzureFollows -StepTitle $(if ($AzureFollows) { 'Step 1 of 3 complete' } else { 'Sign-in complete' }) -StepText $(if ($AzureFollows) { 'Microsoft 365 / Entra is connected. Azure, then Exchange and Purview connect next in this same tab, by themselves - keep it open for a few seconds.' } else { 'You are signed in. Go back to ALSecuro.' })
     $id = ConvertFrom-AsoJwt $tok.id_token
     if (-not $id.tid) { Close-AsoBrowserTab -Title 'Sign-in was not completed' -Text 'Microsoft did not return a tenant. Go back to ALSecuro and try again.'; throw 'Sign-in did not return a tenant id.' }
     $tid = $id.tid.ToLowerInvariant()
@@ -1027,6 +1036,12 @@ function Connect-AsoFollowUps {
     if ($miss.Count) { Write-AsoLog "Sign-in follow-up for tenant ${TenantId}: not connected - $($miss -join '; ')" 'WARN' }
     if ($miss.Count) { 'Not connected: ' + ($miss -join '; ') + '. Use Connect Azure / Sign in to Purview on the Customers page when needed.' } else { '' }
 }
+function Get-AsoMdeGdapText {
+    # GDAP customers: Defender for Endpoint is approved together with the ALSecuro app through Partner Center (no consent screen per customer)
+    $mde = [string](Get-AsoLocalSetting 'appsMdeScopeA' '')
+    if ($mde) { "Defender for Endpoint is not approved in this GDAP customer yet. It is approved together with the ALSecuro app through Partner Center: press 'Approve ALSecuro app in GDAP customers' on the Customers page - no consent screen per customer." }
+    else { "Defender for Endpoint is not part of the ALSecuro apps: your own tenant had no Defender for Endpoint when the apps were registered, so its permission could not be added. Register the ALSecuro apps again after Defender for Endpoint is set up in your own tenant, then press 'Approve ALSecuro app in GDAP customers' on the Customers page." }
+}
 function Connect-AsoMdeRead {
     <# Onboarding step: makes sure Defender for Endpoint may be READ for this customer. Never throws; returns Ok / Why for the sign-in summary.
        Already approved -> nothing is shown. No Defender for Endpoint in the tenant -> skipped (Ok). Not approved -> Microsoft's consent screen
@@ -1147,7 +1162,7 @@ function Get-AsoToken {
             if ($Resource -in 'mde', 'mdewrite') {
                 # Defender for Endpoint is optional: a refusal never marks the Microsoft 365 sign-in as expired or the customer as 'needs consent'
                 $why = if ($detail -match 'AADSTS500011|AADSTS650057') { 'Defender for Endpoint is not set up in this tenant (no Defender for Endpoint / Defender for Business licence, or it was never opened in security.microsoft.com).' }
-                elseif ($detail -match 'AADSTS65001|consent_required|AADSTS90094') { "Defender for Endpoint has not been approved for ALSecuro in this customer yet. Press 'Approve Defender for Endpoint access' - an administrator of the customer approves 'Ti.ReadWrite' (custom indicators) on Microsoft's consent screen - then press Read again." }
+                elseif ($detail -match 'AADSTS65001|consent_required|AADSTS90094') { if ([string]$Tenant.Source -eq 'GDAP') { Get-AsoMdeGdapText } else { "Defender for Endpoint has not been approved for ALSecuro in this customer yet. Use Re-authenticate on the Customers page (it is approved on the same Microsoft screen as the sign-in), or press 'Approve Defender for Endpoint access' - then press Read again." } }
                 elseif ($detail -match 'invalid_grant|interaction_required|AADSTS(50076|50079|50173|700082)') { 'the sign-in has to be renewed (Re-authenticate).' }
                 else { "Microsoft refused the Defender for Endpoint sign-in ($(if ($detail.Length -gt 160) { $detail.Substring(0, 160) } else { $detail }))." }
                 throw "MdeNotAvailable: $why"

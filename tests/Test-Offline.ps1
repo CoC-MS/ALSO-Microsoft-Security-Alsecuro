@@ -1207,7 +1207,7 @@ $v5eOk = $global:v5Si.Count -eq 2 -and @($global:v5Si | Where-Object { $_.P -ne 
 $v5st.Tokens.Remove("Graph|$v5tid|graph")
 # the GUI button appears for both Defender for Endpoint permission messages (the JS pattern is checked against the server texts)
 $v5rx = [regex]::Match($v4Ui, 'var MDE_CONSENT_RX = /([^\n]+)/;').Groups[1].Value
-$v5m1 = [regex]::Match((Get-Content (Join-Path $root 'src/Core/Auth.ps1') -Raw), 'AADSTS65001\|consent_required\|AADSTS90094''\) \{ "([^"]+)"').Groups[1].Value; $v5m2 = [regex]::Match((Get-Content (Join-Path $root 'src/Integrations/Defender.ps1') -Raw), 'access denied by Defender for Endpoint \(403\)[^"]+').Value
+$v5m1 = [regex]::Match((Get-Content (Join-Path $root 'src/Core/Auth.ps1') -Raw), 'AADSTS65001\|consent_required\|AADSTS90094''\) \{ (?:if \(\[string\]\$Tenant\.Source -eq ''GDAP''\) \{ Get-AsoMdeGdapText \} else \{ )?"([^"]+)"').Groups[1].Value; $v5m2 = [regex]::Match((Get-Content (Join-Path $root 'src/Integrations/Defender.ps1') -Raw), 'access denied by Defender for Endpoint \(403\)[^"]+').Value
 $v5fOk = $v5rx -and $v5m1 -match $v5rx -and $v5m2 -match $v5rx -and $v5m1 -match 'Approve Defender for Endpoint access' -and $v4Ui -match "api\('POST', 'mde/consent'" -and (Get-Content $apiF -Raw) -match "'POST mde/consent' \{ return Api-MdeConsent"
 Write-Host ("Sections 1.1.14: Exchange Online / Defender for Office 365 split (app protection stays in Intune)={0}; GUI tabs={1}; Exchange sign-in hint={2}; Exchange sign-in asked before reading, once={3}; Defender for Endpoint consent (2 steps, consent screen, Ti.ReadWrite, tokens dropped)={4}; button shown for the permission texts={5}" -f $v5aOk, $v5bOk, $v5cOk, $v5dOk, $v5eOk, $v5fOk)
 if (-not ($v5aOk -and $v5bOk -and $v5cOk -and $v5dOk -and $v5eOk -and $v5fOk)) { Write-Host '  sections 1.1.14 check FAILED' -ForegroundColor Red; $fail++ }
@@ -1891,4 +1891,20 @@ if (-not $w1Ok) { Write-Host '  1.1.36 check FAILED' -ForegroundColor Red; $fail
 $w1Ok2 = ($w1Js -match "var SICON = \{ Users: 'user'") -and ($w1Js -match "\[hcb, osIcon\(g\.icon\), el\('div', \{ class: 'dcat-t' \}") -and ($w1Js -match "\[cb, osIcon\(SICON\[k\]") -and ($w1Js -match "t\.files != null")
 Write-Host ("1.1.36: Delete choose step has the deployment icons={0}; no 'null policies' tier text={1}" -f ($w1Js -match "osIcon\(SICON\[k\]"), ($w1Js -match "t\.files != null"))
 if (-not $w1Ok2) { Write-Host '  1.1.36 delete icons check FAILED' -ForegroundColor Red; $fail++ }
+# ---- 1.1.37: one consent screen at onboarding (Defender for Endpoint on the Microsoft 365 screen); no stale / duplicate / GDAP approval tabs ----
+$x1Auth = Get-Content -Raw (Join-Path $PSScriptRoot '..\src\Core\Auth.ps1'); $x1Api = Get-Content -Raw (Join-Path $PSScriptRoot '..\src\Server\Api.ps1')
+$x1Src = ($x1Auth -match '\$authScope = \(@\(\$scope\) \+ @\(\$ConsentScopes') -and ($x1Auth -match '&scope=\$\(\[uri\]::EscapeDataString\(\$authScope\)\)') -and ($x1Auth -match 'code_verifier = \$verifier; scope = \$scope \}') -and ($x1Auth -match '-Scopes \$scopes -ConsentScopes @\(\$script:AsoMdeConsentScope\)') -and ($x1Auth -match "AADSTS\(650057\|500011\|65002\|650052\|70011\)") -and ($x1Api -match "SignInWait\.step\] -match 'Defender for Endpoint'|SignInWait\.step -match 'Defender for Endpoint'") -and ($x1Api -match 'removed meanwhile')
+$x1Save = @{}; foreach ($f in 'Get-AsoToken', 'Get-AsoTenantsFromBody', 'Add-AsoWebJob') { $x1Save[$f] = Get-Item "function:$f" -ErrorAction SilentlyContinue }
+function global:Get-AsoToken { param($Tenant, $Resource) throw 'MdeNotAvailable: Defender for Endpoint has not been approved for ALSecuro in this customer yet.' }
+$x1G = [pscustomobject]@{ TenantId = 'g1'; DisplayName = 'Gdap One'; Source = 'GDAP'; Via = 'p1' }; $x1D = [pscustomobject]@{ TenantId = 'd1'; DisplayName = 'Direct One'; Source = 'Direct' }
+$script:MdeAsked = @{}
+$x1N = New-AsoNeedMdeConsent @($x1G, $x1D)
+$x1NOk = $x1N -and $x1N.needsMdeConsent -and @($x1N.tenantIds) -contains 'd1' -and @($x1N.tenantIds) -notcontains 'g1'
+function global:Get-AsoTenantsFromBody { param($Body) @($x1G) }; $global:x1Jobs = 0; function global:Add-AsoWebJob { $global:x1Jobs++; 1 }
+$x1C = Api-MdeConsent @{ tenantIds = @('g1'); mode = 'read' }
+$x1COk = $x1C.ok -eq $false -and [string]$x1C.error -match 'GDAP' -and $global:x1Jobs -eq 0
+foreach ($f in $x1Save.Keys) { if ($x1Save[$f]) { Set-Item "function:global:$f" $x1Save[$f].ScriptBlock } else { Remove-Item "function:global:$f" -ErrorAction SilentlyContinue } }
+$script:MdeAsked = @{}
+Write-Host ("1.1.37: Defender for Endpoint on the first consent screen, retry without it, stale approval stopped={0}; GDAP never gets a consent tab={1}; GDAP approval explains Partner Center={2}" -f $x1Src, $x1NOk, $x1COk)
+if (-not ($x1Src -and $x1NOk -and $x1COk)) { Write-Host "  1.1.37 check FAILED: n=$($x1N | ConvertTo-Json -Compress) c=$($x1C | ConvertTo-Json -Compress) jobs=$global:x1Jobs" -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }
