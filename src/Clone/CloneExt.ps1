@@ -303,6 +303,7 @@ function Resolve-AsoExoDomainTokens($Tenant, $Props) {
     ($js.Replace('"@default"', (ConvertTo-Json $def)).Replace('"@initial"', (ConvertTo-Json $ini))) | ConvertFrom-Json -AsHashtable
 }
 
+$script:AsoExoRulesMade = @()   # names of rules created while UPDATING a policy (Invoke-AsoExtApply records them for Undo)
 function Set-AsoExoObject {
     <# Creates or changes one Exchange object (policy + its rule, or a rule, or a singleton). Returns the names of settings this tenant does not support. #>
     param($Tenant, $Def, [string]$Name, $Props, [switch]$Create)
@@ -343,7 +344,7 @@ function Set-AsoExoObject {
             if ($doms.Count) { $rp[$(if ($Def.RuleNoun -like 'HostedOutbound*') { 'SenderDomainIs' } else { 'RecipientDomainIs' })] = $doms }
         }
         if ($exists) { $rp['Identity'] = $rn; [void](Invoke-AsoExoCmd $Tenant "Set-$($Def.RuleNoun)" $rp $skipped) }
-        else { $rp.Remove('Priority'); $rp['Name'] = $rn; $rp[$Def.PolicyParam] = $Name; if ($r['State']) { $rp['Enabled'] = ([string]$r['State'] -eq 'Enabled') }; [void](Invoke-AsoExoCmd $Tenant "New-$($Def.RuleNoun)" $rp $skipped) }
+        else { $rp.Remove('Priority'); $rp['Name'] = $rn; $rp[$Def.PolicyParam] = $Name; if ($r['State']) { $rp['Enabled'] = ([string]$r['State'] -eq 'Enabled') }; [void](Invoke-AsoExoCmd $Tenant "New-$($Def.RuleNoun)" $rp $skipped); if (-not $Create) { $script:AsoExoRulesMade += $rn } }   # a rule made while UPDATING a policy: recorded, so Undo removes it
         if ($exists -and $r['State']) { [void](Invoke-AsoExoCmd $Tenant "$(if ([string]$r['State'] -eq 'Enabled') { 'Enable' } else { 'Disable' })-$($Def.RuleNoun)" @{ Identity = $rn } $skipped) }
       } catch {
         # the policy was created a moment ago but its rule failed: remove the policy again, so no orphan is left behind that no restore point knows about
@@ -398,7 +399,7 @@ function Set-AsoPvObject {
         foreach ($r in @($Props['rules'])) {
             $rn = [string]$r['Name']; $rp = ConvertTo-AsoExoParams $r @('Name')
             if ($rn -in $have) { $rp['Identity'] = $rn; [void](Invoke-AsoExoCmd $Tenant "Set-$($Def.RuleNoun)" $rp $Skipped) }
-            else { $rp['Name'] = $rn; $rp['Policy'] = $Name; [void](Invoke-AsoExoCmd $Tenant "New-$($Def.RuleNoun)" $rp $Skipped) }
+            else { $rp['Name'] = $rn; $rp['Policy'] = $Name; [void](Invoke-AsoExoCmd $Tenant "New-$($Def.RuleNoun)" $rp $Skipped); if (-not $Create) { $script:AsoExoRulesMade += $rn } }
         }
     }
     @($Skipped)
@@ -444,9 +445,15 @@ function Invoke-AsoExtApply {
     $cur = @(Get-AsoExoObjects $Tenant $Def | Where-Object { $Def.Kind -eq 'singleton' -or [string]$_.Name -eq $name -or [string]$_.Guid -eq [string]$Row.CurrentId }) | Select-Object -First 1
     $prior = if ($cur) { (ConvertTo-AsoExoProps -Def $Def -Item $cur -Mode 'Backup').Props } else { $null }
     $target = if ($cur -and $Def.Kind -ne 'singleton') { [string]$cur.Name } else { $name }
-    $sk = @(Set-AsoExoObject -Tenant $Tenant -Def $Def -Name $target -Props $Props)
-    $o.Outcome = 'Updated'; $o.Detail = "Updated $(@($Row.Diff).Count) setting(s)$(if ($sk.Count) { '. Not available in this tenant (left out): ' + ($sk -join ', ') })"
-    if ($null -ne $prior) { $o.Updated = [ordered]@{ transport = 'exo'; type = $Def.Id; name = $target; id = [string]$Row.CurrentId; method = 'SET'; path = "exo:$($Def.Noun)"; prior = $prior } }
+    # settings this update fills that were EMPTY before (text, lists, Purview locations): not in the prior value, so Undo empties them again
+    $unset = @(); if ($null -ne $prior) { $unset = @($Props.Keys | Where-Object { $k = [string]$_; $k -notlike '_*' -and $k -notin 'rule', 'rules', 'State', 'Labels', 'AdvancedSettings' -and -not $prior.Contains($k) -and ($Props[$k] -is [string] -or $Props[$k] -is [System.Collections.IList]) -and @($Props[$k] | Where-Object { $_ }).Count } | ForEach-Object { [string]$_ }) }
+    $script:AsoExoRulesMade = @(); $failed = $null
+    try { $sk = @(Set-AsoExoObject -Tenant $Tenant -Def $Def -Name $target -Props $Props) } catch { $failed = $_ }
+    $made = @($script:AsoExoRulesMade | Where-Object { $_ } | Select-Object -Unique); $script:AsoExoRulesMade = @()
+    # recorded even when a later step failed: what was changed or created up to then can still be undone
+    if ($null -ne $prior) { $o.Updated = [ordered]@{ transport = 'exo'; type = $Def.Id; name = $target; id = [string]$Row.CurrentId; method = 'SET'; path = "exo:$($Def.Noun)"; prior = $prior; priorUnset = $unset; rulesCreated = $made } }
+    if ($failed) { $o.Outcome = 'Failed'; $o.Detail = "Only partly updated: $(Get-AsoErrText $failed) What was changed is recorded in the restore point - Undo puts it back."; return $o }
+    $o.Outcome = 'Updated'; $o.Detail = "Updated $(@($Row.Diff).Count) setting(s)$(if ($made.Count) { "; created the rule(s) $($made -join ', ')" })$(if ($sk.Count) { '. Not available in this tenant (left out): ' + ($sk -join ', ') })"
     $o
 }
 
@@ -458,7 +465,21 @@ function Undo-AsoExtEntry {
     if ($Entry.transport -eq 'gx') { return Undo-AsoGxEntry -Tenant $Tenant -Entry $Entry -Kind $Kind }
     if ($Kind -eq 'updated') {
         $prior = $Entry.prior | ConvertTo-Json -Depth 20 | ConvertFrom-Json -AsHashtable
-        [void](Set-AsoExoObject -Tenant $Tenant -Def $def -Name ([string]$Entry.name) -Props $prior); return 'Reverted'
+        [void](Set-AsoExoObject -Tenant $Tenant -Def $def -Name ([string]$Entry.name) -Props $prior)
+        $notes = @()
+        # rules that the update created are removed again
+        $made = @(); if ($Entry.PSObject.Properties['rulesCreated']) { $made = @($Entry.rulesCreated | Where-Object { $_ } | ForEach-Object { [string]$_ }) }
+        foreach ($rn in $made) { try { [void](Invoke-AsoComplianceCmd -Tenant $Tenant -Cmdlet "Remove-$($def.RuleNoun)" -Params @{ Identity = $rn; Confirm = $false }) } catch { if ([string]$_.Exception.Message -notmatch "(?i)couldn't be found|not found") { $notes += "the rule '$rn' that the change created could not be removed ($(Get-AsoErrText $_))" } } }
+        # settings that were empty before are emptied again, in their own call (a refusal never hides that the saved values are back)
+        $pu = @(); if ($Entry.PSObject.Properties['priorUnset']) { $pu = @($Entry.priorUnset | Where-Object { $_ } | ForEach-Object { [string]$_ }) }
+        if ($pu.Count) {
+            try {
+                if ($def.Pv) { $lk = @(Get-AsoPvLocKeys $def); $cl = @{ _clear = $true }; foreach ($k in $pu) { $cl[$k] = $(if ($k -in $lk) { , @() } else { $null }) }; [void](Set-AsoExoObject -Tenant $Tenant -Def $def -Name ([string]$Entry.name) -Props $cl) }
+                else { $cp = @{}; foreach ($k in $pu) { $cp[$k] = $null }; if ($def.Kind -ne 'singleton') { $cp['Identity'] = [string]$Entry.name } elseif ($def.Identity) { $cp['Identity'] = [string]$def.Identity }; $skc = New-Object System.Collections.Generic.List[string]; [void](Invoke-AsoExoCmd $Tenant "Set-$($def.Noun)" $cp $skc) }
+            } catch { $notes += "these were empty before and could not be emptied again: $($pu -join ', ') ($(Get-AsoErrText $_))" }
+        }
+        if ($notes.Count) { $script:AsoUndoNote = "The saved values are back, but $($notes -join '; '). Fix that in the portal."; return 'Partial' }
+        return 'Reverted'
     }
     $ruleGone = @()
     if ($def.RuleNoun -and $def.Rules -ne 'many') {

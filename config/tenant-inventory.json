@@ -269,6 +269,16 @@
     },
     {
       "section": "Users",
+      "id": "AdministrativeUnit",
+      "title": "Administrative units",
+      "list": "/directory/administrativeUnits?$select=id,displayName,description,isMemberManagementRestricted,membershipType,membershipRule,membershipRuleProcessingState,visibility&$top=999",
+      "key": "displayName",
+      "beta": false,
+      "restore": "recreate",
+      "create": "/directory/administrativeUnits"
+    },
+    {
+      "section": "Users",
       "id": "User",
       "title": "Users",
       "list": "/users?$select=id,displayName,userPrincipalName,accountEnabled,userType,createdDateTime&$top=999",

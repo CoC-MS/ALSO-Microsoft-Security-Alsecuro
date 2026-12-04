@@ -189,7 +189,8 @@ function Invoke-AsoGxApply {
                 $new = Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri '/deviceManagement/groupPolicyUploadedDefinitionFiles' -Body (ConvertTo-AsoAdmxBody $Props) -Write -Beta
                 $o.Id = [string]$new.id
                 $o.Created = [ordered]@{ transport = 'gx'; type = $Def.Id; name = $name; id = [string]$new.id; uri = '/deviceManagement/groupPolicyUploadedDefinitionFiles' }
-                $st = Wait-AsoAdmxAvailable $Tenant ([string]$new.id)
+                # the file exists from here on: a failed wait still returns its restore-point entry, so Undo can remove it
+                try { $st = Wait-AsoAdmxAvailable $Tenant ([string]$new.id) } catch { $o.Outcome = 'Failed'; $o.Detail = "Uploaded, but Intune did not accept it: $(Get-AsoErrText $_) The file is recorded in the restore point - Undo removes it."; return $o }
                 $o.Outcome = 'Created'; $o.Detail = $(if ($st -eq 'available') { 'Uploaded and processed by Intune' } else { "Uploaded; Intune is still processing it (status: $st) - templates that use it may need a second apply" })
                 return $o
             }

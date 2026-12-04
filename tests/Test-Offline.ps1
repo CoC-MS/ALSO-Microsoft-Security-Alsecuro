@@ -1988,4 +1988,90 @@ $a2Js = Get-Content -Raw (Join-Path $PSScriptRoot '..\src\Web\app.js')
 $a2Src = ($a2Js -match "if \(!job \|\| !job\.id\) \{ return Promise\.resolve\(\{ ok: false, unknown: true") -and ($a2Js -match 'function wzProblem\(rows, job\)') -and ($a2Js -match "OUTCOME_TXT = \{ Partial: 'Partly done'") -and ($a2Js -match 'function confirmText\(\)') -and ($a2Js -match "if \(r\.highImpact\) \{ skipped\+\+; \}") -and ($a2Js -match "diff\.filter\(function \(r\) \{ return r\.risk !== 'High'; \}\)") -and ($a2Js -match "run: W\.run, dry: false") -and ((Get-Content -Raw (Join-Path $PSScriptRoot '..\src\Reports\Fixes.ps1')) -notmatch 'Guided deployment')
 Write-Host ("1.1.40: PIM keeps MFA while its policy is OFF={0}; delete guards (self, last Global Administrator)={1}; Conditional Access undo OFF + new ids, location first={2}; older comparison refused + same-name rows={3}; golden file names={4}; empty backup not saved={5}; client result / confirm / high-risk checks={6}" -f $a2Pim, $a2Guard, $a2Undo, $a2RunOk, $a2Gold, $a2Bk, $a2Src)
 if (-not ($a2Pim -and $a2Guard -and $a2Undo -and $a2RunOk -and $a2Gold -and $a2Bk -and $a2Src)) { Write-Host "  1.1.40 check FAILED: guard=$($a2G -join ' / ') posts=$(($global:a2Posts | ForEach-Object { $_.Uri + ' ' + $_.Json }) -join ' || ') undo=$(($a2U | ForEach-Object { "$($_.Type):$($_.Outcome):$($_.Detail)" }) -join ' | ') apply=$($a2Ap | ConvertTo-Json -Compress) gold=$a2F1 | $a2F2 | $a2Long bk=$a2BkErr" -ForegroundColor Red; $fail++ }
+# ---- 1.1.42: administrative units before accounts and groups (delete / undo), the customer's own break-glass group, counts, undo of what was empty before, Purview undo status ----
+$b2Save = @{}; foreach ($f in 'Invoke-AsoGraph', 'Set-AsoExoObject', 'Invoke-AsoComplianceCmd', 'Invoke-AsoExoCmd', 'Get-AsoCustomers') { $b2Save[$f] = Get-Item "function:$f" -ErrorAction SilentlyContinue }
+$b2T = [pscustomobject]@{ TenantId = 'b2000000-0000-0000-0000-000000000001'; DisplayName = 'Unit Test'; Source = 'Direct'; DefaultDomain = 'unit.onmicrosoft.com' }
+$global:b2Calls = New-Object System.Collections.Generic.List[object]
+# a group in a restricted management unit is taken out of it first; the unit is remembered for Undo
+function global:Invoke-AsoGraph { param($Tenant, [string]$Uri, [string]$Method = 'GET', $Body, [switch]$Beta, [switch]$Write, [switch]$NoPaging, [switch]$Eventual, [int]$MaxItems)
+    $global:b2Calls.Add(@{ M = $Method; U = $Uri; B = $Body })
+    if ($Uri -like '/groups/g1/memberOf/*') { return @([pscustomobject]@{ id = 'au-r'; displayName = 'Tier0'; isMemberManagementRestricted = $true }, [pscustomobject]@{ id = 'au-n'; displayName = 'Sales'; isMemberManagementRestricted = $false }) }
+    @() }
+$b2Pre = Remove-AsoFromRestrictedUnits -Tenant $b2T -Id 'g1' -Kind groups -WhatIf; $b2PreN = @($global:b2Calls | Where-Object { $_.M -eq 'DELETE' }).Count
+$b2Msg = Remove-AsoFromRestrictedUnits -Tenant $b2T -Id 'g1' -Kind groups
+$b2Rmau = ($b2Pre -match 'Would be removed.*Tier0') -and ($b2PreN -eq 0) -and ($b2Msg -match 'Removed from restricted.*Tier0') -and (@($global:b2Calls | Where-Object { $_.M -eq 'DELETE' -and $_.U -eq '/directory/administrativeUnits/au-r/members/g1/$ref' }).Count -eq 1) -and (@($script:AsoRmauRemoved).Count -eq 1) -and ((Get-AsoRmauKind '/groups') -eq 'groups') -and ((Get-AsoRmauKind '/users') -eq 'users') -and ((Get-AsoRmauKind '/x') -eq '')
+# Undo of a deleted unit + one of its accounts: the unit comes back first, the account goes back into the NEW unit, the unit's saved members are added last
+$b2Dir = Join-Path $DataDir 'b2'; New-Item -ItemType Directory -Path $b2Dir -Force | Out-Null; $b2Rp = Join-Path $b2Dir 'rp.json'
+@{ schema = 'alsecuro.restore-point/1'; tenantId = $b2T.TenantId; tenantName = 'Unit Test'; createdUtc = '2026-01-01T00:00:00Z'; created = @(); updated = @()
+   deleted = @(
+     @{ type = 'User'; name = 'svr_ea_01@unit.test'; id = 'u-1'; create = ''; beta = $false; restore = 'bin'; body = $null; units = @(@{ id = 'au-old'; name = 'Tier0' }) },
+     @{ type = 'AdministrativeUnit'; name = 'Tier0'; id = 'au-old'; create = '/directory/administrativeUnits'; beta = $false; restore = 'recreate'; units = @(); members = @('u-1', 'u-2'); body = @{ displayName = 'Tier0'; isMemberManagementRestricted = $true } }) } | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $b2Rp
+$global:b2Calls.Clear()
+function global:Invoke-AsoGraph { param($Tenant, [string]$Uri, [string]$Method = 'GET', $Body, [switch]$Beta, [switch]$Write, [switch]$NoPaging, [switch]$Eventual, [int]$MaxItems)
+    $global:b2Calls.Add(@{ M = $Method; U = $Uri; B = $Body })
+    if ($Method -eq 'POST' -and $Uri -eq '/directory/administrativeUnits') { return [pscustomobject]@{ id = 'au-new' } }
+    if ($Method -eq 'POST' -and $Uri -like '*/au-new/members/$ref' -and ($Body['@odata.id'] -like '*/u-2')) { throw 'Resource u-2 does not exist' }
+    @() }
+$b2U = @(Undo-AsoCloneApply -Tenant $b2T -RestorePointFile $b2Rp); $b2P = @($global:b2Calls | Where-Object { $_.M -eq 'POST' })
+$b2AuRow = @($b2U | Where-Object { $_.Type -eq 'AdministrativeUnit' })[0]
+$b2Undo = ($b2P[0].U -eq '/directory/administrativeUnits') -and ($b2P[1].U -eq '/directory/deletedItems/u-1/restore') -and (@($b2P | Where-Object { $_.U -like '*au-old*' }).Count -eq 0) -and (@($b2P | Where-Object { $_.U -eq '/directory/administrativeUnits/au-new/members/$ref' }).Count -ge 2) -and ($b2AuRow.Outcome -eq 'Partial') -and ($b2AuRow.Detail -match '1 member\(s\) added back, 1 could NOT')
+# the delete order and the new type
+$b2Api = Get-Content -Raw (Join-Path $PSScriptRoot '..\src\Server\Api.ps1'); $b2Inv = Get-Content -Raw (Join-Path $PSScriptRoot '..\config\tenant-inventory.json') | ConvertFrom-Json
+$b2Order = ($b2Api -match "'ConditionalAccessPolicy' \{ 0 \} 'AdministrativeUnit' \{ 1 \}.*'Group' \{ 4 \} default \{ 2 \}") -and (@($b2Inv.types | Where-Object { $_.id -eq 'AdministrativeUnit' -and $_.section -eq 'Users' -and $_.restore -eq 'recreate' }).Count -eq 1 -or @($b2Inv | ForEach-Object { $_.PSObject.Properties.Value } | ForEach-Object { $_ } | Where-Object { $_.id -eq 'AdministrativeUnit' }).Count -ge 1) -and ((Get-AsoWriteScopesFor @('Group')) -contains 'AdministrativeUnit.ReadWrite.All') -and ((Get-AsoWriteScopesFor @('AdministrativeUnit')) -contains 'AdministrativeUnit.ReadWrite.All')
+# break-glass setup: every created object is in the restore point (group + per account: user, role, membership)
+$global:b2Calls.Clear(); $global:b2N = 0
+function global:Invoke-AsoGraph { param($Tenant, [string]$Uri, [string]$Method = 'GET', $Body, [switch]$Beta, [switch]$Write, [switch]$NoPaging, [switch]$Eventual, [int]$MaxItems)
+    if ($Uri -like '/domains*') { return @([pscustomobject]@{ id = 'unit.onmicrosoft.com'; isInitial = $true; isDefault = $true }) }
+    if ($Method -eq 'POST') { $global:b2N++; return [pscustomobject]@{ id = "new-$($global:b2N)" } }
+    @() }
+$b2Bg = @(Invoke-AsoBreakGlassSetup -Tenant $b2T -Accounts 2); $b2BgRp = @(Get-AsoRestorePoints $b2T | Where-Object { $_.Snapshot -eq 'Break-glass accounts' })[0]
+$b2BgOk = (@($b2Bg | Where-Object Outcome -eq 'Created').Count -eq 7) -and $b2BgRp -and ($b2BgRp.Created_n -eq 7)
+# the customer's own group: read back in that customer before it is used; the search only returns security groups that match
+function global:Invoke-AsoGraph { param($Tenant, [string]$Uri, [string]$Method = 'GET', $Body, [switch]$Beta, [switch]$Write, [switch]$NoPaging, [switch]$Eventual, [int]$MaxItems)
+    if ($Uri -like '/groups/sec-1*') { return [pscustomobject]@{ id = 'sec-1'; displayName = 'Emergency Access'; securityEnabled = $true } }
+    if ($Uri -like '/groups/m365-1*') { return [pscustomobject]@{ id = 'm365-1'; displayName = 'Emergency Team'; securityEnabled = $false } }
+    if ($Uri -like '/groups?$search=*') { $global:b2Search = $Uri; return @([pscustomobject]@{ id = 'sec-1'; displayName = 'Emergency Access'; securityEnabled = $true }, [pscustomobject]@{ id = 'm365-1'; displayName = 'Emergency Team'; securityEnabled = $false }, [pscustomobject]@{ id = 'sec-9'; displayName = 'Other'; securityEnabled = $true }) }
+    throw 'Request_ResourceNotFound' }
+$b2G1 = Test-AsoExcludeGroupId -Tenant $b2T -Id 'sec-1'; $b2G2 = Test-AsoExcludeGroupId -Tenant $b2T -Id 'm365-1'; $b2G3 = Test-AsoExcludeGroupId -Tenant $b2T -Id 'nope'
+$b2Found = @(Find-AsoSecurityGroups -Tenant $b2T -Text 'emerg"ency'.Replace('"', '')); $b2Short = @(Find-AsoSecurityGroups -Tenant $b2T -Text 'e')
+$b2Js = Get-Content -Raw (Join-Path $PSScriptRoot '..\src\Web\app.js')
+$b2Own = ($b2G1.Error -eq '') -and ($b2G1.Name -eq 'Emergency Access') -and ($b2G2.Error -match 'not a security group') -and ($b2G3.Error) -and ($b2Found.Count -eq 1) -and ($b2Found[0].id -eq 'sec-1') -and ($b2Short.Count -eq 0) -and ($global:b2Search -notmatch "'") -and
+    ($b2Api -match "'POST breakglass/groups' \{ return Api-BreakGlassGroups") -and ($b2Api -match 'Not created: the group chosen to exclude cannot be used') -and ((Api-ApplyRows @{ rowIds = @(); bgMap = @() } 'pkg').ok -eq $false) -and
+    ($b2Js -match 'function bgOwnPicker\(sh, W, tenants, onChange\)') -and ($b2Js -match "value: 'own', text: 'Exclude the group\(s\) the customer already has") -and ($b2Js -match 'function ownReady\(\)') -and ($b2Js -match "if \(choice === 'own'\) \{ W\.bgMap = own; return Promise\.resolve\(true\); \}") -and ($b2Js -match 'W\.bgSend = function') -and ($b2Js -notmatch 'Also exclude a group of your own')
+# undo: what was empty before is cleared in its own call; a refusal gives "Partly done", never "Reverted"
+@{ schema = 'alsecuro.restore-point/1'; tenantId = $b2T.TenantId; tenantName = 'Unit Test'; createdUtc = '2026-01-01T00:00:00Z'; created = @(); deleted = @()
+   updated = @(@{ type = 'B2Unknown'; name = 'P1'; id = 'p1'; method = 'PATCH'; path = '/x/p1'; prior = @{ displayName = 'Old' }; priorUnset = @('description'); beta = $false }) } | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $b2Rp
+$global:b2Calls.Clear(); $global:b2Refuse = $false
+function global:Invoke-AsoGraph { param($Tenant, [string]$Uri, [string]$Method = 'GET', $Body, [switch]$Beta, [switch]$Write, [switch]$NoPaging, [switch]$Eventual, [int]$MaxItems)
+    $global:b2Calls.Add(@{ M = $Method; U = $Uri; B = $Body }); if ($global:b2Refuse -and $Body -and $Body.ContainsKey('description')) { throw 'description cannot be null' }; @() }
+$b2R1 = @(Undo-AsoCloneApply -Tenant $b2T -RestorePointFile $b2Rp -WhatIf:$false)
+$b2Clr = ($b2R1[0].Outcome -eq 'Reverted') -and ($global:b2Calls.Count -eq 2) -and ($global:b2Calls[0].B['displayName'] -eq 'Old') -and $global:b2Calls[1].B.ContainsKey('description') -and ($null -eq $global:b2Calls[1].B['description'])
+@{ schema = 'alsecuro.restore-point/1'; tenantId = $b2T.TenantId; tenantName = 'Unit Test'; createdUtc = '2026-01-01T00:00:00Z'; created = @(); deleted = @()
+   updated = @(@{ type = 'B2Unknown'; name = 'P1'; id = 'p1'; method = 'PATCH'; path = '/x/p1'; prior = @{ displayName = 'Old' }; priorUnset = @('description'); beta = $false }) } | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $b2Rp
+$global:b2Refuse = $true; $b2R2 = @(Undo-AsoCloneApply -Tenant $b2T -RestorePointFile $b2Rp)
+$b2Clr = $b2Clr -and ($b2R2[0].Outcome -eq 'Partial') -and ($b2R2[0].Detail -match 'could not be cleared again: description')
+# Exchange: a rule the update created is removed by Undo, and a setting that was empty is emptied again
+$global:b2Exo = New-Object System.Collections.Generic.List[object]
+function global:Set-AsoExoObject { param($Tenant, $Def, [string]$Name, $Props, [switch]$Create) $global:b2Exo.Add(@{ C = 'SetObject'; N = $Name }); @() }
+function global:Invoke-AsoComplianceCmd { param($Tenant, [string]$Cmdlet, [hashtable]$Params = @{}) $global:b2Exo.Add(@{ C = $Cmdlet; P = $Params }); @() }
+function global:Invoke-AsoExoCmd { param($Tenant, [string]$Cmdlet, [hashtable]$Params, $Skipped) $global:b2Exo.Add(@{ C = $Cmdlet; P = $Params }) }
+$script:AsoUndoNote = ''
+$b2X = Undo-AsoExtEntry -Tenant $b2T -Kind updated -Entry ([pscustomobject]@{ transport = 'exo'; type = 'ExoAntiPhishPolicy'; name = 'Pol'; prior = [pscustomobject]@{ Enabled = $true }; rulesCreated = @('Pol-Rule'); priorUnset = @('AdminDisplayName') })
+$b2RuleCmd = @($global:b2Exo | Where-Object { $_.C -eq 'Remove-AntiPhishRule' })[0]; $b2ClrCmd = @($global:b2Exo | Where-Object { $_.C -eq 'Set-AntiPhishPolicy' })[0]
+$b2ExoOk = ($b2X -eq 'Reverted') -and ($global:b2Exo[0].C -eq 'SetObject') -and $b2RuleCmd -and ($b2RuleCmd.P.Identity -eq 'Pol-Rule') -and $b2ClrCmd -and $b2ClrCmd.P.ContainsKey('AdminDisplayName') -and ($null -eq $b2ClrCmd.P['AdminDisplayName']) -and ($b2ClrCmd.P.Identity -eq 'Pol')
+$b2Ext = Get-Content -Raw (Join-Path $PSScriptRoot '..\src\Clone\CloneExt.ps1'); $b2Gx = Get-Content -Raw (Join-Path $PSScriptRoot '..\src\Clone\CloneGraphExt.ps1')
+$b2ExoOk = $b2ExoOk -and ($b2Ext -match 'rulesCreated = \$made') -and ($b2Ext -match 'if \(-not \$Create\) \{ \$script:AsoExoRulesMade \+= \$rn \}') -and ($b2Gx -match 'try \{ \$st = Wait-AsoAdmxAvailable') -and ($b2Api -match '\} finally \{ if \(-not \$AsoArgs\.Dry -and \(\$rp\.updated\.Count -or \$rp\.created\.Count\)\)')
+# Purview: an undo is remembered, the row shows Undone; a newer deployment is Active again
+function global:Get-AsoCustomers { @($b2T) }
+$b2Pd = Join-Path (Get-AsoTenantDir $b2T.TenantId) 'purview-deploys.json'
+Save-AsoJson -Object @([pscustomobject]@{ log = 'log-run-x.txt'; whenUtc = (Get-Date).ToUniversalTime().AddHours(-2).ToString('o'); created = @('Sensitivity label: General'); objects = @('General') }) -Path $b2Pd -Depth 4
+$b2S1 = [string]@((Api-PurviewDeployments).rows)[0].status; Add-AsoPurviewUndoRecord $b2T.TenantId @('General') @(); $b2S2 = [string]@((Api-PurviewDeployments).rows)[0].status
+$b2Kn = @(Get-Content -LiteralPath $b2Pd -Raw | ConvertFrom-Json) + [pscustomobject]@{ log = 'log-run-y.txt'; whenUtc = (Get-Date).ToUniversalTime().AddMinutes(5).ToString('o'); created = @('DLP policy'); objects = @('BP-ALSO-DLP') }; Save-AsoJson -Object $b2Kn -Path $b2Pd -Depth 4
+$b2S3 = [string]@((Api-PurviewDeployments).rows)[0].status
+$b2Pv = ($b2S1 -eq 'Active') -and ($b2S2 -eq 'Undone') -and ($b2S3 -eq 'Active') -and ($b2Js -match "kind: 'Purview', status: x\.status \|\| 'Active'")
+foreach ($f in $b2Save.Keys) { if ($b2Save[$f]) { Set-Item "function:global:$f" $b2Save[$f].ScriptBlock } else { Remove-Item "function:global:$f" -ErrorAction SilentlyContinue } }
+# counts: the indicator summary row carries the real numbers; the question names what is counted; no PIM line where no PIM change is sent
+$b2Cnt = ($b2Api -match "N = \`$nums \}") -and ($b2Api -match 'n = \$\(if \(\$_\.PSObject\.Properties\[''N''\]\)') -and ($b2Js -match "if \(r\.n\) \{ \[\['would', 'would change'\]") -and ($b2Js -match "pimNow && pimNow\.choices\[id\]") -and ($b2Js -match "tk\.indexOf\(k\) >= 0") -and ($b2Js -match "modal\(ask, 'Customer: '") -and ($b2Js -notmatch "modal\('Deploy ' \+ total")
+Write-Host ("1.1.42: group taken out of a restricted unit first={0}; undo: unit first, members back={1}; delete order + administrative unit type + write scope={2}; break-glass restore point complete={3}; customer's own group checked + picker={4}; undo clears what was empty={5}; Exchange rule made by an update removed + ADMX + settings finally={6}; Purview undo status={7}; counts={8}" -f $b2Rmau, $b2Undo, $b2Order, $b2BgOk, $b2Own, $b2Clr, $b2ExoOk, $b2Pv, $b2Cnt)
+if (-not ($b2Rmau -and $b2Undo -and $b2Order -and $b2BgOk -and $b2Own -and $b2Clr -and $b2ExoOk -and $b2Pv -and $b2Cnt)) { Write-Host "  1.1.42 check FAILED: pre=$b2Pre | msg=$b2Msg | undoPosts=$(($b2P | ForEach-Object { $_.U }) -join ' , ') | undoRows=$(($b2U | ForEach-Object { "$($_.Type):$($_.Outcome):$($_.Detail)" }) -join ' | ') | bg=$(($b2Bg | ForEach-Object { "$($_.Type):$($_.Outcome)" }) -join ',') rpN=$($b2BgRp.Created_n) | g=$($b2G1.Error)/$($b2G2.Error)/$($b2G3.Error) found=$($b2Found.Count) search=$global:b2Search | clr=$(($b2R1 + $b2R2 | ForEach-Object { "$($_.Outcome):$($_.Detail)" }) -join ' | ') calls=$($global:b2Calls.Count) | exo=$b2X $(($global:b2Exo | ForEach-Object { $_.C }) -join ',') | pv=$b2S1/$b2S2/$b2S3" -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

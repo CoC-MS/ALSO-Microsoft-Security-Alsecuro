@@ -856,7 +856,9 @@ function Invoke-AsoCloneApply {
                         if ($d.PutWhole) { $prior = Get-AsoPutWholeBody -Current $cur -Props $d.PutWhole }
                         # language texts are a navigation property: never PATCHed with the template, kept beside it so Undo can write them back one by one
                         $priorLoc = $null; if ($d.Id -eq 'NotificationTemplate' -and $prior.Contains('localizedNotificationMessages')) { $priorLoc = @($prior['localizedNotificationMessages']); $prior.Remove('localizedNotificationMessages') }
-                        $rp.updated += [ordered]@{ type = $d.Id; name = $row.Name; id = $row.CurrentId; method = $d.Update; path = $path; prior = $prior; beta = [bool]$d.Beta; localized = $priorLoc }
+                        # properties this update sets that were EMPTY before: they are not in the prior value, so Undo clears them again (only where Microsoft returned them as empty)
+                        $unset = @(); if ([string]$d.Update -eq 'PATCH' -and -not ($d.Keep -or $d.SubKeep -or $d.GroupPolicy -or $d.TargetApps -or $d.PutWhole) -and $body -is [System.Collections.IDictionary]) { $unset = @($body.Keys | Where-Object { $k = [string]$_; $k -notlike '@*' -and $k -ne 'localizedNotificationMessages' -and $null -ne $body[$k] -and -not $prior.Contains($k) -and $cur.PSObject.Properties[$k] -and $null -eq $cur.$k } | ForEach-Object { [string]$_ }) }
+                        $rp.updated += [ordered]@{ type = $d.Id; name = $row.Name; id = $row.CurrentId; method = $d.Update; path = $path; prior = $prior; priorUnset = $unset; beta = [bool]$d.Beta; localized = $priorLoc }
                         Invoke-AsoCloneWrite -Tenant $Tenant -Type $d -Method $(if ($d.GroupPolicy) { 'PATCH' } else { $d.Update }) -Path $path -Body $body
                         $r.Outcome = 'Updated'; $r.Detail = "Updated $($row.Diff.Count) propert$(if ($row.Diff.Count -eq 1) { 'y' } else { 'ies' })"
                         if ($d.Id -eq 'NotificationTemplate' -and $locMsgs.Count) { $locFail = @(Set-AsoLocalizedMessages -Tenant $Tenant -Path $path -Messages $locMsgs -Beta:([bool]$d.Beta)); if ($locFail.Count) { $r.Outcome = 'Partial'; $r.Detail += ", but $($locFail.Count) language text(s) failed: $($locFail -join ' | ')" } }
@@ -925,21 +927,35 @@ function Clear-AsoPimAuthContext {
     [pscustomobject]$o
 }
 
-function Remove-AsoUserFromRestrictedUnits {
-    <# A user that is a member of a RESTRICTED MANAGEMENT administrative unit (RMAU) cannot be deleted until it is taken out of that unit (Entra blocks it).
+function Remove-AsoFromRestrictedUnits {
+    <# A user or group that is a member of a RESTRICTED MANAGEMENT administrative unit (RMAU) cannot be deleted until it is taken out of that unit (Entra blocks it).
        Removes the membership first and returns a message for the result row ('' when no restricted unit is involved). With -WhatIf only reports what would happen. #>
-    param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)][string]$UserId, [switch]$WhatIf)
-    $units = @(); $script:AsoRmauRemoved = @()   # ids of the units the user was taken out of (saved in the restore point, Undo puts the user back)
-    try { $units = @(Invoke-AsoGraph -Tenant $Tenant -Uri "/users/$UserId/memberOf/microsoft.graph.administrativeUnit?`$select=id,displayName,isMemberManagementRestricted" -Beta) } catch { return '' }
+    param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)][string]$Id, [ValidateSet('users', 'groups')][string]$Kind = 'users', [switch]$WhatIf)
+    $units = @(); $script:AsoRmauRemoved = @()   # ids of the units the object was taken out of (saved in the restore point, Undo puts it back)
+    $what = $(if ($Kind -eq 'groups') { 'group' } else { 'account' })
+    try { $units = @(Invoke-AsoGraph -Tenant $Tenant -Uri "/$Kind/$Id/memberOf/microsoft.graph.administrativeUnit?`$select=id,displayName,isMemberManagementRestricted" -Beta) } catch { return '' }
     $names = @()
     foreach ($au in @($units | Where-Object { $_ -and $_.isMemberManagementRestricted })) {
         if ($WhatIf) { $names += [string]$au.displayName; continue }
-        try { [void](Invoke-AsoGraph -Tenant $Tenant -Method DELETE -Uri "/directory/administrativeUnits/$($au.id)/members/$UserId/`$ref" -Write -Beta); $names += [string]$au.displayName; $script:AsoRmauRemoved += [ordered]@{ id = [string]$au.id; name = [string]$au.displayName } }
-        catch { throw "The account is a member of the restricted management administrative unit '$($au.displayName)' and could not be removed from it first: $(Get-AsoErrText $_). Remove it from that unit in Entra (needs Privileged Role Administrator or an administrator scoped to the unit), then run this again." }
+        try { [void](Invoke-AsoGraph -Tenant $Tenant -Method DELETE -Uri "/directory/administrativeUnits/$($au.id)/members/$Id/`$ref" -Write -Beta); $names += [string]$au.displayName; $script:AsoRmauRemoved += [ordered]@{ id = [string]$au.id; name = [string]$au.displayName } }
+        catch { throw "The $what is a member of the restricted management administrative unit '$($au.displayName)' and could not be removed from it first: $(Get-AsoErrText $_). Remove it from that unit in Entra (needs Privileged Role Administrator or an administrator scoped to the unit), then run this again." }
     }
     if (-not $names.Count) { return '' }
     if ($WhatIf) { "Would be removed from restricted management administrative unit(s) first: $($names -join ', ')." } else { "Removed from restricted management administrative unit(s) first: $($names -join ', ')." }
 }
+function Remove-AsoUserFromRestrictedUnits { param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)][string]$UserId, [switch]$WhatIf) Remove-AsoFromRestrictedUnits -Tenant $Tenant -Id $UserId -Kind users -WhatIf:$WhatIf }
+function Add-AsoBackToUnits {
+    <# Undo: puts a restored user / group back into the restricted administrative units it was taken out of. A unit that was deleted and recreated in the same run is found by its new id. Returns text for the result row. #>
+    param($Tenant, $Units, [string]$ObjectId, [hashtable]$IdMap = @{})
+    $txt = ''
+    foreach ($au in @($Units | Where-Object { $_ -and $_.id })) {
+        $aid = [string]$au.id; if ($IdMap.ContainsKey($aid)) { $aid = $IdMap[$aid] }
+        try { [void](Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri "/directory/administrativeUnits/$aid/members/`$ref" -Body @{ '@odata.id' = "https://graph.microsoft.com/v1.0/directoryObjects/$ObjectId" } -Write -Beta); $txt += "; added back to the restricted administrative unit '$($au.name)'" }
+        catch { $txt += "; could NOT be added back to the restricted administrative unit '$($au.name)': $(Get-AsoErrText $_)" }
+    }
+    $txt
+}
+function Get-AsoRmauKind([string]$Uri) { if ($Uri -eq '/users') { 'users' } elseif ($Uri -eq '/groups') { 'groups' } else { '' } }
 
 function Get-AsoRestorePoints($Tenant) {
     Get-ChildItem (Get-AsoBackupDir $Tenant) -Filter 'restorepoint-*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | ForEach-Object {
@@ -969,7 +985,7 @@ function Undo-AsoCloneApply {
         try {
             if (& $isDone $u) { $o.Outcome = 'Skipped'; $o.Detail = 'Already undone earlier.' }
             elseif ($WhatIf) { $o.Outcome = 'WhatIf' } else {
-                if ($u.PSObject.Properties['transport'] -and [string]$u.transport -in 'exo', 'mde', 'gx') { $o.Outcome = Undo-AsoExtEntry -Tenant $Tenant -Entry $u -Kind updated; & $markDone $u; $out.Add([pscustomobject]$o); continue }
+                if ($u.PSObject.Properties['transport'] -and [string]$u.transport -in 'exo', 'mde', 'gx') { $script:AsoUndoNote = ''; $o.Outcome = Undo-AsoExtEntry -Tenant $Tenant -Entry $u -Kind updated; if ($script:AsoUndoNote) { $o.Detail = $script:AsoUndoNote }; & $markDone $u; $out.Add([pscustomobject]$o); continue }
                 $body = $u.prior | ConvertTo-Json -Depth 40 | ConvertFrom-Json -AsHashtable
                 $ut = Get-AsoCloneType ([string]$u.type)
                 # notification template language texts: written one by one after the template (older restore points still carry them inside the prior value)
@@ -977,6 +993,13 @@ function Undo-AsoCloneApply {
                 if ($ut -and ($ut.GroupPolicy -or $ut.TargetApps -or $ut.Id -eq 'AuthStrength' -or $ut.UpdateStrip -or $ut.KeepId)) { Invoke-AsoCloneWrite -Tenant $Tenant -Type $ut -Method $(if ($ut.GroupPolicy) { 'PATCH' } else { [string]$u.method }) -Path ([string]$u.path) -Body $body }
                 else { [void](Invoke-AsoGraph -Tenant $Tenant -Method $u.method -Uri $u.path -Body $body -Write -Beta:([bool]$u.beta)) }
                 $o.Outcome = 'Reverted'
+                # what was empty before the change is cleared again in its own call: a refusal never hides that the saved values are back
+                $pu = @(); if ($u.PSObject.Properties['priorUnset']) { $pu = @($u.priorUnset | Where-Object { $_ } | ForEach-Object { [string]$_ }) }
+                if ($pu.Count -and [string]$u.method -eq 'PATCH') {
+                    $nb = @{}; foreach ($k in $pu) { $nb[$k] = $null }
+                    try { [void](Invoke-AsoGraph -Tenant $Tenant -Method PATCH -Uri $u.path -Body $nb -Write -Beta:([bool]$u.beta)) }
+                    catch { $o.Outcome = 'Partial'; $o.Detail = "The saved values are back, but these were empty before and could not be cleared again: $($pu -join ', ') ($(Get-AsoErrText $_)). Clear them in the portal." }
+                }
                 if ($loc) { $lf = @(Set-AsoLocalizedMessages -Tenant $Tenant -Path ([string]$u.path) -Messages $loc -Beta:([bool]$u.beta)); if ($lf.Count) { $o.Outcome = 'Failed'; $o.Detail = "The template was reverted, but $($lf.Count) language text(s) were not: $($lf -join ' | ')"; $out.Add([pscustomobject]$o); continue } }
                 & $markDone $u
             }
@@ -989,9 +1012,9 @@ function Undo-AsoCloneApply {
         $o = [ordered]@{ Action = 'Delete created'; Type = $c.type; Name = $c.name; Outcome = ''; Detail = '' }
         try {
             if (& $isDone $c) { $o.Outcome = 'Skipped'; $o.Detail = 'Already undone earlier.' }
-            elseif ($WhatIf) { $o.Outcome = 'WhatIf'; if ([string]$c.uri -eq '/users') { $o.Detail = Remove-AsoUserFromRestrictedUnits -Tenant $Tenant -UserId ([string]$c.id) -WhatIf } }
+            elseif ($WhatIf) { $o.Outcome = 'WhatIf'; $rk = Get-AsoRmauKind ([string]$c.uri); if ($rk) { $o.Detail = Remove-AsoFromRestrictedUnits -Tenant $Tenant -Id ([string]$c.id) -Kind $rk -WhatIf } }
             elseif ($c.PSObject.Properties['transport'] -and [string]$c.transport -in 'exo', 'mde', 'gx') { $o.Outcome = Undo-AsoExtEntry -Tenant $Tenant -Entry $c -Kind created; & $markDone $c } else {
-                $pre = ''; if ([string]$c.uri -eq '/users') { $pre = Remove-AsoUserFromRestrictedUnits -Tenant $Tenant -UserId ([string]$c.id) }
+                $pre = ''; $rk = Get-AsoRmauKind ([string]$c.uri); if ($rk) { $pre = Remove-AsoFromRestrictedUnits -Tenant $Tenant -Id ([string]$c.id) -Kind $rk }
                 try { [void](Invoke-AsoGraph -Tenant $Tenant -Method DELETE -Uri "$($c.uri)/$($c.id)" -Write -Beta:([bool]$c.beta)); $o.Outcome = 'Deleted'; if ($pre) { $o.Detail = $pre }; & $markDone $c }
                 catch {
                     $em = [string]$_.Exception.Message
@@ -1005,9 +1028,9 @@ function Undo-AsoCloneApply {
         $out.Add([pscustomobject]$o)
     }
     # deleted items come back in dependency order: groups, locations, strengths and contexts first, Conditional Access policies last - with the new ids of what was recreated filled in
-    $undoRank = { param($x) switch ([string]$x.type) { 'Group' { 0 } 'NamedLocation' { 1 } 'AuthenticationStrength' { 1 } 'AuthenticationContext' { 1 } 'ConditionalAccessPolicy' { 3 } default { 2 } } }
+    $undoRank = { param($x) switch ([string]$x.type) { 'AdministrativeUnit' { -1 } 'Group' { 0 } 'NamedLocation' { 1 } 'AuthenticationStrength' { 1 } 'AuthenticationContext' { 1 } 'ConditionalAccessPolicy' { 3 } default { 2 } } }
     $n1 = 0; $delOrdered = @($rp.deleted | Where-Object { $_ } | ForEach-Object { [pscustomobject]@{ X = $_; K = (& $undoRank $_); I = ($n1++) } } | Sort-Object K, I | ForEach-Object { $_.X })
-    $idMap = @{}; $notBack = @{}   # old id -> new id of recreated objects; old id -> name of objects that did not come back
+    $idMap = @{}; $notBack = @{}; $auBack = New-Object System.Collections.Generic.List[object]   # old id -> new id of recreated objects; old id -> name of objects that did not come back
     foreach ($x in $delOrdered) { if ($x.PSObject.Properties['newId'] -and $x.newId -and $x.id) { $idMap[[string]$x.id] = [string]$x.newId } }
     foreach ($dl in $delOrdered) {
         $o = [ordered]@{ Action = 'Restore deleted'; Type = $dl.type; Name = $dl.name; Outcome = ''; Detail = '' }
@@ -1022,10 +1045,7 @@ function Undo-AsoCloneApply {
                 $sk = @(Set-AsoExoObject -Tenant $Tenant -Def $xd -Name ([string]$dl.name) -Props $b -Create:(-not $part)); $o.Outcome = 'Created'; $o.Detail = "$(if ($part) { 'Rule recreated, policy updated' } else { "Recreated$(if ($xd.RuleNoun) { ' with its rule' })" })$(if ($sk.Count) { '. Not available in this tenant (left out): ' + ($sk -join ', ') })"; & $markDone $dl }
             elseif ([string]$dl.restore -eq 'bin') {
                 [void](Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri "/directory/deletedItems/$($dl.id)/restore" -Body @{} -Write); $o.Outcome = 'Created'; $o.Detail = 'Restored from the Entra recycle bin (kept for 30 days)'; & $markDone $dl
-                foreach ($au in @($dl.units | Where-Object { $_ -and $_.id })) {
-                    try { [void](Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri "/directory/administrativeUnits/$($au.id)/members/`$ref" -Body @{ '@odata.id' = "https://graph.microsoft.com/v1.0/directoryObjects/$($dl.id)" } -Write -Beta); $o.Detail += "; added back to the restricted administrative unit '$($au.name)'" }
-                    catch { $o.Detail += "; could NOT be added back to the restricted administrative unit '$($au.name)': $(Get-AsoErrText $_)" }
-                }
+                $o.Detail += (Add-AsoBackToUnits -Tenant $Tenant -Units $dl.units -ObjectId ([string]$dl.id) -IdMap $idMap)
             } elseif ([string]$dl.type -eq 'AuthenticationContext') {
                 # contexts c1..c99 cannot be POSTed: the same id is made available again with PATCH (as when a backup creates one)
                 $body = $dl.body | ConvertTo-Json -Depth 40 | ConvertFrom-Json -AsHashtable; $cid = [string]$dl.id; if (-not $cid) { throw 'The authentication context has no id (c1 - c99).' }
@@ -1041,11 +1061,20 @@ function Undo-AsoCloneApply {
                 if ([string]$dl.type -eq 'ConditionalAccessPolicy' -and [string]$body['state'] -eq 'enabled') { $body['state'] = 'disabled'; $wasOn = $true }
                 $nw = Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri ([string]$dl.create) -Body $body -Write -Beta:([bool]$dl.beta)
                 if ($nw -and $nw.id -and $dl.id -and [string]$nw.id -ne [string]$dl.id) { $idMap[[string]$dl.id] = [string]$nw.id; $dl | Add-Member -NotePropertyName newId -NotePropertyValue ([string]$nw.id) -Force }   # kept in the restore point: a later Undo run still knows the new id
-                $o.Outcome = 'Created'; $o.Detail = $(if ([string]$dl.type -eq 'ConditionalAccessPolicy') { "Recreated from the saved copy (new object id)$(if ($wasOn) { '. It was On when it was deleted - it is recreated OFF: check it and switch it on yourself.' })" } else { 'Recreated from the saved copy (new object id; assignments and members are not restored)' }); & $markDone $dl
+                $o.Outcome = 'Created'; $o.Detail = $(if ([string]$dl.type -eq 'ConditionalAccessPolicy') { "Recreated from the saved copy (new object id)$(if ($wasOn) { '. It was On when it was deleted - it is recreated OFF: check it and switch it on yourself.' })" } elseif ([string]$dl.type -eq 'AdministrativeUnit') { 'Recreated from the saved copy (new object id; role assignments scoped to the unit are not restored)' } else { 'Recreated from the saved copy (new object id; assignments and members are not restored)' }); & $markDone $dl
+                if ($nw -and $nw.id) { $o.Detail += (Add-AsoBackToUnits -Tenant $Tenant -Units $dl.units -ObjectId ([string]$nw.id) -IdMap $idMap) }
+                if ([string]$dl.type -eq 'AdministrativeUnit' -and $nw -and $nw.id -and @($dl.members | Where-Object { $_ }).Count) { $auBack.Add(@{ Row = $o; Id = [string]$nw.id; Members = @($dl.members | Where-Object { $_ } | ForEach-Object { [string]$_ }) }) }
             }
         } catch { $o.Outcome = 'Failed'; $o.Detail = Get-AsoErrText $_; if ($dl.id -and [string]$dl.type -in 'Group', 'NamedLocation', 'AuthenticationStrength', 'AuthenticationContext') { $notBack[[string]$dl.id] = "$($dl.type) '$($dl.name)'" } }
-        $out.Add([pscustomobject]$o)
+        $out.Add($o)
     }
+    # members of a recreated administrative unit go back last, when the users and groups of this run exist again (recreated objects under their new id)
+    foreach ($ab in $auBack) {
+        $okN = 0; $bad = 0
+        foreach ($m in $ab.Members) { $mid = $(if ($idMap.ContainsKey($m)) { $idMap[$m] } else { $m }); try { [void](Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri "/directory/administrativeUnits/$($ab.Id)/members/`$ref" -Body @{ '@odata.id' = "https://graph.microsoft.com/v1.0/directoryObjects/$mid" } -Write -Beta); $okN++ } catch { $bad++ } }
+        $ab.Row.Detail += "; $okN member(s) added back$(if ($bad) { ", $bad could NOT be added back (deleted, or not allowed) - check the unit in Entra" })"; if ($bad -and $ab.Row.Outcome -eq 'Created') { $ab.Row.Outcome = 'Partial' }
+    }
+    $out = [System.Collections.Generic.List[object]]@($out | ForEach-Object { if ($_ -is [System.Collections.IDictionary]) { [pscustomobject]$_ } else { $_ } })
     if (-not $WhatIf) {
         if (@($out | Where-Object Outcome -eq 'Failed').Count -eq 0 -and -not $stillUsed) { $rp | Add-Member -NotePropertyName undoneUtc -NotePropertyValue (Get-Date).ToUniversalTime().ToString('o') -Force; $script:AsoRpDirty = $true }
         if ($script:AsoRpDirty) { Save-AsoJson -Object $rp -Path $RestorePointFile -Depth 40 }

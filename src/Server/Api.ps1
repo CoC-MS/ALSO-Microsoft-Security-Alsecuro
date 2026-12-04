@@ -522,7 +522,7 @@ function Invoke-AsoApi {
         'POST pkg/import' { return Api-PkgImport $Body }
         'GET history' { return Api-History }
         'POST history/undo' { return Api-HistoryUndo $Body }
-        'GET applylog' { $src = $script:LastApply; $jid = [string]$Query['job']; if ($jid -and $script:ApplyById.Contains($jid)) { $src = $script:ApplyById[$jid] }; return @{ ok = $true; rows = @($src | ForEach-Object { [pscustomobject]@{ tenant = $_.Tenant; type = $_.Type; name = $_.Name; outcome = $_.Outcome; detail = $_.Detail; portal = $(if ($_.Outcome -in 'Created', 'Updated') { Get-AsoPortalUrl $_.TenantId $_.Type $_.Id } else { '' }) } }) } }
+        'GET applylog' { $src = $script:LastApply; $jid = [string]$Query['job']; if ($jid -and $script:ApplyById.Contains($jid)) { $src = $script:ApplyById[$jid] }; return @{ ok = $true; rows = @($src | ForEach-Object { [pscustomobject]@{ tenant = $_.Tenant; type = $_.Type; name = $_.Name; outcome = $_.Outcome; detail = $_.Detail; n = $(if ($_.PSObject.Properties['N']) { $_.N } else { $null }); portal = $(if ($_.Outcome -in 'Created', 'Updated') { Get-AsoPortalUrl $_.TenantId $_.Type $_.Id } else { '' }) } }) } }
         'POST docs/build' { return Api-DocsBuild $Body }
         'GET docs' { return Api-DocsList }
         'GET apps' { return @{ ok = $true; status = (Get-AsoAppStatus) } }
@@ -574,6 +574,7 @@ function Invoke-AsoApi {
         'GET purview/rows' { return Api-PurviewRows $Query }
         'GET purview/licences' { return @{ ok = $true; rows = @(@(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' }) | ForEach-Object { Get-AsoCustomer $_ } | Where-Object { $_ } | ForEach-Object { Get-AsoPurviewLicence $_ }) } }
         'POST purview/remove' { return Api-PurviewRemove $Body }
+        'POST purview/undone' { return Api-PurviewUndone $Body }
         'GET purview/result' { return Api-PurviewResult $Query }
         'POST tenant/inventory' { return Api-TenantInventory $Body }
         'GET tenant/policies' { $sec = [string]$Query['section']; return @{ ok = $true; rows = @($script:InvUi | Where-Object { -not $sec -or $_.section -eq $sec }); errors = @($script:InvErr[$sec]); info = @($script:InvInfo[$sec]) } }
@@ -581,6 +582,7 @@ function Invoke-AsoApi {
         'GET categories' { return @{ ok = $true; categories = @((Get-AsoCategoryConfig).categories) } }
         'GET breakglass' { return Api-BreakGlassState $Query }
         'POST breakglass/setup' { return Api-BreakGlassSetup $Body }
+        'POST breakglass/groups' { return Api-BreakGlassGroups $Body }
         'GET breakglass/credentials' { $c = @($script:BgCreds); $script:BgCreds = @(); return @{ ok = $true; rows = $c } }
         'POST pkg/stop' {
             # the Stop of ONE run (its job id); without an id every running apply stops - a Stop is never lost because another apply started
@@ -1194,13 +1196,14 @@ function Api-TSettingsApply($Body) {
     if (-not $choices.Count -and -not $pim) { return New-AsoErr 'Tick at least one setting.' }
     $dry = [bool]$Body.dry
     if (-not $dry) { $wt = @(Get-AsoTSettingRegistry | Where-Object { $choices.ContainsKey([string]$_.id) } | ForEach-Object { if ($_.exoCreate) { [string]$_.exoCreate } elseif ($_.exo) { [string]$_.exo } else { Get-AsoWriteTypeForPath ([string]$_.path) } }); if ($pim) { $wt += 'PimPolicy' }; $nw = New-AsoNeedWriteFor $t $wt; if ($nw) { return $nw }
-        if (-not $Body.confirmed) { return New-AsoNeedConfirm "Change $($choices.Count + $(if ($pim) { 1 } else { 0 })) tenant-wide setting(s) in $($t.Count) customer(s)? The previous values are saved so you can undo." } }
+        if (-not $Body.confirmed) { return New-AsoNeedConfirm "Change $($choices.Count) tenant-wide setting(s)$(if ($pim) { " and the PIM activation rule of $(@($pim.roles).Count) role(s)" }) in $($t.Count) customer(s)? The previous values are saved so you can undo." } }
     [void](Add-AsoWebJob -Name $(if ($dry) { 'Tenant settings preview' } else { 'Apply tenant settings' }) -Arguments @{ Tenants = @($t); Choices = $choices; Dry = $dry; Pim = $pim } -Script {
             $reg = Get-AsoTSettingRegistry
             foreach ($t in @($AsoArgs.Tenants)) {
                 if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
                 $rp = [ordered]@{ schema = 'alsecuro.restore-point/1'; tenantId = $t.TenantId; tenantName = $t.DisplayName; createdUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); snapshot = 'Tenant-wide settings'; whatIf = [bool]$AsoArgs.Dry; created = @(); updated = @() }
                 $cache = @{}
+                try {   # the restore point is saved even when a setting throws half-way: what was changed up to then can still be undone
                 foreach ($s in $reg) {
                     if (-not $AsoArgs.Choices.ContainsKey([string]$s.id)) { continue }
                     $o = [ordered]@{ Type = 'TenantSetting'; Name = "$(if ($s.portal) { $s.portal } else { $s.title }): $($s.options.($AsoArgs.Choices[[string]$s.id]).label)"; Action = $(if ($s.exoCreate) { '' } elseif ($s.exo) { "Set-$((Get-AsoCloneType ([string]$s.exo)).Noun) $(@($s.options.($AsoArgs.Choices[[string]$s.id]).body.PSObject.Properties | ForEach-Object { "-$($_.Name) `$$($_.Value)" }) -join ' ')" } else { "$(if ($s.method -eq 'PUT') { 'PUT' } else { 'PATCH' }) $(([string]$s.path).Replace('{tenantId}', [string]$t.TenantId))" }); Outcome = ''; Detail = ''; Tenant = $t.DisplayName; TenantId = $t.TenantId; Id = '' }
@@ -1293,7 +1296,7 @@ function Api-TSettingsApply($Body) {
                         Set-AsoPimAuthContext -Tenant $t -RoleName $role.name -RoleId $role.id -ContextId $cid -ContextName ([string]$cx.name) -Dry:([bool]$AsoArgs.Dry) -Rp $rp
                     }
                 }
-                if (-not $AsoArgs.Dry -and ($rp.updated.Count -or $rp.created.Count)) { $f = New-AsoRestorePointPath $t; Save-AsoJson -Object $rp -Path $f -Depth 20 }   # Safe Links / Safe Attachments that were only created need a restore point too
+                } finally { if (-not $AsoArgs.Dry -and ($rp.updated.Count -or $rp.created.Count)) { $f = New-AsoRestorePointPath $t; Save-AsoJson -Object $rp -Path $f -Depth 20 } }   # Safe Links / Safe Attachments that were only created need a restore point too
             }
             Stop-AsoDemo } -OnDone { param($s) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); Format-AsoOutcomeSummary @($s.Output) 'Settings:' })
     @{ ok = $true }
@@ -1418,8 +1421,10 @@ function Api-MdeImport($Body) {
                     $res = @($r.Results); $cnt = @{}; foreach ($x in $res) { $cnt[[string]$x.Outcome] = 1 + [int]$cnt[[string]$x.Outcome] }
                     $sum = @(foreach ($k in 'Created', 'Updated', 'WhatIf', 'Unchanged', 'Failed') { if ($cnt[$k]) { "$($cnt[$k]) $(@{ Created = 'created'; Updated = 'updated'; WhatIf = 'to create / update'; Unchanged = 'already there'; Failed = 'failed' }[$k])" } }) -join ', '
                     $wouldNew = @($res | Where-Object { $_.Outcome -eq 'WhatIf' -and $_.Detail -eq 'Would create' }).Count; $wouldUpd = @($res | Where-Object { $_.Outcome -eq 'WhatIf' -and $_.Detail -ne 'Would create' }).Count
-                    $oc = if ($cnt['Failed'] -and -not ($cnt['Created'] -or $cnt['Updated'])) { 'Failed' } elseif ($AsoArgs.Dry) { 'WhatIf' } elseif ($cnt['Created'] -or $cnt['Updated']) { 'Created' } else { 'Unchanged' }
-                    [pscustomobject]@{ Type = 'MdeIndicators'; Name = "$(@($AsoArgs.Ind).Count) indicator(s)"; Action = 'POST /api/indicators/import'; Outcome = $oc; Detail = $(if ($AsoArgs.Dry) { "Would create $wouldNew, update $wouldUpd; $($cnt['Unchanged'] + 0) already there with the same settings" } else { $sum }); Tenant = $t.DisplayName; TenantId = $t.TenantId; Id = '' }
+                    $oc = if ($cnt['Failed'] -and -not ($cnt['Created'] -or $cnt['Updated'])) { 'Failed' } elseif ($AsoArgs.Dry) { $(if ($wouldNew + $wouldUpd) { 'WhatIf' } else { 'Unchanged' }) } elseif ($cnt['Created']) { 'Created' } elseif ($cnt['Updated']) { 'Updated' } else { 'Unchanged' }
+                    # N = the real numbers of this customer: the app counts these, not the summary row itself (failed indicators have their own rows below)
+                    $nums = @{ would = ($wouldNew + $wouldUpd); done = ([int]$cnt['Created'] + [int]$cnt['Updated']); same = [int]$cnt['Unchanged'] }
+                    [pscustomobject]@{ Type = 'MdeIndicators'; Name = "$(@($AsoArgs.Ind).Count) indicator(s)"; Action = 'POST /api/indicators/import'; Outcome = $oc; Detail = $(if ($AsoArgs.Dry) { "Would create $wouldNew, update $wouldUpd; $($cnt['Unchanged'] + 0) already there with the same settings" } else { $sum }); Tenant = $t.DisplayName; TenantId = $t.TenantId; Id = ''; N = $nums }
                     foreach ($x in @($res | Where-Object { $_.Outcome -eq 'Failed' } | Select-Object -First 50)) { $x }
                     foreach ($x in @($res | Where-Object { $_.Outcome -eq 'WhatIf' -and $_.Detail -ne 'Would create' } | Select-Object -First 50)) { $x }
                 } catch {
@@ -1694,6 +1699,20 @@ function Get-AsoPurviewObjectName([string]$Area, [string]$Name) {
         'Financial and national ID data' = 'BP-ALSO-DLP-Rule-Financial-and-ID'; 'Mail 7 years' = 'BP-ALSO-Retention-Mail-7y'; 'Mail 7 years - keep' = 'BP-ALSO-Retention-Mail-7y-Rule' }
     if ($map.ContainsKey($Name)) { return $map[$Name] }; $Name
 }
+function Add-AsoPurviewUndoRecord([string]$TenantId, [string[]]$Removed = @(), [string[]]$Failed = @()) {
+    # Undo of a Purview baseline: remembered next to the deployments (purview-deploys.json), so the Undo page shows the row as undone and a later deployment as active again
+    $rec = Join-Path (Get-AsoTenantDir $TenantId) 'purview-deploys.json'; if (-not (Test-Path -LiteralPath $rec)) { return }
+    try {
+        $known = @(Get-Content -LiteralPath $rec -Raw | ConvertFrom-Json)
+        $known = @($known) + [pscustomobject]@{ log = "undo-$((Get-Date).Ticks)"; whenUtc = (Get-Date).ToUniversalTime().ToString('o'); undo = $true; created = @(); objects = @(); removed = @($Removed); failed = @($Failed) }
+        Save-AsoJson -Object $known -Path $rec -Depth 4
+    } catch { Write-AsoLog "Purview undo record for $TenantId could not be saved: $($_.Exception.Message)" 'WARN' }
+}
+function Api-PurviewUndone($Body) {
+    # the Undo window found nothing left of what ALSecuro created: the deployment is marked as undone (nothing is changed in the tenant)
+    $c = Get-AsoCustomer ([string]$Body.tenantId); if (-not $c) { return New-AsoErr 'Unknown customer.' }
+    Add-AsoPurviewUndoRecord ([string]$c.TenantId); @{ ok = $true }
+}
 function Api-PurviewDeployments {
     # Undo: every customer the ALSO Purview baseline was deployed to (a real run that created something). Taken from the run logs and kept in the
     # customer's folder (purview-deploys.json), so the record survives the log clean-up. Undo removes only the objects a run really created (their names are recorded) - never other objects that carry the ALSO tag.
@@ -1707,11 +1726,15 @@ function Api-PurviewDeployments {
                 if ($names.Count) { $new += [pscustomobject]@{ log = $f.Name; whenUtc = $f.LastWriteTimeUtc.ToString('o'); created = $names; objects = $objs } }
             }
             if ($new.Count) { $known = @($known) + $new; try { Save-AsoJson -Object $known -Path $rec -Depth 4 } catch { } }
+            # undo records sit in the same file: a deployment counts as undone when the newest undo is newer than the newest deployment
+            $undos = @($known | Where-Object { $_.PSObject.Properties['undo'] -and $_.undo } | Sort-Object { [string]$_.whenUtc } -Descending); $known = @($known | Where-Object { -not ($_.PSObject.Properties['undo'] -and $_.undo) })
             if (-not $known.Count) { continue }
-            $last = @($known | Sort-Object { [string]$_.whenUtc } -Descending)[0]; $all = @($known | ForEach-Object { @($_.created) } | Select-Object -Unique)
+            $last = @($known | Sort-Object { [string]$_.whenUtc } -Descending)[0]
+            $status = 'Active'; if ($undos.Count -and [datetime]$undos[0].whenUtc -gt [datetime]$last.whenUtc) { $status = $(if (@($undos[0].failed | Where-Object { $_ }).Count) { 'Partly undone' } else { 'Undone' }) }
+            $all = @($known | ForEach-Object { @($_.created) } | Select-Object -Unique)
             # the real object names ALSecuro created (records written before 1.1.29 only have the display names - mapped to the fixed ALSO object names)
             $objs = @($known | ForEach-Object { $k = $_; if ($k.objects) { @($k.objects) } else { @($k.created) | ForEach-Object { Get-AsoPurviewObjectName '' ([string]$_) } } } | Where-Object { $_ } | Select-Object -Unique)
-            [pscustomobject]@{ id = [string]$c.TenantId; tenantId = [string]$c.TenantId; tenant = $c.DisplayName; whenUtc = [string]$last.whenUtc; when = ([datetime]$last.whenUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm'); createdN = $all.Count
+            [pscustomobject]@{ id = [string]$c.TenantId; tenantId = [string]$c.TenantId; tenant = $c.DisplayName; whenUtc = [string]$last.whenUtc; when = ([datetime]$last.whenUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm'); createdN = $all.Count; status = $status
                 objects = $objs; what = 'Purview baseline - removes only what ALSecuro created'; items = (@($all | Select-Object -First 8) -join '; ') + $(if ($all.Count -gt 8) { "; ... +$($all.Count - 8) more" } else { '' }) }
         })
     @{ ok = $true; rows = $rows }
@@ -1878,6 +1901,22 @@ function Api-Backup($Body) {
 }
 
 $script:BgCreds = @()
+function Api-BreakGlassGroups($Body) {
+    # the customer's own break-glass group: security groups whose name contains the text, per customer (read only, in the background)
+    $cs = @(Get-AsoTenantsFromBody $Body); if (-not $cs.Count) { return New-AsoErr 'Select customers first.' }
+    $q = ([string]$Body.q).Trim(); if ($q.Length -lt 2) { return New-AsoErr 'Type at least 2 characters of the group name.' }
+    if ($q.Length -gt 120 -or $q -match '[\x00-\x1f]') { return New-AsoErr 'The group name is not valid.' }
+    $signed = @{}; foreach ($c in $cs) { $signed[[string]$c.TenantId] = ($c.Source -eq 'Demo' -or (Test-AsoSignedIn -Tenant $c)) }
+    Start-AsoAsync 'Group search' {
+        foreach ($c in @($AsoArgs.Tenants)) {
+            if (-not $AsoArgs.Signed[[string]$c.TenantId]) { [pscustomobject]@{ tenantId = $c.TenantId; tenant = $c.DisplayName; groups = @(); error = 'not signed in' }; continue }
+            if ($c.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $c; $script:AsoCurrentTenantId = $c.TenantId } else { Stop-AsoDemo }
+            try { [pscustomobject]@{ tenantId = $c.TenantId; tenant = $c.DisplayName; groups = @(Find-AsoSecurityGroups -Tenant $c -Text ([string]$AsoArgs.Q)); error = '' } }
+            catch { [pscustomobject]@{ tenantId = $c.TenantId; tenant = $c.DisplayName; groups = @(); error = (Get-AsoErrText $_) } }
+        }
+        Stop-AsoDemo
+    } @{ Tenants = $cs; Signed = $signed; Q = $q }
+}
 function Api-BreakGlassState($Query) {
     # one Graph read per customer: runs in the background (never on the server thread), the app polls GET async
     $ids = @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' })
@@ -1955,6 +1994,7 @@ function Api-TenantInventory($Body) {
                         $mod = [string]$(if ($i.lastModifiedDateTime) { $i.lastModifiedDateTime } elseif ($i.modifiedDateTime) { $i.modifiedDateTime } elseif ($i.lastSyncDateTime) { $i.lastSyncDateTime } elseif ($i.approximateLastSignInDateTime) { $i.approximateLastSignInDateTime } else { $i.createdDateTime })
                         $info = switch ([string]$d.id) {
                             'User' { "$(if ($i.accountEnabled) { 'enabled' } else { 'disabled' }), $($i.userType)" }
+                            'AdministrativeUnit' { "$(if ($i.isMemberManagementRestricted) { 'Restricted management' } else { 'Not restricted' })$(if ($i.membershipRule) { ', dynamic' })" }
                             'Group' { if (@($i.groupTypes) -contains 'Unified') { 'Microsoft 365 group' } elseif ($i.securityEnabled) { 'Security group' + $(if ($i.membershipRule) { ' (dynamic)' } else { '' }) } else { 'Distribution / other' } }
                             'Device' { [string]$i.operatingSystem } 'ManagedDevice' { "$($i.operatingSystem) - $($i.userPrincipalName)" }
                             default { '' } }
@@ -1985,10 +2025,11 @@ function Api-TenantDelete($Body) {
     $nUsers = @($rows | Where-Object { $_.Type -in 'User', 'Group' }).Count; $bgRx = '^(ALSO-CA-BreakGlass|' + [regex]::Escape((Get-AsoBgPrefix)) + ')'; $nBg = @($rows | Where-Object { [string]$_.Name -match $bgRx }).Count
     if (-not $dry) {
         $nw = New-AsoNeedWriteFor $tenants @($rows | ForEach-Object { [string]$_.Type } | Select-Object -Unique) -SessionOnly:([bool]$Body.writeChecked); if ($nw) { return $nw }
-        if (-not (Test-AsoConfirmed $Body 'DELETE')) { return New-AsoNeedConfirm -Typed 'DELETE' ("DELETE $($rows.Count) item(s) from $($tenants.Count) customer tenant(s)? A copy is saved so Undo can restore them where Microsoft allows it (users and Microsoft 365 groups come back from the recycle bin; policies are recreated without assignments, Conditional Access policies switched OFF; devices and apps cannot be restored)." + $(if ($nUsers) { " This includes users / groups: members and access are lost for security groups." }) + $(if ($nBg) { " WARNING: this includes break-glass (emergency access) accounts or their group." })) }
+        if (-not (Test-AsoConfirmed $Body 'DELETE')) { return New-AsoNeedConfirm -Typed 'DELETE' ("DELETE $($rows.Count) item(s) from $($tenants.Count) customer tenant(s)? A copy is saved so Undo can restore them where Microsoft allows it (users and Microsoft 365 groups come back from the recycle bin; policies are recreated without assignments, Conditional Access policies switched OFF; devices and apps cannot be restored)." + $(if ($nUsers) { " This includes users / groups: members and access are lost for security groups." }) + $(if (@($rows | Where-Object { $_.Type -eq 'AdministrativeUnit' }).Count) { " Administrative units are deleted first; a restricted unit no longer protects its members, and role assignments scoped to it are lost." }) + $(if ($nBg) { " WARNING: this includes break-glass (emergency access) accounts or their group." })) }
     }
     # Conditional Access policies go first, then what they use (strengths, locations, contexts, groups): Microsoft refuses to delete an object a policy still references
-    $delRank = { param($r) switch ([string]$r.Type) { 'ConditionalAccessPolicy' { 0 } 'AuthenticationStrength' { 2 } 'NamedLocation' { 2 } 'AuthenticationContext' { 2 } 'Group' { 3 } default { 1 } } }
+    # restricted administrative units go before the accounts and groups in them (Entra refuses to delete those while they are in a restricted unit)
+    $delRank = { param($r) switch ([string]$r.Type) { 'ConditionalAccessPolicy' { 0 } 'AdministrativeUnit' { 1 } 'AuthenticationStrength' { 3 } 'NamedLocation' { 3 } 'AuthenticationContext' { 3 } 'Group' { 4 } default { 2 } } }
     $payload = @($rows | Group-Object TenantId | ForEach-Object { $n0 = 0; @{ Tenant = (Get-AsoCustomer $_.Name); Rows = @($_.Group | ForEach-Object { [pscustomobject]@{ R = $_; K = (& $delRank $_); I = ($n0++) } } | Sort-Object K, I | ForEach-Object { $_.R }) } })
     [void](Add-AsoWebJob -Name $(if ($dry) { 'Delete preview' } else { 'Delete policies' }) -Arguments @{ Groups = $payload; Dry = $dry } -Script {
             Reset-AsoDeleteGuard   # signed-in account and Global Administrators are read fresh for every run
@@ -2040,7 +2081,7 @@ function Api-TenantDelete($Body) {
                             [pscustomobject]$o; continue
                         }
                         try {
-                            if ($AsoArgs.Dry) { $o.Outcome = 'WhatIf'; $o.Detail = 'Would delete'; if ($base -eq '/users') { $rm = Remove-AsoUserFromRestrictedUnits -Tenant $t -UserId ([string]$r.CurrentId) -WhatIf; if ($rm) { $o.Detail = "Would delete. $rm" } } }
+                            if ($AsoArgs.Dry) { $o.Outcome = 'WhatIf'; $o.Detail = 'Would delete'; $rk = Get-AsoRmauKind $base; if ($rk) { $rm = Remove-AsoFromRestrictedUnits -Tenant $t -Id ([string]$r.CurrentId) -Kind $rk -WhatIf; if ($rm) { $o.Detail = "Would delete. $rm" } } }
                             else {
                                 $rest = [string]$r.Restore; if (-not $rest) { $rest = [string]$d.restore }; $body = $null
                                 if ($rest -in 'recreate', 'group') {
@@ -2053,13 +2094,14 @@ function Api-TenantDelete($Body) {
                                     if ($rest -eq 'group') { $keep = 'displayName', 'description', 'mailEnabled', 'mailNickname', 'securityEnabled', 'groupTypes', 'membershipRule', 'membershipRuleProcessingState'; $b2 = [ordered]@{}; foreach ($k in $keep) { if ($body.Contains($k)) { $b2[$k] = $body[$k] } }; if (-not $b2.Contains('mailNickname')) { $b2['mailNickname'] = 'restored-' + [guid]::NewGuid().ToString('N').Substring(0, 10) }; $body = $b2 }
                                 }
                                 $item = [ordered]@{ type = $d.id; name = $r.Name; id = $r.CurrentId; create = [string]$d.create; beta = [bool]$d.beta; restore = $rest; body = $body; units = @() }
-                                $pre = ''; if ($base -eq '/users') { $pre = Remove-AsoUserFromRestrictedUnits -Tenant $t -UserId ([string]$r.CurrentId); $item.units = @($script:AsoRmauRemoved) }
+                                if ([string]$d.id -eq 'AdministrativeUnit') { $item.members = @(Invoke-AsoGraph -Tenant $t -Uri "$base/$($r.CurrentId)/members?`$select=id" | Where-Object { $_ -and $_.id } | ForEach-Object { [string]$_.id }) }   # a failed read stops here: the unit is not deleted without a copy of its member list
+                                $pre = ''; $rk = Get-AsoRmauKind $base; if ($rk) { $pre = Remove-AsoFromRestrictedUnits -Tenant $t -Id ([string]$r.CurrentId) -Kind $rk; $item.units = @($script:AsoRmauRemoved) }
                                 # the restore point is on disk BEFORE the object is deleted (a crash cannot lose the saved copy); a failed delete is taken out again
                                 $rp.deleted += $item; if (-not $rpFile) { $rpFile = New-AsoRestorePointPath $t }; Save-AsoJson -Object $rp -Path $rpFile -Depth 40
                                 try { [void](Invoke-AsoGraph -Tenant $t -Method DELETE -Uri "$base/$($r.CurrentId)" -Write -Beta:([bool]$d.beta)) }
                                 catch {
                                     $err = Get-AsoErrText $_
-                                    foreach ($au in @($item.units)) { try { [void](Invoke-AsoGraph -Tenant $t -Method POST -Uri "/directory/administrativeUnits/$($au.id)/members/`$ref" -Body @{ '@odata.id' = "https://graph.microsoft.com/v1.0/directoryObjects/$($r.CurrentId)" } -Write -Beta) } catch { $err += " The account was taken out of the restricted administrative unit '$($au.name)' and could not be put back: add it again in Entra." } }
+                                    foreach ($au in @($item.units)) { try { [void](Invoke-AsoGraph -Tenant $t -Method POST -Uri "/directory/administrativeUnits/$($au.id)/members/`$ref" -Body @{ '@odata.id' = "https://graph.microsoft.com/v1.0/directoryObjects/$($r.CurrentId)" } -Write -Beta) } catch { $err += " It was taken out of the restricted administrative unit '$($au.name)' and could not be put back: add it again in Entra." } }
                                     $rp.deleted = @($rp.deleted | Where-Object { -not [object]::ReferenceEquals($_, $item) })
                                     if ($rp.deleted.Count) { Save-AsoJson -Object $rp -Path $rpFile -Depth 40 } else { Remove-Item -LiteralPath $rpFile -Force -ErrorAction SilentlyContinue; $rpFile = '' }
                                     throw $err
@@ -2314,6 +2356,7 @@ function Api-PurviewRemove($Body) {
     $queued = 0; $names = @(); $copies = @()
     foreach ($g in $groups) {
         $c = Get-AsoCustomer $g.Name; $script:PurviewStart[$c.TenantId + '|res'] = Get-Date
+        if (-not $script:PurviewResUndo) { $script:PurviewResUndo = @{} }; $script:PurviewResUndo[[string]$c.TenantId] = ([bool]$Body.undo -and -not $what -and $c.Source -ne 'Demo')
         if ($c.Source -eq 'Demo') { if (-not $script:PurviewResSel) { $script:PurviewResSel = @{} }; $script:PurviewResSel[[string]$c.TenantId] = @($g.Group | ForEach-Object { @{ kind = $_.kind; name = $_.name } }); $script:PurviewResWhat = $what; continue }
         try {
             $dir = Get-AsoPurviewDir; $tick = (Get-Date).Ticks; $in = Join-Path $dir "delete-$($c.TenantId)-$tick.json"; $res = Join-Path $dir "result-$($c.TenantId)-$tick.json"   # own files per run: a later preview can never change what a queued removal deletes
@@ -2344,6 +2387,8 @@ function Api-PurviewResult($Query) {
             continue
         }
         foreach ($x in @($r | Where-Object { $_ })) { $rows.Add([pscustomobject]@{ tenant = $c.DisplayName; type = [string]$x.Type; name = [string]$x.Name; outcome = [string]$x.Outcome; detail = [string]$x.Detail }) }
+        # a real Undo run that has finished: recorded once, so the Undo page shows the Purview deployment as undone
+        if ($script:PurviewResUndo -and $script:PurviewResUndo[$id]) { $script:PurviewResUndo[$id] = $false; Add-AsoPurviewUndoRecord $id @($r | Where-Object { $_ -and [string]$_.Outcome -in 'Deleted', 'AlreadyGone', 'Removed' } | ForEach-Object { [string]$_.Name }) @($r | Where-Object { $_ -and [string]$_.Outcome -in 'Failed', 'Partial' } | ForEach-Object { [string]$_.Name }) }
     }
     @{ ok = $true; rows = $rows.ToArray(); pending = $pending; progress = @($progress) }
 }
@@ -2355,7 +2400,8 @@ function Api-ApplyRows($Body, [string]$Kind) {
     if (-not $rows.Count) { return New-AsoErr 'Select Missing / Drifted rows first.' }
     $dry = [bool]$Body.dry; $bg = [string]$Body.bg; if (-not (Test-AsoGuid $bg)) { return New-AsoErr 'Break-glass group id must be a GUID.' }
     $caState = if ($Body.caState -eq 'report') { 'enabledForReportingButNotEnforced' } else { 'disabled' }
-    $bgMap = @{}; foreach ($m in @($Body.bgMap)) { if ($m.tenantId -and (Test-AsoGuid ([string]$m.groupId)) -and $m.groupId) { $bgMap[[string]$m.tenantId] = [string]$m.groupId } }
+    # per customer: the group(s) excluded from new Conditional Access policies (the ALSO break-glass group, or the customer's own - several are allowed)
+    $bgMap = @{}; foreach ($m in @($Body.bgMap)) { if (-not $m -or -not $m.tenantId) { continue }; $gids = @(@($m.groupId) + @($m.groupIds) | Where-Object { $_ } | ForEach-Object { [string]$_ } | Select-Object -Unique); if (@($gids | Where-Object { $_ -notmatch '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' }).Count -or $gids.Count -gt 10) { return New-AsoErr 'The chosen exclusion groups are not valid.' }; if ($gids.Count) { $bgMap[[string]$m.tenantId] = $gids } }
     # one more group to exclude, given by NAME: looked up in each customer (a group id belongs to one tenant, a name works for many customers)
     $xName = ([string]$Body.excludeGroupName).Trim(); if ($xName.Length -gt 256 -or $xName -match '[\x00-\x1f]') { return New-AsoErr 'The group name is not valid.' }
     $sets = if ($Kind -eq 'pkg') { $script:PkgSets } else { $script:CloneSets }
@@ -2395,12 +2441,21 @@ function Api-ApplyRows($Body, [string]$Kind) {
             foreach ($g in @($AsoArgs.Groups)) {
                 $t = $g.Tenant; if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
                 # every exclusion counts: the break-glass group of this customer, a group id (single customer) and the group found by name
-                $ex = @(); if ($AsoArgs.BgMap -and $AsoArgs.BgMap.ContainsKey([string]$t.TenantId)) { $ex += [string]$AsoArgs.BgMap[[string]$t.TenantId] }; if ($AsoArgs.Bg) { $ex += [string]$AsoArgs.Bg }
+                $ex = @(); if ($AsoArgs.Bg) { $ex += [string]$AsoArgs.Bg }
                 $xr = @()
                 $hasCa = @($g.Rows | Where-Object { [string]$_.Type -eq 'ConditionalAccessPolicy' }).Count
+                # a chosen group is read back in THIS customer first: no policy is created with an id that is not a security group here
+                if ($hasCa -and $AsoArgs.BgMap -and $AsoArgs.BgMap.ContainsKey([string]$t.TenantId)) {
+                    $badG = @(); $okNames = @()
+                    foreach ($gid in @($AsoArgs.BgMap[[string]$t.TenantId])) { if ($t.Source -eq 'Demo') { $ex += $gid; continue }; $chk = Test-AsoExcludeGroupId -Tenant $t -Id $gid; if ($chk.Error) { $badG += $chk.Error } else { $ex += $gid; $okNames += $chk.Name } }
+                    if ($badG.Count) {
+                        $caRows = @($g.Rows | Where-Object { [string]$_.Type -eq 'ConditionalAccessPolicy' }); $g.Rows = @($g.Rows | Where-Object { [string]$_.Type -ne 'ConditionalAccessPolicy' })
+                        $xr += @($caRows | ForEach-Object { [pscustomobject]@{ Type = 'ConditionalAccessPolicy'; Name = [string]$_.Name; Action = ''; Outcome = 'Failed'; Detail = "Not created: the group chosen to exclude cannot be used - $($badG -join '; '). Choose the group again."; TenantId = $t.TenantId; Id = '' } })
+                    } elseif ($okNames.Count) { $xr += [pscustomobject]@{ Type = 'Group'; Name = ($okNames -join ', '); Action = ''; Outcome = 'Skipped'; Detail = "Not changed. $(if ($AsoArgs.Dry) { 'Would be excluded' } else { 'Excluded' }) from the new Conditional Access policies of this customer."; TenantId = $t.TenantId; Id = '' } }
+                }
                 if ($AsoArgs.XName -and $hasCa) { $xg = Resolve-AsoExcludeGroup -Tenant $t -Name ([string]$AsoArgs.XName); if ($xg.Id) { $ex += $xg.Id } else { $xr += $xg.Row } }
                 $ex = @($ex | Where-Object { $_ } | Select-Object -Unique)
-                try { $r = Invoke-AsoCloneApply -Tenant $t -Rows $g.Rows -Snapshot $g.Doc -ExcludeGroupIds $ex -PackageCaState $AsoArgs.Ca -IncludeDrifted:([bool]$AsoArgs.Drift) -WhatIf:([bool]$AsoArgs.Dry) -SkipExclusionGroups:([bool]$AsoArgs.SkipGrp) -StopFlag $AsoArgs.Stop -OnProgress { param($m) Send-AsoMessage $m } }
+                try { $r = $(if (-not @($g.Rows).Count) { @() } else { Invoke-AsoCloneApply -Tenant $t -Rows $g.Rows -Snapshot $g.Doc -ExcludeGroupIds $ex -PackageCaState $AsoArgs.Ca -IncludeDrifted:([bool]$AsoArgs.Drift) -WhatIf:([bool]$AsoArgs.Dry) -SkipExclusionGroups:([bool]$AsoArgs.SkipGrp) -StopFlag $AsoArgs.Stop -OnProgress { param($m) Send-AsoMessage $m } }) }
                 catch { $r = @([pscustomobject]@{ Type = 'Deployment'; Name = "All selected items for $($t.DisplayName)"; Action = ''; Outcome = 'Failed'; Detail = "Stopped for this customer: $(Get-AsoErrText $_)"; TenantId = $t.TenantId; Id = '' }) }
                 $r = @($xr) + @($r)
                 foreach ($x in $r) { $x | Add-Member -NotePropertyName Tenant -NotePropertyValue $t.DisplayName -Force; Write-AsoLog "Apply $($t.DisplayName): $($x.Type)/$($x.Name) -> $($x.Outcome) $($x.Detail)" }
