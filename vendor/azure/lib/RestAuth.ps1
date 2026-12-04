@@ -317,6 +317,21 @@ function Resolve-AzSecAuthMethod {
     return 'DeviceCode'
 }
 
+function Get-AzSecRenewedToken {
+    <# ALSECURO PATCH: reads the token for $Resource from the file named in $env:ALSECURO_TOKEN_RENEW_FILE (JSON { arm, graph }; DPAPI text on Windows). '' when there is none or it cannot be read. #>
+    param([Parameter(Mandatory)][ValidateSet('Arm', 'Graph')][string]$Resource)
+    $f = [string]$env:ALSECURO_TOKEN_RENEW_FILE
+    if (-not $f -or -not (Test-Path -LiteralPath $f)) { return '' }
+    try {
+        $raw = ([IO.File]::ReadAllText($f)).Trim()
+        if (-not $raw.StartsWith('{')) { $raw = ConvertFrom-SecureString (ConvertTo-SecureString $raw) -AsPlainText }
+        $o = $raw | ConvertFrom-Json
+        $t = if ($Resource -eq 'Graph') { [string]$o.graph } else { [string]$o.arm }
+        if ($t) { return $t }
+    } catch { }
+    ''
+}
+
 function Request-AzSecToken {
     <# Acquire a fresh token for the session (no cache). Returns @{ Token; Expires } #>
     [CmdletBinding()]
@@ -328,6 +343,10 @@ function Request-AzSecToken {
     $resUri = Get-AzSecResourceUri -Resource $Resource
     switch ($Session.Method) {
         'AccessToken' {
+            # ALSECURO PATCH (see ../ALSECURO-PATCHES.md): a caller that keeps a renewal file fresh hands over a newer token for long runs.
+            # Without the environment variable nothing changes.
+            $renewed = Get-AzSecRenewedToken -Resource $Resource
+            if ($renewed) { $Session.StaticTokens[$Resource] = $renewed }
             $static = $Session.StaticTokens[$Resource]
             if ([string]::IsNullOrWhiteSpace($static)) {
                 throw "No $Resource access token was supplied (-$(if ($Resource -eq 'Graph') { 'GraphAccessToken' } else { 'AccessToken' }))."
@@ -545,7 +564,7 @@ function Invoke-ArmHttp {
         } else {
             $resp = Invoke-RestHttp -Method $Method -Uri $uri -Headers $headers
         }
-        if ($resp.StatusCode -ne 401 -or $global:AzSecRestSession.Method -eq 'AccessToken') { return $resp }
+        if ($resp.StatusCode -ne 401 -or ($global:AzSecRestSession.Method -eq 'AccessToken' -and -not $env:ALSECURO_TOKEN_RENEW_FILE)) { return $resp }   # ALSECURO PATCH: with a renewal file a 401 is retried once with the renewed token
     }
     return $resp
 }

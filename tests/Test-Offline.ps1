@@ -931,7 +931,10 @@ $script:gdCalls = New-Object System.Collections.Generic.List[string]
 Set-AsoHttpHandler {
     param($Method, $Uri, $Body)
     $script:gdCalls.Add($Uri)
-    $o = if ($Uri -like '*delegatedAdminRelationships*') { @{ value = $gRel } }
+    # 1.1.45: the refresh also reads the signed-in user's groups and each active relationship's access assignments
+    $o = if ($Uri -like '*me/transitiveMemberOf*') { @{ value = @(@{ id = 'gd-group-1' }) } }
+    elseif ($Uri -match 'delegatedAdminRelationships/(r\w+)/accessAssignments') { $gdR = $gRel | Where-Object { $_.id -eq $Matches[1] }; @{ value = @($(if ($gdR.accessDetails) { @{ status = 'active'; accessContainer = @{ accessContainerId = 'gd-group-1' }; accessDetails = $gdR.accessDetails } })) } }
+    elseif ($Uri -like '*delegatedAdminRelationships*') { @{ value = $gRel } }
     elseif ($Uri -like '*delegatedAdminCustomers?page=2') { @{ value = @(5..9 | ForEach-Object { @{ tenantId = $gC[$_]; displayName = "GDAP Co $_" } }) } }
     elseif ($Uri -like '*delegatedAdminCustomers') { @{ value = @(1..4 | ForEach-Object { @{ tenantId = $gC[$_]; displayName = "GDAP Co $_" } }) + @(@{ tenantId = 'not-a-guid'; displayName = 'Bad' }); '@odata.nextLink' = 'https://graph.microsoft.com/v1.0/tenantRelationships/delegatedAdminCustomers?page=2' } }
     else { @{ value = @() } }
@@ -951,7 +954,7 @@ $gOldS = Get-AsoSessionState (Get-AsoCustomer $gOld)
 $gRows = @{}; foreach ($r in @(Get-AsoCustomerRows)) { $gRows[$r.tenantId] = $r }
 $gStatusOk = $gS[1] -eq 'signed-in' -and $gS[2] -eq 'gdap-inactive' -and $gS[3] -eq 'gdap-inactive' -and $gS[4] -eq 'gdap-inactive' -and $gS[5] -eq 'signed-in' -and $gS[6] -eq 'signed-in' -and $gS[7] -eq 'gdap-inactive' -and $gS[8] -eq 'gdap-inactive' -and $gOldS -eq 'signed-in'
 $gTextOk = $gRows[$gC[3]].gdapText -match 'expired' -and $gRows[$gC[2]].gdapText -match 'not approved' -and $gRows[$gC[7]].gdapText -match 'No GDAP relationship' -and $gRows[$gC[4]].action -eq 'gdap' -and $gRows[$gC[6]].gdapDaysLeft -eq 10 -and $gRows[$gC[1]].gdapDaysLeft -ge 298 -and $gRows[$gC[1]].gdapText -eq ''
-$gRolesOk = @((Get-AsoCustomer $gC[5]).GdapRoles) -contains '62e90394-69f5-4237-9190-012177145e10' -and @((Get-AsoCustomer $gC[1]).GdapRoles).Count -eq 1 -and (@($gRows[$gC[1]].gdapMissingRoles) -join ',') -eq 'Global Reader' -and (@($gRows[$gC[1]].gdapRoles) -join ',') -eq 'Security Reader' -and $null -eq $gRows[$gC[5]].gdapMissingRoles -and $null -eq $gRows[$gC[6]].gdapRoles
+$gRolesOk = @((Get-AsoCustomer $gC[5]).GdapRoles) -contains '62e90394-69f5-4237-9190-012177145e10' -and @((Get-AsoCustomer $gC[1]).GdapRoles).Count -eq 1 -and (@($gRows[$gC[1]].gdapMissingRoles) -join ',') -eq 'Global Reader' -and (@($gRows[$gC[1]].gdapRoles) -join ',') -eq 'Security Reader' -and $null -eq $gRows[$gC[5]].gdapMissingRoles -and @($gRows[$gC[6]].gdapRoles).Count -eq 0 -and @($gRows[$gC[6]].gdapMissingRoles).Count -ge 1 -and $gRows[$gC[1]].gdapRolesChecked -eq $true   # 1.1.45: a relationship that gives your user no role says so
 $gLive = @(Get-AsoLiveTenants | ForEach-Object { $_.TenantId })
 $gLiveOk = ($gC[1] -in $gLive) -and ($gC[2] -notin $gLive) -and ($gC[3] -notin $gLive) -and ($gC[4] -notin $gLive) -and ($gOld -in $gLive)
 $gNoDelOk = @(1..9 | Where-Object { Get-AsoCustomer $gC[$_] }).Count -eq 9 -and -not (Get-AsoCustomer 'not-a-guid')
@@ -1028,7 +1031,7 @@ $uxBk = Invoke-AsoApi -Method 'GET' -Path 'backups' -Query @{ tenant = [string]$
 $uxBkOk = @($uxBk.backups | Where-Object { $_.integrity -eq 'damaged' }).Count -eq 1 -and @($uxBk.backups | Where-Object { $_.integrity -eq 'changed' }).Count -eq 1 -and @($uxBk.backups | Where-Object { -not $_.integrity }).Count -eq 0
 $uxFut = [datetime]::UtcNow.AddDays(200).ToString('o'); $uxPast = [datetime]::UtcNow.AddDays(-2).ToString('o')
 $uxSum = Get-AsoPartnerImportSummary @([pscustomobject]@{ GdapStatus = 'active'; GdapEnds = $uxFut; GdapRoles = @() }, [pscustomobject]@{ GdapStatus = 'approvalPending' }, [pscustomobject]@{ GdapStatus = 'expired'; GdapEnds = $uxPast }, [pscustomobject]@{ GdapStatus = '' })
-$uxSumOk = $uxSum -match '1 connected' -and $uxSum -match '1 awaiting' -and $uxSum -match '1 expired' -and $uxSum -match '1 with unknown' -and (Get-AsoPartnerImportSummary @()) -eq ''
+$uxSumOk = $uxSum -match '1 with an active GDAP relationship' -and $uxSum -notmatch 'connected' -and $uxSum -match '1 awaiting' -and $uxSum -match '1 expired' -and $uxSum -match '1 with unknown' -and (Get-AsoPartnerImportSummary @()) -eq ''
 Write-Host ("UX API: backups integrity field={0}; partner summary='{1}'" -f $uxBkOk, $uxSum)
 if (-not ($uxBkOk -and $uxSumOk)) { Write-Host '  UX API check FAILED' -ForegroundColor Red; $fail++ }
 foreach ($x in $biCopy, $biBad, $biOld, $bi1.File) { Remove-Item -LiteralPath $x, (Get-AsoBackupHashFile $x) -Force -ErrorAction SilentlyContinue }
@@ -2250,4 +2253,84 @@ $b4Src = ($b4Sc.Count -ge 1) -and (@([regex]::Matches($b4Api, [regex]::Escape("-
 $b4Idle = ($b4Srv -match 'function Get-AsoIdleMinutes') -and ($b4Srv -match 'The computer was asleep') -and ($b4Srv -notmatch 'TotalMinutes -gt 30 -and') -and ($b4Api -match "'GET ping' \{ return @\{ ok = \`$true \} \}") -and ($b4Js -match "fetch\('/api/ping'") -and ($b4Js -match 'ALSecuro is no longer running on this computer') -and ((Get-AsoConfig).server.idleShutdownMinutes -eq 480) -and ($b4Css -match '\.toolbar:has\(>\.btn:not\(\.sm\)\)>\.btn\.sm')
 Write-Host ("1.1.44: expired write sign-in dropped + no stale 'cannot tell'={0}; GDAP leftover session falls back to the partner, Direct stays={1}; Azure messages (tenant refusal vs no role)={2}; scope names, extend, write result, GDAP wiring={3}; idle shutdown, heartbeat, button row={4}" -f $b4Write, $b4Via, $b4Az, $b4Src, $b4Idle)
 if (-not ($b4Write -and $b4Via -and $b4Az -and $b4Src -and $b4Idle)) { Write-Host "  1.1.44 check FAILED: e1=$b4E1 gr=$($b4Gr -join ',') fail=$($script:AsoTokFail.Count) | t1=$b4T1 e2=$b4E2 used=$($global:b4Used -join ',') | e3=$b4E3 o1=$($b4O1.Status):$($b4O1.Message) o2=$($b4O2.Message) | sc=$($b4Sc -join ',')" -ForegroundColor Red; $fail++ }
+# ---- 1.1.45: GDAP end date + auto-extend, the signed-in user's real roles, Azure sign-in renewal for long runs, Purview module fallback rules ----
+$c5Past = [datetime]::UtcNow.AddDays(-3).ToString('o'); $c5Fut = [datetime]::UtcNow.AddDays(90).ToString('o'); $c5Now = [datetime]::UtcNow
+$c5No = [pscustomobject]@{ TenantId = 'c5000000-0000-0000-0000-000000000001'; GdapStatus = 'active'; GdapEnds = $c5Past; GdapAutoExtend = 'no' }
+$c5Yes = [pscustomobject]@{ TenantId = 'c5000000-0000-0000-0000-000000000002'; GdapStatus = 'active'; GdapEnds = $c5Past; GdapAutoExtend = 'yes' }
+$c5Old = [pscustomobject]@{ TenantId = 'c5000000-0000-0000-0000-000000000003'; GdapStatus = 'active'; GdapEnds = $c5Past }
+$c5Live = [pscustomobject]@{ TenantId = 'c5000000-0000-0000-0000-000000000004'; GdapStatus = 'active'; GdapEnds = $c5Fut; GdapAutoExtend = 'no' }
+$c5End = (-not (Test-AsoGdapUsable $c5No)) -and (Test-AsoGdapUsable $c5Yes) -and (Test-AsoGdapUsable $c5Old) -and (Test-AsoGdapUsable $c5Live) -and (Test-AsoGdapStale $c5No) -and (Test-AsoGdapStale $c5Yes) -and (Test-AsoGdapStale $c5Old) -and (-not (Test-AsoGdapStale $c5Live)) -and
+    ((Get-AsoGdapText $c5No) -match 'ended on \d{4}-\d\d-\d\d \(it does not extend itself\)') -and ((Get-AsoGdapText $c5Yes) -eq '') -and ((Get-AsoGdapText $c5Live) -eq '') -and (-not (Test-AsoGdapStale ([pscustomobject]@{ GdapStatus = 'expired'; GdapEnds = $c5Past }))) -and (Test-AsoGdapUsable ([pscustomobject]@{ GdapStatus = '' }))
+# roles: Security Reader + Global Reader on the relationship; the user's groups only give Security Reader
+$c5Sr = '5d723b24-28b1-4a04-9d3d-f4a8a7f0ca0a'; $c5Gr = 'f2ef992c-3afb-46b9-b7cf-a126ee74c451'
+$c5H = $script:AsoHttpHandler; $global:c5Mode = 'ok'
+$script:AsoHttpHandler = {
+    param($m, $u, $b)
+    if ($u -like '*me/transitiveMemberOf*') { if ($global:c5Mode -eq 'nogroups') { throw 'HTTP 403 Forbidden' }; return [pscustomobject]@{ value = @([pscustomobject]@{ id = 'GRP-A' }) } }
+    if ($u -like '*delegatedAdminRelationships/c5rel/accessAssignments*') { if ($global:c5Mode -eq 'noassign') { throw 'HTTP 500' }; return [pscustomobject]@{ value = @(
+                [pscustomobject]@{ status = 'active'; accessContainer = [pscustomobject]@{ accessContainerId = 'grp-a' }; accessDetails = [pscustomobject]@{ unifiedRoles = @([pscustomobject]@{ roleDefinitionId = '5d723b24-28b1-4a04-9d3d-f4a8a7f0ca0a' }) } },
+                [pscustomobject]@{ status = 'active'; accessContainer = [pscustomobject]@{ accessContainerId = 'grp-b' }; accessDetails = [pscustomobject]@{ unifiedRoles = @([pscustomobject]@{ roleDefinitionId = 'f2ef992c-3afb-46b9-b7cf-a126ee74c451' }) } },
+                [pscustomobject]@{ status = 'deleted'; accessContainer = [pscustomobject]@{ accessContainerId = 'grp-a' }; accessDetails = [pscustomobject]@{ unifiedRoles = @([pscustomobject]@{ roleDefinitionId = '62e90394-69f5-4237-9190-012177145e10' }) } }) } }
+    throw "unexpected call $u"
+}
+$c5Grp = Get-AsoGdapUserGroups @{ Authorization = 'Bearer x' }
+$c5R1 = Get-AsoGdapRelationshipRoles -Headers @{ Authorization = 'Bearer x' } -RelationshipId 'c5rel' -Groups $c5Grp
+$c5R2 = Get-AsoGdapRelationshipRoles -Headers @{ Authorization = 'Bearer x' } -RelationshipId 'c5rel' -Groups $null
+$global:c5Mode = 'nogroups'; $c5GrpNo = Get-AsoGdapUserGroups @{ Authorization = 'Bearer x' }
+$global:c5Mode = 'noassign'; $c5R3 = Get-AsoGdapRelationshipRoles -Headers @{ Authorization = 'Bearer x' } -RelationshipId 'c5rel' -Groups $c5Grp
+$script:AsoHttpHandler = $c5H
+$c5Helpers = ($c5Grp -and $c5Grp.Contains('grp-a')) -and (@($c5R1.Ids).Count -eq 1 -and $c5R1.Ids[0] -eq $c5Sr -and -not $c5R1.Error) -and (@($c5R2.Ids).Count -eq 2) -and ($null -eq $c5GrpNo) -and ([string]$c5R3.Error -match 'could not be read')
+# which knowledge wins in Get-AsoGdapRoleInfo
+$c5T = { param($h) [pscustomobject]$h }
+$c5I1 = Get-AsoGdapRoleInfo (& $c5T @{ GdapStatus = 'active'; GdapEnds = $c5Fut; GdapRoles = @($c5Sr, $c5Gr); GdapCheckedUtc = $c5Now.ToString('o'); GdapUserRoleIds = @($c5Sr); GdapUserRolesUtc = $c5Now.ToString('o') })                       # refresh knows the user's roles
+$c5I2 = Get-AsoGdapRoleInfo (& $c5T @{ GdapStatus = 'active'; GdapEnds = $c5Fut; GdapRoles = @($c5Sr, $c5Gr); GdapCheckedUtc = $c5Now.ToString('o'); GdapUserRoleIds = @($c5Sr); GdapUserRolesUtc = $c5Now.AddDays(-2).ToString('o') })           # per-user data older than the relationship data: not used
+$c5I3 = Get-AsoGdapRoleInfo (& $c5T @{ GdapStatus = 'active'; GdapEnds = $c5Fut; GdapRoles = @($c5Sr, $c5Gr); GdapCheckedUtc = $c5Now.ToString('o'); GdapAccess = [pscustomobject]@{ membershipChecked = $true; roleIds = @($c5Sr) }; GdapAccessCheckedUtc = $c5Now.AddDays(-5).ToString('o') })   # stale manual check: not used
+$c5I4 = Get-AsoGdapRoleInfo (& $c5T @{ GdapStatus = 'active'; GdapEnds = $c5Fut; GdapRoles = @($c5Sr, $c5Gr); GdapCheckedUtc = $c5Now.AddHours(-1).ToString('o'); GdapAccess = [pscustomobject]@{ membershipChecked = $true; roleIds = @($c5Sr) }; GdapAccessCheckedUtc = $c5Now.ToString('o') })   # newer manual check: used
+$c5I5 = Get-AsoGdapRoleInfo (& $c5T @{ GdapStatus = 'active'; GdapEnds = $c5Fut; GdapRoles = @($c5Sr, $c5Gr); GdapCheckedUtc = $c5Now.ToString('o'); GdapUserRoleIds = @(); GdapUserRolesUtc = $c5Now.ToString('o') })                            # the user is in none of the groups: no role at all
+$c5I6 = Get-AsoGdapRoleInfo (& $c5T @{ GdapStatus = 'active'; GdapEnds = $c5Fut; GdapRoles = @($c5Sr, $c5Gr) })                                                                                                                                   # data of an older version
+$c5Roles = (@($c5I1.Granted).Count -eq 1) -and (@($c5I2.Granted).Count -eq 2) -and (@($c5I3.Granted).Count -eq 2) -and (@($c5I4.Granted).Count -eq 1) -and (@($c5I5.Granted).Count -eq 0 -and @($c5I5.Missing).Count -ge 1) -and (@($c5I6.Granted).Count -eq 2)
+# Azure sign-in renewal: file written by ALSecuro, read by the toolkit; nothing without the environment variable; odd file names are never touched
+$c5Save = @{}; foreach ($f in 'Get-AsoAzureTokens', 'Get-AsoCustomer', 'Write-AsoLog') { $c5Save[$f] = (Get-Item "function:$f" -ErrorAction SilentlyContinue).ScriptBlock }
+$global:c5Tok = 0; $global:c5Fail = $false
+function global:Get-AsoAzureTokens { param($Tenant, [switch]$Write) if ($global:c5Fail) { throw 'NotSignedIn: the write sign-in has ended' }; $global:c5Tok++; @{ arm = "ARMSECRET$($global:c5Tok)$(if ($Write) { 'W' })"; graph = "GRAPHSECRET$($global:c5Tok)" } }
+function global:Get-AsoCustomer { param($Id) [pscustomobject]@{ TenantId = [string]$Id; DisplayName = 'C5'; Source = 'Direct'; Via = '' } }
+$global:c5Log = New-Object System.Collections.Generic.List[string]; function global:Write-AsoLog { param($Message, $Level) $global:c5Log.Add([string]$Message) }
+$c5Tid = 'c5000000-0000-0000-0000-0000000000a1'; $c5TokDir = Get-AsoSubDir 'tokens'
+$c5Snip = New-AsoAzAuthSnippet -Tenant ([pscustomobject]@{ TenantId = $c5Tid; DisplayName = 'C5'; Source = 'Direct' })
+$c5Rf = @(Get-ChildItem $c5TokDir -Filter "azrenew-$c5Tid-r-*.tok"); $c5RfW = Join-Path $c5TokDir "azrenew-$c5Tid-w-$([guid]::NewGuid().ToString('N')).tok"; Set-Content -LiteralPath $c5RfW -Value '{}'
+$c5Bad = Join-Path $c5TokDir 'azrenew-notatenant-r-1.tok'; Set-Content -LiteralPath $c5Bad -Value 'keep'
+$c5RaAst = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'vendor/azure/lib/RestAuth.ps1'), [ref]$null, [ref]$null)
+Set-Item 'function:global:Get-AzSecRenewedToken' ([scriptblock]::Create(($c5RaAst.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-AzSecRenewedToken' }, $true)).Body.GetScriptBlock().ToString()))
+$c5EnvOld = $env:ALSECURO_TOKEN_RENEW_FILE; $env:ALSECURO_TOKEN_RENEW_FILE = ''
+$c5None = Get-AzSecRenewedToken -Resource Arm
+$c5First = ''; $c5After = ''; $c5AfterG = ''; $c5WTok = ''
+if ($c5Rf.Count -eq 1) {
+    $env:ALSECURO_TOKEN_RENEW_FILE = $c5Rf[0].FullName; $c5First = Get-AzSecRenewedToken -Resource Arm
+    $c5Upd = @(Update-AsoAzRenewFiles @($c5Rf[0].FullName, $c5RfW, $c5Bad, (Join-Path $c5TokDir 'azrenew-missing.tok')))
+    $c5After = Get-AzSecRenewedToken -Resource Arm; $c5AfterG = Get-AzSecRenewedToken -Resource Graph
+    $env:ALSECURO_TOKEN_RENEW_FILE = $c5RfW; $c5WTok = Get-AzSecRenewedToken -Resource Arm
+    $global:c5Fail = $true
+    $c5Upd2 = @(Update-AsoAzRenewFiles @($c5Rf[0].FullName)); $env:ALSECURO_TOKEN_RENEW_FILE = $c5Rf[0].FullName; $c5Kept = Get-AzSecRenewedToken -Resource Arm
+}
+$env:ALSECURO_TOKEN_RENEW_FILE = Join-Path $c5TokDir 'no-such-file.tok'; $c5Gone = Get-AzSecRenewedToken -Resource Arm
+$env:ALSECURO_TOKEN_RENEW_FILE = $c5EnvOld
+$c5LogAll = $global:c5Log -join "`n"
+foreach ($f in $c5Save.Keys) { if ($c5Save[$f]) { Set-Item "function:global:$f" $c5Save[$f] } else { Remove-Item "function:global:$f" -ErrorAction SilentlyContinue } }
+$c5BadKept = (Get-Content -LiteralPath $c5Bad -Raw).Trim() -eq 'keep'
+Get-ChildItem $c5TokDir -Filter 'azrenew-*' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue; Get-ChildItem $c5TokDir -Filter 'azrun-*' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+$c5Ra = Get-Content (Join-Path $root 'vendor/azure/lib/RestAuth.ps1') -Raw; $c5Api = Get-Content (Join-Path $root 'src/Server/Api.ps1') -Raw; $c5Js = Get-Content (Join-Path $root 'src/Web/app.js') -Raw
+$c5Az = ($c5Snip -match 'ALSECURO_TOKEN_RENEW_FILE = ''[^'']*azrenew-') -and ($c5Snip -notmatch 'ARMSECRET') -and ($c5None -eq '') -and ($c5Gone -eq '') -and ($c5First -eq 'ARMSECRET1') -and ($c5After -eq 'ARMSECRET2') -and ($c5AfterG -eq 'GRAPHSECRET2') -and ($c5WTok -eq 'ARMSECRET3W') -and
+    (@($c5Upd).Count -eq 2) -and $c5BadKept -and (@($c5Upd2).Count -eq 0) -and ($c5Kept -eq 'ARMSECRET2') -and ($c5LogAll -match 'could not be renewed during the run') -and ($c5LogAll -notmatch 'ARMSECRET|GRAPHSECRET') -and
+    ($c5Ra -match "Method -eq 'AccessToken' -and -not \`$env:ALSECURO_TOKEN_RENEW_FILE\)") -and ($c5Ra -match '\$renewed = Get-AzSecRenewedToken -Resource \$Resource') -and (Test-Path (Join-Path $root 'vendor/azure/ALSECURO-PATCHES.md')) -and
+    ($c5Api -match "Filter 'azrenew-\*\.tok'") -and ($c5Api -match "Name 'Azure run sign-in renewal'") -and ($c5Api -match 'AddMinutes\(-25\)')
+# Purview: the module fallback only when the admin API answered nothing, nothing was written and it is not a refusal
+$c5Cc = { param($ok, $fail, $wr, $last) $script:AsoCcOk = $ok; $script:AsoCcFail = $fail; $script:AsoCcWrites = $wr; $script:AsoCcLastFail = $last; Test-AsoCcRouteBroken }
+$c5Pv = (& $c5Cc 0 2 0 'HTTP 404 Not Found') -and (-not (& $c5Cc 0 2 0 'HTTP 403 Forbidden')) -and (-not (& $c5Cc 0 1 0 'HTTP 401 Unauthorized')) -and (-not (& $c5Cc 0 1 0 'HTTP 400 The role assignment needed is missing')) -and (-not (& $c5Cc 3 1 0 'HTTP 404 Not Found')) -and
+    (-not (& $c5Cc 1 1 1 'HTTP 500 Server error')) -and (-not (& $c5Cc 0 0 0 '')) -and (-not (& $c5Cc 0 1 0 'HTTP 400 AADSTS50076 MFA needed'))
+$c5ConG = Get-AsoPurviewSessionConnect ([pscustomobject]@{ TenantId = $c5Tid; Via = 'c5000000-0000-0000-0000-0000000000ff' }) 'admin@partner.example' 'x.json'
+$c5ConD = Get-AsoPurviewSessionConnect ([pscustomobject]@{ TenantId = $c5Tid; Via = '' }) 'admin@customer.example' 'x.json'
+$c5Pv = $c5Pv -and ($c5ConG -notmatch 'UserPrincipalName') -and ($c5ConG -match 'never with an interactive sign-in') -and ($c5ConD -match 'UserPrincipalName') -and ($c5Api -match 'function Complete-AsoPurviewRestJob') -and ($c5Api -match 'Install-Module ExchangeOnlineManagement -Scope CurrentUser') -and ($c5Api -match 'Send-AsoPurviewJob \$cmd -ForceModule')
+$c5Txt = ($c5Js -match 'GDAP end date passed') -and ($c5Api -match 'ALSecuro registers no app of its own in customer tenants') -and ($c5Api -match "Test-AsoGdapStale")
+Write-Host ("1.1.45: GDAP end date / auto-extend / stale={0}; group + assignment helpers={1}; which role knowledge wins={2}; Azure sign-in renewal file (written, read, kept on failure, no token in logs)={3}; Purview fallback rules + no interactive sign-in for GDAP={4}; texts={5}" -f $c5End, $c5Helpers, $c5Roles, $c5Az, $c5Pv, $c5Txt)
+if (-not ($c5End -and $c5Helpers -and $c5Roles -and $c5Az -and $c5Pv -and $c5Txt)) { Write-Host "  1.1.45 check FAILED: txt=[$(Get-AsoGdapText $c5No)] r1=$($c5R1.Ids -join ',') r2=$(@($c5R2.Ids).Count) r3=$($c5R3.Error) | i=$(@($c5I1.Granted).Count),$(@($c5I2.Granted).Count),$(@($c5I3.Granted).Count),$(@($c5I4.Granted).Count),$(@($c5I5.Granted).Count),$(@($c5I6.Granted).Count) | rf=$($c5Rf.Count) none=[$c5None] gone=[$c5Gone] first=$c5First after=$c5After g=$c5AfterG w=$c5WTok upd=$(@($c5Upd).Count) upd2=$(@($c5Upd2).Count) kept=$c5Kept bad=$c5BadKept log=$($c5LogAll -match 'could not be renewed')" -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

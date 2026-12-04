@@ -142,9 +142,11 @@ function Invoke-AsoComplianceCmd {
                     if ($found) { Write-AsoLog "$Cmdlet answered HTTP $st for $($Tenant.DisplayName), but the object exists - treated as created." 'WARN'; return $found }
                     throw ("$Cmdlet failed (HTTP $st): " + (Get-AsoCcErrText $_) + ' The change may still have been carried out - check before running it again.')
                 }
+                $script:AsoCcFail = [int]$script:AsoCcFail + 1; $script:AsoCcLastFail = "HTTP $st $([string](Get-AsoCcErrText $_))"
                 throw ("$Cmdlet failed$(if ($st -eq 404) { ' (HTTP 404 - not found)' }): " + (Get-AsoCcErrText $_))
             }
         }
+        $script:AsoCcOk = [int]$script:AsoCcOk + 1; if (-not $isRead) { $script:AsoCcWrites = [int]$script:AsoCcWrites + 1 }   # this job got an answer from the admin API (see Invoke-AsoPurviewRestBody: module fallback)
         if ($null -eq $r) { break }
         $vals = if ($r.PSObject.Properties['value']) { $r.value } elseif ($r.PSObject.Properties['@adminapi.warnings']) { @() } else { $r }
         foreach ($v in @($vals)) { if ($null -ne $v) { $v } }
@@ -244,8 +246,9 @@ function Add-AsoCcLog([string]$Text) {
 
 function Invoke-AsoPurviewRestBody {
     <# Runs a Purview job script (deploy / list / remove) with every Security & Compliance cmdlet it uses answered by the admin API. Output goes to the job's log file, ending with ##DONE##. #>
-    param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)][string]$Body, [Parameter(Mandatory)][string]$Log, [string[]]$Prefetch)
+    param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)][string]$Body, [Parameter(Mandatory)][string]$Log, [string[]]$Prefetch, [switch]$AllowFallback)
     $script:AsoCcTenant = $Tenant; $script:AsoCcLog = $Log; $script:AsoCcPrefetch = @{}
+    $script:AsoCcOk = 0; $script:AsoCcFail = 0; $script:AsoCcWrites = 0; $script:AsoCcLastFail = ''; $fallback = ''
     $names = @([regex]::Matches($Body, '\b(Get|Set|New|Remove)-(Label|LabelPolicy|Dlp[A-Za-z]+|AutoSensitivityLabel[A-Za-z]+|Retention[A-Za-z]+|ComplianceTag|InsiderRiskPolicy|SupervisoryReview[A-Za-z0-9]+|AdminAuditLogConfig)\b') | ForEach-Object { $_.Value } | Select-Object -Unique)
     foreach ($n in $names) { Set-Item -Path "function:global:$n" -Value ([scriptblock]::Create('Invoke-AsoCcProxy ''' + $n + ''' $args')) }
     Set-Item -Path 'function:global:Write-Host' -Value { param([Parameter(Position = 0)]$Object, $ForegroundColor, $BackgroundColor, [switch]$NoNewline, $Separator) Add-AsoCcLog ([string]$Object) }
@@ -253,15 +256,24 @@ function Invoke-AsoPurviewRestBody {
         Add-AsoCcLog 'Connected to Security & Compliance (Microsoft admin API, no PowerShell module).'
         if (@($Prefetch).Count -gt 1) {
             $pt = [Diagnostics.Stopwatch]::StartNew()
-            try { $n = Invoke-AsoCcPrefetch -Tenant $Tenant -Cmdlets $Prefetch; if ($n) { Add-AsoCcLog ("Read {0} of {1} area(s) at the same time in {2} s." -f $n, @($Prefetch).Count, [int]$pt.Elapsed.TotalSeconds) } }
+            try { $n = Invoke-AsoCcPrefetch -Tenant $Tenant -Cmdlets $Prefetch; if ($n) { $script:AsoCcOk += [int]$n; Add-AsoCcLog ("Read {0} of {1} area(s) at the same time in {2} s." -f $n, @($Prefetch).Count, [int]$pt.Elapsed.TotalSeconds) } }
             catch { $script:AsoCcPrefetch = @{}; Add-AsoCcLog ('Reading in parallel was not possible (' + $_.Exception.Message + ') - the areas are read one after another.') }
         }
         try { . ([scriptblock]::Create($Body)) } catch { Add-AsoCcLog ('ERROR: ' + $_.Exception.Message) }
     } finally {
         foreach ($n in @($names) + 'Write-Host') { Remove-Item -LiteralPath "Function:\$n" -Force -ErrorAction SilentlyContinue }
         $script:AsoCcPrefetch = @{}
-        Add-AsoCcLog '##DONE##'
+        # The admin API answered NOT ONE call of this job and it is not a permission refusal: the route itself does not work (for example Microsoft changed it).
+        # Nothing was changed, so the same job can safely run once through the documented ExchangeOnlineManagement module instead (Complete-AsoPurviewRestJob).
+        if ($AllowFallback -and (Test-AsoCcRouteBroken)) { $fallback = [string]$script:AsoCcLastFail; Add-AsoCcLog "The Microsoft admin API did not answer any request of this job ($(if ($fallback.Length -gt 160) { $fallback.Substring(0, 160) } else { $fallback })) - nothing was changed. Running it through the ExchangeOnlineManagement module instead..." }
+        else { Add-AsoCcLog '##DONE##' }
     }
+    if ($fallback) { [pscustomobject]@{ AsoPurviewFallback = $fallback } }
+}
+function Test-AsoCcRouteBroken {
+    <# $true when this job's admin API calls all failed, none succeeded, nothing was written, and the failure is not Microsoft refusing the account (a refusal would be the same through the module) #>
+    if ([int]$script:AsoCcOk -gt 0 -or [int]$script:AsoCcWrites -gt 0 -or [int]$script:AsoCcFail -lt 1) { return $false }
+    [string]$script:AsoCcLastFail -notmatch '^HTTP (401|403)\b|access.?denied|not authorized|unauthorized|forbidden|permission|role assignment|isn''t within your current|AADSTS'
 }
 
 function Test-AsoPurviewRest($Tenant) {

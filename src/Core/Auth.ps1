@@ -553,6 +553,14 @@ function Sync-AsoGdapCustomers {
     try { $rel = Get-AsoGdapRelationshipMap -Headers $Headers }
     catch { Write-AsoLog "GDAP sync: the GDAP relationships could not be read ($($_.Exception.Message)) - relationship status is not checked this time" 'WARN' }
     $nowUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    # the roles YOUR user really has in each customer: a relationship's role only counts when it is assigned to a security group you are in.
+    # Unknown (group read refused, or an assignment read failed) is stored as nothing - the relationship's roles are then shown as before.
+    $userRoles = @{}
+    if ($rel) {
+        $grp = Get-AsoGdapUserGroups $Headers
+        if ($null -eq $grp) { Write-AsoLog 'GDAP sync: your group memberships could not be read - roles are shown per relationship, not per user' 'WARN' }
+        else { foreach ($k in @($rel.Keys)) { if ($rel[$k].Status -ne 'active') { continue }; $set = New-Object System.Collections.Generic.HashSet[string]; $bad = $false; foreach ($rid in @($rel[$k].RelIds)) { $rr = Get-AsoGdapRelationshipRoles -Headers $Headers -RelationshipId $rid -Groups $grp; if ($rr.Error) { $bad = $true; break }; foreach ($x in @($rr.Ids)) { [void]$set.Add($x) } }; if (-not $bad) { $userRoles[$k] = @($set) } } }
+    }
     $uri = 'https://graph.microsoft.com/v1.0/tenantRelationships/delegatedAdminCustomers'
     $added = New-Object System.Collections.Generic.List[object]; $seen = @{}
     try {
@@ -567,7 +575,7 @@ function Sync-AsoGdapCustomers {
                 $p = @{ TenantId = $ctid; DisplayName = [string]$cu.displayName; Via = $ptid }
                 if ($Account -and -not $keepDirect) { $p.SignedInAs = $Account }   # a directly onboarded customer keeps its own admin as the sign-in account
                 if (-not $keepDirect) { $p.Source = 'GDAP' }
-                if ($rel) { $g = $rel[$ctid]; $p.GdapStatus = $(if ($g) { $g.Status } else { 'none' }); $p.GdapEnds = $(if ($g) { [string]$g.Ends } else { '' }); $p.GdapRoles = $(if ($g) { @($g.Roles) } else { @() }); $p.GdapCheckedUtc = $nowUtc }
+                if ($rel) { $g = $rel[$ctid]; $p.GdapStatus = $(if ($g) { $g.Status } else { 'none' }); $p.GdapEnds = $(if ($g) { [string]$g.Ends } else { '' }); $p.GdapRoles = $(if ($g) { @($g.Roles) } else { @() }); $p.GdapCheckedUtc = $nowUtc; $p.GdapAutoExtend = $(if ($g) { [string]$g.Auto } else { '' }); if ($userRoles.ContainsKey($ctid)) { $p.GdapUserRoleIds = @($userRoles[$ctid]); $p.GdapUserRolesUtc = $nowUtc } }
                 $added.Add((Set-AsoCustomer @p))
                 $ck = "Graph|$ctid"; if (-not $keepDirect -and $state.Sessions.ContainsKey($ck)) { $state.Sessions.Remove($ck); $state.NeedsReauth.Remove($ck) }   # GDAP reads through this partner sign-in only
             }
@@ -734,6 +742,25 @@ function Format-AsoGdapConsentSummary($R) {
     if (-not $p.Count) { return $(if ($R.Why) { "ALSecuro app approval: $($R.Why)." } else { '' }) }
     "ALSecuro app in GDAP customers: $($p -join ', ')$(if ($R.Why) { " ($($R.Why))" })."
 }
+function Get-AsoGdapUserGroups([hashtable]$Headers) {
+    <# The security groups (transitive) of the signed-in partner user, as a set of lower-case ids. $null when Microsoft refused the read (= membership unknown). #>
+    try {
+        $groups = New-Object System.Collections.Generic.HashSet[string]; $u = 'https://graph.microsoft.com/v1.0/me/transitiveMemberOf/microsoft.graph.group?$select=id&$top=999'
+        while ($u) { $r = Invoke-AsoHttp -Uri $u -Headers $Headers; foreach ($g in @($r.value)) { [void]$groups.Add(([string]$g.id).ToLowerInvariant()) }; $u = $r.'@odata.nextLink' }
+        , $groups
+    } catch { $null }
+}
+function Get-AsoGdapRelationshipRoles {
+    <# Role template ids ONE relationship gives through its active access assignments - only those assigned to a group in $Groups ($Groups = $null: every group, membership unknown).
+       Returns @{ Ids = <string[]>; Error = '' }; a failed read gives Error (never an empty 'no roles'). #>
+    param([hashtable]$Headers, [string]$RelationshipId, $Groups)
+    $ids = New-Object System.Collections.Generic.HashSet[string]
+    try {
+        $u = "https://graph.microsoft.com/v1.0/tenantRelationships/delegatedAdminRelationships/$RelationshipId/accessAssignments"
+        while ($u) { $r = Invoke-AsoHttp -Uri $u -Headers $Headers; foreach ($a in @($r.value)) { if ([string]$a.status -and [string]$a.status -ne 'active') { continue }; $gid = ([string]$a.accessContainer.accessContainerId).ToLowerInvariant(); if ($null -eq $Groups -or $Groups.Contains($gid)) { foreach ($ur in @($a.accessDetails.unifiedRoles)) { if ($ur.roleDefinitionId) { [void]$ids.Add(([string]$ur.roleDefinitionId).ToLowerInvariant()) } } } }; $u = $r.'@odata.nextLink' }
+        @{ Ids = @($ids); Error = '' }
+    } catch { @{ Ids = @($ids); Error = "access assignments could not be read: $(Get-AsoAadstsShort ([string]$_.Exception.Message))" } }
+}
 function Test-AsoGdapAccess {
     <# Like CIPP's tenant access check, read only: per GDAP customer the relationship, the roles the SIGNED-IN partner user really has (roles of the
        relationship's access assignments whose security group the user is in), what is missing for reading, and whether Microsoft 365, Exchange /
@@ -749,10 +776,7 @@ function Test-AsoGdapAccess {
         # the partner user's security groups (transitive) and every relationship's access assignments: group -> roles
         $groups = $null; $memWhy = ''; $assign = @{}; $relIds = @{}; $relFail = $false
         if ($h) {
-            try {
-                $groups = New-Object System.Collections.Generic.HashSet[string]; $u = 'https://graph.microsoft.com/v1.0/me/transitiveMemberOf/microsoft.graph.group?$select=id&$top=999'
-                while ($u) { $r = Invoke-AsoHttp -Uri $u -Headers $h; foreach ($g in @($r.value)) { [void]$groups.Add(([string]$g.id).ToLowerInvariant()) }; $u = $r.'@odata.nextLink' }
-            } catch { $groups = $null; $memWhy = 'group membership not checked (Microsoft refused reading your group memberships)' }
+            $groups = Get-AsoGdapUserGroups $h; if ($null -eq $groups) { $memWhy = 'group membership not checked (Microsoft refused reading your group memberships)' }
             try {
                 $u = 'https://graph.microsoft.com/v1.0/tenantRelationships/delegatedAdminRelationships?$select=id,status,customer'
                 while ($u) { $r = Invoke-AsoHttp -Uri $u -Headers $h; foreach ($x in @($r.value)) { if ([string]$x.status -in 'active', 'expiring') { $c = ([string]$x.customer.tenantId).ToLowerInvariant(); if (-not $relIds[$c]) { $relIds[$c] = @() }; $relIds[$c] += [string]$x.id } }; $u = $r.'@odata.nextLink' }
@@ -768,9 +792,7 @@ function Test-AsoGdapAccess {
             $eff = New-Object System.Collections.Generic.HashSet[string]
             foreach ($rid in @($relIds[$tid])) {
                 if (-not $rid) { continue }
-                try { $u = "https://graph.microsoft.com/v1.0/tenantRelationships/delegatedAdminRelationships/$rid/accessAssignments"
-                    while ($u) { $r = Invoke-AsoHttp -Uri $u -Headers $h; foreach ($a in @($r.value)) { if ([string]$a.status -and [string]$a.status -ne 'active') { continue }; $gid = ([string]$a.accessContainer.accessContainerId).ToLowerInvariant(); if ($null -eq $groups -or $groups.Contains($gid)) { foreach ($ur in @($a.accessDetails.unifiedRoles)) { if ($ur.roleDefinitionId) { [void]$eff.Add(([string]$ur.roleDefinitionId).ToLowerInvariant()) } } } }; $u = $r.'@odata.nextLink' }
-                } catch { $o.note = "access assignments could not be read: $(Get-AsoAadstsShort ([string]$_.Exception.Message))" }
+                $rr = Get-AsoGdapRelationshipRoles -Headers $h -RelationshipId $rid -Groups $groups; foreach ($x in @($rr.Ids)) { [void]$eff.Add($x) }; if ($rr.Error) { $o.note = $rr.Error }
             }
             $o.membershipChecked = ($null -ne $groups) -and -not $relFail; if ($memWhy) { $o.note = (@($o.note, $memWhy) | Where-Object { $_ }) -join '; ' }
             $o.roleIds = @($eff); $o.roles = @($eff | ForEach-Object { if ($byId[$_]) { $byId[$_] } else { "role $_" } } | Sort-Object -Unique)
@@ -801,13 +823,15 @@ function Get-AsoGdapRelationshipMap {
         foreach ($x in @($r.value)) {
             $ctid = ''; try { $ctid = ([string]$x.customer.tenantId).ToLowerInvariant() } catch { }
             if (-not $ctid) { continue }
-            if (-not $map.ContainsKey($ctid)) { $map[$ctid] = @{ Status = 'none'; Ends = ''; Roles = New-Object System.Collections.Generic.HashSet[string]; Names = New-Object System.Collections.Generic.List[string] } }
+            if (-not $map.ContainsKey($ctid)) { $map[$ctid] = @{ Status = 'none'; Ends = ''; Auto = ''; RelIds = New-Object System.Collections.Generic.List[string]; Roles = New-Object System.Collections.Generic.HashSet[string]; Names = New-Object System.Collections.Generic.List[string] } }
             $m = $map[$ctid]; $st = [string]$x.status
             $end = Get-AsoGdapEndDate @{ GdapEnds = $x.endDateTime }   # JSON gives a DateTime or text: both handled, always UTC
             if ($st -in 'active', 'expiring' -and $end -and $end -le $now) { $st = 'expired' }   # the status can lag behind the end date
             if ($st -in 'active', 'expiring') {
                 $m.Status = 'active'
-                if ($end -and (-not $m.Ends -or $end -gt [datetimeoffset]::Parse($m.Ends, [Globalization.CultureInfo]::InvariantCulture))) { $m.Ends = $end.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ssZ') }
+                # auto-extend of the relationship that ends LAST: 'yes' = Microsoft extends it by itself (the stored end date then moves), 'no' = it really ends on that date
+                if ($end -and (-not $m.Ends -or $end -gt [datetimeoffset]::Parse($m.Ends, [Globalization.CultureInfo]::InvariantCulture))) { $m.Ends = $end.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ssZ'); $ae = [string]$x.autoExtendDuration; $m.Auto = $(if (-not $ae) { '' } elseif ($ae -match '^P(T?0+[A-Z])+$|^PT0S$|^P0D$') { 'no' } else { 'yes' }) }
+                if ($x.id) { $m.RelIds.Add([string]$x.id) }
                 foreach ($ur in @($x.accessDetails.unifiedRoles)) { if ($ur.roleDefinitionId) { [void]$m.Roles.Add(([string]$ur.roleDefinitionId).ToLowerInvariant()) } }
             }
             elseif ($m.Status -ne 'active') {
@@ -819,23 +843,38 @@ function Get-AsoGdapRelationshipMap {
         }
         $uri = $r.'@odata.nextLink'
     }
-    foreach ($k in @($map.Keys)) { $map[$k].Roles = @($map[$k].Roles) }
+    foreach ($k in @($map.Keys)) { $map[$k].Roles = @($map[$k].Roles); $map[$k].RelIds = @($map[$k].RelIds) }
     $map
 }
 
 function Test-AsoGdapUsable($Tenant) {
     <# $true when the customer's GDAP relationship is active - or was never checked (customers imported by an older version keep working as before) #>
     $s = ''; try { if ($Tenant.PSObject.Properties['GdapStatus']) { $s = [string]$Tenant.GdapStatus } elseif ($Tenant -is [hashtable]) { $s = [string]$Tenant['GdapStatus'] } } catch { }
-    (-not $s) -or $s -eq 'active'
+    if (-not $s) { return $true }
+    if ($s -ne 'active') { return $false }
+    # 'active' at the last refresh but the end date has passed since: ended for certain only when the relationship does not extend itself.
+    # With auto-extend (or when that is not known) it may have been extended - it stays usable and the next refresh settles it (Test-AsoGdapStale).
+    if ((Test-AsoGdapStale $Tenant) -and (Get-AsoGdapField $Tenant 'GdapAutoExtend') -eq 'no') { return $false }
+    $true
+}
+function Get-AsoGdapField($Tenant, [string]$Name) { try { if ($Tenant -is [hashtable]) { return [string]$Tenant[$Name] }; if ($Tenant.PSObject.Properties[$Name]) { return [string]$Tenant.$Name } } catch { }; '' }
+function Test-AsoGdapStale($Tenant) {
+    <# $true when the stored relationship says 'active' but its stored end date has passed: the GDAP refresh has to read it again #>
+    if ((Get-AsoGdapField $Tenant 'GdapStatus') -ne 'active') { return $false }
+    $e = Get-AsoGdapEndDate $Tenant; [bool]($e -and $e -le [datetimeoffset]::UtcNow)
 }
 
 function Get-AsoGdapRoleInfo($Tenant) {
     <# The Entra roles the ACTIVE GDAP relationships give the partner in this customer (by name), and which roles of the read baseline
-       (config/gdap-roles.json readBaseline) are missing. Only known when Partner sign-in read the relationships. NOTE: whether the signed-in
-       partner user is a member of the security group the roles were assigned to is not checked (that needs another permission). #>
+       (config/gdap-roles.json readBaseline) are missing. Only known when Partner sign-in read the relationships. Checked = $true when the roles are
+       those of the signed-in partner user (group membership read at the refresh or by the access check), $false when only the relationship's roles are known. #>
     $ids = @(); try { $ids = @($Tenant.GdapRoles | Where-Object { $_ } | ForEach-Object { ([string]$_).ToLowerInvariant() }) } catch { }
     if (-not $script:AsoGdapRoleCfg) { $script:AsoGdapRoleCfg = Read-AsoJson (Join-Path (Get-AsoRoot) 'config/gdap-roles.json') }
-    try { if ($Tenant.GdapAccess -and $Tenant.GdapAccess.membershipChecked) { $ids = @($Tenant.GdapAccess.roleIds | Where-Object { $_ } | ForEach-Object { ([string]$_).ToLowerInvariant() }); if (-not $ids.Count -and [string]$Tenant.GdapStatus -eq 'active') { return [pscustomobject]@{ Granted = @(); Missing = @($script:AsoGdapRoleCfg.readBaseline.roles) } } } } catch { }   # the access check knows what YOUR user really has (group membership)
+    # newest knowledge wins: the per-user roles of the last refresh, else a manual access check that is not older than the relationship data, else the relationship's roles
+    $utc = { param($v) $d = Get-AsoGdapEndDate @{ GdapEnds = $v }; if ($d) { $d } else { [datetimeoffset]::MinValue } }   # customers.json gives a time back as text or as a DateTime
+    $chk = [datetimeoffset]::MinValue; try { $chk = & $utc $Tenant.GdapCheckedUtc } catch { }; $own = $false
+    try { if ($Tenant.PSObject.Properties['GdapUserRolesUtc'] -and $Tenant.GdapUserRolesUtc -and (& $utc $Tenant.GdapUserRolesUtc) -ge $chk) { $own = $true; $ids = @($Tenant.GdapUserRoleIds | Where-Object { $_ } | ForEach-Object { ([string]$_).ToLowerInvariant() }); if (-not $ids.Count -and [string]$Tenant.GdapStatus -eq 'active') { return [pscustomobject]@{ Granted = @(); Missing = @($script:AsoGdapRoleCfg.readBaseline.roles); Checked = $true } } } } catch { }
+    try { if (-not $own -and $Tenant.GdapAccess -and $Tenant.GdapAccess.membershipChecked -and (& $utc $Tenant.GdapAccessCheckedUtc) -ge $chk) { $own = $true; $ids = @($Tenant.GdapAccess.roleIds | Where-Object { $_ } | ForEach-Object { ([string]$_).ToLowerInvariant() }); if (-not $ids.Count -and [string]$Tenant.GdapStatus -eq 'active') { return [pscustomobject]@{ Granted = @(); Missing = @($script:AsoGdapRoleCfg.readBaseline.roles); Checked = $true } } } } catch { }   # the access check knows what YOUR user really has (group membership)
     if ([string]$Tenant.GdapStatus -ne 'active' -or -not $ids.Count) { return $null }
     if (-not $script:AsoGdapRoleCfg) { $script:AsoGdapRoleCfg = Read-AsoJson (Join-Path (Get-AsoRoot) 'config/gdap-roles.json') }
     $byId = @{}; $byName = @{}
@@ -843,17 +882,17 @@ function Get-AsoGdapRoleInfo($Tenant) {
     $names = @($ids | ForEach-Object { if ($byId[$_]) { $byId[$_] } else { "role $_" } } | Sort-Object -Unique)
     $covered = @($script:AsoGdapRoleCfg.readBaseline.coveredBy | Where-Object { $byName[$_] -and $byName[$_] -in $ids }).Count -gt 0
     $missing = if ($covered) { @() } else { @($script:AsoGdapRoleCfg.readBaseline.roles | Where-Object { -not $byName[$_] -or $byName[$_] -notin $ids }) }
-    [pscustomobject]@{ Granted = $names; Missing = @($missing) }
+    [pscustomobject]@{ Granted = $names; Missing = @($missing); Checked = [bool]$own }   # Checked: these are the roles YOUR user has (group membership read), not just the relationship's
 }
 function Get-AsoPartnerImportSummary($Customers) {
-    <# ': 38 connected, 2 awaiting approval, 1 expired or ended, 3 missing GDAP roles' for the Partner sign-in message ('' when nothing to say). Text only. #>
+    <# ': 38 with an active GDAP relationship, 2 awaiting approval, 1 expired or ended, 3 missing GDAP roles' for the Partner sign-in message ('' when nothing to say). Text only. #>
     $ok = 0; $wait = 0; $ended = 0; $roles = 0; $unknown = 0
     foreach ($c in @($Customers)) {
         $s = ''; try { $s = [string]$c.GdapStatus } catch { }
         if (-not $s) { $unknown++ } elseif (Test-AsoGdapUsable $c) { $ok++; $ri = $null; try { $ri = Get-AsoGdapRoleInfo $c } catch { }; if ($ri -and @($ri.Missing).Count) { $roles++ } }
         elseif ($s -in @('approvalPending', 'created', 'approved', 'activating')) { $wait++ } else { $ended++ }
     }
-    $p = @(); if ($ok) { $p += "$ok connected" }; if ($wait) { $p += "$wait awaiting approval or activation" }; if ($ended) { $p += "$ended expired, terminated or without a relationship" }; if ($roles) { $p += "$roles missing GDAP roles" }; if ($unknown) { $p += "$unknown with unknown GDAP status" }
+    $p = @(); if ($ok) { $p += "$ok with an active GDAP relationship (whether each one answers shows on the Customers page after the first read)" }; if ($wait) { $p += "$wait awaiting approval or activation" }; if ($ended) { $p += "$ended expired, terminated or without a relationship" }; if ($roles) { $p += "$roles missing GDAP roles" }; if ($unknown) { $p += "$unknown with unknown GDAP status" }
     if ($p.Count) { ': ' + ($p -join ', ') } else { '' }
 }
 function Get-AsoGdapEndDate($Tenant) {
@@ -873,7 +912,7 @@ function Get-AsoGdapText($Tenant) {
     $ends = ''; $ed = Get-AsoGdapEndDate $Tenant; if ($ed) { $ends = $ed.ToLocalTime().ToString('yyyy-MM-dd') }
     $fix = 'Then use Partner sign-in again so ALSecuro reads the new status.'
     switch ($s) {
-        'active' { return '' }
+        'active' { if (-not (Test-AsoGdapUsable $Tenant)) { return "The GDAP relationship with this customer ended on $ends (it does not extend itself). Create a new relationship in Partner Center (Customers > Admin relationships) and have the customer approve it. $fix" }; return '' }
         'expired' { return "The GDAP relationship with this customer expired$(if ($ends) { " on $ends" }). Create a new relationship in Partner Center (Customers > Admin relationships) and have the customer approve it. $fix" }
         'terminated' { return "The GDAP relationship with this customer was terminated. Create a new relationship in Partner Center (Customers > Admin relationships) and have the customer approve it. $fix" }
         { $_ -in 'terminationRequested', 'terminating' } { return "The GDAP relationship with this customer is being terminated. Create a new relationship in Partner Center if you still manage this customer. $fix" }

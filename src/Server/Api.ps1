@@ -132,7 +132,18 @@ function Invoke-AsoTick {
         catch { $script:QueueText = "Failed to start $($task.Title): $($_.Exception.Message)"; Write-AsoLog "$($task.Title): $($_.Exception.Message)" 'ERROR' }
     } elseif (-not $script:ConsoleProc -and $script:QueueText -like 'Running*') { $script:QueueText = 'Console queue finished. Import the latest reports to see results on the dashboard.' }
     Invoke-AsoScheduler
-    if (((Get-Date) - $script:TokCleanTick).TotalSeconds -ge 60) { $script:TokCleanTick = Get-Date; try { @(Get-ChildItem (Get-AsoSubDir 'tokens') -Filter 'azrun-*.json' -ErrorAction SilentlyContinue) + @(Get-ChildItem (Get-AsoSubDir 'tokens') -Filter 'ipps-*.json' -ErrorAction SilentlyContinue) | Where-Object { $_.LastWriteTime -lt (Get-Date).AddMinutes(-10) } | Remove-Item -Force -ErrorAction SilentlyContinue } catch { } }
+    if (((Get-Date) - $script:TokCleanTick).TotalSeconds -ge 60) { $script:TokCleanTick = Get-Date
+        # Azure runs that outlive their access token: while a run is alive its renewal file gets a newly issued token every 25 minutes; with no run alive the files are removed
+        try {
+            $rf = @(Get-ChildItem (Get-AsoSubDir 'tokens') -Filter 'azrenew-*.tok' -ErrorAction SilentlyContinue)
+            if ($rf.Count) {
+                $live = ($script:ConsoleProc -and -not $script:ConsoleProc.HasExited) -or @($script:ActiveJobs | Where-Object { $_.Name -like 'Azure remediation*' -or $_.Name -like 'Azure rollback*' }).Count
+                foreach ($x in $rf) { if ((-not $live -and $x.CreationTime -lt (Get-Date).AddMinutes(-2)) -or $x.CreationTime -lt (Get-Date).AddHours(-4)) { Remove-Item -LiteralPath $x.FullName -Force -ErrorAction SilentlyContinue } }
+                $due = @($rf | Where-Object { (Test-Path -LiteralPath $_.FullName) -and $_.LastWriteTime -lt (Get-Date).AddMinutes(-25) } | ForEach-Object { $_.FullName })
+                if ($live -and $due.Count -and -not (Test-AsoJobRunning 'Azure run sign-in renewal')) { [void](Add-AsoWebJob -Quiet -Immediate -Name 'Azure run sign-in renewal' -Arguments @{ F = $due } -Script { Update-AsoAzRenewFiles @($AsoArgs.F) }) }
+            }
+        } catch { }
+        try { @(Get-ChildItem (Get-AsoSubDir 'tokens') -Filter 'azrun-*.json' -ErrorAction SilentlyContinue) + @(Get-ChildItem (Get-AsoSubDir 'tokens') -Filter 'ipps-*.json' -ErrorAction SilentlyContinue) | Where-Object { $_.LastWriteTime -lt (Get-Date).AddMinutes(-10) } | Remove-Item -Force -ErrorAction SilentlyContinue } catch { } }
     $cfg = Get-AsoConfig; $iv = [int]$cfg.autoSync.intervalMinutes; if ($iv -lt 5) { $iv = 60 }
     if ($cfg.autoSync.enabled -ne $false -and ((Get-Date) - $script:SyncTick).TotalMinutes -ge $iv -and $script:ActiveJobs.Count -eq 0) { [void](Start-AsoSyncJob $false) }
 }
@@ -200,6 +211,8 @@ function Invoke-AsoScheduler {
     # ALSecuro app in new GDAP customers. Read only apart from that approval (switch 'gdapAutoConsent' off to approve by hand). Never removes a customer.
     $gh = if ($r.gdapSyncHours) { [double]$r.gdapSyncHours } else { 24 }; if ($gh -lt 1) { $gh = 1 }
     if (($now - $script:GdapSyncTick).TotalHours -ge $gh -and -not (Test-AsoJobRunning 'GDAP customer sync')) { $script:GdapSyncTick = $now; [void](Start-AsoGdapSyncJob -Quiet) }
+    # a relationship whose stored end date has passed is read again now (at most once an hour) - it either extended itself or really ended
+    elseif (($now - $script:GdapSyncTick).TotalHours -ge 1 -and -not (Test-AsoJobRunning 'GDAP customer sync') -and @(Get-AsoCustomers | Where-Object { $_.Via -and (Test-AsoGdapStale $_) }).Count) { $script:GdapSyncTick = $now; [void](Start-AsoGdapSyncJob -Quiet) }
     # 2b) New customers: assess them as soon as they are signed in (read-only, no deep scan). Once per customer per run; a few at a time.
     # ...but only once the sign-in has finished: the customer is saved at step 1 of 3, and assessing then ran Azure, Exchange and Purview before their sign-ins existed
     if (($now - $script:NewCustTick).TotalSeconds -ge 8 -and -not (Test-AsoAutoAssessWait)) {
@@ -294,7 +307,7 @@ function Get-AsoCustomerRows {
             missingPerms = $(if ($script:MissingPerms[([string]$c.TenantId).ToLowerInvariant()]) { $script:MissingPerms[([string]$c.TenantId).ToLowerInvariant()] } else { $null })
             gdapStatus = [string]$c.GdapStatus; gdapText = $(if ($c.PSObject.Properties['GdapStatus']) { Get-AsoGdapText $c } else { '' })
             gdapDaysLeft = $(if ([string]$c.GdapStatus -eq 'active' -and (Get-AsoGdapEndDate $c)) { [int][math]::Floor(((Get-AsoGdapEndDate $c) - [datetimeoffset]::UtcNow).TotalDays) } else { $null })
-            gdapRoles = $(if ($gri = Get-AsoGdapRoleInfo $c) { @($gri.Granted) } else { $null }); gdapMissingRoles = $(if ($gri -and @($gri.Missing).Count) { @($gri.Missing) } else { $null })
+            gdapRoles = $(if ($gri = Get-AsoGdapRoleInfo $c) { @($gri.Granted) } else { $null }); gdapMissingRoles = $(if ($gri -and @($gri.Missing).Count) { @($gri.Missing) } else { $null }); gdapRolesChecked = [bool]($gri -and $gri.Checked)
             blocked = $(if (-not $demo -and (Test-AsoTenantBlocked $c)) { [string](Get-AsoBlocked)[([string]$c.TenantId).ToLowerInvariant()].Reason } else { '' })
             reauthReason = $(if ($ss -eq 'reauth') { [string](Get-AsoAuthState).NeedsReauth["Graph|$(([string]$c.TenantId).ToLowerInvariant())"] } elseif ($ss -eq 'partner-reauth' -and $c.Via) { [string](Get-AsoAuthState).NeedsReauth["Graph|$(([string]$c.Via).ToLowerInvariant())"] } else { '' })
         }
@@ -666,7 +679,7 @@ function Api-Security {
     )
     @{
         ok = $true; dataDir = $d; remember = $remember; canRemember = [bool]$IsWindows; locations = $locs
-        appUse = 'Which app signs in: ALSecuro signs in with Microsoft''s own apps, for direct AND GDAP customers - Microsoft Graph Command Line Tools for Microsoft 365 (read, and write only when you press Enable changes), Azure PowerShell for Azure and Exchange Online PowerShell for Exchange / Purview. Nothing is registered or approved in customer tenants; GDAP customers are read through your partner sign-in and your GDAP roles. The own ALSecuro apps are used only if you switch them on (entraApps.enabled in config\app.json).'
+        appUse = 'Which app signs in: ALSecuro signs in with Microsoft''s own apps, for direct AND GDAP customers - Microsoft Graph Command Line Tools for Microsoft 365 (read, and write only when you press Enable changes), Azure PowerShell for Azure and Exchange Online PowerShell for Exchange / Purview. ALSecuro registers no app of its own in customer tenants; GDAP customers are read through your partner sign-in and your GDAP roles (a customer that shows ''Needs approval'' gets the Microsoft enterprise application added once, when you press Grant access). Exchange / Purview: ALSecuro first uses the web endpoint the Exchange Online PowerShell module itself talks to; if that endpoint does not answer at all and nothing was changed yet, the same job runs through the ExchangeOnlineManagement module (with the same sign-in; for GDAP customers never with a new sign-in window). Long Azure runs: while a run is going, a newly issued access token (no refresh token) is kept in a protected file in the tokens folder and removed when the run has ended. The own ALSecuro apps are used only if you switch them on (entraApps.enabled in config\app.json).'
         keepAlive = $(if (-not $IsWindows) { 'Remembering sign-ins needs Windows (DPAPI) - on this system sign-ins last until ALSecuro closes.' } else { 'Like other MSP tools, ALSecuro keeps each remembered READ sign-in alive while it runs: about once a day it is renewed silently with the app that issued it and the same read permission (Microsoft 365, Azure, Exchange / Purview - direct and GDAP partner). You only sign in again when Microsoft says so: the password changed, sessions were revoked, your Conditional Access sign-in frequency or MFA policy asks for it, the account is disabled, the customer removed the ALSecuro app, or the GDAP relationship / roles were removed - the table shows which. A sign-in not used for 90 days expires. Best practice (as CIPP and Microsoft recommend for partners): use Partner sign-in (GDAP) with a dedicated partner admin account protected by phishing-resistant MFA - one sign-in then reaches every customer. ALSecuro never works around Conditional Access or MFA, and write sign-ins (Enable changes) are never remembered or renewed in the background.' })
         memoryOnly = @('Access tokens (about 1 hour, never written to disk)', 'Azure READ access is derived from the remembered read-only customer sign-in when Azure and Microsoft 365 use the same ALSecuro app (Azure grants access by the signed-in user''s Azure roles - there is no separate read-only Azure permission)', 'Write-access sign-ins used to deploy policies or change Azure (never stored, ask again each session)', 'Azure audit window: its short-lived tokens are handed over in a file in the locked data folder\tokens that the window deletes within seconds')
         leaves = @('login.microsoftonline.com - Microsoft sign-in', 'graph.microsoft.com - reading (and, only when you deploy, changing) customer tenant settings', 'management.azure.com - Azure subscriptions and the Azure baseline (only if you run it)', 'github.com / codeload.github.com - one-way download of ALSO policies and licensing guides (nothing is uploaded)', 'raw.githubusercontent.com / api.github.com / codeload.github.com - ALSecuro update check (every 6 hours) and update download (nothing is uploaded)', 'outlook.office365.com / ps.compliance.protection.outlook.com - Exchange Online and Purview settings (reading; changing only when you deploy)', 'api.security.microsoft.com / api.securitycenter.microsoft.com - Defender for Endpoint indicators (only when you import or delete them)', 'DNS queries for the verified domains of your customers - email authentication (SPF / DMARC / DKIM) checks', 'github.com (PowerShell releases) - only if you let the tool install PowerShell 7 for your user (Start.cmd only)')
@@ -2685,20 +2698,34 @@ function New-AsoNeedPurviewSignIn($Tenants) {
     if (-not $n.Count) { return $null }
     @{ ok = $false; needsPurviewSignIn = $true; tenantIds = @($n | ForEach-Object { $_.TenantId }); error = "Sign in to Purview for: $(($n | ForEach-Object { $_.DisplayName }) -join ', ')" }
 }
-function Send-AsoPurviewJob($Cmd) {
+function Complete-AsoPurviewRestJob([string]$Log, $State) {
+    # the admin API answered nothing for this job (Invoke-AsoPurviewRestBody said so): run it ONCE through the ExchangeOnlineManagement module
+    $cmd = if ($script:PurviewRestCmds) { $script:PurviewRestCmds[$Log] } else { $null }; if ($script:PurviewRestCmds) { $script:PurviewRestCmds.Remove($Log) }
+    $fb = @($State.Output | Where-Object { $_ -and $_.PSObject.Properties['AsoPurviewFallback'] }) | Select-Object -First 1
+    if (-not $fb) { return }
+    $end = { param($t) try { [IO.File]::AppendAllText($Log, ("ERROR: $t" + [Environment]::NewLine + '##DONE##' + [Environment]::NewLine)) } catch { } }
+    if (-not $cmd) { & $end 'The job could not be handed to the ExchangeOnlineManagement module. Nothing was changed - try again.'; return }
+    try {
+        if (-not (Get-AsoPurviewPrelude).Bundled -and -not (Get-Module -ListAvailable -Name ExchangeOnlineManagement)) { & $end 'The ExchangeOnlineManagement module is not installed on this PC, so the job cannot run another way. Install it once in PowerShell 7 (Install-Module ExchangeOnlineManagement -Scope CurrentUser) and try again. Nothing was changed.'; return }
+        Write-AsoLog "Purview job '$($cmd.Title)': the admin API answered nothing ($([string]$fb.AsoPurviewFallback)) - running it through the ExchangeOnlineManagement module" 'WARN'
+        Send-AsoPurviewJob $cmd -ForceModule
+    } catch { & $end ("The ExchangeOnlineManagement module could not be started: " + $_.Exception.Message + ' Nothing was changed.') }
+}
+function Send-AsoPurviewJob($Cmd, [switch]$ForceModule) {
     # list / remove jobs go to ONE hidden worker per customer that stays signed in to Security & Compliance (no new sign-in per step)
     $tid = [string]$Cmd.Tenant.TenantId; $dir = Get-AsoPurviewJobDir $tid
-    if (Test-AsoPurviewRest $Cmd.Tenant) {
+    if (-not $ForceModule -and (Test-AsoPurviewRest $Cmd.Tenant)) {
         # the CIPP way: Microsoft's admin API with ALSecuro's own (or the partner's GDAP) sign-in - no module, no PowerShell window, starts in seconds
         $base = Join-Path (Get-AsoPurviewDir) ((([IO.Path]::GetFileNameWithoutExtension([string]$Cmd.Log)) -replace '-\d{15,}$', '') + '.txt')
         $Cmd.Log = New-AsoPurviewJobLog $base
         [IO.File]::WriteAllText($Cmd.Log, "Connecting to Security & Compliance...`r`n", (New-Object Text.UTF8Encoding($false))); if (-not $script:PurviewRestLogs) { $script:PurviewRestLogs = @{} }; $script:PurviewRestLogs[$Cmd.Log] = $true
-        [void](Add-AsoWebJob -Name ($Cmd.Title -replace '^ALSecuro - ', '') -Arguments @{ T = $Cmd.Tenant; B = [string]$Cmd.Body; L = $Cmd.Log; P = @($(if ($Cmd.PSObject.Properties['Prefetch']) { $Cmd.Prefetch })) } -Script { Invoke-AsoPurviewRestBody -Tenant $AsoArgs.T -Body $AsoArgs.B -Log $AsoArgs.L -Prefetch @($AsoArgs.P) } -OnDone ([scriptblock]::Create("param(`$s) if (`$s.Failed) { try { [IO.File]::AppendAllText($(ConvertTo-AsoPsLiteral $Cmd.Log), ('ERROR: ' + `$s.Error + [Environment]::NewLine + '##DONE##' + [Environment]::NewLine)) } catch { } }; ''")))
+        if (-not $script:PurviewRestCmds) { $script:PurviewRestCmds = @{} }; $script:PurviewRestCmds[$Cmd.Log] = $Cmd
+        [void](Add-AsoWebJob -Name ($Cmd.Title -replace '^ALSecuro - ', '') -Arguments @{ T = $Cmd.Tenant; B = [string]$Cmd.Body; L = $Cmd.Log; P = @($(if ($Cmd.PSObject.Properties['Prefetch']) { $Cmd.Prefetch })) } -Script { Invoke-AsoPurviewRestBody -Tenant $AsoArgs.T -Body $AsoArgs.B -Log $AsoArgs.L -Prefetch @($AsoArgs.P) -AllowFallback } -OnDone ([scriptblock]::Create("param(`$s) if (`$s.Failed) { try { [IO.File]::AppendAllText($(ConvertTo-AsoPsLiteral $Cmd.Log), ('ERROR: ' + `$s.Error + [Environment]::NewLine + '##DONE##' + [Environment]::NewLine)) } catch { } } else { Complete-AsoPurviewRestJob $(ConvertTo-AsoPsLiteral $Cmd.Log) `$s }; ''")))
         Write-AsoLog "Purview job started (admin API): $($Cmd.Title)"
         return
     }
-    if ($Cmd.Tenant.Via) {
-        # GDAP: the PowerShell module path would sign in with the partner account and could land in the PARTNER tenant - never used for GDAP customers
+    if ($Cmd.Tenant.Via -and -not $ForceModule) {
+        # GDAP: the PowerShell module path is only the FALLBACK of a job whose admin API calls got no answer, and then only with the token of the customer's own tenant (never an interactive sign-in, which could land in the PARTNER tenant)
         $base = Join-Path (Get-AsoPurviewDir) ((([IO.Path]::GetFileNameWithoutExtension([string]$Cmd.Log)) -replace '-\d{15,}$', '') + '.txt'); $Cmd.Log = New-AsoPurviewJobLog $base
         $why = if ($script:AsoIppsLastError) { [string]$script:AsoIppsLastError } else { 'there is no partner Exchange / Purview sign-in.' }
         [IO.File]::WriteAllText($Cmd.Log, "ERROR: Purview cannot be reached for this GDAP customer through the partner sign-in: $why`r`nCheck that the GDAP relationship includes Compliance Administrator (and Exchange Administrator for the audit log), then use Partner sign-in again. Nothing was changed.`r`n##DONE##`r`n", (New-Object Text.UTF8Encoding($false)))
@@ -2707,9 +2734,12 @@ function Send-AsoPurviewJob($Cmd) {
         return
     }
     Start-AsoPurviewWorker $Cmd.Tenant
+    if ($ForceModule) { if ($script:PurviewRestLogs) { $script:PurviewRestLogs.Remove([string]$Cmd.Log) }; [IO.File]::AppendAllText($Cmd.Log, "Waiting for the Purview session of the ExchangeOnlineManagement module...`r`n", (New-Object Text.UTF8Encoding($false))) }
+    else {
     $base = Join-Path (Get-AsoPurviewDir) ((([IO.Path]::GetFileNameWithoutExtension([string]$Cmd.Log)) -replace '-\d{15,}$', '') + '.txt')
     $Cmd.Log = New-AsoPurviewJobLog $base
     [IO.File]::WriteAllText($Cmd.Log, "Waiting for the Purview session (a Microsoft sign-in tab may open in the browser - sign in there)...`r`n", (New-Object Text.UTF8Encoding($false)))
+    }
     $f = Join-Path $dir ('job-{0}-{1}.ps1' -f (Get-Date).Ticks, $Cmd.Kind)
     [IO.File]::WriteAllText($f, ("#LOG=$($Cmd.Log)`n" + $Cmd.Body), (New-Object Text.UTF8Encoding($false)))
     Write-AsoLog "Purview job queued: $($Cmd.Title)"

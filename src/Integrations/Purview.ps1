@@ -64,9 +64,8 @@ function Get-AsoPurviewSessionConnect($Tenant, [string]$Upn, [string]$TokenFile 
 $(if ($TokenFile) { "try { `$asoTok = Get-Content -Raw -LiteralPath $(ConvertTo-AsoPsLiteral $TokenFile) | ConvertFrom-Json; Remove-Item -LiteralPath $(ConvertTo-AsoPsLiteral $TokenFile) -Force -ErrorAction SilentlyContinue
 if (`$pp.ContainsKey('AccessToken')) { Connect-IPPSSession @ippsOpt -AccessToken `$asoTok.t -Organization `$asoTok.org -ErrorAction Stop | Out-Null; `$asoConnected = `$true; `$asoExp = [datetime]`$asoTok.exp; Write-Host 'Connected to Security & Compliance (ALSecuro sign-in).' } else { Write-Host 'This ExchangeOnlineManagement version cannot use the ALSecuro sign-in - the Microsoft sign-in opens instead.' } }
 catch { Write-Host ('The ALSecuro sign-in was not accepted by Security & Compliance - the Microsoft sign-in opens instead: ' + `$_.Exception.Message) }" })
-if (-not `$asoConnected) { Connect-IPPSSession @ippsOpt -UserPrincipalName $(ConvertTo-AsoPsLiteral $Upn)"
-    if ([string]$Tenant.Source -eq 'GDAP' -and $Tenant.DefaultDomain) { $c += " -DelegatedOrganization $(ConvertTo-AsoPsLiteral ([string]$Tenant.DefaultDomain))" }
-    $c + " -ErrorAction Stop | Out-Null; Write-Host 'Connected to Security & Compliance.' }"
+if (-not `$asoConnected) { $(if ($Tenant.Via) { "throw 'The partner sign-in was not accepted by Security & Compliance for this GDAP customer - nothing was changed. (A GDAP customer is only ever connected with the token of its own tenant, never with an interactive sign-in that could land in your partner tenant.)' }" } else { "Connect-IPPSSession @ippsOpt -UserPrincipalName $(ConvertTo-AsoPsLiteral $Upn) -ErrorAction Stop | Out-Null; Write-Host 'Connected to Security & Compliance.' }" })"
+    $c
 }
 function Get-AsoPurviewJobDir($TenantId) { $d = Join-Path (Get-AsoPurviewDir) "jobs-$TenantId"; if (-not (Test-Path $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }; $d }
 function New-AsoPurviewWorkerCommand {

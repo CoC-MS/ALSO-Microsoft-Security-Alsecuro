@@ -64,13 +64,35 @@ function Get-AsoAzureTokens {
     @{ arm = $arm; graph = $graph; account = $acct }
 }
 
+# ---- long Azure runs: the toolkit gets ONE access token (about 60-90 minutes). While a run is alive ALSecuro keeps a fresh token in a renewal file
+# (user-only tokens folder, DPAPI-protected on Windows, no refresh token in it); the toolkit reads it when its token is about to end. Removed when no Azure run is alive.
+function Write-AsoAzRenewFile {
+    param([Parameter(Mandatory)][string]$File, [Parameter(Mandatory)]$Tenant, [switch]$Write)
+    $tok = Get-AsoAzureTokens -Tenant $Tenant -Write:$Write
+    $json = @{ arm = [string]$tok.arm; graph = [string]$tok.graph } | ConvertTo-Json -Compress
+    $text = if ($IsWindows) { ConvertFrom-SecureString (ConvertTo-SecureString $json -AsPlainText -Force) } else { $json }   # DPAPI, CurrentUser scope
+    $tmp = "$File.$([guid]::NewGuid().ToString('N')).tmp"; [IO.File]::WriteAllText($tmp, $text, (New-Object Text.UTF8Encoding($false)))
+    if ([IO.File]::Exists($File)) { [IO.File]::Replace($tmp, $File, [NullString]::Value) } else { [IO.File]::Move($tmp, $File) }
+}
+function Update-AsoAzRenewFiles([string[]]$Files) {
+    <# Puts a newly issued token into each renewal file (file name: azrenew-<tenant id>-<r|w>-<guid>.tok). A failure is logged - the run then ends with Microsoft's 401 errors in its own log. #>
+    foreach ($f in @($Files | Where-Object { $_ -and (Test-Path -LiteralPath $_) })) {
+        if ([IO.Path]::GetFileName($f) -notmatch '^azrenew-([0-9a-f\-]{36})-(r|w)-[0-9a-f]{32}\.tok$') { continue }
+        $tid = $Matches[1]; $w = $Matches[2] -eq 'w'
+        try { $c = Get-AsoCustomer $tid; if (-not $c) { throw 'the customer no longer exists' }; Write-AsoAzRenewFile -File $f -Tenant $c -Write:$w; [pscustomobject]@{ Renewed = $tid } }
+        catch { Write-AsoLog "Azure run for $tid`: the Azure sign-in could not be renewed during the run ($(([string]$_.Exception.Message) -replace '\s+', ' ')) - if the run reports HTTP 401 errors, run it again" 'WARN' }
+    }
+}
 function New-AsoAzAuthSnippet {
     # PowerShell text for the toolkit run: reads the one-time token file (and deletes it), builds the module-free sign-in parameters ($auth) for the Azure security baseline toolkit.
     param($Tenant, [switch]$Write)
     $tok = Get-AsoAzureTokens -Tenant $Tenant -Write:$Write
     $tokFile = Join-Path (Get-AsoSubDir 'tokens') ('azrun-' + [guid]::NewGuid().ToString('N') + '.json')
     [IO.File]::WriteAllText($tokFile, ($tok | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding($false)))
-    "`$aso = Get-Content -Raw -LiteralPath $(ConvertTo-AsoPsLiteral $tokFile) | ConvertFrom-Json; Remove-Item -LiteralPath $(ConvertTo-AsoPsLiteral $tokFile) -Force -ErrorAction SilentlyContinue; if (-not `$aso.arm) { throw 'No Azure access token was handed over - start again.' }; `$auth = @{ AuthMethod = 'AccessToken'; TenantId = $(ConvertTo-AsoPsLiteral ([string]$Tenant.TenantId)); AccessToken = (ConvertTo-SecureString `$aso.arm -AsPlainText -Force) }; if (`$aso.graph) { `$auth.GraphAccessToken = (ConvertTo-SecureString `$aso.graph -AsPlainText -Force) }"
+    # renewal file for runs that outlive the token (kept fresh by the server while the run is alive - Invoke-AsoTick)
+    $renew = Join-Path (Get-AsoSubDir 'tokens') ("azrenew-{0}-{1}-{2}.tok" -f ([string]$Tenant.TenantId).ToLowerInvariant(), $(if ($Write) { 'w' } else { 'r' }), [guid]::NewGuid().ToString('N'))
+    try { $json = @{ arm = [string]$tok.arm; graph = [string]$tok.graph } | ConvertTo-Json -Compress; [IO.File]::WriteAllText($renew, $(if ($IsWindows) { ConvertFrom-SecureString (ConvertTo-SecureString $json -AsPlainText -Force) } else { $json }), (New-Object Text.UTF8Encoding($false))) } catch { $renew = '' }
+    $(if ($renew) { "`$env:ALSECURO_TOKEN_RENEW_FILE = $(ConvertTo-AsoPsLiteral $renew); " } else { '' }) + "`$aso = Get-Content -Raw -LiteralPath $(ConvertTo-AsoPsLiteral $tokFile) | ConvertFrom-Json; Remove-Item -LiteralPath $(ConvertTo-AsoPsLiteral $tokFile) -Force -ErrorAction SilentlyContinue; if (-not `$aso.arm) { throw 'No Azure access token was handed over - start again.' }; `$auth = @{ AuthMethod = 'AccessToken'; TenantId = $(ConvertTo-AsoPsLiteral ([string]$Tenant.TenantId)); AccessToken = (ConvertTo-SecureString `$aso.arm -AsPlainText -Force) }; if (`$aso.graph) { `$auth.GraphAccessToken = (ConvertTo-SecureString `$aso.graph -AsPlainText -Force) }"
 }
 function Get-AsoAzureAuditLog($Tenant) { Join-Path (Join-Path (Get-AsoTenantDir $Tenant.TenantId) 'azure') 'audit-log.txt' }
 
