@@ -507,7 +507,12 @@ function Export-AsoTenantSnapshot {
             if ((Test-AsoExtType $d) -and $em -match 'NotSignedIn|no Purview sign-in|partner Purview sign-in') { if (-not $exoNote) { $exoNote = $true; $errors.Add('Exchange Online, Defender for Office 365 and Purview: not signed in to Exchange / Purview for this customer, so these policies are not in the snapshot. Sign in once (Remediation > Purview or Settings) - for GDAP customers one partner sign-in covers all.') }; continue }
             if ((Test-AsoExtType $d) -and $em -match '^(MdeNotAvailable|ApiNotAvailable):') { $skipped.Add("$($d.Title): $($em -replace '^(MdeNotAvailable|ApiNotAvailable):\s*', '')"); continue }
             $sc = Get-AsoStatusCode $_
-            if ($d.Optional) { $skipped.Add("$($d.Title): $(if ($sc -eq 403) { 'not readable with the permissions approved for this customer' } else { 'not available in this tenant (Microsoft preview feature)' })"); Write-AsoLog "Snapshot: $($d.Title) not readable ($sc): $em" 'WARN'; continue }   # preview APIs: missing is normal, not a backup error
+            if ($d.Optional) {
+                # 403 = the read sign-in has no permission for this preview API (expected, nothing is wrong); anything else stays a warning
+                if ($sc -eq 403) { $skipped.Add("$($d.Title): optional preview setting, not readable with the read sign-in - left out of the snapshot (Remediation still deploys and checks it with the write sign-in)"); Write-AsoLog "Snapshot $($Tenant.DisplayName): $($d.Title) is an optional preview setting the read sign-in cannot read (HTTP 403) - left out of the snapshot, nothing else is affected" }
+                else { $skipped.Add("$($d.Title): not available in this tenant (Microsoft preview feature)"); Write-AsoLog "Snapshot $($Tenant.DisplayName): $($d.Title) not readable$(if ($sc) { " (HTTP $sc)" }): $(Get-AsoAadstsShort $em)" 'WARN' }
+                continue
+            }   # preview APIs: missing is normal, not a backup error
             $errors.Add("$($d.Title): $em"); Write-AsoLog "Snapshot $($Tenant.DisplayName): $($d.Title) not readable$(if ($sc) { " (HTTP $sc)" }): $(Get-AsoAadstsShort $em)" 'WARN'; continue
         }
         if ($d.Id -eq 'NamedLocation') { foreach ($l in $items) { $locNames[[string]$l.id] = [string]$l.displayName } }

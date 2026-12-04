@@ -65,12 +65,13 @@ function Invoke-AsoAuthMethodsAssessment {
     # admins: their methods are read directly from Microsoft (the registration report can be a day behind and may not list new accounts)
     $live = @{}
     if ($adm.Count) {
+        $admNames = @{}; foreach ($k in @($adm.Keys)) { $admNames[$k] = $(if ($adm[$k].Upn) { $adm[$k].Upn } else { $adm[$k].Name }) }
         Add-AsoSafe $res 'Authentication methods of administrators' {
             $ids = @($adm.Keys); $b = Invoke-AsoGraphBatch -Tenant $Tenant -Requests @($ids | ForEach-Object { @{ id = "a$_"; url = "/users/$_/authentication/methods" } })
             foreach ($k in $ids) { $body = $b["a$k"]; if ($null -ne $body) { $live[$k] = @(ConvertTo-AsoMethodNames @($body.value)) } }
-            $miss = $ids.Count - $live.Count
-            if ($miss) { $res.Notes.Add("The registered methods of $miss administrator(s) could not be read directly (the signed-in account needs Global Reader or Privileged Authentication Administrator) - the registration report is used for them where it lists them.") }
-        }
+            $missed = @($ids | Where-Object { -not $live.ContainsKey($_) }); $miss = $missed.Count
+            if ($miss) { $who = @($missed | Select-Object -First 5 | ForEach-Object { if ($adm[$_].Upn) { $adm[$_].Upn } elseif ($adm[$_].Name) { $adm[$_].Name } else { $_ } }) -join ', '; $res.Notes.Add("The registered methods of $miss administrator(s) could not be read directly: $who$(if ($miss -gt 5) { " and $($miss - 5) more" }) (the signed-in account needs Global Reader or Privileged Authentication Administrator) - the registration report is used for them where it lists them.") }
+        } -Names $admNames
     }
     $seen = @{}
     $addRow = {

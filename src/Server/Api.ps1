@@ -125,7 +125,7 @@ function Invoke-AsoTick {
         Write-AsoLog "$($script:ConsoleCurTitle) did not finish within 3 hours - stopped, the next queued run starts" 'ERROR'
         try { $script:ConsoleProc.Kill($true) } catch { }
     }
-    if ($script:ConsoleProc -and $script:ConsoleProc.HasExited) { $script:ConsoleProc = $null; $script:ConsoleCurTitle = $null; if ($script:ConsoleOnExit) { $cb = $script:ConsoleOnExit; $script:ConsoleOnExit = $null; try { & $cb } catch { Write-AsoLog "Console exit hook: $($_.Exception.Message)" 'WARN' } } }
+    if ($script:ConsoleProc -and $script:ConsoleProc.HasExited) { $script:ConsoleLastStart = $script:ConsoleStartedAt; $script:ConsoleProc = $null; $script:ConsoleCurTitle = $null; if ($script:ConsoleOnExit) { $cb = $script:ConsoleOnExit; $script:ConsoleOnExit = $null; try { & $cb } catch { Write-AsoLog "Console exit hook: $($_.Exception.Message)" 'WARN' } } }
     if (-not $script:ConsoleProc -and $script:ConsoleQueue.Count -gt 0) {
         $task = $script:ConsoleQueue.Dequeue()
         try { $script:ConsoleCurTitle = $task.Title; $script:ConsoleStartedAt = Get-Date; $script:ConsoleProc = & $task.Action; $script:ConsoleOnExit = $task.OnExit; $script:QueueText = "Running: $($task.Title) ($($script:ConsoleQueue.Count) more queued)" }
@@ -746,7 +746,14 @@ function Complete-AsoAzureAudit($Tenant) {
     $log = ''; try { $log = (Get-AsoPurviewLogInfoFile (Get-AsoAzureAuditLog $Tenant)).text } catch { }
     $res = $null; $err = ''
     try { $res = Import-AsoAzureReport -Tenant $Tenant } catch { $err = $_.Exception.Message }
+    $began = $script:ConsoleLastStart; $script:ConsoleLastStart = $null
+    $mins = $(if ($began) { [int][math]::Round(((Get-Date) - $began).TotalMinutes) } else { $null })
+    # a report from an EARLIER run is not this run's result: it stays as the last measured state, but this run is reported as failed
+    if ($res -and -not $err -and $began) { try { $gen = [datetime]::Parse([string]$res.GeneratedUtc, [cultureinfo]::InvariantCulture, 'AdjustToUniversal, AssumeUniversal'); if ($gen -lt $began.ToUniversalTime().AddMinutes(-1)) { $err = "No new report was written; the earlier report of $($gen.ToString('yyyy-MM-dd HH:mm')) UTC is kept."; $res = $null } } catch { } }
     $ok = [bool]$res -and -not $err
+    $took = $(if ($null -ne $mins) { " after $mins min" } else { '' })
+    if ($ok) { Write-AsoLog "Background run finished: Azure baseline - $($Tenant.DisplayName)$took, report imported" }
+    else { Write-AsoLog "Background run failed: Azure baseline - $($Tenant.DisplayName)$took - no report. $err $(if ($log) { 'Last output: ' + (($log.Substring([math]::Max(0, $log.Length - 300))) -replace '\s+', ' ') })".Trim() 'WARN' }
     $info = [pscustomobject]@{ id = ++$script:JobSeq; name = "Azure baseline - $($Tenant.DisplayName)"; state = $(if ($ok) { 'done' } else { 'failed' }); summary = $(if ($ok) { 'Azure security baseline (47 controls) finished and imported.' } else { '' }); error = $(if ($ok) { '' } else { "The Azure baseline audit produced no report. $err $(if ($log) { $log.Substring([math]::Max(0, $log.Length - 800)) })".Trim() }); started = (Get-Date).ToUniversalTime().ToString('o'); finished = (Get-Date).ToUniversalTime().ToString('o'); quiet = $false }
     $script:JobHistory.Insert(0, $info); if ($script:JobHistory.Count -gt 25) { $script:JobHistory.RemoveAt(25) }; Add-AsoJobHistoryPersisted $info
 }

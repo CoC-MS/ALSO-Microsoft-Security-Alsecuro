@@ -49,10 +49,11 @@ function Invoke-AsoUsersInventoryAssessment {
     }
     # admins: methods read directly (the registration report can be a day behind) - the same rule as the Authentication methods report
     if ($c.roles.Count) {
+        $admNames = @{}; foreach ($u in @($c.users)) { if ($u.id -and $c.roles.ContainsKey([string]$u.id)) { $admNames[[string]$u.id] = $(if ($u.userPrincipalName) { [string]$u.userPrincipalName } else { [string]$u.displayName }) } }
         Add-AsoSafe $res 'Authentication methods of administrators' {
             $ids = @($c.roles.Keys); $b = Invoke-AsoGraphBatch -Tenant $Tenant -Requests @($ids | ForEach-Object { @{ id = "a$_"; url = "/users/$_/authentication/methods" } })
             foreach ($k in $ids) { if ($null -ne $b["a$k"]) { $c.live[$k] = @(ConvertTo-AsoMethodNames @($b["a$k"].value)) } }
-        }
+        } -Names $admNames
     }
     Add-AsoSafe $res 'Mailbox usage' { foreach ($m in @(Get-AsoGraphCsvReport -Tenant $Tenant -Path "/reports/getMailboxUsageDetail(period='D30')")) { if ($m.'Is Deleted' -ne 'True' -and $m.'User Principal Name') { $c.mbx[([string]$m.'User Principal Name').ToLowerInvariant()] = $m } } }
     Add-AsoSafe $res 'OneDrive usage' { foreach ($o in @(Get-AsoGraphCsvReport -Tenant $Tenant -Path "/reports/getOneDriveUsageAccountDetail(period='D30')")) { if ($o.'Is Deleted' -ne 'True' -and $o.'Owner Principal Name') { $c.od[([string]$o.'Owner Principal Name').ToLowerInvariant()] = $o } } }

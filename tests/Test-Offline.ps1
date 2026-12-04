@@ -2444,4 +2444,49 @@ $d7Wiz = ($d7Js -match "btn\('Skip to: ' \+ ADDON_LABEL\[W\.pending\[0\]\]") -an
     ($d7Js -match "nb\.disabled = true; nb\.title = 'The preview runs first'") -and ($d7Js -match "W\.pvPrevSig = sig") -and ($d7Js -match 'nb\.disabled = !previewed')
 Write-Host ("1.1.47: Defender for Servers states and messages={0}; plans read with a refused subscription + stale list refreshed once={1}; wizard skip + Purview auto preview wiring={2}" -f $d7State, $d7Read, $d7Wiz)
 if (-not ($d7State -and $d7Read -and $d7Wiz)) { Write-Host "  1.1.47 check FAILED: part=$($d7Part.State) [$($d7Part.Detail)] off=$($d7Off.State) [$($d7Off.Detail)] on=$($d7On.State)/$(@($d7On.Plans) -join ',') none=$($d7None.State) | l1=$($d7L1.Tag) [$($d7L1.Why)] l3=$($d7L3.Tag) | p1=$($d7P1.State) failed=$(@($d7P1.Failed) -join ',') why=$($d7P1.FailedWhy) rows=$(@($d7P1.Rows).Count) pre=$($global:d7Pre)" -ForegroundColor Red; $fail++ }
+# ---- 1.1.48: activity log says more: optional preview type refused in a snapshot = info, refused batch item names the request and the administrator, Azure audit end is logged ----
+$e8Save = @{}; foreach ($f in 'Write-AsoLog', 'Get-AsoCloneResources', 'Import-AsoAzureReport', 'Add-AsoJobHistoryPersisted') { $e8Save[$f] = (Get-Item "function:$f" -ErrorAction SilentlyContinue).ScriptBlock }
+$global:e8Log = New-Object System.Collections.Generic.List[string]
+function global:Write-AsoLog { param([string]$Message, [string]$Level = 'INFO') [void]$global:e8Log.Add("[$Level] $Message") }
+$e8T = [pscustomobject]@{ TenantId = 'e8000000-0000-4000-8000-000000000001'; DisplayName = 'E8 Co'; Source = 'Direct' }
+# snapshot: 403 on the optional type = info + listed as not included, no error; another status stays a warning
+$global:e8Sc = 403
+function global:Get-AsoCloneResources { param($Tenant, $Type, [switch]$NoSettings) $e = New-Object System.Exception('Forbidden'); $e.Data['StatusCode'] = $global:e8Sc; throw $e }
+$e8D1 = Export-AsoTenantSnapshot -Tenant $e8T -Types @('AgentLifecycle') -Mode Portable
+$e8L1 = @($global:e8Log); $global:e8Log.Clear(); $global:e8Sc = 500
+$e8D2 = Export-AsoTenantSnapshot -Tenant $e8T -Types @('AgentLifecycle') -Mode Portable
+$e8L2 = @($global:e8Log); $global:e8Log.Clear()
+$e8Snap = (@($e8D1.errors).Count -eq 0) -and ((@($e8D1.notIncluded) -join ' ') -match 'optional preview setting, not readable with the read sign-in') -and (@($e8L1 | Where-Object { $_ -match '^\[INFO\] Snapshot E8 Co: .*HTTP 403' }).Count -eq 1) -and (@($e8L1 | Where-Object { $_ -match '^\[WARN\]' }).Count -eq 0) -and
+    (@($e8D2.errors).Count -eq 0) -and (@($e8L2 | Where-Object { $_ -match '^\[WARN\] Snapshot E8 Co: .*HTTP 500' }).Count -eq 1)
+# batch: the refused item carries its request path; Add-AsoSafe puts the administrator's name in front
+$e8Prev = $script:AsoHttpHandler
+Set-AsoHttpHandler { param($m, $u, $b)
+    if ($u -match '\$batch') { $resp = @(foreach ($r in @($b.requests)) { if ([string]$r.url -match 'adm-2') { @{ id = $r.id; status = 403; body = @{ error = @{ code = 'Forbidden'; message = 'Insufficient privileges to complete the operation.' } } } } else { @{ id = $r.id; status = 200; body = @{ value = @() } } } }); return (ConvertTo-DemoObj @{ responses = $resp }) }
+    throw "unexpected $u" }
+$e8R = New-AsoResult -Id 'X8' -Title 'X8' -Tenant $e8T; $e8Out = @{}
+Add-AsoSafe $e8R 'Authentication methods of administrators' { $bb = Invoke-AsoGraphBatch -Tenant $e8T -Requests @('adm-1', 'adm-2' | ForEach-Object { @{ id = "a$_"; url = "/users/$_/authentication/methods?`$top=5" } }); foreach ($k in $bb.Keys) { $e8Out[$k] = $bb[$k] } } -Names @{ 'adm-1' = 'one@e8.example'; 'adm-2' = 'two@e8.example' }
+$e8R2 = New-AsoResult -Id 'Y8' -Title 'Y8' -Tenant $e8T
+Add-AsoSafe $e8R2 'Plain' { [void](Invoke-AsoGraphBatch -Tenant $e8T -Requests @(@{ id = 'x'; url = '/users/adm-2/authentication/methods' })) }
+Set-AsoHttpHandler $e8Prev
+$e8N = @($e8R.Notes) -join ' '; $e8L3 = @($global:e8Log); $global:e8Log.Clear()
+$e8Batch = ($e8R.Status -eq 'Partial') -and ($null -ne $e8Out['aadm-1']) -and ($null -eq $e8Out['aadm-2']) -and ($e8N -match 'could not be read \(two@e8\.example: HTTP 403: Insufficient privileges to complete the operation\. \[/users/adm-2/authentication/methods\]\)') -and ($e8N -notmatch 'top=5') -and
+    (@($e8L3 | Where-Object { $_ -match "^\[WARN\] Section 'Authentication methods of administrators' for E8 Co: 1 batch item\(s\) refused \(two@e8\.example: HTTP 403" }).Count -eq 1) -and ((@($e8R2.Notes) -join ' ') -match 'could not be read \(HTTP 403: .*\[/users/adm-2/authentication/methods\]\)')
+# Azure audit: the end of the run is in the activity log - finished, failed, and an old report is not this run's result
+function global:Add-AsoJobHistoryPersisted { param($i) }
+$global:e8Rep = [pscustomobject]@{ GeneratedUtc = [datetime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ') }
+function global:Import-AsoAzureReport { param($Tenant) $global:e8Rep }
+$e8H0 = $script:JobHistory.Count
+$script:ConsoleLastStart = (Get-Date).AddMinutes(-12); Complete-AsoAzureAudit $e8T; $e8A1 = @($global:e8Log); $e8J1 = $script:JobHistory[0].state; $global:e8Log.Clear()
+$global:e8Rep = $null; $script:ConsoleLastStart = (Get-Date).AddMinutes(-3); Complete-AsoAzureAudit $e8T; $e8A2 = @($global:e8Log); $e8J2 = $script:JobHistory[0].state; $global:e8Log.Clear()
+$global:e8Rep = [pscustomobject]@{ GeneratedUtc = [datetime]::UtcNow.AddDays(-2).ToString('yyyy-MM-ddTHH:mm:ssZ') }; $script:ConsoleLastStart = (Get-Date).AddMinutes(-5); Complete-AsoAzureAudit $e8T; $e8A3 = @($global:e8Log); $e8J3 = $script:JobHistory[0]; $global:e8Log.Clear()
+$script:ConsoleLastStart = $null; Complete-AsoAzureAudit $e8T; $e8A4 = @($global:e8Log); $e8J4 = $script:JobHistory[0].state; $global:e8Log.Clear()
+for ($i = $script:JobHistory.Count - $e8H0; $i -gt 0; $i--) { $script:JobHistory.RemoveAt(0) }
+$e8Az = (@($e8A1 | Where-Object { $_ -match '^\[INFO\] Background run finished: Azure baseline - E8 Co after 12 min, report imported' }).Count -eq 1) -and ($e8J1 -eq 'done') -and
+    (@($e8A2 | Where-Object { $_ -match '^\[WARN\] Background run failed: Azure baseline - E8 Co after 3 min - no report' }).Count -eq 1) -and ($e8J2 -eq 'failed') -and
+    (@($e8A3 | Where-Object { $_ -match '^\[WARN\] Background run failed: .*No new report was written; the earlier report of' }).Count -eq 1) -and ($e8J3.state -eq 'failed') -and ($e8J3.error -match 'earlier report') -and
+    (@($e8A4 | Where-Object { $_ -match '^\[INFO\] Background run finished: Azure baseline - E8 Co, report imported' }).Count -eq 1) -and ($e8J4 -eq 'done')
+foreach ($f in $e8Save.Keys) { if ($e8Save[$f]) { Set-Item "function:global:$f" $e8Save[$f] } else { Remove-Item "function:global:$f" -ErrorAction SilentlyContinue } }
+Write-Host ("1.1.48: snapshot optional type refused = info, other status = warning={0}; refused batch item names request and administrator={1}; Azure audit end logged (finished / failed / old report)={2}" -f $e8Snap, $e8Batch, $e8Az)
+if (-not ($e8Snap -and $e8Batch -and $e8Az)) { $fail++; Write-Host '1.1.48 check FAILED' }
+
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

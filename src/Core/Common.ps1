@@ -151,16 +151,19 @@ function Set-AsoKpisUnknown($Result, [string[]]$Keys) {
 }
 function Add-AsoSafe {
     # Run one assessment section; a failing section must not kill the whole assessment.
-    param($Result, [string]$Section, [scriptblock]$Body)
+    # -Names: object id -> display name; a refused request for /users/<id>/... is then reported with the name instead of only the id.
+    param($Result, [string]$Section, [scriptblock]$Body, [hashtable]$Names)
     if (-not $Result.PSObject.Properties['_Sections']) { $Result | Add-Member -NotePropertyName _Sections -NotePropertyValue @{ ok = 0; failed = 0 } -Force }
     $bf0 = 0; if ($script:AsoBatchFailures) { $bf0 = $script:AsoBatchFailures.Count }
     try {
         & $Body; $Result._Sections.ok++
         if ($script:AsoBatchFailures -and $script:AsoBatchFailures.Count -gt $bf0) {
             $fl = @($script:AsoBatchFailures | Select-Object -Skip $bf0); $script:AsoBatchFailures.RemoveRange($bf0, $fl.Count)
+            if ($Names -and $Names.Count) { $fl = @($fl | ForEach-Object { $t = [string]$_; $m = [regex]::Match($t, '\[/(?:users|groups|servicePrincipals|devices)/([^/\]]+)'); if ($m.Success -and $Names.ContainsKey($m.Groups[1].Value) -and $Names[$m.Groups[1].Value]) { "$($Names[$m.Groups[1].Value]): $t" } else { $t } }) }
             $first = $fl[0]; $roleHit = @($fl | Where-Object { Test-AsoRoleError $_ }).Count
             $Result.Notes.Add("Section '$Section': $($fl.Count) item(s) could not be read ($first)$(if ($roleHit) { ' - the signed-in account is missing an admin / reader role' }). The numbers in this section may be too low.")
-            Write-AsoLog "Section '$Section' for $($Result.TenantName): $($fl.Count) batch item(s) refused ($first)" 'WARN'
+            $shown = @($fl | Select-Object -First 3) -join ' | '
+            Write-AsoLog "Section '$Section' for $($Result.TenantName): $($fl.Count) batch item(s) refused ($shown$(if ($fl.Count -gt 3) { " | and $($fl.Count - 3) more" }))" 'WARN'
             if ($Result.Status -eq 'Completed') { $Result.Status = 'Partial' }
         }
     }

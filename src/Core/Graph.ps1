@@ -208,7 +208,7 @@ function Invoke-AsoGraphBatch {
                     # a refused item (403 role, 401...) must not silently become "nothing there": Add-AsoSafe turns these into a note and a Partial status
                     $em = ''; try { $em = [string]$rr.body.error.message } catch { }
                     if ($null -eq $script:AsoBatchFailures) { $script:AsoBatchFailures = New-Object System.Collections.Generic.List[string] }
-                    [void]$script:AsoBatchFailures.Add("HTTP $($rr.status)$(if ($em) { ': ' + $em })")
+                    [void]$script:AsoBatchFailures.Add("HTTP $($rr.status)$(if ($em) { ': ' + $em })$(if ($req) { ' [' + (([string]$req.url) -replace '\?.*$', '') + ']' })")   # the request path (no query) says WHICH item was refused
                 }
                 if ($b -and $b.PSObject.Properties['@odata.nextLink'] -and $b.'@odata.nextLink' -and $b.PSObject.Properties['value']) {
                     # more than one page (e.g. a group with more than 100 members): follow the remaining pages
