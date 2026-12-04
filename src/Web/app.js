@@ -490,7 +490,11 @@ var OS_ICON = {
   server: '<svg viewBox="0 0 24 24"><path d="M4 4h16v6H4zM4 14h16v6H4zM6.5 6.3h2.5v1.4H6.5zM6.5 16.3h2.5v1.4H6.5z"/></svg>',
   key: '<svg viewBox="0 0 24 24"><path d="M14.5 3a6.5 6.5 0 0 0-6.2 8.5L2 17.8V22h4.2v-2.2h2.2v-2.2h2.2l1.4-1.4A6.5 6.5 0 1 0 14.5 3zm2 6a1.8 1.8 0 1 1 0-3.6 1.8 1.8 0 0 1 0 3.6z"/></svg>',
   settings: '<svg viewBox="0 0 24 24"><path d="M3 6h11v2H3zM17 4h2v6h-2zM3 16h5v2H3zM11 14h2v6h-2zM15 16h6v2h-6zM21 6v2h-1V6z"/></svg>',
-  mail: '<svg viewBox="0 0 24 24"><path d="M3 5h18v14H3zm2 2v.6l7 4.6 7-4.6V7zm0 2.9V17h14V9.9l-7 4.6z"/></svg>'
+  mail: '<svg viewBox="0 0 24 24"><path d="M3 5h18v14H3zm2 2v.6l7 4.6 7-4.6V7zm0 2.9V17h14V9.9l-7 4.6z"/></svg>',
+  user: '<svg viewBox="0 0 24 24"><path d="M12 3a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9zM3.5 21c0-4.1 3.8-7 8.5-7s8.5 2.9 8.5 7z"/></svg>',
+  group: '<svg viewBox="0 0 24 24"><path d="M9 4a3.8 3.8 0 1 1 0 7.6A3.8 3.8 0 0 1 9 4zM1.5 20c0-3.6 3.3-6.2 7.5-6.2s7.5 2.6 7.5 6.2zM16.5 5.2a3.3 3.3 0 1 1 0 6.6 3.4 3.4 0 0 1-1.3-.3 5.6 5.6 0 0 0 0-6 3.4 3.4 0 0 1 1.3-.3zM17.8 20a7 7 0 0 0-2.6-5.6c3.7.2 7.3 2.3 7.3 5.6z"/></svg>',
+  app: '<svg viewBox="0 0 24 24"><path d="M3 3h8v8H3zM13 3h8v8h-8zM3 13h8v8H3zM13 13h8v8h-8z"/></svg>',
+  device: '<svg viewBox="0 0 24 24"><path d="M4 4h16v11H4zm2 2v7h12V6zM2 17h20v2a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"/></svg>'
 };
 var FAMILY_ICON = { ConditionalAccess: 'shield', Windows: 'windows', AIWindows11: 'windows', MacOS: 'apple', iOS: 'apple', Android: 'android', WindowsServer: 'server', LinuxServer: 'linux', LinuxDesktop: 'linux' };
 function osIcon(kind) { var s = el('span', { class: 'osico osico-' + kind }); s.innerHTML = OS_ICON[kind] || ''; return s; }
@@ -2142,7 +2146,7 @@ function openDeployWizard(opts) {
     function famItem(f) {
       var fam = fams[f]; if (!fam) { return null; }
       var cur = sol[f] = sol[f] || { on: false, tier: 'auto' };
-      var sel = el('select', { class: 'dtier', title: 'Which ALSO tier' }, [el('option', { value: 'auto', text: 'Tier from licence' })].concat(/Server$/.test(f) ? [['MDBS', 'Defender for Business servers'], ['MDES', 'Defender for Endpoint Server'], ['DFS', 'Defender for Servers (Azure)']].map(function (v) { return el('option', { value: v[0], text: v[0] + ' - ' + v[1] }); }) : fam.tiers.map(function (t) { return el('option', { value: t.tier, text: 'Tier ' + t.tier + ' (' + t.files + ' policies)' }); })));   // servers: one variant, never all three
+      var sel = el('select', { class: 'dtier', title: 'Which ALSO tier' }, [el('option', { value: 'auto', text: 'Tier from licence' })].concat(/Server$/.test(f) ? [['MDBS', 'Defender for Business servers'], ['MDES', 'Defender for Endpoint Server'], ['DFS', 'Defender for Servers (Azure)']].map(function (v) { return el('option', { value: v[0], text: v[0] + ' - ' + v[1] }); }) : fam.tiers.map(function (t) { return el('option', { value: t.tier, text: 'Tier ' + t.tier + (t.files != null && t.files !== '' ? ' (' + t.files + ' policies)' : '') }); })));   // servers: one variant, never all three
       sel.value = cur.tier || 'auto'; if (sel.value !== (cur.tier || 'auto')) { sel.value = 'auto'; cur.tier = 'auto'; } sel.onchange = function () { cur.tier = sel.value; saveSol(); };
       return { name: fam.title, desc: FAM_DESC[f], icon: FAMILY_ICON[f], get: function () { return !!cur.on; }, set: function (v) { cur.on = v; saveSol(); }, extra: sel };
     }
@@ -2269,21 +2273,25 @@ function openDeployWizard(opts) {
       sh.body.appendChild(el('h4', { text: 'Which Azure findings should be remediated?' }));
       sh.body.appendChild(el('p', { class: 'muted', text: 'Failing Azure controls that ALSecuro can fix automatically, per customer. Tick what to fix. The next step shows what each fix changes; HighImpact, Irreversible and Paid changes need you to type YES.' }));
       var azBox = el('div'); sh.body.appendChild(azBox);
+      var azLic = (W.baseMode || opts.mode) === 'auto';   // only Automatic (by licence) reads the licences / Defender for Cloud plans; Manual scans just the Azure controls
       // scan first: the Defender for Cloud plans (Licensing) and the Azure baseline controls are read again, so the list shows today's state - not the last audit
-      var azScan = W.azScanned === chosen().join(',') ? Promise.resolve(true) : (function () {
-        var line = el('p', { class: 'muted', text: 'Scanning Azure: Defender for Cloud plans and baseline controls of ' + chosen().length + ' customer(s)... This can take a few minutes.' });
+      var azKey = (azLic ? 'lic|' : '') + chosen().join(',');
+      var azScan = W.azScanned === azKey ? Promise.resolve(true) : (function () {
+        var line = el('p', { class: 'muted', text: 'Scanning Azure: ' + (azLic ? 'Defender for Cloud plans and baseline controls' : 'baseline controls') + ' of ' + chosen().length + ' customer(s)... This can take a few minutes.' });
         var skip = btn('Show the last audit now', 'sm', function () { skip.disabled = true; skipNow(); }); var skipNow = null;
         azBox.appendChild(el('div', { class: 'toolbar' }, [line, skip]));
         return new Promise(function (res) {
           skipNow = function () { res(false); };
-          api('POST', 'assess', { tenantIds: chosen(), ids: ['AzureBaseline', 'Licensing'], limitToGranted: true, skipSignedOut: true }).then(function () { return waitJobs('Assessment', 3000); }).then(function (ok) { if (ok) { W.azScanned = chosen().join(','); } res(ok); }, function () { res(false); });
+          api('POST', 'assess', { tenantIds: chosen(), ids: azLic ? ['AzureBaseline', 'Licensing'] : ['AzureBaseline'], limitToGranted: true, skipSignedOut: true }).then(function () { return waitJobs('Assessment', 3000); }).then(function (ok) { if (ok) { W.azScanned = azKey; } res(ok); }, function () { res(false); });
         });
       })();
       azScan.then(function (fresh) { return api('GET', 'azure/plan?tenants=' + encodeURIComponent(chosen().join(','))).then(function (r) { r.fresh = fresh; return r; }); }).then(function (r) {
         if (!sh.alive() || cur !== 'what') { return; } azBox.textContent = '';
-        if (!r.fresh) { azBox.appendChild(note('The scan did not finish - this list is from the last Azure audit (date per customer below). Plans or controls changed since then are not shown.', 'warn')); }
-        var pt = makeTable({ key: 'tenantId', max: 200, columns: [{ k: 'name', l: 'Customer' }, { k: 'plans', l: 'Defender for Cloud plans' }, { k: 'auditedTxt', l: 'Azure audit' }] }); pt.set((r.tenants || []).map(function (x) { return Object.assign({}, x, { auditedTxt: x.audited ? new Date(x.audited).toLocaleString() : 'No audit yet' }); }));
-        azBox.appendChild(el('div', { class: 'wzscroll', style: 'margin-bottom:10px' }, [pt.el])); W.azPlanAll = r.rows || []; var rows = (r.rows || []).filter(function (x) { return x.auto; }); W.azRows = rows.sort(function (a, b) { return a.tenant < b.tenant ? -1 : a.tenant > b.tenant ? 1 : 0; });
+        if (!r.fresh) { azBox.appendChild(note('The scan did not finish - this list is from the last Azure audit (date per customer ' + (azLic ? 'below' : 'in each customer line') + '). ' + (azLic ? 'Plans or controls' : 'Controls') + ' changed since then are not shown.', 'warn')); }
+        if (azLic) {   // the plans table belongs to Automatic only (it chooses by licence); Manual goes straight to the findings
+          var pt = makeTable({ key: 'tenantId', max: 200, columns: [{ k: 'name', l: 'Customer' }, { k: 'plans', l: 'Defender for Cloud plans' }, { k: 'auditedTxt', l: 'Azure audit' }] }); pt.set((r.tenants || []).map(function (x) { return Object.assign({}, x, { auditedTxt: x.audited ? new Date(x.audited).toLocaleString() : 'No audit yet' }); }));
+          azBox.appendChild(el('div', { class: 'wzscroll', style: 'margin-bottom:10px' }, [pt.el]));
+        } W.azPlanAll = r.rows || []; var rows = (r.rows || []).filter(function (x) { return x.auto; }); W.azRows = rows.sort(function (a, b) { return a.tenant < b.tenant ? -1 : a.tenant > b.tenant ? 1 : 0; });
         if (!rows.length) { azBox.appendChild(note('None of the selected customers has an Azure finding that ALSecuro can fix automatically.', 'warn')); azBox.appendChild(azNoFixList(r.tenants || [])); W.azControls = []; W.azSelIds = []; return; }
         azPickView(azBox, rows, r.tenants || []);
       });
@@ -2697,12 +2705,14 @@ function openDeleteWizard() {
     // what to read: nothing ticked by default; every section (Tenant-wide settings too) is a card; Purview has its own areas (only the ticked ones are read - Purview is the slowest part)
     var SDESC = { Settings: 'Security defaults, consent, guest and other tenant settings - changed to another value, never deleted. The old value is kept for Undo.', Intune: 'Compliance, configuration, security baselines, app protection, Autopilot, scripts, update profiles.', 'Conditional Access': 'Policies, named locations, authentication strengths and contexts.', Groups: 'All groups. Microsoft 365 groups stay restorable for 30 days.', Users: 'All users. Deleted users stay restorable for 30 days.', Applications: 'App registrations and enterprise apps that are not Microsoft apps.', Devices: 'Entra device objects and Intune managed device records.', Exchange: 'Mail flow rules, remote domains, inbound and outbound connectors.', MDO: 'Anti-spam, anti-phishing, anti-malware, Safe Links, Safe Attachments, quarantine.', Defender: 'Custom indicators: IP addresses, URLs / domains, file hashes, certificates.', Purview: 'Pick the areas - Purview is the slowest to read (a few minutes).' };
     var pvPick = el('div', { class: 'readpick sub rdpv' });
+    // the same categories, icons and card layout as "What to deploy"
     var SGROUPS = [
-      { t: 'Users and sign-in', d: 'Users, groups, apps and Conditional Access', secs: ['Users', 'Groups', 'Applications', 'Conditional Access'] },
-      { t: 'Devices', d: 'Intune policies and device records', secs: ['Intune', 'Devices'] },
-      { t: 'Tenant-wide settings', d: 'Settings for the whole tenant', secs: ['Settings'] },
-      { t: 'Defender', d: 'Email protection and Defender for Endpoint', secs: ['Exchange', 'MDO', 'Defender'] },
-      { t: 'Purview', d: 'Information protection', secs: ['Purview'] }];
+      { t: 'Users and sign-in', icon: 'shield', d: 'Users, groups, apps and Conditional Access', secs: ['Users', 'Groups', 'Applications', 'Conditional Access'] },
+      { t: 'Devices', icon: 'windows', d: 'Intune policies and device records', secs: ['Intune', 'Devices'] },
+      { t: 'Tenant-wide settings', icon: 'settings', d: 'Settings for the whole tenant', secs: ['Settings'] },
+      { t: 'Defender', icon: 'shield', d: 'Email protection and Defender for Endpoint', secs: ['Exchange', 'MDO', 'Defender'] },
+      { t: 'Purview', icon: 'shield', d: 'Information protection', secs: ['Purview'] }];
+    var SICON = { Users: 'user', Groups: 'group', Applications: 'app', 'Conditional Access': 'shield', Intune: 'device', Devices: 'device', Settings: 'settings', Exchange: 'mail', MDO: 'mail', Defender: 'shield', Purview: 'shield' };
     function secName(k) { return (SECTIONS.filter(function (x) { return x[0] === k; })[0] || [0, k])[1]; }
     function nTicked() { return SECTIONS.filter(function (x) { return W.pick[x[0]]; }).length; }
     var readBtn = btn('Read', 'primary', function () { readTicked(); });
@@ -2714,12 +2724,12 @@ function openDeleteWizard() {
       var det = el('details', { class: 'dcat' }); det.open = true;
       var hcb = el('input', { type: 'checkbox', title: 'Tick or untick everything in ' + g.t }); hcb.onclick = function (e) { e.stopPropagation(); };
       var cnt = el('span', { class: 'dcount' });
-      det.appendChild(el('summary', {}, [hcb, el('div', { class: 'dcat-t' }, [el('b', { text: g.t }), el('span', { class: 'muted', text: g.d })]), cnt]));
+      det.appendChild(el('summary', {}, [hcb, osIcon(g.icon), el('div', { class: 'dcat-t' }, [el('b', { text: g.t }), el('span', { class: 'muted', text: g.d })]), cnt]));
       var list = el('div', { class: 'ditems' });
       g.secs.forEach(function (k) {
         var cb = el('input', { type: 'checkbox' }); cb.checked = !!W.pick[k];
         stat[k] = el('span', { class: 'rdstat' });
-        var row = el('label', { class: 'ditem' + (cb.checked ? ' on' : '') }, [cb, el('div', { class: 'ditem-b' }, [el('b', { text: secName(k) }), el('span', { class: 'muted', text: SDESC[k] || '' })]), stat[k]]);
+        var row = el('label', { class: 'ditem' + (cb.checked ? ' on' : '') }, [cb, osIcon(SICON[k] || 'shield'), el('div', { class: 'ditem-b' }, [el('b', { text: secName(k) }), el('span', { class: 'muted', text: SDESC[k] || '' })]), stat[k]]);
         cards[k] = row;
         cb.onchange = function () { setOne(k, cb.checked); drawPvPick(); refreshPick(); };
         list.appendChild(row);

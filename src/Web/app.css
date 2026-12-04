@@ -265,3 +265,4 @@ td .small{font-size:12px;line-height:1.35;margin-top:3px;max-width:260px}
 .wzq { padding: 2px 8px; border-radius: 10px; background: var(--panel2); }
 .wzq.done { color: var(--ok); }
 .wzq.now { background: var(--primary); color: var(--accent-ink); font-weight: 600; }
+.osico-user,.osico-group,.osico-app,.osico-device{color:#0078d4}.osico-mail{color:#0f6cbd}[data-theme=dark] .osico-user,[data-theme=dark] .osico-group,[data-theme=dark] .osico-app,[data-theme=dark] .osico-device,[data-theme=dark] .osico-mail{color:#4aa3ff}
