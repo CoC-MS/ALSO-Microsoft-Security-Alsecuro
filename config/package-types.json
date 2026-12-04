@@ -168,7 +168,39 @@
     "Applications": {
       "id": "Application",
       "unsupported": true,
-      "note": "App packages/binaries - add in Intune."
+      "special": "apps",
+      "_builtIn": "Apps of these types need no installer file and are created like a policy (Microsoft Graph: POST /deviceAppManagement/mobileApps): Defender for macOS and App Store apps for iOS / iPadOS. Every other app stays manual (Android managed Google Play apps must be approved in Google Play first).",
+      "builtInTypes": [
+        "#microsoft.graph.macOSMicrosoftDefenderApp",
+        "#microsoft.graph.iosStoreApp"
+      ],
+      "note": "App with an installer file - add it in Intune."
+    },
+    "_BuiltInApps": {
+      "id": "BuiltInApp",
+      "title": "Microsoft apps (no installer file)",
+      "list": "/deviceAppManagement/mobileApps?$select=id,displayName",
+      "create": "/deviceAppManagement/mobileApps",
+      "key": "displayName",
+      "beta": true,
+      "order": 8,
+      "risk": "Low",
+      "whitelist": [
+        "@odata.type",
+        "displayName",
+        "description",
+        "publisher",
+        "isFeatured",
+        "privacyInformationUrl",
+        "informationUrl",
+        "owner",
+        "developer",
+        "notes",
+        "bundleId",
+        "appStoreUrl",
+        "applicableDeviceType",
+        "minimumSupportedOperatingSystem"
+      ]
     },
     "AppConfigurationManagedDevice": {
       "id": "AppConfig",

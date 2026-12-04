@@ -369,9 +369,9 @@ function show(p) {
 }
 function setAlertTitle() { document.title = (S.unseenAlerts ? '(' + S.unseenAlerts + ') ' : '') + (S.pageTitle || 'ALSecuro'); }
 document.addEventListener('visibilitychange', function () { if (!document.hidden && S.page === 'alerts' && S.unseenAlerts) { S.unseenAlerts = 0; setAlertTitle(); } if (!document.hidden && S.state) { poll(); } });
-// the tools inside a page (Choose solutions, Delete, Restore...) open right here, in this browser tab. #<page>?open=<key> still opens one directly
+// the tools inside a page (Manually, Delete, Restore...) open right here, in this browser tab. #<page>?open=<key> still opens one directly
 var SUBTOOLS = {
-  packages: { auto: function () { openDeployWizard({ mode: 'auto', fixedMode: true, title: 'Automatic deployment - by licence' }); }, manual: function () { openDeployWizard({ mode: 'manual', fixedMode: true, title: 'Deployment - choose solutions' }); }, import: function () { openDeployWizard({ mode: 'import' }); } },
+  packages: { auto: function () { openDeployWizard({ mode: 'auto', fixedMode: true, title: 'Automatic deployment - by licence' }); }, manual: function () { openDeployWizard({ mode: 'manual', fixedMode: true, title: 'Manual deployment' }); }, import: function () { openDeployWizard({ mode: 'import' }); } },
   undo: { undo: function () { openUndoWizard({ last: true }); }, delete: function () { openDeleteWizard(); } },
   clone: { golden: function () { openGoldenWizard(); }, compare: function () { openCompareWizard('golden'); }, backup: function () { openBackupWizard(); }, restore: function () { openCompareWizard('backup'); }, undo: function () { openUndoWizard({ last: true }); }, manage: function () { openGoldenManager(); } }
 };
@@ -494,7 +494,8 @@ var OS_ICON = {
 };
 var FAMILY_ICON = { ConditionalAccess: 'shield', Windows: 'windows', AIWindows11: 'windows', MacOS: 'apple', iOS: 'apple', Android: 'android', WindowsServer: 'server', LinuxServer: 'linux', LinuxDesktop: 'linux' };
 function osIcon(kind) { var s = el('span', { class: 'osico osico-' + kind }); s.innerHTML = OS_ICON[kind] || ''; return s; }
-function planCategory(t) {
+function planCategory(t, r) {
+  if (r && r.onboarding) { return ['0', 'Defender onboarding - together these onboard the devices to Defender for Endpoint / Business automatically']; }
   if (t === 'ConditionalAccessPolicy') { return ['1', 'Conditional Access']; }
   if (/Compliance/.test(t)) { return ['2', 'Device compliance']; }
   if (/^(IntuneDeviceConfiguration|AdminTemplate|UpdateRing|DriverUpdateProfile)/.test(t)) { return ['3', 'Device configuration and updates']; }
@@ -532,7 +533,8 @@ function makePlanView(o) {
         var sup = (frows.filter(function (r) { return r.support; })[0] || {}).support;   // how well the customer's licence is covered by this tier (licensing guide)
         fdet.appendChild(el('summary', {}, [fids.length ? selCb(fids, 'Select all missing in this solution') : null, el('b', { text: title }), sup ? el('span', { class: badgeClass(sup), style: 'margin-left:8px', title: 'From the licensing guide of this solution', text: sup }) : null, el('span', { class: 'muted', text: '  ' + miss + ' not deployed, ' + have + ' already in tenant' + (diff ? ', ' + diff + ' differ' : '') + (function (n) { return n ? ', ' + n + ' could not be read' : ''; })(frows.filter(function (r) { return r.state === 'Unreadable' || r.state === 'Error'; }).length) }), lnote ? el('span', { class: 'badge b-warn', title: lnote, text: 'Mixed licences' }) : null]));
         if (lnote) { fdet.appendChild(note(lnote, 'warn')); }   // mixed licences: this tier does not fit every user
-        var byC = groupBy(frows, function (r) { return planCategory(r.type).join('|'); }); byC.ord.sort();
+        if (first.family === 'MacOS' && frows.some(function (r) { return r.onboarding; })) { fdet.appendChild(note('Defender onboarding: before you assign these, replace the onboarding file in "MDE Auto Onboarding" with this customer’s own (Defender portal > Settings > Endpoints > Onboarding > macOS). Each customer has its own file.', 'warn')); }
+        var byC = groupBy(frows, function (r) { return planCategory(r.type, r).join('|'); }); byC.ord.sort();
         byC.ord.forEach(function (ck) {
           var crows = byC.m[ck]; var cids = crows.filter(planSelectable).map(function (r) { return r.id; }); var ckey = 'c|' + key + ck;
           var cdet = el('details', { class: 'pcat' }); if (st.open[ckey] === undefined ? ck.charAt(0) !== '9' : st.open[ckey]) { cdet.setAttribute('open', ''); } cdet.ontoggle = function () { st.open[ckey] = cdet.open; };
@@ -1429,18 +1431,18 @@ var pageBuilders = {
   },
   undo: function (m) {
     m.appendChild(heading('UNDO / DELETE', 'Undo / Delete', 'Undo what ALSecuro changed, or delete items in a customer tenant. A preview always comes first.'));
-    function big(icon, title, lead, points, go, fn) { return el('button', { class: 'bigbtn', type: 'button', onclick: fn }, [el('div', { class: 'bbh' }, [osIcon(icon), el('b', { text: title })]), el('span', { text: lead }), el('ul', {}, points.map(function (t) { return el('li', { text: t }); })), el('span', { class: 'bbgo', text: go + ' →' })]); }
+    function big(title, text, fn) { return el('button', { class: 'bigbtn', type: 'button', onclick: fn }, [el('b', { text: title }), el('span', { text: text })]); }
     m.appendChild(el('div', { class: 'bigbtns' }, [
-      big('settings', 'Undo', 'Undo a deployment, restore, delete or tenant-wide change. Removes what ALSecuro created and puts changed settings back.', ['Conditional Access, Intune and tenant-wide settings', 'Exchange Online, Defender for Office 365, Defender for Endpoint indicators', 'Purview baseline and Azure remediation', 'Deleted items are created again where Microsoft allows it'], 'Choose what to undo - a preview comes first', subTool('undo', 'undo')),
-      big('shield', 'Delete', 'Delete or change selected items in a customer tenant - everything that is there, ALSO templates or not. A copy is saved so Undo can recreate it.', ['Intune, Conditional Access, tenant-wide settings', 'Groups, users, applications, devices', 'Exchange Online, Defender for Office 365, Defender for Endpoint indicators', 'Purview'], 'Choose customers and items - a preview comes first', subTool('undo', 'delete'))]));
+      big('Undo', 'Takes back what ALSecuro changed: removes what it created and puts changed settings back. Covers deployments, restores, deletes, Purview and Azure remediation. A preview comes first.', subTool('undo', 'undo')),
+      big('Delete', 'Deletes or changes items in a customer tenant - Intune, Conditional Access, tenant-wide settings, users, groups, apps, devices, Exchange, Defender and Purview. A copy is kept so Undo can bring them back. A preview comes first.', subTool('undo', 'delete'))]));
   },
   packages: function (m) {
     m.appendChild(heading('POLICIES', 'Remediation / Deployment', 'Deploy the ALSO baseline to your customers safely: Conditional Access policies are created OFF and Intune policies unassigned, so nothing is switched on or assigned until you do it. Every deployment can be undone.'));
     function big(title, text, fn) { return el('button', { class: 'bigbtn', type: 'button', onclick: fn }, [el('b', { text: title }), el('span', { text: text })]); }
     m.appendChild(el('div', { class: 'bigbtns' }, [
-      big('Automatic - by licence', 'Every ALSO solution at the tier that fits each customer\u2019s licences (Conditional Access, Windows, macOS, iOS, Android, servers), plus Purview matched to the licence and Azure remediation with the Defender for Cloud plans detected per subscription. Optional: break-glass accounts and tenant-wide settings. Defender for Office 365 and indicators are under Choose solutions. Review and preview before anything changes.', subTool('packages', 'auto')),
-      big('Choose solutions', 'Pick exactly what is needed - for example only Windows, only Conditional Access, only Defender for Office 365 or only Purview - with the tier per solution. Review and preview before anything changes.', subTool('packages', 'manual')),
-      big('Import JSON files', 'Your own policy JSON files (Conditional Access, Intune, Defender): choose a folder, compare it with the customers and deploy what is missing.', subTool('packages', 'import'))]));
+      big('Automatic - by licence', 'Everything ALSO offers - Conditional Access, Intune policies for every platform, Defender, tenant-wide settings, Purview and Azure - each at the tier that fits each customer\u2019s licences. You tick what to include; a preview comes before anything changes.', subTool('packages', 'auto')),
+      big('Manually', 'Everything ALSO offers, but you choose each solution and its tier yourself - for example only Windows, only Conditional Access or only Defender for Office 365. A preview comes before anything changes.', subTool('packages', 'manual')),
+      big('Import your own JSON files', 'Your own policy JSON files for Intune, Defender and Entra (Conditional Access): choose a folder, compare it with the customers and deploy what is missing.', subTool('packages', 'import'))]));
     m.appendChild(el('p', { class: 'muted', text: 'Policies come from the ALSO GitHub repositories (see the status line at the bottom for the last sync).' }));
 
   },
@@ -1880,27 +1882,23 @@ function openDeployWizard(opts) {
   opts = opts || {};
   var W = { cust: {}, mode: opts.mode || 'auto', rows: [], plan: null, caState: 'off', bg: '', sel: [], setIds: [], preview: null, result: null, importInfo: S.importId ? 'A folder is already imported - compare it, or choose another.' : 'No folder chosen yet.' };
   (opts.tenantIds && opts.tenantIds.length ? opts.tenantIds : selIds()).forEach(function (i) { W.cust[i] = true; });   // a report's "Fix" link brings its customer along
-  var sh = wzShell(opts.title || (opts.mode === 'import' ? 'Import JSON files' : 'Deployment'));
+  var sh = wzShell(opts.title || (opts.mode === 'import' ? 'Import your own JSON files' : 'Deployment'));
   var LABEL = { customers: 'Customers', what: opts.mode === 'import' ? 'JSON folder' : 'What to deploy', check: 'Check tenants', review: 'Review', options: 'Preview', deploy: 'Deploy', result: 'Result' };
   function flow() { if (W.mode === 'purview' || W.mode === 'azure') { return ['customers', 'what', 'options', 'result']; } return (W.mode === 'settings' || W.mode === 'breakglass' || W.mode === 'indicators') ? ['customers', 'what', 'options', 'deploy', 'result'] : ['customers', 'what', 'check', 'review', 'options', 'deploy', 'result']; }
   var cur = 'customers';
   function chosen() { return Object.keys(W.cust).filter(function (k) { return W.cust[k]; }); }
   function go(n) { cur = n; draw(); }
-  function licPlanBox() {
-    // read only: which ALSO package fits each platform per customer, matched live against the licensing guides synced from GitHub (the same match the deployment uses)
-    var box = el('div', { class: 'licplan' }, [el('div', { class: 'pvopt-g', style: 'margin:14px 0 6px', text: 'Licences of the customers - per platform, from the ALSO licensing guides (GitHub)' }), el('p', { class: 'muted', text: 'Loading...' })]);
-    api('GET', 'lic/plan?tenants=' + encodeURIComponent(chosen().join(','))).then(function (r) {
-      if (!sh.alive() || !r || !r.rows) { return; } box.lastChild.remove();
-      var t = makeTable({ key: 'tenantId', max: 300, columns: [{ k: 'tenant', l: 'Customer' }, { k: 'licence', l: 'Licences detected' }].concat((r.columns || []).map(function (c) { return { k: c.k, l: c.l }; })).concat([{ k: 'notes', l: 'Notes' }]) });
-      t.set(r.rows); box.appendChild(el('div', { class: 'wzscroll', style: 'max-height:240px' }, [t.el]));
-      box.appendChild(el('p', { class: 'muted', text: '\u2705 full support, \u26a0\ufe0f limited support, \u274c not covered by the customer\u2019s licences - each solution is deployed at the tier shown. Guides: ' + (r.guides || []).join('; ') }));
-    });
-    return box;
+  function prev(n) { if (n === 'what' && opts.lock && W.addonStarted) { if (W.deployedAny) { return null; } /* something already ran: going back to the first step would mix two runs */ return function () { opts.lock = false; W.mode = W.baseMode || 'manual'; W.pending = null; W.queueAll = null; W.addonStarted = false; go('what'); }; } var f = flow(), i = f.indexOf(n); var t = f[Math.max(0, i - 1)]; if (t === 'check') { t = f[Math.max(0, i - 2)]; } /* 'check' re-runs the comparison and jumps forward again, so Back skips it */ return function () { if (sh.busy && t !== 'check') { sh.busy = false; } go(t); }; }
+  function queueBar() {
+    // several solutions were ticked: they run one after another - show all of them, which one is open now and which follow
+    var now = W.addonStarted ? W.curAddon : 'policies', i = W.queueAll.indexOf(now), bar = el('div', { class: 'wzqueue' }, [el('span', { class: 'muted', text: 'Your choice, one after another:' })]);
+    W.queueAll.forEach(function (k, n) { bar.appendChild(el('span', { class: 'wzq' + (n < i ? ' done' : n === i ? ' now' : ''), text: (n < i ? '\u2713 ' : (n + 1) + '. ') + (k === 'policies' ? 'Policies' : ADDON_LABEL[k]) + (n === i ? ' (now)' : '') })); });
+    return bar;
   }
-  function prev(n) { if (n === 'what' && opts.lock && W.addonStarted) { if (W.deployedAny) { return null; } /* something already ran: going back to the first step would mix two runs */ return function () { opts.lock = false; W.mode = W.baseMode || 'manual'; W.pending = null; W.addonStarted = false; go('what'); }; } var f = flow(), i = f.indexOf(n); var t = f[Math.max(0, i - 1)]; if (t === 'check') { t = f[Math.max(0, i - 2)]; } /* 'check' re-runs the comparison and jumps forward again, so Back skips it */ return function () { if (sh.busy && t !== 'check') { sh.busy = false; } go(t); }; }
   function nextOf(n) { var f = flow(); return f[Math.min(f.length - 1, f.indexOf(n) + 1)]; }
   function draw() {
     var f = flow(); sh.steps = f.map(function (k) { return [k, LABEL[k]]; }); sh.idx = Math.max(0, f.indexOf(cur)); sh.drawHead(); sh.body.textContent = '';
+    if (W.queueAll && W.queueAll.length > 1 && (W.addonStarted || (cur !== 'customers' && cur !== 'what'))) { sh.body.appendChild(queueBar()); }
     ({ customers: dCustomers, what: dWhat, check: dCheck, review: dReview, options: (W.mode === 'purview' ? dPurviewOptions : W.mode === 'azure' ? dAzureOptions : dOptions), deploy: dDeploy, result: (W.mode === 'purview' ? dPurviewResult : W.mode === 'azure' ? dAzureResult : dResult) })[cur]();
   }
   function pimBody() { if (!W.pim || !W.pim.on || W.mode !== 'settings' || W.tsArea === 'mdo' || W.pimShown === false) { return null; } var ch = {}; Object.keys(W.pim.choice || {}).forEach(function (k) { if (W.pim.choice[k]) { ch[k] = W.pim.choice[k]; } }); return { roles: W.pim.roles, choices: ch }; }
@@ -2117,13 +2115,13 @@ function openDeployWizard(opts) {
     var nextKey = W.pending[0]; sh.body.appendChild(note('Next: ' + ADDON_LABEL[nextKey] + (W.pending.length > 1 ? ' (then ' + W.pending.slice(1).map(function (k) { return ADDON_LABEL[k]; }).join(', ') + ')' : '') + '. Press "Continue" when you are ready.', 'ok'));
     anchor.classList.remove('primary'); sh.foot.insertBefore(btn('Continue: ' + ADDON_LABEL[nextKey], 'primary', function () { W.deployedAny = true; startAddons(W.pending); }), anchor);
   }
-  // ----- "What to deploy": one tree of categories with tick boxes, used by Automatic and Choose solutions -----
+  // ----- "What to deploy": one tree of categories with tick boxes, used by Automatic and Manually -----
   var TS_AREAS = [['Users', 'App registration, security groups, tenant creation, email sign-up, MSOnline PowerShell, agent blueprints'], ['Groups', 'Guests as owners of Microsoft 365 groups'], ['External collaboration', 'Guest access, invitations, self-service sign-up, leaving the organization'], ['Applications', 'User consent, admin consent requests, app password and certificate rules'], ['Agents', 'Inactivity lifecycle for agent identities'], ['Sign-in', 'Security defaults (only when Conditional Access is on)'], ['Sign-in methods', 'Passkeys, Authenticator, SMS, voice, Temporary Access Pass, OATH tokens, registration campaign'], ['Devices', 'MFA to join, LAPS, personal enrollment, BitLocker keys, compliance default'], ['SharePoint and OneDrive', 'Sharing, guests, legacy apps, idle sign-out, OneDrive retention'], ['Exchange Online', 'SMTP AUTH, external tag, auditing, MailTips, forwarding, storage providers']];   // the unified audit log is under Purview
   var PV_ITEMS = [['tenantSettings', 'Unified audit log', 'Needed for investigations and most alerts. Usually already on.'], ['labels', 'Sensitivity labels + label policy', 'Public, General, Confidential, Highly Confidential - published to all users.'], ['dlp', 'Data loss prevention (test mode)', 'Credit cards, IBAN and national ID numbers. Starts in test mode - nothing is blocked.'], ['retention', 'Keep mail 7 years (optional)', 'Retention policy for all mailboxes. Only when the customer wants it.']];
   var FAM_DESC = { ConditionalAccess: 'MFA, blocked legacy sign-in, risky sign-ins and admin protection. Created OFF - nothing is enforced until you switch it on.', Windows: 'Compliance, configuration, updates and security baselines for Windows 11. Created unassigned. Business Premium and E3 get the BP package, E5 the E5 package (adds Device Guard, Credential Guard and Defender remediation scripts). Shadow IT discovery needs Defender for Cloud Apps (E5) and a manual switch: Defender portal > Settings > Endpoints > Advanced features > Microsoft Defender for Cloud Apps.', AIWindows11: 'Settings for Copilot and other AI features on Windows 11. Created unassigned. E5 + Agent 365: everything. E5: all except the Agent 365 policies. Business Premium, E3 and F3: no Agent 365 policies and no full Defender for Cloud Apps experience (Custom Indicators and web content filtering instead).', MacOS: 'Compliance and configuration for Macs. Created unassigned. Defender onboarding is automated by the "MDE Auto Onboarding" policy together with the Defender app, System Extensions, Network Filter, Full Disk Access, Background Services, Notifications and Accessibility policies - replace the onboarding file in "MDE Auto Onboarding" with the customer\'s own (Defender portal > Settings > Endpoints > Onboarding > macOS). Full experience needs Defender for Cloud Apps (E5: Cloud App Catalog policy); Business Premium and E3 get Custom Indicators and web content filtering instead.', iOS: 'Compliance, restrictions and app protection for iPhone and iPad. Created unassigned.', Android: 'Compliance, work profile and app protection for Android. Created unassigned.', WindowsServer: 'Defender for Endpoint settings for Windows servers. Needs a server licence - checked per customer: Defender for Business Servers (with Business Premium), Defender for Endpoint for Servers (with E3 / E5 / E7), or Defender for Servers P1 / P2 in Defender for Cloud (Azure / Arc servers). Only one of these per customer.', LinuxServer: 'Defender for Endpoint settings for Linux servers.', LinuxDesktop: 'Compliance and configuration for Linux desktops. Created unassigned.' };
   var DEV_FAMS = ['Windows', 'AIWindows11', 'MacOS', 'iOS', 'Android', 'WindowsServer', 'LinuxServer', 'LinuxDesktop'];
   function solState() {
-    // automatic: nothing ticked at first, each solution with the tier from the licence (a fresh copy per wizard); choose solutions: the operator's saved choice
+    // automatic: nothing ticked at first, each solution with the tier from the licence (a fresh copy per wizard); manually: the operator's saved choice
     if (W.mode === 'auto') { if (!W.autoSol) { W.autoSol = {}; (W.lib || []).forEach(function (r) { W.autoSol[r.family] = W.autoSol[r.family] || { on: false, tier: 'auto' }; }); } return W.autoSol; }
     view.solSel = view.solSel || S.ui.sol || {}; return view.solSel;
   }
@@ -2134,7 +2132,7 @@ function openDeployWizard(opts) {
   function deployTree() {
     if (W.addonFor !== W.mode) { W.addon = null; W.addonFor = W.mode; W.tsAreas = null; W.pv = null; }
     var isAuto = W.mode === 'auto';
-    W.addon = W.addon || { bg: false, ts: false, mdo: false, pv: false, mi: false, az: false };   // nothing is ticked at first - the operator ticks what to deploy; Defender and Azure are only offered under Choose solutions
+    W.addon = W.addon || { bg: false, ts: false, mdo: false, pv: false, mi: false, az: false };   // nothing is ticked at first - the operator ticks what to deploy
     W.tsAreas = W.tsAreas || {};
     W.pv = W.pv || { tenantSettings: false, labels: false, dlp: false, retention: false, ai: false, adopt: false, lic: 'auto' };
     var wrap = el('div', { class: 'dtree' }); var counters = [];
@@ -2153,9 +2151,9 @@ function openDeployWizard(opts) {
       { t: 'Users and sign-in', icon: 'shield', d: 'Who can sign in and how', items: [famItem('ConditionalAccess'), addonItem('bg', 'Break-glass accounts', 'Two emergency Global Administrator accounts and the group every ALSO Conditional Access policy excludes.', 'key')] },
       { t: 'Devices', icon: 'windows', d: 'Intune policies per platform - compliance, configuration, updates, security baselines', items: DEV_FAMS.concat(Object.keys(fams).filter(function (f) { return f !== 'ConditionalAccess' && DEV_FAMS.indexOf(f) < 0; })).map(famItem) },
       { t: 'Tenant-wide settings', icon: 'settings', d: 'Settings that apply to the whole tenant. You see each setting and choose its value in a later window.', items: TS_AREAS.map(function (x) { return { name: x[0], desc: x[1], get: function () { return !!W.tsAreas[x[0]]; }, set: function (v) { W.tsAreas[x[0]] = v; syncAddons(); } }; }) },
-      isAuto ? null : { t: 'Defender', icon: 'shield', d: 'Microsoft Defender protection', items: [addonItem('mdo', 'Defender for Office 365 - email protection', 'Anti-spam, anti-phishing, impersonation, anti-malware, Safe Links, Safe Attachments, external forwarding. Plan 1 items are skipped for customers without it.', 'mail'), addonItem('mi', 'Defender for Endpoint indicators', 'Import IP addresses, URLs, domains, file hashes or certificates from a file. Needs Defender for Endpoint.')] },
+      { t: 'Defender', icon: 'shield', d: 'Microsoft Defender protection', items: [addonItem('mdo', 'Defender for Office 365 - email protection', 'Anti-spam, anti-phishing, impersonation, anti-malware, Safe Links, Safe Attachments, external forwarding. Plan 1 items are skipped for customers without it.', 'mail'), addonItem('mi', 'Defender for Endpoint indicators', 'Import IP addresses, URLs, domains, file hashes or certificates from a file. Needs Defender for Endpoint.')] },
       { t: 'Purview', icon: 'shield', d: 'Information protection - matched to each customer’s licence', items: PV_ITEMS.map(function (x) { return { name: x[1], desc: x[2], get: function () { return !!W.pv[x[0]]; }, set: function (v) { W.pv[x[0]] = v; syncAddons(); if (v) { api('POST', 'purview/warm', { tenantIds: chosen() }); } } }; }) },
-      { t: 'Azure', icon: 'azure', d: isAuto ? 'Azure subscriptions of the customer - the Defender for Cloud plans found are shown in the licence table below' : 'Azure subscriptions of the customer', items: [addonItem('az', 'Azure remediation', 'Fixes the failing Azure baseline controls that can be fixed automatically, per customer and subscription (Defender for Cloud plans detected per subscription). A preview comes first.', 'azure')] }
+      { t: 'Azure', icon: 'azure', d: 'Azure subscriptions of the customer - the Defender for Cloud plans are scanned before you choose the fixes', items: [addonItem('az', 'Azure remediation', 'Fixes the failing Azure baseline controls that can be fixed automatically, per customer and subscription (Defender for Cloud plans detected per subscription). A preview comes first.', 'azure')] }
     ];
     var total = el('span', { class: 'muted' });
     function refresh() { var n = 0; counters.forEach(function (c) { n += c(); }); total.textContent = n + ' item(s) ticked'; if (W.onTreeChange) { W.onTreeChange(); } }
@@ -2183,7 +2181,7 @@ function openDeployWizard(opts) {
     var hint = isAuto ? 'Tick what to deploy. Each solution gets the tier that fits each customer’s licences.' : 'Tick what to deploy. Each solution gets the tier that fits each customer’s licences, unless you pick a tier.';
     var out = el('div', {}, [el('p', { class: 'muted', text: hint }), head, wrap]); refresh(); return out;
   }
-  function addonMode(n) { if (n === 'mdo') { W.mode = 'settings'; W.tsArea = 'mdo'; } else { W.mode = n; W.tsArea = n === 'settings' ? 'ts' : W.tsArea; } }
+  function addonMode(n) { W.curAddon = n; if (n === 'mdo') { W.mode = 'settings'; W.tsArea = 'mdo'; } else { W.mode = n; W.tsArea = n === 'settings' ? 'ts' : W.tsArea; } }
   function startAddons(list) { W.baseMode = W.baseMode || W.mode; W.addonStarted = true; W.pending = list.slice(); addonMode(W.pending.shift()); opts.lock = true; W.rows = []; W.sel = []; W.preview = null; W.result = null; go('what'); }
   function manualFams() { if (W.mode !== 'auto' && W.mode !== 'manual') { return []; } var sol = solState(), f = []; Object.keys(sol).forEach(function (k) { if (sol[k] && sol[k].on) { f.push(k); } }); return f; }
   function mdeWhat() {
@@ -2218,7 +2216,7 @@ function openDeployWizard(opts) {
     var isImport = opts.mode === 'import';
     if (W.mode !== 'azure') { sh.body.appendChild(el('h4', { text: isImport ? 'Choose the folder with the JSON files' : 'What should be deployed?' })); }
     if (!isImport && !opts.lock && !opts.fixedMode) {
-      var modes = [['auto', 'Automatic - by licence', 'Picks the matching ALSO tier for every solution from each customer’s licences, plus Purview matched to the licence and Azure remediation (Defender for Cloud plans detected) - and, if you like, break-glass accounts and tenant-wide settings.'], ['manual', 'Choose solutions', 'Pick exactly what is needed, for example only Windows, only Conditional Access or only Defender for Office 365 - plus, if you like, break-glass accounts, tenant-wide settings, Purview, Defender indicators and Azure.']];
+      var modes = [['auto', 'Automatic - by licence', 'Everything ALSO offers - Conditional Access, Intune policies for every platform, Defender, tenant-wide settings, Purview and Azure - each at the tier that fits each customer\u2019s licences. You tick what to include; a preview comes before anything changes.'], ['manual', 'Manually', 'Everything ALSO offers, but you choose each solution and its tier yourself - for example only Windows, only Conditional Access or only Defender for Office 365. A preview comes before anything changes.']];
       var cards = el('div', { class: 'wzmodes' });
       modes.forEach(function (m) { cards.appendChild(el('div', { class: 'wzmode' + (W.mode === m[0] ? ' on' : ''), onclick: function () { W.mode = m[0]; draw(); } }, [el('b', { text: m[1] }), el('span', { class: 'muted', text: m[2] })])); });
       sh.body.appendChild(cards);
@@ -2230,7 +2228,6 @@ function openDeployWizard(opts) {
       sh.body.appendChild(el('div', { class: 'wzcompare' }, [cc.el]));   // on top: it changes what the check finds, so it is seen before the long list
       W.ccSync();
       var treeBox = el('div'); sh.body.appendChild(treeBox);
-      if (W.mode === 'auto') { sh.body.appendChild(licPlanBox()); }
       if (W.lib) { treeBox.appendChild(deployTree()); } else { treeBox.appendChild(el('p', { class: 'muted', text: 'Loading the list of solutions...' })); api('GET', 'library').then(function (r) { if (!sh.alive() || cur !== 'what') { return; } W.lib = r.rows || []; draw(); }); }
     }
     if (W.mode === 'import') {
@@ -2271,9 +2268,22 @@ function openDeployWizard(opts) {
     if (W.mode === 'azure') {
       sh.body.appendChild(el('h4', { text: 'Which Azure findings should be remediated?' }));
       sh.body.appendChild(el('p', { class: 'muted', text: 'Failing Azure controls that ALSecuro can fix automatically, per customer. Tick what to fix. The next step shows what each fix changes; HighImpact, Irreversible and Paid changes need you to type YES.' }));
-      var azBox = el('div'); sh.body.appendChild(azBox); azBox.appendChild(el('p', { class: 'muted', text: 'Loading the audit findings...' }));
-      api('GET', 'azure/plan?tenants=' + encodeURIComponent(chosen().join(','))).then(function (r) {
-        if (!sh.alive() || cur !== 'what') { return; } azBox.textContent = ''; W.azPlanAll = r.rows || []; var rows = (r.rows || []).filter(function (x) { return x.auto; }); W.azRows = rows.sort(function (a, b) { return a.tenant < b.tenant ? -1 : a.tenant > b.tenant ? 1 : 0; });
+      var azBox = el('div'); sh.body.appendChild(azBox);
+      // scan first: the Defender for Cloud plans (Licensing) and the Azure baseline controls are read again, so the list shows today's state - not the last audit
+      var azScan = W.azScanned === chosen().join(',') ? Promise.resolve(true) : (function () {
+        var line = el('p', { class: 'muted', text: 'Scanning Azure: Defender for Cloud plans and baseline controls of ' + chosen().length + ' customer(s)... This can take a few minutes.' });
+        var skip = btn('Show the last audit now', 'sm', function () { skip.disabled = true; skipNow(); }); var skipNow = null;
+        azBox.appendChild(el('div', { class: 'toolbar' }, [line, skip]));
+        return new Promise(function (res) {
+          skipNow = function () { res(false); };
+          api('POST', 'assess', { tenantIds: chosen(), ids: ['AzureBaseline', 'Licensing'], limitToGranted: true, skipSignedOut: true }).then(function () { return waitJobs('Assessment', 3000); }).then(function (ok) { if (ok) { W.azScanned = chosen().join(','); } res(ok); }, function () { res(false); });
+        });
+      })();
+      azScan.then(function (fresh) { return api('GET', 'azure/plan?tenants=' + encodeURIComponent(chosen().join(','))).then(function (r) { r.fresh = fresh; return r; }); }).then(function (r) {
+        if (!sh.alive() || cur !== 'what') { return; } azBox.textContent = '';
+        if (!r.fresh) { azBox.appendChild(note('The scan did not finish - this list is from the last Azure audit (date per customer below). Plans or controls changed since then are not shown.', 'warn')); }
+        var pt = makeTable({ key: 'tenantId', max: 200, columns: [{ k: 'name', l: 'Customer' }, { k: 'plans', l: 'Defender for Cloud plans' }, { k: 'auditedTxt', l: 'Azure audit' }] }); pt.set((r.tenants || []).map(function (x) { return Object.assign({}, x, { auditedTxt: x.audited ? new Date(x.audited).toLocaleString() : 'No audit yet' }); }));
+        azBox.appendChild(el('div', { class: 'wzscroll', style: 'margin-bottom:10px' }, [pt.el])); W.azPlanAll = r.rows || []; var rows = (r.rows || []).filter(function (x) { return x.auto; }); W.azRows = rows.sort(function (a, b) { return a.tenant < b.tenant ? -1 : a.tenant > b.tenant ? 1 : 0; });
         if (!rows.length) { azBox.appendChild(note('None of the selected customers has an Azure finding that ALSecuro can fix automatically.', 'warn')); azBox.appendChild(azNoFixList(r.tenants || [])); W.azControls = []; W.azSelIds = []; return; }
         azPickView(azBox, rows, r.tenants || []);
       });
@@ -2305,7 +2315,7 @@ function openDeployWizard(opts) {
         var rb = el('input', { type: 'radio', name: 'pvlic' }); rb.checked = (W.pv.lic || 'auto') === o[0]; rb.onchange = function () { if (rb.checked) { W.pv.lic = o[0]; } };
         lic.appendChild(el('label', { class: 'pvlic-o' }, [rb, el('div', {}, [el('b', { text: o[1] }), el('div', { class: 'muted', text: o[2] })])]));
       });
-      if (!pvAuto) { sh.body.appendChild(lic); } sh.body.appendChild(licTb); if (pvAuto) { sh.body.appendChild(licPlanBox()); }
+      if (!pvAuto) { sh.body.appendChild(lic); } sh.body.appendChild(licTb);
       api('GET', 'purview/licences?tenants=' + encodeURIComponent(chosen().join(','))).then(function (r) {
         if (!sh.alive() || !r || !r.rows) { return; } var lt = makeTable({ key: 'tenantId', max: 300, columns: [{ k: 'tenant', l: 'Customer' }, { k: 'inTenant', l: 'Already in the tenant' }, { k: 'licence', l: 'Licences detected' }, { k: 'package', l: 'Purview package (automatic)' }, { k: 'guide', l: 'From the licensing guide' }] }); lt.set(r.rows); licTb.appendChild(el('div', { class: 'wzscroll', style: 'max-height:220px' }, [lt.el]));
       });
@@ -2315,8 +2325,8 @@ function openDeployWizard(opts) {
       W.preview = null; W.result = null;   // a preview of an earlier choice must never be shown for this one
       var pend = (W.mode === 'auto' || W.mode === 'manual') ? addonList() : null;
       if (pend && !W.lib) { toast('The list of solutions is still loading.', true); return; }
-      if (pend && !manualFams().length) { if (pend.length) { startAddons(pend); return; } toast('Tick at least one item.', true); return; }
-      if (pend) { W.pending = pend; W.baseMode = W.mode; }
+      if (pend && !manualFams().length) { if (pend.length) { W.queueAll = pend.slice(); startAddons(pend); return; } toast('Tick at least one item.', true); return; }
+      if (pend) { W.pending = pend; W.baseMode = W.mode; W.queueAll = ['policies'].concat(pend); }
       if (W.mode === 'import' && !S.importId) { toast('Choose a folder first.', true); return; }
       if (W.mode === 'purview' && !PV_ITEMS.some(function (x) { return W.pv && W.pv[x[0]]; })) { toast('Tick at least one Purview item.', true); return; }
       if (W.mode === 'indicators' && !(W.mdeParse && W.mdeParse.valid)) { toast('Choose an indicator file with at least one valid indicator first.', true); return; }
@@ -2366,7 +2376,7 @@ function openDeployWizard(opts) {
     sh.body.appendChild(el('h4', { text: fixes ? 'Choose the fixes' : 'Review and choose the policies' }));
     (W.cmpErrs || []).forEach(function (e) { sh.body.appendChild(note(e.tenant + ' could not be compared and is left out: ' + e.error, 'warn')); });
     var hasNext = !fixes && W.pending && W.pending.length;
-    var skipBtn = function () { return btn('Skip the policies - continue: ' + ADDON_LABEL[W.pending[0]], '', function () { startAddons(W.pending); }); };
+    var skipBtn = function () { return btn('Skip the policies - next: ' + ADDON_LABEL[W.pending[0]], '', function () { startAddons(W.pending); }); };
     if (!W.rows.length) { sh.body.appendChild(note(fixes ? 'No fixes were proposed. Run an assessment first, or go back and choose another option.' : 'Nothing was found to deploy for this selection.' + (hasNext ? ' Continue with ' + W.pending.map(function (k) { return ADDON_LABEL[k]; }).join(', ') + '.' : ' Go back and choose other solutions or customers.'), 'warn')); var nb0 = sh.nav(prev('review'), hasNext ? function () { startAddons(W.pending); } : null, hasNext ? 'Continue: ' + ADDON_LABEL[W.pending[0]] : ''); return nb0; }
     var cnt = el('b', { text: '0' }), nb = null, getSel, selAll, selNone;
     if (fixes) {
@@ -2684,45 +2694,52 @@ function openDeleteWizard() {
   function dCust() { wzCustomerStep(sh, W, function () { W.rows = {}; W.loaded = {}; W.selBy = {}; go('choose'); }); }
   function dChoose() {
     sh.body.appendChild(el('h4', { text: 'Choose what to delete or change' }));
-    sh.body.appendChild(el('p', { class: 'muted', text: '1. Tick the sections and press Read.  2. Tick the items to delete or change in the lists below.' }));
     // what to read: nothing ticked by default; every section (Tenant-wide settings too) is a card; Purview has its own areas (only the ticked ones are read - Purview is the slowest part)
     var SDESC = { Settings: 'Security defaults, consent, guest and other tenant settings - changed to another value, never deleted. The old value is kept for Undo.', Intune: 'Compliance, configuration, security baselines, app protection, Autopilot, scripts, update profiles.', 'Conditional Access': 'Policies, named locations, authentication strengths and contexts.', Groups: 'All groups. Microsoft 365 groups stay restorable for 30 days.', Users: 'All users. Deleted users stay restorable for 30 days.', Applications: 'App registrations and enterprise apps that are not Microsoft apps.', Devices: 'Entra device objects and Intune managed device records.', Exchange: 'Mail flow rules, remote domains, inbound and outbound connectors.', MDO: 'Anti-spam, anti-phishing, anti-malware, Safe Links, Safe Attachments, quarantine.', Defender: 'Custom indicators: IP addresses, URLs / domains, file hashes, certificates.', Purview: 'Pick the areas - Purview is the slowest to read (a few minutes).' };
     var pvPick = el('div', { class: 'readpick sub rdpv' });
     var SGROUPS = [
-      { t: 'Identity and access', icon: 'key', secs: ['Users', 'Groups', 'Applications', 'Conditional Access'] },
-      { t: 'Devices', icon: 'windows', secs: ['Intune', 'Devices'] },
-      { t: 'Tenant-wide and Purview', icon: 'settings', secs: ['Settings', 'Purview'] },
-      { t: 'Email and Defender', icon: 'mail', secs: ['Exchange', 'MDO', 'Defender'] }];
+      { t: 'Users and sign-in', d: 'Users, groups, apps and Conditional Access', secs: ['Users', 'Groups', 'Applications', 'Conditional Access'] },
+      { t: 'Devices', d: 'Intune policies and device records', secs: ['Intune', 'Devices'] },
+      { t: 'Tenant-wide settings', d: 'Settings for the whole tenant', secs: ['Settings'] },
+      { t: 'Defender', d: 'Email protection and Defender for Endpoint', secs: ['Exchange', 'MDO', 'Defender'] },
+      { t: 'Purview', d: 'Information protection', secs: ['Purview'] }];
     function secName(k) { return (SECTIONS.filter(function (x) { return x[0] === k; })[0] || [0, k])[1]; }
     function nTicked() { return SECTIONS.filter(function (x) { return W.pick[x[0]]; }).length; }
     var readBtn = btn('Read', 'primary', function () { readTicked(); });
-    var pickSum = el('span', { class: 'dcount' });
-    var pickBox = el('details', { class: 'dcat rdpick' }); pickBox.open = !Object.keys(W.loaded || {}).length;
-    pickBox.appendChild(el('summary', {}, [osIcon('settings'), el('div', { class: 'dcat-t' }, [el('b', { text: 'What to read from the tenant' }), el('span', { class: 'muted', text: 'Tick the sections, then press Read. Read sections get a list below.' })]), pickSum]));
-    var stat = {}, cards = {};
-    var grid = el('div', { class: 'rdgroups' }); pickBox.appendChild(grid);
+    var pickSum = el('span', { class: 'muted' });
+    // the same look as "What to deploy": one box per category, a tick box for the whole category, cards inside
+    var pickBox = el('div', { class: 'dtree rdpick' });
+    var stat = {}, cards = {}, catUpd = [];
     SGROUPS.forEach(function (g) {
-      var col = el('div', { class: 'rdgroup' }, [el('div', { class: 'rdgroup-h' }, [osIcon(g.icon), el('b', { text: g.t })])]);
+      var det = el('details', { class: 'dcat' }); det.open = true;
+      var hcb = el('input', { type: 'checkbox', title: 'Tick or untick everything in ' + g.t }); hcb.onclick = function (e) { e.stopPropagation(); };
+      var cnt = el('span', { class: 'dcount' });
+      det.appendChild(el('summary', {}, [hcb, el('div', { class: 'dcat-t' }, [el('b', { text: g.t }), el('span', { class: 'muted', text: g.d })]), cnt]));
+      var list = el('div', { class: 'ditems' });
       g.secs.forEach(function (k) {
         var cb = el('input', { type: 'checkbox' }); cb.checked = !!W.pick[k];
         stat[k] = el('span', { class: 'rdstat' });
         var row = el('label', { class: 'ditem' + (cb.checked ? ' on' : '') }, [cb, el('div', { class: 'ditem-b' }, [el('b', { text: secName(k) }), el('span', { class: 'muted', text: SDESC[k] || '' })]), stat[k]]);
         cards[k] = row;
-        cb.onchange = function () { W.pick[k] = cb.checked; row.classList.toggle('on', cb.checked); if (k === 'Purview' && cb.checked && !W.pvAreas) { W.pvAreas = {}; PV_AREAS.forEach(function (a) { W.pvAreas[a[0]] = true; }); } drawPvPick(); refreshPick(); };
-        col.appendChild(row);
-        if (k === 'Purview') { col.appendChild(pvPick); }
+        cb.onchange = function () { setOne(k, cb.checked); drawPvPick(); refreshPick(); };
+        list.appendChild(row);
+        if (k === 'Purview') { list.appendChild(pvPick); }
       });
-      grid.appendChild(col);
+      function upd() { var n = g.secs.filter(function (k) { return W.pick[k]; }).length; hcb.checked = n === g.secs.length; hcb.indeterminate = n > 0 && n < g.secs.length; cnt.textContent = n + ' of ' + g.secs.length; cnt.classList.toggle('on', n > 0); }
+      hcb.onchange = function () { g.secs.forEach(function (k) { setOne(k, hcb.checked); }); drawPvPick(); refreshPick(); };
+      catUpd.push(upd); det.appendChild(list); pickBox.appendChild(det);
     });
+    function setOne(k, v) { W.pick[k] = v; cards[k].querySelector('input').checked = v; cards[k].classList.toggle('on', v); if (k === 'Purview' && v && !W.pvAreas) { W.pvAreas = {}; PV_AREAS.forEach(function (a) { W.pvAreas[a[0]] = true; }); } }
     function drawPvPick() {
       pvPick.textContent = ''; pvPick.style.display = W.pick.Purview ? '' : 'none'; if (!W.pick.Purview) { return; }
       pvPick.appendChild(el('div', { class: 'muted', text: 'Purview areas to read:' }));
       PV_AREAS.forEach(function (a) { var cb = el('input', { type: 'checkbox' }); cb.checked = !!(W.pvAreas || {})[a[0]]; cb.onchange = function () { W.pvAreas[a[0]] = cb.checked; refreshPick(); }; pvPick.appendChild(el('label', { class: 'readopt' }, [cb, document.createTextNode(' ' + a[1])])); });
     }
-    pickBox.appendChild(el('div', { class: 'toolbar rdbar' }, [readBtn, btn('Tick all', 'sm', function () { setAll(true); }), btn('Untick all', 'sm', function () { setAll(false); })]));
-    function setAll(v) { SECTIONS.forEach(function (x) { W.pick[x[0]] = v; }); if (v && !W.pvAreas) { W.pvAreas = {}; PV_AREAS.forEach(function (a) { W.pvAreas[a[0]] = true; }); } Object.keys(cards).forEach(function (k) { cards[k].querySelector('input').checked = v; cards[k].classList.toggle('on', v); }); drawPvPick(); refreshPick(); }
+    var pickHead = el('div', { class: 'toolbar dtree-bar' }, [btn('Tick everything', 'sm', function () { setAll(true); }), btn('Untick everything', 'sm', function () { setAll(false); }), pickSum]);
+    var pickFoot = el('div', { class: 'toolbar rdbar' }, [readBtn]);
+    function setAll(v) { SECTIONS.forEach(function (x) { setOne(x[0], v); }); drawPvPick(); refreshPick(); }
     function refreshPick() {
-      var n = nTicked(); pickSum.textContent = n + ' ticked'; pickSum.classList.toggle('on', n > 0);
+      var n = nTicked(); pickSum.textContent = n + ' section(s) ticked'; catUpd.forEach(function (u) { u(); });
       var redo = n && SECTIONS.every(function (x) { return !W.pick[x[0]] || W.loaded[x[0]]; });
       readBtn.textContent = !n ? 'Read' : (redo ? 'Read again (' + n + ')' : 'Read ' + n + ' section' + (n === 1 ? '' : 's')); readBtn.disabled = !n;
       Object.keys(stat).forEach(function (k) {
@@ -2734,7 +2751,10 @@ function openDeleteWizard() {
         else { s.className = 'rdstat'; }
       });
     }
-    sh.body.appendChild(pickBox); drawPvPick();
+    var pickWrap = el('div', {}, [el('p', { class: 'muted', text: 'Tick what to read from the tenant, then press Read. Then tick the items to delete or change in the lists below.' }), pickHead, pickBox, pickFoot]);
+    var pickMini = el('div', { class: 'toolbar rdmini' });
+    function showPick(v) { pickWrap.style.display = v ? '' : 'none'; pickMini.style.display = v ? 'none' : ''; pickMini.textContent = ''; if (!v) { pickMini.appendChild(el('span', { class: 'muted', text: 'Read: ' + SECTIONS.filter(function (x) { return W.loaded[x[0]]; }).map(function (x) { return x[1]; }).join(', ') })); pickMini.appendChild(btn('Change what to read', 'sm', function () { showPick(true); })); } }
+    sh.body.appendChild(pickWrap); sh.body.appendChild(pickMini); showPick(!Object.keys(W.loaded || {}).length); drawPvPick();
     var selbar = el('div', { class: 'rdsel' });
     var tabs = el('div', { class: 'ptabs' }), area = el('div'); sh.body.appendChild(tabs); sh.body.appendChild(selbar); sh.body.appendChild(area);
     function readTicked() {
@@ -2744,7 +2764,7 @@ function openDeleteWizard() {
       secs.sort(function (a, b) { return (b === 'Purview') - (a === 'Purview'); });   // Purview first: it takes longest
       if (!W.cur || !W.loaded[W.cur]) { W.cur = secs[0]; }
       secs.forEach(function (k) { if (k === 'Settings') { W.loaded.Settings = 'done'; } else { load(k); } });   // the tenant-wide settings list reads itself when it is shown
-      pickBox.open = false; drawTabs(); drawArea(); updNext();
+      showPick(false); drawTabs(); drawArea(); updNext();
     }
     var nb = sh.nav(function () { go('customers'); }, function () { var pvT = {}; splitSel().purview.forEach(function (x) { pvT[x.tenantId] = 1; }); if (Object.keys(pvT).length > 1) { toast('Purview objects are deleted for one customer at a time (this cannot be undone). Tick the Purview items of one customer.', true); return; } W.preview = null; go('preview'); }, 'Next: preview', true);
     function counter() { return (W.rows[W.cur] || []).length; }

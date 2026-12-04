@@ -50,8 +50,10 @@ function New-AsoPackageSnapshot {
             $typeId = [string]$cfg.id
             if ($cfg.special -eq 'appProtection') { $typeId = if ([string]$j.'@odata.type' -match 'ios') { 'AppProtectionIos' } elseif ([string]$j.'@odata.type' -match 'android') { 'AppProtectionAndroid' } elseif ([string]$j.'@odata.type' -match 'windowsManagedAppProtection') { 'AppProtectionWindows' } else { $null } }
             if (-not $typeId) { $skipped.Add("$($f.Name): unknown app protection type"); continue }
-            # Conditional Access is its own solution: the device platform packages (Windows, macOS, iOS / iPadOS, Android, Linux ...) do not deploy CA objects
-            if ($typeId -in 'ConditionalAccessPolicy', 'NamedLocation', 'AuthStrength', 'AuthenticationContext' -and [string]$Family.id -notin 'ConditionalAccess', 'Import') { continue }
+            if ($cfg.special -eq 'apps' -and [string]$j.'@odata.type' -in @($cfg.builtInTypes)) { $typeId = 'BuiltInApp' }   # Microsoft's own apps without an installer file (macOS Defender) are created like a policy
+            # Conditional Access is its own solution: the device platform packages (Windows, macOS, iOS / iPadOS, Android, Linux ...) do not deploy CA objects,
+            # nor the groups they ship for them (the CA exclusion groups) - device policies are created unassigned, so they need no group
+            if ([string]$Family.id -notin 'ConditionalAccess', 'Import' -and ($typeId -in 'ConditionalAccessPolicy', 'NamedLocation', 'AuthStrength', 'AuthenticationContext', 'Group' -or $f.FullName -match '[\\/][^\\/]*_CA_POLICIES[\\/]')) { continue }
             $t = $allTypes | Where-Object { $_.Id -eq $typeId } | Select-Object -First 1
             $keyProp = if ($t.Key) { [string]$t.Key } else { 'displayName' }
             $key = [string]$j.$keyProp; if (-not $key) { $key = [string]$j.displayName; if (-not $key) { $key = [string]$j.name } }; if (-not $key) { $key = [IO.Path]::GetFileNameWithoutExtension($f.Name) }
@@ -62,7 +64,7 @@ function New-AsoPackageSnapshot {
                 if ($t.Whitelist -and @($t.Whitelist).Count) { $w = [ordered]@{}; foreach ($k in $t.Whitelist) { if ($null -ne $j.$k) { $w[$k] = ConvertTo-AsoCleanBody $j.$k $false } }; $props = $w }
                 if ($t.Id -eq 'Group') { foreach ($k in 'membershipRule', 'membershipRuleProcessingState') { if ($props.Contains($k) -and -not $props[$k]) { $props.Remove($k) } } }
             }
-            $res.Add([pscustomobject][ordered]@{ name = "$typeId/$key"; type = "ALSO.Tenant/$typeId"; key = $key; properties = $props; needsMapping = $false; notes = @(); sourceFile = $f.FullName.Substring($root.Length).TrimStart('\', '/') })
+            $res.Add([pscustomobject][ordered]@{ name = "$typeId/$key"; type = "ALSO.Tenant/$typeId"; key = $key; properties = $props; needsMapping = $false; notes = @(); sourceFile = $f.FullName.Substring($root.Length).TrimStart('\', '/'); onboarding = [bool]($f.FullName -match 'MDE_AUTO_ONBOARDING|Auto Enrollment to MDE|Microsoft Defender (policy|Antivirus|Security)') })
             # The package's MigrationTable only lists groups. Named locations are referenced by id in the policies too, so map them by name as well
             # (authentication contexts keep their fixed ids c1..c99 and need no mapping).
             if ($typeId -eq 'NamedLocation' -and $j.id -and -not @($migration | Where-Object { [string]$_.Id -eq [string]$j.id }).Count) { $migration.Add([pscustomobject]@{ Type = 'NamedLocation'; DisplayName = $key; Id = [string]$j.id }) }

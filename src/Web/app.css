@@ -259,3 +259,9 @@ td .small{font-size:12px;line-height:1.35;margin-top:3px;max-width:260px}
 /* undo wizard */
 .ufilter{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:6px 0 10px}.ufilter .ptab{padding:6px 14px}.ufilter label{margin-left:auto;display:inline-flex;gap:6px;align-items:center;cursor:pointer}
 .bigbtn .bbh{display:flex;align-items:center;gap:10px}.bigbtn .bbh .osico{flex:none}.bigbtn ul{margin:0;padding-left:18px;color:var(--muted);line-height:1.5}.bigbtn .bbgo{margin-top:auto;color:var(--accent);font-weight:600}
+
+/* 1.1.30: several solutions ticked - the queue shown at the top of each window */
+.wzqueue { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 12px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; font-size: 13px; }
+.wzq { padding: 2px 8px; border-radius: 10px; background: var(--panel2); }
+.wzq.done { color: var(--ok); }
+.wzq.now { background: var(--primary); color: var(--accent-ink); font-weight: 600; }

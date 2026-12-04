@@ -345,7 +345,7 @@ function Test-AsoConfirmed($Body, [string]$Word = '') { [bool]$Body.confirmed -a
 function Register-AsoRow($Row, [string]$Kind) {
     # inventory rows: two objects with the same name (stale devices, copied policies) never share an id
     $sha = [Security.Cryptography.SHA1]::Create(); $id = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("$($Row.TenantId)|$($Row.Family)|$($Row.Type)|$($Row.Name)|$Kind$(if (-not $Row.Family -and $Row.PSObject.Properties['CurrentId'] -and $Row.CurrentId) { '|' + [string]$Row.CurrentId })")) | ForEach-Object { $_.ToString('x2') }); $script:RowIndex[$id] = $Row
-    [pscustomobject]@{ id = $id; tenant = $Row.Tenant; tenantId = $Row.TenantId; state = $Row.State; type = $Row.Type; name = $Row.Name; risk = $Row.Risk; detail = $Row.Detail; family = [string]$Row.Family; familyTitle = $(if ($Row.Family -eq 'Import') { 'Imported folder' } elseif ($Row.Family) { [string](Get-AsoPackageFamily ([string]$Row.Family)).title } else { '' }); tier = [string]$Row.Tier; licenceNote = $(if ($Row.PSObject.Properties['LicenceNote']) { [string]$Row.LicenceNote } else { '' }); support = $(if ($Row.PSObject.Properties['Support'] -and $Row.Support) { Format-AsoSupport ([string]$Row.Support) } else { '' }); portal = (Get-AsoPortalUrl $Row.TenantId $Row.Type $Row.CurrentId) }
+    [pscustomobject]@{ id = $id; tenant = $Row.Tenant; tenantId = $Row.TenantId; state = $Row.State; type = $Row.Type; name = $Row.Name; risk = $Row.Risk; detail = $Row.Detail; family = [string]$Row.Family; familyTitle = $(if ($Row.Family -eq 'Import') { 'Imported folder' } elseif ($Row.Family) { [string](Get-AsoPackageFamily ([string]$Row.Family)).title } else { '' }); tier = [string]$Row.Tier; licenceNote = $(if ($Row.PSObject.Properties['LicenceNote']) { [string]$Row.LicenceNote } else { '' }); support = $(if ($Row.PSObject.Properties['Support'] -and $Row.Support) { Format-AsoSupport ([string]$Row.Support) } else { '' }); onboarding = [bool]($Row.PSObject.Properties['Resource'] -and $Row.Resource -and $Row.Resource.PSObject.Properties['onboarding'] -and $Row.Resource.onboarding); portal = (Get-AsoPortalUrl $Row.TenantId $Row.Type $Row.CurrentId) }
 }
 function Get-AsoRowsByIds($Ids) { @($Ids | ForEach-Object { $script:RowIndex[[string]$_] } | Where-Object { $_ }) }
 
@@ -1570,7 +1570,8 @@ function Get-AsoAzurePlanTenants([string[]]$Ids) {
         $why = if (-not $r) { $(if ($c.AzureMessage) { [string]$c.AzureMessage } elseif ($c.AzureCheckedUtc -and [int]$c.AzureSubCount -eq 0) { 'No Azure subscriptions.' } else { 'No Azure baseline audit yet - it runs with the next assessment once Azure is connected.' }) }
                elseif (-not $all.Count) { 'All Azure baseline controls pass - nothing to fix.' }
                elseif (-not $auto.Count) { "$($all.Count) failing control(s), none can be fixed automatically - see the Azure report for how to fix them by hand." } else { '' }
-        [pscustomobject]@{ tenantId = $id; name = $c.DisplayName; audited = $(if ($r) { [string]$r.GeneratedUtc } else { '' }); failing = $all.Count; auto = $auto.Count; manual = $all.Count - $auto.Count; why = $why; access = [string]$c.AzureAccess }
+        $pp = $null; try { $pp = Get-AsoTenantProfileFromResult $c } catch { }
+        [pscustomobject]@{ tenantId = $id; name = $c.DisplayName; plans = $(if ($pp) { Format-AsoCloudPlans $pp.CloudPlans } else { Format-AsoCloudPlans $null }); audited = $(if ($r) { [string]$r.GeneratedUtc } else { '' }); failing = $all.Count; auto = $auto.Count; manual = $all.Count - $auto.Count; why = $why; access = [string]$c.AzureAccess }
     }
 }
 $script:AzureRemStart = @{}; $script:AzureRemPlan = @{}; $script:AzureRbErr = @{}; $script:AzureRbWhatIf = @{}

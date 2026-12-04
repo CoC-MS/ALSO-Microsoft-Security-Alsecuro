@@ -130,6 +130,7 @@ $script:AsoWriteScopeByType = @{
     AppProtectionIos          = @('DeviceManagementApps.ReadWrite.All', 'Group.ReadWrite.All')
     AppProtectionAndroid      = @('DeviceManagementApps.ReadWrite.All', 'Group.ReadWrite.All')
     AppProtection             = @('DeviceManagementApps.ReadWrite.All', 'Group.ReadWrite.All')
+    BuiltInApp                = @('DeviceManagementApps.ReadWrite.All')
     IntuneComplianceV2        = @('DeviceManagementConfiguration.ReadWrite.All', 'Group.ReadWrite.All')
     AutopilotProfile          = @('DeviceManagementServiceConfig.ReadWrite.All')
     EnrollmentConfiguration   = @('DeviceManagementServiceConfig.ReadWrite.All')
