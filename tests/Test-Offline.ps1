@@ -1759,4 +1759,13 @@ Set-Item Function:\Invoke-AsoHunt $m1HuntOrig
 $m1Ok3 = $m1V.Status -eq 'Unavailable' -and (@($m1V.Notes) -join ' ') -match 'Defender for Endpoint Plan 2' -and (@($m1V.Notes) -join ' ') -notmatch 'HTTP 400'
 Write-Host ("Fixes 1.1.27: alerts read with the newer source values (Prefer header) and old 'unknownFutureValue' alerts re-read={0}; source names, 'not classified yet', filter box size, clickable vulnerability boxes={1}; missing vulnerability tables = not available={2}" -f $m1Ok, $m1Ok2, $m1Ok3)
 if (-not ($m1Ok -and $m1Ok2 -and $m1Ok3)) { Write-Host "  1.1.27 check FAILED (seen=$($script:m1Seen | ConvertTo-Json -Compress) js=$m1Ok2 v=$($m1V.Status) $(@($m1V.Notes) -join ' | '))"; $fail++ }
+# ---------- 1.1.28: Delete wizard - Tenant-wide settings is a section card like the others; Undo list filters keep what is ticked ----------
+$n1Js = Get-Content (Join-Path $root 'src/Web/app.js') -Raw
+$n1Del = $n1Js.Substring($n1Js.IndexOf("function dChoose() {"), 9000)
+$n1Undo = $n1Js.Substring($n1Js.IndexOf('function openUndoWizard'), 9000)
+$n1a = $n1Del -match "secs: \['Settings', 'Purview'\]" -and $n1Del -match "if \(k === 'Settings'\) \{ W.loaded.Settings = 'done'; \} else \{ load\(k\); \}" -and $n1Del -notmatch "x\[0\] === 'Settings' \|\| W.pick" -and $n1Del -notmatch "if \(x\[0\] === 'Settings'\) \{ return; \}"
+$n1b = $n1Undo -match 'function pickedIds\(\)' -and $n1Undo -match 'split\(pickedIds\(\)\)' -and $n1Undo -match 'W.pick = pickedIds\(\)' -and $n1Undo -notmatch 'split\(tb.selected\(\)\)' -and $n1Undo -match 'Show already undone'
+$n1c = $n1Js -match "typedConfirm" -and (Get-Content (Join-Path $root 'VERSION') -Raw).Trim() -eq '1.1.28'
+Write-Host ("Fixes 1.1.28: delete wizard sections incl. tenant-wide settings as cards={0}; undo filters keep ticks={1}; confirmations kept, version={2}" -f $n1a, $n1b, $n1c)
+if (-not ($n1a -and $n1b -and $n1c)) { Write-Host "  1.1.28 check FAILED"; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

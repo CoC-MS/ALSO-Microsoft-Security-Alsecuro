@@ -245,3 +245,17 @@ td .small{font-size:12px;line-height:1.35;margin-top:3px;max-width:260px}
 .readpick { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 4px 0 6px; }
 .readpick.sub { margin-left: 18px; padding-left: 10px; border-left: 2px solid var(--line, #ccc); }
 .readopt { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; white-space: nowrap; }
+/* delete wizard: what to read */
+.rdpick{margin:8px 0 4px}.rdgroups{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px;padding:0 14px 6px}
+.rdgroup{display:flex;flex-direction:column;gap:8px}.rdgroup-h{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;padding:2px 0}.rdgroup-h b{font-weight:600}
+.rdgroup .ditem{align-items:center}.rdgroup .ditem input[type=checkbox]{margin-top:0}
+.rdstat{flex:none;margin-left:auto;align-self:flex-start}.rdstat:empty{display:none}.rdstat .spin{width:10px;height:10px;vertical-align:-1px}
+.rdpv{margin:-2px 0 0 14px;display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:4px 12px;padding:4px 0 4px 12px}.rdpv>div{grid-column:1/-1}.rdpv .readopt{white-space:normal;align-items:flex-start}
+.rdbar{padding:6px 14px 14px;margin:0}
+.ptab{display:inline-flex;align-items:center;gap:8px}.ptab .spin{width:11px;height:11px}
+.tcnt{font-size:12px;font-weight:600;padding:0 7px;border-radius:9px;background:var(--soft);color:var(--text);line-height:18px}.ptab.on .tcnt{background:rgba(255,255,255,.25);color:#fff}.tcnt.sel{background:var(--warnbg);color:var(--warn)}.tcnt.bad{background:var(--badbg);color:var(--bad)}
+.rdsel{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:-4px 0 10px}.rdsel:empty{display:none}.rdsel .chip{cursor:default}
+.rdempty{display:flex;flex-direction:column;gap:4px;align-items:center;text-align:center;padding:28px 16px;border:1px dashed var(--line);border-radius:6px;margin-top:10px}
+/* undo wizard */
+.ufilter{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:6px 0 10px}.ufilter .ptab{padding:6px 14px}.ufilter label{margin-left:auto;display:inline-flex;gap:6px;align-items:center;cursor:pointer}
+.bigbtn .bbh{display:flex;align-items:center;gap:10px}.bigbtn .bbh .osico{flex:none}.bigbtn ul{margin:0;padding-left:18px;color:var(--muted);line-height:1.5}.bigbtn .bbgo{margin-top:auto;color:var(--accent);font-weight:600}
