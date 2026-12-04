@@ -737,7 +737,8 @@ function drawGdapPanel(all, cf) {
   var g = all.filter(isGdapRow); if (!g.length) { return; }
   var card = el('div', { class: 'card gdapcard' });
   var ok = g.filter(GDAP_BUCKETS[0][3]).length;
-  card.appendChild(el('div', { class: 'gdaphead' }, [el('h2', { text: 'GDAP onboarding' }), el('span', { class: 'muted', text: ok + ' of ' + g.length + ' GDAP customer(s) fully connected' }), el('span', { class: 'spacer' }), btn('Partner sign-in again', 'sm primary', function () { act('partner'); }), btn('Refresh GDAP customers', 'sm', function () { act('gdap/sync', {}); }), btn('Check GDAP access', 'sm', function () { act('gdap/check', {}).then(function () { setTimeout(loadAcc, 8000); }); }), btn('Approve ALSecuro apps in GDAP customers', 'sm', function () { act('gdap/consent', {}); })]));
+  var appBtn = btn('Approve ALSecuro app in GDAP customers', 'sm', function () { act('gdap/consent', {}); }); appBtn.style.display = 'none';   // shown only when the own ALSecuro apps are switched on
+  card.appendChild(el('div', { class: 'gdaphead' }, [el('h2', { text: 'GDAP onboarding' }), el('span', { class: 'muted', text: ok + ' of ' + g.length + ' GDAP customer(s) fully connected' }), el('span', { class: 'spacer' }), btn('Partner sign-in again', 'sm primary', function () { act('partner'); }), btn('Refresh GDAP customers', 'sm', function () { act('gdap/sync', {}); }), btn('Check GDAP access', 'sm', function () { act('gdap/check', {}).then(function () { setTimeout(loadAcc, 8000); }); }), appBtn]));
   var grid = el('div', { class: 'gdapgrid' });
   GDAP_BUCKETS.forEach(function (b) {
     var n = g.filter(b[3]).length; if (!n && b[0] !== 'gdap:ok') { return; }
@@ -747,23 +748,25 @@ function drawGdapPanel(all, cf) {
   var steps = el('ol', { class: 'gdapsteps' });
   [['Relationship', 'In Partner Center (Customers > Admin relationships) create a GDAP relationship with at least Global Reader and Security Reader, and have a Global Administrator of the customer approve it.'],
    ['Partner sign-in', 'Press Partner sign-in: ALSecuro imports every customer and reads each relationship (active, awaiting approval, expired) and its roles.'],
-   ['Approve the app', 'Like CIPP, ALSecuro approves its own two apps in every GDAP customer through Partner Center: the read app (assessments, Exchange / Purview and Azure reading) and the write app (used only when you press Enable changes - write sign-ins are never remembered). When a newer ALSecuro version needs more permissions, the approval is renewed automatically (removed and granted again with the full list, logged). Your partner user needs the AdminAgents group and Cloud Application Administrator through GDAP. Where that is not possible, press Grant access once. GDAP never uses Microsoft\'s command line apps.'],
+   ['Access', 'Your partner sign-in uses Microsoft Graph Command Line Tools, like a direct customer sign-in: Microsoft asks once in YOUR tenant to approve the read permissions, and every GDAP customer is then read through your GDAP roles - nothing is added to the customer tenants. Changes (Enable changes) ask again each time and are never remembered.'],
+
    ['Stays connected', 'Every day ALSecuro refreshes the GDAP customer list (new customers, ended relationships, roles) and keeps the partner sign-in alive. Check GDAP access shows per customer which roles YOUR user really has (through the GDAP security groups) and whether Microsoft 365, Exchange / Purview and Azure answer.']].forEach(function (x, i) { steps.appendChild(el('li', {}, [el('b', { text: (i + 1) + '. ' + x[0] + ': ' }), document.createTextNode(x[1])])); });
   var det = el('details', { class: 'gdapdet' }, [el('summary', { text: 'How GDAP onboarding works' }), steps]);
   card.appendChild(det);
   // like CIPP's tenant access check: per GDAP customer the app approval, YOUR effective roles and what answers (read only, no tokens)
   var accBox = el('div', { class: 'tw' });
-  var auto = check('Approve the ALSecuro apps (read + write app) automatically in new GDAP customers and renew them when permissions change (through Partner Center)', true);
+  var auto = check('Approve the ALSecuro app automatically in new GDAP customers and renew it when permissions change (read permissions, through Partner Center)', true);
   auto.input.onchange = function () { var want = auto.input.checked; act('gdap/autoconsent', { enabled: want }).then(function (x) { if (!x || x.ok === false) { auto.input.checked = !want; } }); };
   var accDet = el('details', { class: 'gdapdet' }, [el('summary', { text: 'GDAP access check (per customer)' }), auto.el, accBox]);
   var loadAcc = function () {
     api('GET', 'gdap/access').then(function (q) {
       if (!q || q.ok === false) { return; } auto.input.checked = !!q.autoConsent; accBox.textContent = '';
-      if (!q.appReady) { accBox.appendChild(note('GDAP uses only the ALSecuro app - press Partner sign-in again to register (or update) it in your tenant first.', 'warn')); }
+      // the ALSecuro app approval exists only when the own ALSecuro apps are switched on; normally GDAP signs in with Microsoft Graph Command Line Tools
+      auto.el.style.display = q.appReady ? '' : 'none'; appBtn.style.display = q.appReady ? '' : 'none';
       var rows = q.rows || []; if (!rows.length) { return; }
-      var t = el('table', {}); t.appendChild(el('tr', {}, ['Customer', 'Relationship', 'Read app', 'Write app', 'Your roles', 'Missing for read', 'Microsoft 365', 'Exchange / Purview', 'Azure', 'Checked'].map(function (h) { return el('th', { text: h }); })));
+      var t = el('table', {}); t.appendChild(el('tr', {}, ['Customer', 'Relationship'].concat(q.appReady ? ['ALSecuro app'] : []).concat(['Your roles', 'Missing for read', 'Microsoft 365', 'Exchange / Purview', 'Azure', 'Checked']).map(function (h) { return el('th', { text: h }); })));
       var cell = function (v) { var ok = /^OK|^Approved|^Active/.test(v || ''); return el('td', {}, [v ? el('span', { class: ok ? 'badge b-ok' : 'badge b-warn', text: ok ? (v.length > 40 ? v.slice(0, 40) + '...' : v) : 'Attention' }) : el('span', { class: 'muted', text: '-' }), v && !ok ? el('div', { class: 'muted', text: v }) : null]); };
-      rows.forEach(function (x) { t.appendChild(el('tr', {}, [el('td', { text: x.customer }), cell(x.relationship), cell(x.app), cell(x.writeApp), el('td', { text: x.roles || (x.checked ? 'none' : '') }), el('td', { text: x.missing || (x.checked ? '-' : '') }), cell(x.m365), cell(x.exchange), cell(x.azure), el('td', { class: 'muted', text: x.checked ? new Date(x.checked).toLocaleString() + (x.note ? ' - ' + x.note : '') : 'not checked yet' })])); });
+      rows.forEach(function (x) { t.appendChild(el('tr', {}, [el('td', { text: x.customer }), cell(x.relationship), q.appReady ? cell(x.app) : null, el('td', { text: x.roles || (x.checked ? 'none' : '') }), el('td', { text: x.missing || (x.checked ? '-' : '') }), cell(x.m365), cell(x.exchange), cell(x.azure), el('td', { class: 'muted', text: x.checked ? new Date(x.checked).toLocaleString() + (x.note ? ' - ' + x.note : '') : 'not checked yet' })])); });
       accBox.appendChild(t);
     });
   };
