@@ -1444,8 +1444,8 @@ var pageBuilders = {
     m.appendChild(heading('POLICIES', 'Remediation / Deployment', 'Deploy the ALSO baseline to your customers safely: Conditional Access policies are created OFF and Intune policies unassigned, so nothing is switched on or assigned until you do it. Every deployment can be undone.'));
     function big(title, text, fn) { return el('button', { class: 'bigbtn', type: 'button', onclick: fn }, [el('b', { text: title }), el('span', { text: text })]); }
     m.appendChild(el('div', { class: 'bigbtns' }, [
-      big('Automatic - by licence', 'Everything ALSO offers - Conditional Access, Intune policies for every platform, Defender, tenant-wide settings, Purview and Azure - each at the tier that fits each customer\u2019s licences. You tick what to include; a preview comes before anything changes.', subTool('packages', 'auto')),
-      big('Manually', 'Everything ALSO offers, but you choose each solution and its tier yourself - for example only Windows, only Conditional Access or only Defender for Office 365. A preview comes before anything changes.', subTool('packages', 'manual')),
+      big('Automatic - by licence', 'All ALSO policies for Entra, Intune, Defender, Purview, Azure and tenant-wide settings. ALSecuro scans each customer\u2019s tenant and licences and recommends what can be deployed and what cannot. You tick what to include; a preview comes before anything changes.', subTool('packages', 'auto')),
+      big('Manually', 'You pick the ALSO packages yourself, and their tier (Business Premium, E5 and so on) - for example only Windows, only Conditional Access or only Defender for Office 365. A preview comes before anything changes.', subTool('packages', 'manual')),
       big('Import your own JSON files', 'Your own policy JSON files for Intune, Defender and Entra (Conditional Access): choose a folder, compare it with the customers and deploy what is missing.', subTool('packages', 'import'))]));
     m.appendChild(el('p', { class: 'muted', text: 'Policies come from the ALSO GitHub repositories (see the status line at the bottom for the last sync).' }));
 
@@ -2148,7 +2148,8 @@ function openDeployWizard(opts) {
       var cur = sol[f] = sol[f] || { on: false, tier: 'auto' };
       var sel = el('select', { class: 'dtier', title: 'Which ALSO tier' }, [el('option', { value: 'auto', text: 'Tier from licence' })].concat(/Server$/.test(f) ? [['MDBS', 'Defender for Business servers'], ['MDES', 'Defender for Endpoint Server'], ['DFS', 'Defender for Servers (Azure)']].map(function (v) { return el('option', { value: v[0], text: v[0] + ' - ' + v[1] }); }) : fam.tiers.map(function (t) { return el('option', { value: t.tier, text: 'Tier ' + t.tier + (t.files != null && t.files !== '' ? ' (' + t.files + ' policies)' : '') }); })));   // servers: one variant, never all three
       sel.value = cur.tier || 'auto'; if (sel.value !== (cur.tier || 'auto')) { sel.value = 'auto'; cur.tier = 'auto'; } sel.onchange = function () { cur.tier = sel.value; saveSol(); };
-      return { name: fam.title, desc: FAM_DESC[f], icon: FAMILY_ICON[f], get: function () { return !!cur.on; }, set: function (v) { cur.on = v; saveSol(); }, extra: sel };
+      if (isAuto) { cur.tier = 'auto'; }   // automatic: the tier always comes from each customer's licences - no tier choice
+      return { name: fam.title, desc: FAM_DESC[f], icon: FAMILY_ICON[f], get: function () { return !!cur.on; }, set: function (v) { cur.on = v; saveSol(); }, extra: isAuto ? null : sel };
     }
     function addonItem(k, name, desc, icon) { return { name: name, desc: desc, icon: icon, get: function () { return !!W.addon[k]; }, set: function (v) { W.addon[k] = v; } }; }
     var cats = [
@@ -2220,7 +2221,7 @@ function openDeployWizard(opts) {
     var isImport = opts.mode === 'import';
     if (W.mode !== 'azure') { sh.body.appendChild(el('h4', { text: isImport ? 'Choose the folder with the JSON files' : 'What should be deployed?' })); }
     if (!isImport && !opts.lock && !opts.fixedMode) {
-      var modes = [['auto', 'Automatic - by licence', 'Everything ALSO offers - Conditional Access, Intune policies for every platform, Defender, tenant-wide settings, Purview and Azure - each at the tier that fits each customer\u2019s licences. You tick what to include; a preview comes before anything changes.'], ['manual', 'Manually', 'Everything ALSO offers, but you choose each solution and its tier yourself - for example only Windows, only Conditional Access or only Defender for Office 365. A preview comes before anything changes.']];
+      var modes = [['auto', 'Automatic - by licence', 'All ALSO policies for Entra, Intune, Defender, Purview, Azure and tenant-wide settings. ALSecuro scans each customer\u2019s tenant and licences and recommends what can be deployed and what cannot. You tick what to include; a preview comes before anything changes.'], ['manual', 'Manually', 'You pick the ALSO packages yourself, and their tier (Business Premium, E5 and so on) - for example only Windows, only Conditional Access or only Defender for Office 365. A preview comes before anything changes.']];
       var cards = el('div', { class: 'wzmodes' });
       modes.forEach(function (m) { cards.appendChild(el('div', { class: 'wzmode' + (W.mode === m[0] ? ' on' : ''), onclick: function () { W.mode = m[0]; draw(); } }, [el('b', { text: m[1] }), el('span', { class: 'muted', text: m[2] })])); });
       sh.body.appendChild(cards);
@@ -2688,10 +2689,10 @@ function openUndoWizard(opts) {
 
 /* ----- undo / delete chooser and delete wizard ----- */
 function openDeleteWizard() {
-  var W = { cust: {}, rows: {}, loaded: {}, selBy: {}, preview: null, result: null, cur: '', pick: {}, pvAreas: null };   // nothing is read until it is ticked and Read is pressed
+  var W = { cust: {}, rows: {}, loaded: {}, selBy: {}, preview: null, result: null, cur: '', pick: {}, pvAreas: null };   // nothing is read until it is ticked and Next is pressed
   selIds().forEach(function (i) { W.cust[i] = true; });
   var sh = wzShell('Delete / change items in a customer tenant');
-  var STEPS = [['customers', 'Customers'], ['choose', 'Choose'], ['preview', 'Preview'], ['delete', 'Delete'], ['result', 'Result']]; var cur = 'customers';
+  var STEPS = [['customers', 'Customers'], ['choose', 'What to read'], ['items', 'Select items'], ['preview', 'Preview'], ['delete', 'Delete'], ['result', 'Result']]; var cur = 'customers';
   var SECTIONS = [['Settings', 'Tenant-wide settings'], ['Intune', 'Intune (all categories)'], ['Conditional Access', 'Conditional Access'], ['Groups', 'Entra groups'], ['Users', 'Users'], ['Applications', 'Applications'], ['Devices', 'Devices'], ['Exchange', 'Exchange Online'], ['MDO', 'Defender for Office 365'], ['Defender', 'Defender for Endpoint indicators'], ['Purview', 'Purview']];
   var HINT = { Exchange: 'Mail flow rules, remote domains, inbound and outbound connectors. Microsoft built-in objects are not listed.', MDO: 'Anti-spam, anti-phishing, anti-malware, Safe Links, Safe Attachments and quarantine policies. Microsoft default and preset policies are not listed.', Defender: 'Custom indicators (IP addresses, URLs / domains, file hashes, certificates). Each one is saved before it is deleted, so Undo can create it again. Needs Defender for Endpoint and the Security Administrator role.', Intune: 'Compliance, settings catalog, configuration, templates, security baselines, app protection, Autopilot, enrollment, scripts, remediations, updates, filters.', 'Conditional Access': 'Policies, named locations, custom authentication strengths and authentication contexts.', Groups: 'All groups. Microsoft 365 groups can be restored for 30 days; security groups are deleted for good (Undo recreates them empty).', Users: 'All users. Deleted users can be restored for 30 days.', Applications: 'App registrations and enterprise applications that are not Microsoft apps.', Devices: 'Entra device objects and Intune managed device records.', Purview: 'Everything in the customer\'s Purview, ALSO or not. Purview objects cannot be restored by Undo - a JSON copy is saved before deleting.' };
   function chosen() { return Object.keys(W.cust).filter(function (k) { return W.cust[k]; }); }
@@ -2701,7 +2702,7 @@ function openDeleteWizard() {
   function draw() { sh.steps = STEPS; sh.idx = STEPS.map(function (x) { return x[0]; }).indexOf(cur); sh.drawHead(); sh.body.textContent = ''; ({ customers: dCust, choose: dChoose, preview: dPreview, delete: dDelete, result: dResult })[cur](); }
   function dCust() { wzCustomerStep(sh, W, function () { W.rows = {}; W.loaded = {}; W.selBy = {}; go('choose'); }); }
   function dChoose() {
-    sh.body.appendChild(el('h4', { text: 'Choose what to delete or change' }));
+    var dHead = el('h4', { text: 'Choose what to read' }); sh.body.appendChild(dHead);
     // what to read: nothing ticked by default; every section (Tenant-wide settings too) is a card; Purview has its own areas (only the ticked ones are read - Purview is the slowest part)
     var SDESC = { Settings: 'Security defaults, consent, guest and other tenant settings - changed to another value, never deleted. The old value is kept for Undo.', Intune: 'Compliance, configuration, security baselines, app protection, Autopilot, scripts, update profiles.', 'Conditional Access': 'Policies, named locations, authentication strengths and contexts.', Groups: 'All groups. Microsoft 365 groups stay restorable for 30 days.', Users: 'All users. Deleted users stay restorable for 30 days.', Applications: 'App registrations and enterprise apps that are not Microsoft apps.', Devices: 'Entra device objects and Intune managed device records.', Exchange: 'Mail flow rules, remote domains, inbound and outbound connectors.', MDO: 'Anti-spam, anti-phishing, anti-malware, Safe Links, Safe Attachments, quarantine.', Defender: 'Custom indicators: IP addresses, URLs / domains, file hashes, certificates.', Purview: 'Pick the areas - Purview is the slowest to read (a few minutes).' };
     var pvPick = el('div', { class: 'readpick sub rdpv' });
@@ -2715,7 +2716,6 @@ function openDeleteWizard() {
     var SICON = { Users: 'user', Groups: 'group', Applications: 'app', 'Conditional Access': 'shield', Intune: 'device', Devices: 'device', Settings: 'settings', Exchange: 'mail', MDO: 'mail', Defender: 'shield', Purview: 'shield' };
     function secName(k) { return (SECTIONS.filter(function (x) { return x[0] === k; })[0] || [0, k])[1]; }
     function nTicked() { return SECTIONS.filter(function (x) { return W.pick[x[0]]; }).length; }
-    var readBtn = btn('Read', 'primary', function () { readTicked(); });
     var pickSum = el('span', { class: 'muted' });
     // the same look as "What to deploy": one box per category, a tick box for the whole category, cards inside
     var pickBox = el('div', { class: 'dtree rdpick' });
@@ -2746,12 +2746,10 @@ function openDeleteWizard() {
       PV_AREAS.forEach(function (a) { var cb = el('input', { type: 'checkbox' }); cb.checked = !!(W.pvAreas || {})[a[0]]; cb.onchange = function () { W.pvAreas[a[0]] = cb.checked; refreshPick(); }; pvPick.appendChild(el('label', { class: 'readopt' }, [cb, document.createTextNode(' ' + a[1])])); });
     }
     var pickHead = el('div', { class: 'toolbar dtree-bar' }, [btn('Tick everything', 'sm', function () { setAll(true); }), btn('Untick everything', 'sm', function () { setAll(false); }), pickSum]);
-    var pickFoot = el('div', { class: 'toolbar rdbar' }, [readBtn]);
     function setAll(v) { SECTIONS.forEach(function (x) { setOne(x[0], v); }); drawPvPick(); refreshPick(); }
     function refreshPick() {
       var n = nTicked(); pickSum.textContent = n + ' section(s) ticked'; catUpd.forEach(function (u) { u(); });
-      var redo = n && SECTIONS.every(function (x) { return !W.pick[x[0]] || W.loaded[x[0]]; });
-      readBtn.textContent = !n ? 'Read' : (redo ? 'Read again (' + n + ')' : 'Read ' + n + ' section' + (n === 1 ? '' : 's')); readBtn.disabled = !n;
+      if (nb) { updNext(); }
       Object.keys(stat).forEach(function (k) {
         var s = stat[k], st = W.loaded[k], sel = W.selBy[k] ? W.selBy[k].length : 0; s.textContent = '';
         if (st === 'loading' || (k === 'Purview' && W.pvReading)) { s.appendChild(el('span', { class: 'spin' })); s.appendChild(document.createTextNode(' reading')); s.className = 'rdstat badge'; }
@@ -2761,14 +2759,20 @@ function openDeleteWizard() {
         else { s.className = 'rdstat'; }
       });
     }
-    var pickWrap = el('div', {}, [el('p', { class: 'muted', text: 'Tick what to read from the tenant, then press Read. Then tick the items to delete or change in the lists below.' }), pickHead, pickBox, pickFoot]);
+    var pickWrap = el('div', {}, [el('p', { class: 'muted', text: 'Tick what to read from the tenant, then press Next. In the next step you tick the items to delete or change. Nothing is changed before the preview and your confirmation.' }), pickHead, pickBox]);
     var pickMini = el('div', { class: 'toolbar rdmini' });
-    function showPick(v) { pickWrap.style.display = v ? '' : 'none'; pickMini.style.display = v ? 'none' : ''; pickMini.textContent = ''; if (!v) { pickMini.appendChild(el('span', { class: 'muted', text: 'Read: ' + SECTIONS.filter(function (x) { return W.loaded[x[0]]; }).map(function (x) { return x[1]; }).join(', ') })); pickMini.appendChild(btn('Change what to read', 'sm', function () { showPick(true); })); } }
-    sh.body.appendChild(pickWrap); sh.body.appendChild(pickMini); showPick(!Object.keys(W.loaded || {}).length); drawPvPick();
     var selbar = el('div', { class: 'rdsel' });
-    var tabs = el('div', { class: 'ptabs' }), area = el('div'); sh.body.appendChild(tabs); sh.body.appendChild(selbar); sh.body.appendChild(area);
+    var tabs = el('div', { class: 'ptabs' }), area = el('div'), listWrap = el('div', {}, [tabs, selbar, area]);
+    var nb = null;
+    // two stages on the same screen, like "What to deploy": the section cards (step "What to read"), then the lists (step "Select items"); Back / Next move between them
+    function showPick(v) {
+      pickWrap.style.display = v ? '' : 'none'; listWrap.style.display = v ? 'none' : ''; pickMini.style.display = v ? 'none' : ''; pickMini.textContent = '';
+      if (!v) { pickMini.appendChild(el('span', { class: 'muted', text: 'Read: ' + SECTIONS.filter(function (x) { return W.loaded[x[0]]; }).map(function (x) { return x[1]; }).join(', ') + ' - press Back to read more sections.' })); }
+      dHead.textContent = v ? 'Choose what to read' : 'Tick the items to delete or change'; sh.idx = v ? 1 : 2; sh.drawHead(); if (nb) { updNext(); }
+    }
+    sh.body.appendChild(pickWrap); sh.body.appendChild(pickMini); sh.body.appendChild(listWrap); drawPvPick();
     function readTicked() {
-      var secs = SECTIONS.map(function (x) { return x[0]; }).filter(function (k) { return W.pick[k] && W.loaded[k] !== 'loading' && !(k === 'Purview' && W.pvReading); });
+      var secs = toRead();
       if (!secs.length) { toast(nTicked() ? 'The ticked sections are already being read.' : 'Tick at least one section to read.', true); return; }
       if (W.pick.Purview && !PV_AREAS.some(function (a) { return W.pvAreas && W.pvAreas[a[0]]; })) { toast('Tick at least one Purview area.', true); return; }
       secs.sort(function (a, b) { return (b === 'Purview') - (a === 'Purview'); });   // Purview first: it takes longest
@@ -2776,9 +2780,23 @@ function openDeleteWizard() {
       secs.forEach(function (k) { if (k === 'Settings') { W.loaded.Settings = 'done'; } else { load(k); } });   // the tenant-wide settings list reads itself when it is shown
       showPick(false); drawTabs(); drawArea(); updNext();
     }
-    var nb = sh.nav(function () { if (pickWrap.style.display === 'none') { showPick(true); sh.body.scrollTop = 0; return; } go('customers'); }, function () { var pvT = {}; splitSel().purview.forEach(function (x) { pvT[x.tenantId] = 1; }); if (Object.keys(pvT).length > 1) { toast('Purview objects are deleted for one customer at a time (this cannot be undone). Tick the Purview items of one customer.', true); return; } W.preview = null; go('preview'); }, 'Next: preview', true);
+    function picking() { return pickWrap.style.display !== 'none'; }
+    // sections ticked but not read yet (already read or being read sections are not read twice)
+    function toRead() { return SECTIONS.map(function (x) { return x[0]; }).filter(function (k) { return W.pick[k] && (!W.loaded[k] || W.loaded[k] === 'error'); }); }   // a failed section is read again
+    nb = sh.nav(function () { if (!picking()) { showPick(true); sh.body.scrollTop = 0; return; } go('customers'); }, function () {
+      if (picking()) {
+        if (!nTicked()) { toast('Tick at least one section to read.', true); return; }
+        if (toRead().length) { readTicked(); } else { if (!W.cur || !W.loaded[W.cur]) { W.cur = SECTIONS.map(function (x) { return x[0]; }).filter(function (k) { return W.loaded[k]; })[0]; } showPick(false); drawTabs(); drawArea(); updNext(); }
+        sh.body.scrollTop = 0; return;
+      }
+      var pvT = {}; splitSel().purview.forEach(function (x) { pvT[x.tenantId] = 1; }); if (Object.keys(pvT).length > 1) { toast('Purview objects are deleted for one customer at a time (this cannot be undone). Tick the Purview items of one customer.', true); return; } W.preview = null; go('preview'); }, 'Next: preview', true);
     function counter() { return (W.rows[W.cur] || []).length; }
     function updNext() {
+      if (picking()) {
+        var t = nTicked(), nr = toRead().length; selbar.textContent = '';
+        nb.textContent = !t ? 'Next: read' : (nr ? 'Next: read ' + nr + ' section' + (nr === 1 ? '' : 's') : 'Next: show the lists'); nb.disabled = !t; nb.title = t ? '' : 'Tick at least one section first';
+        return;
+      }
       var n = totalSel(); nb.textContent = n ? 'Next: preview (' + n + ' selected)' : 'Next: preview'; nb.disabled = !n; nb.title = n ? '' : 'Tick at least one item in a list first';
       selbar.textContent = ''; if (!Object.keys(W.loaded).length) { return; }
       if (!n) { if (W.cur === 'Settings') { return; } selbar.appendChild(el('span', { class: 'muted', text: 'Nothing ticked yet - tick the items to delete in the lists below, then press Next: preview. Nothing is changed before the preview and your confirmation.' })); return; }
@@ -2801,7 +2819,7 @@ function openDeleteWizard() {
     }
     function drawArea() {
       area.textContent = ''; var sec = W.cur;
-      if (!sec || !W.loaded[sec]) { area.appendChild(el('div', { class: 'rdempty' }, [el('b', { text: 'Nothing read yet' }), el('span', { class: 'muted', text: 'Tick one or more sections above and press Read. The lists of what is in the tenant appear here.' })])); return; }
+      if (!sec || !W.loaded[sec]) { area.appendChild(el('div', { class: 'rdempty' }, [el('b', { text: 'Nothing read yet' }), el('span', { class: 'muted', text: 'Press Back, tick one or more sections and press Next. The lists of what is in the tenant appear here.' })])); return; }
       if (sec === 'Settings') { return drawSettings(); }
       area.appendChild(el('p', { class: 'muted', text: HINT[sec] || '' }));
       if (sec === 'Purview' && W.loaded[sec] === 'done') {
@@ -2821,7 +2839,7 @@ function openDeleteWizard() {
         if (sec === 'Defender' && W.mdeNoConsent) { var ab = btn('Approve Defender for Endpoint access', 'primary', function () { ab.disabled = true; api('POST', 'mde/consent', { tenantIds: chosen(), mode: 'read' }).then(function (x) { if (!x || x.ok === false) { ab.disabled = false; toast((x && x.error) || 'Could not start the approval.', true); return; } toast(x.message || 'A Microsoft consent tab opens - an administrator of the customer approves it there.'); return waitJobs('Defender for Endpoint approval', 8000).then(function () { load(sec); }); }); }); area.appendChild(ab); }
         area.appendChild(btn('Try again', '', function () { load(sec); })); return;
       }
-      area.appendChild(note('Not read yet - tick it above and press Read.'));   // a tab is never read just by opening it
+      area.appendChild(note('Not read yet - press Back, tick it and press Next.'));   // a tab is never read just by opening it
     }
     function failSec(sec, m) { W.loaded[sec] = 'error'; W.failMsg = W.failMsg || {}; W.failMsg[sec] = m; if (sec === 'Purview') { W.pvReading = false; } drawTabs(); if (W.cur === sec) { drawArea(); } }
     function load(sec) {
@@ -2879,7 +2897,7 @@ function openDeleteWizard() {
       area.appendChild(out);
       var tsv2 = W.tset; api('GET', 'tsettings?tenants=' + encodeURIComponent(chosen().join(','))).then(function (r) { if (!sh.alive() || W.tset !== tsv2) { return; } if (r && r.error) { tsv2.fail(r.error); } else { tsv2.set(r.rows || [], r.manual || []); } }).catch(function (e) { if (W.tset === tsv2) { tsv2.fail(String(e && e.message || e)); } });
     }
-    drawTabs(); drawArea(); updNext();
+    showPick(!Object.keys(W.loaded || {}).length); drawTabs(); drawArea(); updNext();
   }
   function splitSel() { var all = allSelRows(); return { tenant: all.filter(function (r) { return r.section !== 'Purview'; }), purview: all.filter(function (r) { return r.section === 'Purview'; }) }; }
   function pollPurview(tids, t0, onTick) { return purviewPollResult(tids, t0, sh.alive, onTick); }

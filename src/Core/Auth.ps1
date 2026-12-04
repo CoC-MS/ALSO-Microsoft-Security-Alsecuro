@@ -1162,7 +1162,7 @@ function Get-AsoToken {
             if ($Resource -in 'mde', 'mdewrite') {
                 # Defender for Endpoint is optional: a refusal never marks the Microsoft 365 sign-in as expired or the customer as 'needs consent'
                 $why = if ($detail -match 'AADSTS500011|AADSTS650057') { 'Defender for Endpoint is not set up in this tenant (no Defender for Endpoint / Defender for Business licence, or it was never opened in security.microsoft.com).' }
-                elseif ($detail -match 'AADSTS65001|consent_required|AADSTS90094') { if ([string]$Tenant.Source -eq 'GDAP') { Get-AsoMdeGdapText } else { "Defender for Endpoint has not been approved for ALSecuro in this customer yet. Use Re-authenticate on the Customers page (it is approved on the same Microsoft screen as the sign-in), or press 'Approve Defender for Endpoint access' - then press Read again." } }
+                elseif ($detail -match 'AADSTS65001|consent_required|AADSTS90094') { if ([string]$Tenant.Source -eq 'GDAP') { Get-AsoMdeGdapText } else { "Defender for Endpoint has not been approved for ALSecuro in this customer yet. Use Re-authenticate on the Customers page (it is approved on the same Microsoft screen as the sign-in), or press 'Approve Defender for Endpoint access' - then go Back and press Next again." } }
                 elseif ($detail -match 'invalid_grant|interaction_required|AADSTS(50076|50079|50173|700082)') { 'the sign-in has to be renewed (Re-authenticate).' }
                 else { "Microsoft refused the Defender for Endpoint sign-in ($(if ($detail.Length -gt 160) { $detail.Substring(0, 160) } else { $detail }))." }
                 throw "MdeNotAvailable: $why"

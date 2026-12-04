@@ -1840,7 +1840,7 @@ Write-Host ("Fixes 1.1.31: Delete list source - users / devices never templates,
 if ($s1Bad.Count -or -not $s1b) { Write-Host "  1.1.31 check FAILED ($($s1Bad -join '; '))"; $fail++ }
 # --- 1.1.32: Delete - Back returns to the choice of what to read; Defender for Endpoint without approval explains itself and offers the approval ---
 $t1Js = Get-Content (Join-Path $root 'src/Web/app.js') -Raw
-$t1a = $t1Js -match "sh\.nav\(function \(\) \{ if \(pickWrap\.style\.display === 'none'\) \{ showPick\(true\);"
+$t1a = $t1Js -match "sh\.nav\(function \(\) \{ if \(!picking\(\)\) \{ showPick\(true\);"
 $t1b = $t1Js -match "if \(!r && sec === 'Defender'\) \{ W\.mdeNoConsent = true;" -and $t1Js -match "if \(sec === 'Defender' && W\.mdeNoConsent\) \{ var ab = btn\('Approve Defender for Endpoint access'" -and $t1Js -match "api\('POST', 'mde/consent', \{ tenantIds: chosen\(\), mode: 'read' \}\)"
 Write-Host ("Fixes 1.1.32: Delete Back goes to the reading choice first={0}; Defender for Endpoint approval explained + button={1}" -f $t1a, $t1b)
 if (-not ($t1a -and $t1b)) { Write-Host '  1.1.32 check FAILED'; $fail++ }
@@ -1907,4 +1907,12 @@ foreach ($f in $x1Save.Keys) { if ($x1Save[$f]) { Set-Item "function:global:$f" 
 $script:MdeAsked = @{}
 Write-Host ("1.1.37: Defender for Endpoint on the first consent screen, retry without it, stale approval stopped={0}; GDAP never gets a consent tab={1}; GDAP approval explains Partner Center={2}" -f $x1Src, $x1NOk, $x1COk)
 if (-not ($x1Src -and $x1NOk -and $x1COk)) { Write-Host "  1.1.37 check FAILED: n=$($x1N | ConvertTo-Json -Compress) c=$($x1C | ConvertTo-Json -Compress) jobs=$global:x1Jobs" -ForegroundColor Red; $fail++ }
+# ---- 1.1.38: Delete wizard reads through the footer Next (no separate Read button), steps "What to read" / "Select items" ----
+$y1Js = Get-Content -Raw (Join-Path $PSScriptRoot '..\src\Web\app.js'); $y1Auth = Get-Content -Raw (Join-Path $PSScriptRoot '..\src\Core\Auth.ps1'); $y1Api = Get-Content -Raw (Join-Path $PSScriptRoot '..\src\Server\Api.ps1')
+$y1Ok = ($y1Js -notmatch 'readBtn') -and ($y1Js -notmatch "'Read ' \+ n \+ ' section'") -and ($y1Js -match "'Next: read ' \+ nr \+ ' section'") -and ($y1Js -match "\['choose', 'What to read'\], \['items', 'Select items'\]") -and ($y1Js -match 'if \(toRead\(\)\.length\) \{ readTicked\(\); \}') -and ($y1Auth -notmatch 'then press Read again') -and ($y1Api -notmatch 'press Read again')
+$y1Ok2 = ($y1Js -match "extra: isAuto \? null : sel") -and ($y1Js -match "if \(isAuto\) \{ cur\.tier = 'auto'; \}") -and ($y1Js -notmatch 'Everything ALSO offers') -and ($y1Js -match 'recommends what can be deployed and what cannot')
+Write-Host ("1.1.38: Automatic has no tier choice and the new mode texts={0}" -f $y1Ok2)
+if (-not $y1Ok2) { Write-Host '  1.1.38 auto tier check FAILED' -ForegroundColor Red; $fail++ }
+Write-Host ("1.1.38: Delete wizard - Next reads the ticked sections, no hidden Read button={0}" -f $y1Ok)
+if (-not $y1Ok) { Write-Host '  1.1.38 check FAILED' -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

@@ -1364,7 +1364,7 @@ function Api-MdeConsent($Body) {
                 try { [void](Get-AsoToken -Tenant $c -Resource $(if ($AsoArgs.Mode -eq 'Write') { 'mdewrite' } else { 'mde' })); if ($AsoArgs.Mode -ne 'Both') { Write-AsoLog "Defender for Endpoint is already approved for $($c.DisplayName) - no consent screen needed"; continue } } catch { }   # approved meanwhile (onboarding sign-in): no second screen
                 Send-AsoMessage "Waiting for the Defender for Endpoint approval ($($AsoArgs.Mode.ToLower())) of $($c.DisplayName) in the browser"; try { [void](Grant-AsoMdeConsent -Tenant $c -Mode $AsoArgs.Mode) } catch { $failed += "$($c.DisplayName): $($_.Exception.Message)"; Write-AsoLog "Defender for Endpoint approval for $($c.DisplayName) not completed: $($_.Exception.Message)" 'WARN' } }
             if ($failed.Count) { throw ('Not approved - ' + ($failed -join ' | ')) }
-        } -OnDone { param($s) if ($s.Failed) { 'Defender for Endpoint was not approved for every customer - nothing else was changed. See the activity log.' } else { 'Defender for Endpoint approved - press Read again.' } })
+        } -OnDone { param($s) if ($s.Failed) { 'Defender for Endpoint was not approved for every customer - nothing else was changed. See the activity log.' } else { 'Defender for Endpoint approved - go Back and press Next again to read it.' } })
     @{ ok = $true; message = $(if ($gd.Count) { "$(Get-AsoMdeGdapText) " } else { '' }) + "A Microsoft consent tab opens for $(($t | ForEach-Object { $_.DisplayName }) -join ', ') - an administrator of the customer approves Defender for Endpoint $(switch ($mode) { 'Read' { 'for reading' } 'Write' { 'for changes' } default { 'there (two short steps per customer)' } })." }
 }
 $script:MdeAsked = @{}
