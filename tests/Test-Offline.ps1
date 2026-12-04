@@ -1718,4 +1718,22 @@ Set-AsoTestOwnApps $false
 foreach ($n in $h1Keep.Keys) { Set-AsoLocalSetting $n $(if ($null -eq $h1Keep[$n]) { $(if ($n -eq 'appsVersion') { 0 } else { '' }) } else { $h1Keep[$n] }) }
 Write-Host ("Fixes 1.1.25: app permissions complete, no Partner Center in the app={0}; default = Microsoft Graph Command Line Tools for direct + GDAP (partner sign-in, Grant access, write, Azure, Exchange), no app gate / approval; ALSecuro apps only when switched on={1}; grants per app={2}; read app approval + re-approval DELETE->POST, failure flagged, POST-only retry={3}; AADSTS650052 explained={4}" -f $h1Ok1, $h1Ok2, $h1Ok3, $h1Ok4, $h1Ok5)
 if (-not ($h1Ok1 -and $h1Ok2 -and $h1Ok3 -and $h1Ok4 -and $h1Ok5)) { Write-Host "  1.1.25 check FAILED (missR=$($h1MissR -join ',') missW=$($h1MissW -join ',') off=$($h1Off -join ',') offOk=$h1OffOk pErr=$h1PErr bs=$($script:h1Bs | ConvertTo-Json -Compress) cons=$($h1Cons | ConvertTo-Json -Compress) on=$($h1On -join ',') 4=$h1Ok4a/$h1Ok4b/$h1Ok4c/$h1Ok4d/$h1Ok4e c1=$($h1C1 | ConvertTo-Json -Compress) calls=$($script:h1Calls -join ';') pc=$($script:h1PcScope) r=$($h1R | ConvertTo-Json -Compress) help=$h1Help)"; $fail++ }
+# ---------- 1.1.26: Automatic deployment - licence per platform from the ALSO licensing guides; no manual Purview licence choice in the automatic flow ----------
+$k1Demo = @(Get-AsoCustomers | Where-Object { Get-AsoTenantProfileFromResult $_ })[0]
+$k1New = '26262626-0000-0000-0000-00000000000a'; [void](Set-AsoCustomer -TenantId $k1New -DisplayName 'Not assessed' -Source Direct)
+$k1R = Invoke-AsoApi -Method 'GET' -Path 'lic/plan' -Body $null -Query @{ tenants = "$($k1Demo.TenantId),$k1New" }
+$k1Cols = @($k1R.columns | ForEach-Object { $_.l }); $k1Row = @($k1R.rows | Where-Object { $_.tenantId -eq $k1Demo.TenantId })[0]; $k1RowN = @($k1R.rows | Where-Object { $_.tenantId -eq $k1New })[0]
+$k1Need = @('Windows', 'Windows Server', 'Linux Server', 'Linux Desktop', 'macOS', 'iOS / iPadOS', 'Android', 'Purview', 'Azure (Defender for Cloud plans)')
+$k1Cells = @($k1R.columns | ForEach-Object { [string]$k1Row.($_.k) })
+$k1Json = $k1R | ConvertTo-Json -Depth 6
+$k1Ok = $k1R.ok -and -not @($k1Need | Where-Object { $_ -notin $k1Cols }).Count -and $k1Row.licence -and @($k1Cells | Where-Object { $_ -match '✅|⚠️|❌|❔' }).Count -ge 4 -and $k1RowN.licence -match 'run an assessment' -and $k1Json -notmatch 'RefreshToken|AccessToken|demo-token'
+[void](Remove-AsoCustomers -TenantIds @($k1New) -DeleteData)
+# the Purview licence radio exists only outside the automatic flow
+$k1Js = Get-Content (Join-Path $root 'src/Web/app.js') -Raw
+# Defender for Cloud plans in words (no tokens): on, none on, not connected
+$k1Mdc = Format-AsoCloudPlans ([pscustomobject]@{ State = 'Read'; Subscriptions = 2; Rows = @([pscustomobject]@{ Subscription = 's1'; Plan = 'VirtualMachines'; PlanName = 'Defender for Servers'; On = $true; SubPlan = 'P2' }, [pscustomobject]@{ Subscription = 's2'; Plan = 'VirtualMachines'; PlanName = 'Defender for Servers'; On = $false; SubPlan = '' }) })
+$k1Ok = $k1Ok -and $k1Mdc -match 'Defender for Servers P2 \(1 of 2\)' -and (Format-AsoCloudPlans ([pscustomobject]@{ State = 'NotConnected'; Subscriptions = 0; Rows = @() })) -match 'not connected' -and (Format-AsoCloudPlans ([pscustomobject]@{ State = 'Read'; Subscriptions = 1; Rows = @() })) -match 'No paid'
+$k1Ok2 = $k1Js -match "\{ t: 'Azure', icon: 'azure', d: isAuto" -and $k1Js -notmatch "isAuto \? null : \{ t: 'Azure'" -and $k1Js -notmatch "var CUSTCOLS = [^\n]*Findings score" -and $k1Js -match "var pvAuto = \(W\.baseMode \|\| opts\.mode\) === 'auto'" -and $k1Js -match "\(pvAuto \? \[\] : \[\['auto'" -and $k1Js -match "if \(!pvAuto\) \{ sh\.body\.appendChild\(lic\); \}" -and $k1Js -match "if \(W\.mode === 'auto'\) \{ sh\.body\.appendChild\(licPlanBox\(\)\); \}"
+Write-Host ("Fixes 1.1.26: licence per platform (Windows, Windows Server, Linux, macOS, iOS / iPadOS, Android, Purview) from the guides, unassessed customer explained, no tokens={0}; no manual licence choice in the automatic flow={1}" -f $k1Ok, $k1Ok2)
+if (-not ($k1Ok -and $k1Ok2)) { Write-Host "  1.1.26 check FAILED (demo=$($k1Demo.DisplayName) cols=$($k1Cols -join ',') row=$($k1Row | ConvertTo-Json -Compress) rowN=$($k1RowN.licence) js=$k1Ok2)"; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

@@ -775,7 +775,7 @@ function drawGdapPanel(all, cf) {
   card.appendChild(accDet);
   box.appendChild(card);
 }
-var CUSTCOLS = [{ k: 'name', l: 'Customer' }, { k: 'statusRank', l: 'Status', render: statusCell }, { k: 'domain', l: 'Domain' }, { k: 'source', l: 'Source' }, { k: 'session', l: 'Sign-in', render: sessionCell }, { k: 'plan', l: 'Licence plan' }, { k: 'azureStatus', l: 'Azure', render: azureCell }, { k: 'lastAssessed', l: 'Last assessed', render: lastAssessedCell }, { k: 'score', l: 'Findings score (100 = no findings)', t: 'score' }, { k: 'critical', l: 'Critical', num: true }, { k: 'high', l: 'High', num: true }, { k: 'tenantId', l: 'Report', render: reportCell }];
+var CUSTCOLS = [{ k: 'name', l: 'Customer' }, { k: 'statusRank', l: 'Status', render: statusCell }, { k: 'domain', l: 'Domain' }, { k: 'source', l: 'Source' }, { k: 'session', l: 'Sign-in', render: sessionCell }, { k: 'plan', l: 'Licence plan' }, { k: 'azureStatus', l: 'Azure', render: azureCell }, { k: 'lastAssessed', l: 'Last assessed', render: lastAssessedCell }, { k: 'critical', l: 'Critical', num: true }, { k: 'high', l: 'High', num: true }, { k: 'tenantId', l: 'Report', render: reportCell }];
 var DASHCOLS = [{ k: 'name', l: 'Customer' }, { k: 'secureScore', go: function (r) { openReport(r.tenantId, 'SecureScore'); }, l: 'Secure Score %', num: true, render: function (td, r) { var v = r.secureScore; if (v === null || v === undefined) { td.textContent = '-'; return; } td.appendChild(el('span', { class: 'score ' + (v >= 70 ? 'ok' : v >= 50 ? 'warn' : 'bad'), text: String(Math.round(v)) })); } }, { k: 'score', go: function (r) { openReport(r.tenantId); }, l: 'Findings score (100 = no findings)', t: 'score' }, { k: 'critical', go: function (r) { dashDetail(r.name, 'f:Critical', r.tenantId); }, l: 'Critical', num: true, render: hot('critical', 'hotc') }, { k: 'high', go: function (r) { dashDetail(r.name, 'f:High', r.tenantId); }, l: 'High', num: true, render: hot('high', 'hoth') }, { k: 'alertsHigh', go: function (r) { location.hash = '#alerts'; }, l: 'High alerts', num: true, render: hot('alertsHigh', 'hotc') }, { k: 'vulnCritical', go: function (r) { dashDetail(r.name, 'drill:vulnCritical', r.tenantId); }, l: 'Critical CVEs', num: true, render: hot('vulnCritical', 'hotc') }, { k: 'vulnHigh', go: function (r) { dashDetail(r.name, 'drill:vulnHigh', r.tenantId); }, l: 'High CVEs', num: true, render: hot('vulnHigh', 'hoth') }, { k: 'globalAdmins', go: function (r) { dashDetail(r.name, 'drill:globalAdmins', r.tenantId); }, l: 'Global admins (active)', num: true, render: hot('globalAdmins', 'hoth') }, { k: 'gaEligible', go: function (r) { dashDetail(r.name, 'drill:gaEligible', r.tenantId); }, l: 'Global admins (eligible, PIM)', num: true }, { k: 'adminNoPhish', go: function (r) { dashDetail(r.name, 'drill:adminNoPhish', r.tenantId); }, l: 'Admins w/o phishing-resistant MFA', num: true, render: hot('adminNoPhish', 'hotc') }, { k: 'permPriv', go: function (r) { dashDetail(r.name, 'drill:permPriv', r.tenantId); }, l: 'Permanent privileged roles', num: true, render: hot('permPriv', 'hoth') }, { k: 'criticalApps', go: function (r) { dashDetail(r.name, 'drill:criticalApps', r.tenantId); }, l: 'Apps with critical permissions', num: true, render: hot('criticalApps', 'hotc') }, { k: 'appsOwners', go: function (r) { openReport(r.tenantId, 'EnterpriseApps'); }, l: 'Apps with owners', num: true }, { k: 'drift', go: function (r) { dashDetail(r.name, 'drill:tsDrift', r.tenantId); }, l: 'Tenant settings off baseline', num: true }, { k: 'tsHigh', go: function (r) { dashDetail(r.name, 'drill:tsHigh', r.tenantId); }, l: 'High-risk settings', num: true, render: hot('tsHigh', 'hotc') }, { k: 'mfaPct', go: function (r) { openReport(r.tenantId, 'AuthMethods'); }, l: 'MFA %', num: true }, { k: 'azure', go: function (r) { dashDetail(r.name, 'drill:azureFindings', r.tenantId); }, l: 'Azure' }, { k: 'ageMinutes', l: 'Updated', f: function (v) { return ageText(v); } }, { k: 'plan', l: 'Licence plan' }, { k: 'tenantId', l: 'Report', render: reportCell }];
 
 /* ---------- Alerts: Defender-style filters ---------- */
@@ -1416,7 +1416,7 @@ var pageBuilders = {
     m.appendChild(heading('POLICIES', 'Remediation / Deployment', 'Deploy the ALSO baseline to your customers safely: Conditional Access policies are created OFF and Intune policies unassigned, so nothing is switched on or assigned until you do it. Every deployment can be undone.'));
     function big(title, text, fn) { return el('button', { class: 'bigbtn', type: 'button', onclick: fn }, [el('b', { text: title }), el('span', { text: text })]); }
     m.appendChild(el('div', { class: 'bigbtns' }, [
-      big('Automatic - by licence', 'Every ALSO solution at the tier that fits each customer\u2019s licences (Conditional Access, Windows, macOS, iOS, Android, servers), plus Purview matched to the licence. Optional: break-glass accounts and tenant-wide settings. Defender and Azure are under Choose solutions. Review and preview before anything changes.', subTool('packages', 'auto')),
+      big('Automatic - by licence', 'Every ALSO solution at the tier that fits each customer\u2019s licences (Conditional Access, Windows, macOS, iOS, Android, servers), plus Purview matched to the licence and Azure remediation with the Defender for Cloud plans detected per subscription. Optional: break-glass accounts and tenant-wide settings. Defender for Office 365 and indicators are under Choose solutions. Review and preview before anything changes.', subTool('packages', 'auto')),
       big('Choose solutions', 'Pick exactly what is needed - for example only Windows, only Conditional Access, only Defender for Office 365 or only Purview - with the tier per solution. Review and preview before anything changes.', subTool('packages', 'manual')),
       big('Import JSON files', 'Your own policy JSON files (Conditional Access, Intune, Defender): choose a folder, compare it with the customers and deploy what is missing.', subTool('packages', 'import'))]));
     m.appendChild(el('p', { class: 'muted', text: 'Policies come from the ALSO GitHub repositories (see the status line at the bottom for the last sync).' }));
@@ -1854,6 +1854,17 @@ function openDeployWizard(opts) {
   var cur = 'customers';
   function chosen() { return Object.keys(W.cust).filter(function (k) { return W.cust[k]; }); }
   function go(n) { cur = n; draw(); }
+  function licPlanBox() {
+    // read only: which ALSO package fits each platform per customer, matched live against the licensing guides synced from GitHub (the same match the deployment uses)
+    var box = el('div', { class: 'licplan' }, [el('div', { class: 'pvopt-g', style: 'margin:14px 0 6px', text: 'Licences of the customers - per platform, from the ALSO licensing guides (GitHub)' }), el('p', { class: 'muted', text: 'Loading...' })]);
+    api('GET', 'lic/plan?tenants=' + encodeURIComponent(chosen().join(','))).then(function (r) {
+      if (!sh.alive() || !r || !r.rows) { return; } box.lastChild.remove();
+      var t = makeTable({ key: 'tenantId', max: 300, columns: [{ k: 'tenant', l: 'Customer' }, { k: 'licence', l: 'Licences detected' }].concat((r.columns || []).map(function (c) { return { k: c.k, l: c.l }; })).concat([{ k: 'notes', l: 'Notes' }]) });
+      t.set(r.rows); box.appendChild(el('div', { class: 'wzscroll', style: 'max-height:240px' }, [t.el]));
+      box.appendChild(el('p', { class: 'muted', text: '\u2705 full support, \u26a0\ufe0f limited support, \u274c not covered by the customer\u2019s licences - each solution is deployed at the tier shown. Guides: ' + (r.guides || []).join('; ') }));
+    });
+    return box;
+  }
   function prev(n) { if (n === 'what' && opts.lock && W.addonStarted) { if (W.deployedAny) { return null; } /* something already ran: going back to the first step would mix two runs */ return function () { opts.lock = false; W.mode = W.baseMode || 'manual'; W.pending = null; W.addonStarted = false; go('what'); }; } var f = flow(), i = f.indexOf(n); var t = f[Math.max(0, i - 1)]; if (t === 'check') { t = f[Math.max(0, i - 2)]; } /* 'check' re-runs the comparison and jumps forward again, so Back skips it */ return function () { if (sh.busy && t !== 'check') { sh.busy = false; } go(t); }; }
   function nextOf(n) { var f = flow(); return f[Math.min(f.length - 1, f.indexOf(n) + 1)]; }
   function draw() {
@@ -2112,7 +2123,7 @@ function openDeployWizard(opts) {
       { t: 'Tenant-wide settings', icon: 'settings', d: 'Settings that apply to the whole tenant. You see each setting and choose its value in a later window.', items: TS_AREAS.map(function (x) { return { name: x[0], desc: x[1], get: function () { return !!W.tsAreas[x[0]]; }, set: function (v) { W.tsAreas[x[0]] = v; syncAddons(); } }; }) },
       isAuto ? null : { t: 'Defender', icon: 'shield', d: 'Microsoft Defender protection', items: [addonItem('mdo', 'Defender for Office 365 - email protection', 'Anti-spam, anti-phishing, impersonation, anti-malware, Safe Links, Safe Attachments, external forwarding. Plan 1 items are skipped for customers without it.', 'mail'), addonItem('mi', 'Defender for Endpoint indicators', 'Import IP addresses, URLs, domains, file hashes or certificates from a file. Needs Defender for Endpoint.')] },
       { t: 'Purview', icon: 'shield', d: 'Information protection - matched to each customer’s licence (E5: DLP includes Teams)', items: PV_ITEMS.map(function (x) { return { name: x[1], desc: x[2], get: function () { return !!W.pv[x[0]]; }, set: function (v) { W.pv[x[0]] = v; syncAddons(); if (v) { api('POST', 'purview/warm', { tenantIds: chosen() }); } } }; }) },
-      isAuto ? null : { t: 'Azure', icon: 'azure', d: 'Azure subscriptions of the customer', items: [addonItem('az', 'Azure remediation', 'Fixes the failing Azure baseline controls that can be fixed automatically. A preview comes first.', 'azure')] }
+      { t: 'Azure', icon: 'azure', d: isAuto ? 'Azure subscriptions of the customer - the Defender for Cloud plans found are shown in the licence table below' : 'Azure subscriptions of the customer', items: [addonItem('az', 'Azure remediation', 'Fixes the failing Azure baseline controls that can be fixed automatically, per customer and subscription (Defender for Cloud plans detected per subscription). A preview comes first.', 'azure')] }
     ];
     var total = el('span', { class: 'muted' });
     function refresh() { var n = 0; counters.forEach(function (c) { n += c(); }); total.textContent = n + ' item(s) ticked'; if (W.onTreeChange) { W.onTreeChange(); } }
@@ -2175,7 +2186,7 @@ function openDeployWizard(opts) {
     var isImport = opts.mode === 'import';
     if (W.mode !== 'azure') { sh.body.appendChild(el('h4', { text: isImport ? 'Choose the folder with the JSON files' : 'What should be deployed?' })); }
     if (!isImport && !opts.lock && !opts.fixedMode) {
-      var modes = [['auto', 'Automatic - by licence', 'Picks the matching ALSO tier for every solution from each customer’s licences, plus Purview matched to the licence - and, if you like, break-glass accounts and tenant-wide settings.'], ['manual', 'Choose solutions', 'Pick exactly what is needed, for example only Windows, only Conditional Access or only Defender for Office 365 - plus, if you like, break-glass accounts, tenant-wide settings, Purview, Defender indicators and Azure.']];
+      var modes = [['auto', 'Automatic - by licence', 'Picks the matching ALSO tier for every solution from each customer’s licences, plus Purview matched to the licence and Azure remediation (Defender for Cloud plans detected) - and, if you like, break-glass accounts and tenant-wide settings.'], ['manual', 'Choose solutions', 'Pick exactly what is needed, for example only Windows, only Conditional Access or only Defender for Office 365 - plus, if you like, break-glass accounts, tenant-wide settings, Purview, Defender indicators and Azure.']];
       var cards = el('div', { class: 'wzmodes' });
       modes.forEach(function (m) { cards.appendChild(el('div', { class: 'wzmode' + (W.mode === m[0] ? ' on' : ''), onclick: function () { W.mode = m[0]; draw(); } }, [el('b', { text: m[1] }), el('span', { class: 'muted', text: m[2] })])); });
       sh.body.appendChild(cards);
@@ -2187,6 +2198,7 @@ function openDeployWizard(opts) {
       sh.body.appendChild(el('div', { class: 'wzcompare' }, [cc.el]));   // on top: it changes what the check finds, so it is seen before the long list
       W.ccSync();
       var treeBox = el('div'); sh.body.appendChild(treeBox);
+      if (W.mode === 'auto') { sh.body.appendChild(licPlanBox()); }
       if (W.lib) { treeBox.appendChild(deployTree()); } else { treeBox.appendChild(el('p', { class: 'muted', text: 'Loading the list of solutions...' })); api('GET', 'library').then(function (r) { if (!sh.alive() || cur !== 'what') { return; } W.lib = r.rows || []; draw(); }); }
     }
     if (W.mode === 'import') {
@@ -2251,13 +2263,15 @@ function openDeployWizard(opts) {
         });
       });
       sh.body.appendChild(grid);
-      sh.body.appendChild(el('div', { class: 'pvopt-g', style: 'margin:14px 0 6px', text: 'Licence of the customers' }));
+      var pvAuto = (W.baseMode || opts.mode) === 'auto';   // automatic: every customer gets the package that fits its own licences - no manual licence choice
+      if (pvAuto) { W.pv.lic = 'auto'; }
+      sh.body.appendChild(el('div', { class: 'pvopt-g', style: 'margin:14px 0 6px', text: pvAuto ? 'Purview package per customer - from the ALSO Purview licensing guide' : 'Licence of the customers' }));
       var lic = el('div', { class: 'pvlic' }), licTb = el('div');
-      [['auto', 'From each customer\u2019s licences (recommended)', 'Matched with the licensing table of the ALSO Purview repo, like every other solution: E5 tag (E5, E7, E3 or Business Premium + Purview Suite) = full baseline with Teams DLP; BP tag (Business Premium, E3, F3, F1 / F3 + Purview Suite FLW) = the subset without Teams; Microsoft 365 F1 alone = manual sensitivity labels only. See the table below.'], ['e5', 'Microsoft 365 E5 / E5 Compliance for all', 'Full baseline, DLP includes Teams.'], ['bp', 'Business Premium for all', 'Business Premium subset: no Teams location in DLP.']].forEach(function (o) {
+      (pvAuto ? [] : [['auto', 'From each customer\u2019s licences (recommended)', 'Matched with the licensing table of the ALSO Purview repo, like every other solution: E5 tag (E5, E7, E3 or Business Premium + Purview Suite) = full baseline with Teams DLP; BP tag (Business Premium, E3, F3, F1 / F3 + Purview Suite FLW) = the subset without Teams; Microsoft 365 F1 alone = manual sensitivity labels only. See the table below.'], ['e5', 'Microsoft 365 E5 / E5 Compliance for all', 'Full baseline, DLP includes Teams.'], ['bp', 'Business Premium for all', 'Business Premium subset: no Teams location in DLP.']]).forEach(function (o) {
         var rb = el('input', { type: 'radio', name: 'pvlic' }); rb.checked = (W.pv.lic || 'auto') === o[0]; rb.onchange = function () { if (rb.checked) { W.pv.lic = o[0]; } };
         lic.appendChild(el('label', { class: 'pvlic-o' }, [rb, el('div', {}, [el('b', { text: o[1] }), el('div', { class: 'muted', text: o[2] })])]));
       });
-      sh.body.appendChild(lic); sh.body.appendChild(licTb);
+      if (!pvAuto) { sh.body.appendChild(lic); } sh.body.appendChild(licTb); if (pvAuto) { sh.body.appendChild(licPlanBox()); }
       api('GET', 'purview/licences?tenants=' + encodeURIComponent(chosen().join(','))).then(function (r) {
         if (!sh.alive() || !r || !r.rows) { return; } var lt = makeTable({ key: 'tenantId', max: 300, columns: [{ k: 'tenant', l: 'Customer' }, { k: 'inTenant', l: 'Already in the tenant' }, { k: 'licence', l: 'Licences detected' }, { k: 'package', l: 'Purview package (automatic)' }, { k: 'guide', l: 'From the licensing guide' }] }); lt.set(r.rows); licTb.appendChild(el('div', { class: 'wzscroll', style: 'max-height:220px' }, [lt.el]));
       });

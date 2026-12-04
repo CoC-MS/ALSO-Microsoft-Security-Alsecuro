@@ -582,6 +582,7 @@ function Invoke-AsoApi {
             return @{ ok = $true; message = 'Stopping after the current policy...' } }
         'GET secassess' { return Api-SecAssess }
         'GET licinfo' { return Api-LicInfo $Query }
+        'GET lic/plan' { return Api-LicPlan $Query }
         'GET fix/export' { $md = ConvertTo-AsoFixMarkdown @($script:LastFix); Send-AsoBytes $Ctx ([Text.Encoding]::UTF8.GetBytes($md)) 'text/markdown; charset=utf-8' 200 $script:CspApp 'ALSecuro-remediation-plan.md'; return [pscustomobject]@{ __sent = $true } }
         # --- clone / backup ---
         'GET golden' { return @{ ok = $true; items = @(Get-AsoGoldenSnapshots | ForEach-Object { [pscustomobject]@{ id = [IO.Path]::GetFileName($_.File); name = $_.Name; source = $_.Source; created = $_.Created; resources = $_.Resources } }); types = @(Get-AsoSnapshotTypes 'Portable' | ForEach-Object { [pscustomobject]@{ id = $_.Id; title = $_.Title; group = $(if ($_.Id -like 'Pv*') { 'Purview (compliance)' } elseif ($_.Id -like 'Exo*') { Get-AsoExoArea $_.Id } elseif ($_.Id -like 'Mde*') { 'Defender for Endpoint' } elseif ($_.Id -ne 'IntuneTenantSettings' -and $_.Id -match '^(Intune|AppProtection|AppConfig|Autopilot|Enrollment|NotificationTemplate|PlatformScript|HealthScript|MacScript|DriverUpdate|FeatureUpdate|QualityUpdate|AssignmentFilter|RoleScopeTag|DeviceCategory|TermsAndConditions|AdmxUpload)') { 'Intune policies' } elseif ($_.Id -in 'ConditionalAccessPolicy', 'NamedLocation', 'AuthStrength', 'AuthenticationContext') { 'Conditional Access' } else { 'Tenant-wide settings' }) } }) } }
@@ -2402,6 +2403,55 @@ function Api-LicInfo($Query) {
                 skus = $(if ($p) { @($p.ActiveSkus) -join ', ' } else { '' }); notes = (@($r.Notes) -join ' | ') + $(if ($p -and [int]$p.Version -lt [int](Get-AsoLicMap).version) { ' | Detected with older rules - run an assessment to refresh.' } else { '' }); evidence = $(if ($p) { @($p.Evidence) -join '; ' } else { '' }); ok = [bool]($p -and $p.Base -and [int]$p.Version -ge [int](Get-AsoLicMap).version) })
     }
     @{ ok = $true; rows = $out.ToArray() }
+}
+
+function Format-AsoCloudPlans($Mdc) {
+    # one line for the Defender for Cloud plans (never a token): which paid plans are on, in how many subscriptions
+    if (-not $Mdc) { return 'Not read yet - run an assessment with Azure connected' }
+    switch ([string]$Mdc.State) {
+        'NotConnected' { return 'Azure not connected (no subscription) - connect Azure to detect Defender for Cloud plans' }
+        'Unknown' { return '❔ Plans could not be read (needs Reader / Security Reader on the subscriptions)' }
+    }
+    $on = @(@($Mdc.Rows) | Where-Object { $_.On }); $n = [int]$Mdc.Subscriptions
+    if (-not $on.Count) { return "⚠️ No paid Defender for Cloud plan on ($n subscription(s), free Foundational CSPM only)" }
+    $names = @($on | Group-Object PlanName | Sort-Object Name | ForEach-Object { $sp = @($_.Group | ForEach-Object { [string]$_.SubPlan } | Where-Object { $_ } | Select-Object -Unique); "$($_.Name)$(if ($sp.Count) { ' ' + ($sp -join '/') })$(if ($_.Count -lt $n) { " ($($_.Count) of $n)" })" })
+    "✅ $($names -join ', ')$(if ($n) { " - $n subscription(s)" })$(if ([string]$Mdc.State -eq 'Partial') { ' - some subscriptions could not be read' })"
+}
+
+function Api-LicPlan($Query) {
+    <# Automatic deployment - by licence: per customer, which ALSO package fits each platform (Windows, Windows Server, Linux, macOS, iOS / iPadOS,
+       Android, Conditional Access, Purview) - matched LIVE against the licensing guides synced from the ALSO GitHub repos (same engine the deployment
+       uses). Read only: nothing to choose here. #>
+    $fams = @(@(Get-AsoPackageFamilies) + @(Get-AsoPurviewFamily))
+    $order = @('Windows', 'AIWindows11', 'WindowsServer', 'LinuxServer', 'LinuxDesktop', 'MacOS', 'iOS', 'Android', 'ConditionalAccess', 'Purview')
+    $cols = @($order | ForEach-Object { $id = $_; $f = @($fams | Where-Object { $_.id -eq $id })[0]; if ($f) { [pscustomobject]@{ k = "f_$id"; l = $(switch ($id) { 'Windows' { 'Windows' } 'AIWindows11' { 'AI security (Windows 11)' } 'WindowsServer' { 'Windows Server' } 'LinuxServer' { 'Linux Server' } 'LinuxDesktop' { 'Linux Desktop' } 'MacOS' { 'macOS' } 'iOS' { 'iOS / iPadOS' } 'Android' { 'Android' } 'ConditionalAccess' { 'Conditional Access' } 'Purview' { 'Purview' } }) } } })
+    $cols += [pscustomobject]@{ k = 'azure'; l = 'Azure (Defender for Cloud plans)' }
+    $rows = New-Object System.Collections.Generic.List[object]
+    foreach ($id in @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' })) {
+        $c = Get-AsoCustomer $id; if (-not $c) { continue }
+        $row = [ordered]@{ tenantId = [string]$c.TenantId; tenant = [string]$c.DisplayName; licence = ''; notes = ''; azure = '' }
+        $p = $null; try { $p = Get-AsoTenantProfileFromResult $c } catch { }
+        if (-not $p) { $row.licence = 'Licences not read yet - run an assessment'; foreach ($col in $cols) { $row[$col.k] = '-' }; $rows.Add([pscustomobject]$row); continue }
+        $row.licence = "$([string]$p.BaseLabel)$(if (@($p.Addons).Count) { ' + ' + ((@($p.Addons) | ForEach-Object { switch ($_) { 'PurviewSuite' { 'Purview Suite' } 'DefenderSuite' { 'Defender Suite' } default { $_ } } }) -join ' + ') })"
+        $notes = @()
+        $recs = @(); try { $recs = @(Get-AsoPackageRecommendations -Tenant $c -Profile $p) } catch { $notes += "Licensing guides could not be read: $($_.Exception.Message)" }
+        foreach ($col in $cols) {
+            if ($col.k -eq 'azure') { continue }
+            $fid = $col.k.Substring(2); $r = @($recs | Where-Object { $_.Family -eq $fid })[0]
+            if (-not $r) { $row[$col.k] = '-'; continue }
+            $mark = Format-AsoSupport ([string]$r.Support)
+            $tierTxt = if ($r.Family -in 'WindowsServer', 'LinuxServer' -and $r.Eligible) { ([string]$r.Evidence -split ':')[0] } else { [string]$r.Tier }
+            $row[$col.k] = if (-not $r.Eligible) { "❌ Not covered" } else { (@($tierTxt, $mark) | Where-Object { $_ }) -join ' - ' }
+            if ($r.Applies -and [string]$r.Applies -match 'device') { $row[$col.k] += " ($([string]$r.Applies))" }
+            if (-not $r.Eligible -and $r.Reason) { $notes += "$($col.l): $([string]$r.Reason)" }
+            elseif ($r.LicenceNote) { $notes += "$($col.l): $([string]$r.LicenceNote)" }
+        }
+        # Azure: the Microsoft Defender for Cloud plans of the customer's connected subscriptions (read at the Licensing assessment)
+        $row.azure = Format-AsoCloudPlans $p.CloudPlans
+        $row.notes = ($notes | Select-Object -Unique) -join ' | '
+        $rows.Add([pscustomobject]$row)
+    }
+    @{ ok = $true; columns = $cols; rows = $rows.ToArray(); guides = @(Get-AsoLicenseGuideInfo | ForEach-Object { "$($_.Source): $($_.Text)" }) }
 }
 
 function Api-Recs($Query) {
