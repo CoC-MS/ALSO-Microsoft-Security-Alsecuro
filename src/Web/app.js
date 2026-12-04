@@ -2766,7 +2766,7 @@ function openDeleteWizard() {
       secs.forEach(function (k) { if (k === 'Settings') { W.loaded.Settings = 'done'; } else { load(k); } });   // the tenant-wide settings list reads itself when it is shown
       showPick(false); drawTabs(); drawArea(); updNext();
     }
-    var nb = sh.nav(function () { go('customers'); }, function () { var pvT = {}; splitSel().purview.forEach(function (x) { pvT[x.tenantId] = 1; }); if (Object.keys(pvT).length > 1) { toast('Purview objects are deleted for one customer at a time (this cannot be undone). Tick the Purview items of one customer.', true); return; } W.preview = null; go('preview'); }, 'Next: preview', true);
+    var nb = sh.nav(function () { if (pickWrap.style.display === 'none') { showPick(true); sh.body.scrollTop = 0; return; } go('customers'); }, function () { var pvT = {}; splitSel().purview.forEach(function (x) { pvT[x.tenantId] = 1; }); if (Object.keys(pvT).length > 1) { toast('Purview objects are deleted for one customer at a time (this cannot be undone). Tick the Purview items of one customer.', true); return; } W.preview = null; go('preview'); }, 'Next: preview', true);
     function counter() { return (W.rows[W.cur] || []).length; }
     function updNext() {
       var n = totalSel(); nb.textContent = n ? 'Next: preview (' + n + ' selected)' : 'Next: preview'; nb.disabled = !n; nb.title = n ? '' : 'Tick at least one item in a list first';
@@ -2805,7 +2805,12 @@ function openDeleteWizard() {
       }
       if (W.loaded[sec] === 'done') { return drawTable(sec); }
       if (W.loaded[sec] === 'loading') { area.appendChild(el('p', { class: 'muted' }, [el('span', { class: 'spin' }), document.createTextNode(' Reading ' + ((SECTIONS.filter(function (x) { return x[0] === sec; })[0] || [0, sec])[1]) + '...')])); return; }
-      if (W.loaded[sec] === 'error') { area.appendChild(note((W.failMsg || {})[sec] || 'Reading failed.', 'warn')); area.appendChild(btn('Try again', '', function () { load(sec); })); return; }
+      if (W.loaded[sec] === 'error') {
+        area.appendChild(note((W.failMsg || {})[sec] || 'Reading failed.', 'warn'));
+        // Defender for Endpoint has its own Microsoft API: an admin of each customer approves ALSecuro's read app once (Microsoft consent) - offer that, then read again
+        if (sec === 'Defender' && W.mdeNoConsent) { var ab = btn('Approve Defender for Endpoint access', 'primary', function () { ab.disabled = true; api('POST', 'mde/consent', { tenantIds: chosen(), mode: 'read' }).then(function (x) { if (!x || x.ok === false) { ab.disabled = false; toast((x && x.error) || 'Could not start the approval.', true); return; } toast(x.message || 'A Microsoft consent tab opens - an administrator of the customer approves it there.'); return waitJobs('Defender for Endpoint approval', 8000).then(function () { load(sec); }); }); }); area.appendChild(ab); }
+        area.appendChild(btn('Try again', '', function () { load(sec); })); return;
+      }
       area.appendChild(note('Not read yet - tick it above and press Read.'));   // a tab is never read just by opening it
     }
     function failSec(sec, m) { W.loaded[sec] = 'error'; W.failMsg = W.failMsg || {}; W.failMsg[sec] = m; if (sec === 'Purview') { W.pvReading = false; } drawTabs(); if (W.cur === sec) { drawArea(); } }
@@ -2819,7 +2824,9 @@ function openDeleteWizard() {
         });
         return;
       }
+      if (sec === 'Defender') { W.mdeNoConsent = false; }
       act('tenant/inventory', { tenantIds: chosen(), section: sec }).then(function (r) {
+        if (!r && sec === 'Defender') { W.mdeNoConsent = true; failSec(sec, 'Defender for Endpoint is not approved for reading in this customer yet. It has its own Microsoft API: an administrator of the customer approves ALSecuro once in a Microsoft consent tab. Nothing was read.'); return; }
         if (!r || r.ok === false) { failSec(sec, (r && r.error) || 'Could not read the tenants.'); return; }
         return wzWaitJob('Read tenant: ' + sec, t0, function (run, pr, ms) { if (W.cur === sec) { sh.setStatus((pr.text || 'Reading...') + '  (' + Math.round(ms / 1000) + ' s)', 'busy'); } }).then(function (job) {
           sh.setStatus(''); if (job && job.state === 'failed') { failSec(sec, 'Reading failed: ' + (job.error || 'unknown error')); return; }

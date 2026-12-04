@@ -1838,4 +1838,10 @@ $s1Js = Get-Content (Join-Path $root 'src/Web/app.js') -Raw; $s1Api = Get-Conten
 $s1b = $s1Js -match "concat\(chosen\(\)\.length === 1 \? \[\{ k: 'portal'" -and $s1Api -match 'Get-AsoInventorySource \(\[string\]\$r\.Type\)' -and $s1Api -notmatch "elseif \(\`$r\.Name -match 'ALSO'\)"
 Write-Host ("Fixes 1.1.31: Delete list source - users / devices never templates, break-glass by prefix, ALSO as a capital word={0}; portal links only for one customer={1}" -f (-not $s1Bad.Count), $s1b)
 if ($s1Bad.Count -or -not $s1b) { Write-Host "  1.1.31 check FAILED ($($s1Bad -join '; '))"; $fail++ }
+# --- 1.1.32: Delete - Back returns to the choice of what to read; Defender for Endpoint without approval explains itself and offers the approval ---
+$t1Js = Get-Content (Join-Path $root 'src/Web/app.js') -Raw
+$t1a = $t1Js -match "sh\.nav\(function \(\) \{ if \(pickWrap\.style\.display === 'none'\) \{ showPick\(true\);"
+$t1b = $t1Js -match "if \(!r && sec === 'Defender'\) \{ W\.mdeNoConsent = true;" -and $t1Js -match "if \(sec === 'Defender' && W\.mdeNoConsent\) \{ var ab = btn\('Approve Defender for Endpoint access'" -and $t1Js -match "api\('POST', 'mde/consent', \{ tenantIds: chosen\(\), mode: 'read' \}\)"
+Write-Host ("Fixes 1.1.32: Delete Back goes to the reading choice first={0}; Defender for Endpoint approval explained + button={1}" -f $t1a, $t1b)
+if (-not ($t1a -and $t1b)) { Write-Host '  1.1.32 check FAILED'; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }
