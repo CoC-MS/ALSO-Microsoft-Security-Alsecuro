@@ -1915,4 +1915,19 @@ Write-Host ("1.1.38: Automatic has no tier choice and the new mode texts={0}" -f
 if (-not $y1Ok2) { Write-Host '  1.1.38 auto tier check FAILED' -ForegroundColor Red; $fail++ }
 Write-Host ("1.1.38: Delete wizard - Next reads the ticked sections, no hidden Read button={0}" -f $y1Ok)
 if (-not $y1Ok) { Write-Host '  1.1.38 check FAILED' -ForegroundColor Red; $fail++ }
+# ---- 1.1.39: wizard state after Back (Delete prune / tokens), no stuck windows on lost answers, Purview undo texts ----
+$z1Js = Get-Content -Raw (Join-Path $PSScriptRoot '..\src\Web\app.js')
+$z1Chk = [ordered]@{
+  'delete prune'      = ($z1Js -match 'function prune\(\)') -and ($z1Js -match 'prune\(\);\s+if \(toRead\(\)\.length\)') -and ($z1Js -match "W\.cur = secs\[0\];")
+  'delete tokens'     = ($z1Js -match 'function stale\(\) \{ return !sh\.alive\(\) \|\| !W\.tok \|\| W\.tok\[sec\] !== tk \|\| !W\.pick\[sec\]; \}') -and ($z1Js -match 'W\.tok = \{\}; W\.errs = \{\}')
+  'delete errors'     = ($z1Js -match "if \(!p \|\| p\.ok === false\) \{ fail\('Reading failed: '") -and ($z1Js -match "\}\)\.catch\(function \(e\) \{ sh\.setStatus\(''\); fail\('Reading failed: '")
+  'purview areas'     = ($z1Js -match 'W\.pvReadAreas !== pvAreaKey\(\)')
+  'clone bg wait'     = ($z1Js -match 'function bgBusy\(\)') -and ($z1Js -match 'W\.bgTok !== bgTk')
+  'preview reset'     = ($z1Js -match 'function stalePreview\(\)') -and ($z1Js -match "if \(W\.preview\) \{ W\.preview = null; pvBox\.textContent = ''")
+  'catch handlers'    = ($z1Js -match 'wzRun[\s\S]{0,1200}\}\)\.catch\(function \(e\) \{\s+// no answer from ALSecuro') -and ($z1Js -match "\(dry \? 'Preview' : 'Deployment'\) \+ ': no answer from ALSecuro") -and ($z1Js -match 'function lockAz\(v\)') -and ($z1Js -match 'W\.azTok !== azTk') -and ($z1Js -match 'Still running after 30 minutes - not confirmed')
+  'purview texts'     = ($z1Js -notmatch 'Undo / Delete > Delete > Purview') -and ($z1Js -match 'Purview baseline" row \(removes only what ALSecuro created\)') -and ($z1Js -match 'not Purview objects, devices or apps')
+}
+$z1Bad = @($z1Chk.Keys | Where-Object { -not $z1Chk[$_] })
+Write-Host ("1.1.39: wizard state + error handling + Purview texts: {0}" -f ($(if ($z1Bad.Count) { 'FAILED ' + ($z1Bad -join ', ') } else { 'all True' })))
+if ($z1Bad.Count) { Write-Host "  1.1.39 check FAILED: $($z1Bad -join ', ')" -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }
