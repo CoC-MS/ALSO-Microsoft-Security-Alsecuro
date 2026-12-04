@@ -18,7 +18,8 @@ function Initialize-AsoApp {
     [void](Restore-AsoTokenCache)
     try { Complete-AsoPendingDeletes } catch { }
     try { Sync-AsoAppConfig } catch { }
-    $script:SessionCheckTick = (Get-Date).AddMinutes(-9999); $script:KeepAliveTick = (Get-Date).AddMinutes(-9999); $script:KeepAliveStart = Get-Date; $script:GdapSyncTick = Get-Date; $script:AlertsTick = (Get-Date).AddMinutes(-9999); $script:AssessTick = (Get-Date).AddMinutes(-9999)
+    $script:SessionCheckTick = (Get-Date).AddMinutes(-9999); $script:KeepAliveTick = (Get-Date).AddMinutes(-9999); $script:KeepAliveStart = Get-Date; $script:GdapSyncTick = Get-Date; try { $gl = @(Get-AsoCustomers | Where-Object { $_.Via -and $_.GdapCheckedUtc } | ForEach-Object { [datetime]::Parse([string]$_.GdapCheckedUtc, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal).ToLocalTime() } | Sort-Object -Descending | Select-Object -First 1); if ($gl.Count -and $gl[0] -lt $script:GdapSyncTick) { $script:GdapSyncTick = $gl[0] } } catch { }   # the daily GDAP refresh counts from the LAST refresh (also across restarts), not from this start
+    $script:AlertsTick = (Get-Date).AddMinutes(-9999); $script:AssessTick = (Get-Date).AddMinutes(-9999)
     $script:SyncTick = (Get-Date).AddMinutes(-9999)
     if ((Get-AsoConfig).autoSync.checkOnStart -ne $false) { [void](Start-AsoSyncJob $false) }
 }
@@ -362,6 +363,7 @@ function Invoke-AsoApi {
     param([string]$Method, [string]$Path, $Body, $Query, $Ctx)
     $key = "$Method $Path"
     switch ($key) {
+        'GET ping' { return @{ ok = $true } }   # heartbeat of an open browser window (keeps the idle shutdown away)
         'GET state' { return Get-AsoApiState }
         'GET ping' { return @{ ok = $true } }
         'POST quit' { $script:Web.Running = $false; return @{ ok = $true } }
@@ -440,7 +442,7 @@ function Invoke-AsoApi {
         }
         'POST extend' {
             $t = @(Get-AsoTenantsFromBody $Body | Where-Object { $_.Source -ne 'Demo' }); if (-not $t.Count) { return @{ ok = $true } }
-            $sc = @($Body.scopes | Where-Object { $_ -match '^[A-Za-z0-9\.]+$' }); if (-not $sc.Count) { return New-AsoErr 'No permissions given.' }
+            $sc = @($Body.scopes | Where-Object { $_ -match '^[A-Za-z0-9\.\-]+$' -and $_ -notlike '*ReadWrite*' }); if (-not $sc.Count) { return New-AsoErr 'No permissions given.' }
             foreach ($c in $t) {
                 $all = @($sc | Where-Object { $_ } | Select-Object -Unique)   # only what is needed now (earlier permissions stay consented)
                 [void](Add-AsoWebJob -Name "More permissions $($c.DisplayName)" -Arguments @{ T = $c; S = $all } -Script { if ($AsoArgs.T.Source -eq 'GDAP') { Grant-AsoConsent -Tenant $AsoArgs.T -Kind Graph -Scopes $AsoArgs.S } else { Connect-AsoTenant -TenantHint $AsoArgs.T.TenantId -LoginHint ([string]$AsoArgs.T.SignedInAs) -Scopes $AsoArgs.S | Out-Null } } -OnDone { param($s) 'Permissions added.' })
@@ -450,7 +452,7 @@ function Invoke-AsoApi {
         'GET consent/check' {
             # After a consent window closed: what is still missing? (read = 'graph' session, write = 'graphwrite' session)
             $kind = if ([string]$Query['kind'] -eq 'write') { 'graphwrite' } else { 'graph' }; $out = @()
-            $need = @(([string]$Query['scopes']) -split ',' | Where-Object { $_ -match '^[A-Za-z0-9\.]+$' })
+            $need = @(([string]$Query['scopes']) -split ',' | Where-Object { $_ -match '^[A-Za-z0-9\.\-]+$' })
             foreach ($id in @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' })) { $c = Get-AsoCustomer $id; if (-not $c -or $c.Source -eq 'Demo') { continue }; $m = @(Get-AsoMissingScopes -Tenant $c -Needed $need -Resource $kind); $out += [pscustomobject]@{ tenantId = $id; name = $c.DisplayName; missing = $m } }
             return @{ ok = $true; tenants = $out } }
         'POST reauth' { $na = New-AsoNeedApps; if ($na) { return $na };
@@ -502,7 +504,7 @@ function Invoke-AsoApi {
         'POST writesignin' { $na = New-AsoNeedApps; if ($na) { return $na };
             $t = @(Get-AsoTenantsFromBody $Body | Where-Object { $_.Source -ne 'Demo' }); if (-not $t.Count) { return @{ ok = $true; message = 'Demo customers need no write sign-in.' } }
             if (-not $Body.confirmed) { return New-AsoNeedConfirm 'This asks for the WRITE permission needed for this change only, for the selected customers. Sign in with an admin of each customer. Continue?' }
-            $wsc = @($Body.scopes | Where-Object { $_ -match '^[A-Za-z0-9\.]+$' })
+            $wsc = @($Body.scopes | Where-Object { $_ -match '^[A-Za-z0-9\.\-]+$' }); if (@($Body.scopes | Where-Object { $_ }).Count -and -not $wsc.Count) { return New-AsoErr 'The permission names sent with this request are not valid - nothing was asked for.' }
             foreach ($c in $t) { [void](Add-AsoWebJob -Name "Enable changes $($c.DisplayName)" -Arguments @{ T = $c.TenantId; S = $wsc; U = [string]$c.SignedInAs } -Script { Connect-AsoTenantWrite -TenantId $AsoArgs.T -Scopes $AsoArgs.S -LoginHint $AsoArgs.U | Out-Null } -OnDone { param($s) 'Changes enabled for this session.' }) }; return @{ ok = $true }
         }
         # --- assessments / dashboard ---
@@ -668,7 +670,7 @@ function Api-Security {
         keepAlive = $(if (-not $IsWindows) { 'Remembering sign-ins needs Windows (DPAPI) - on this system sign-ins last until ALSecuro closes.' } else { 'Like other MSP tools, ALSecuro keeps each remembered READ sign-in alive while it runs: about once a day it is renewed silently with the app that issued it and the same read permission (Microsoft 365, Azure, Exchange / Purview - direct and GDAP partner). You only sign in again when Microsoft says so: the password changed, sessions were revoked, your Conditional Access sign-in frequency or MFA policy asks for it, the account is disabled, the customer removed the ALSecuro app, or the GDAP relationship / roles were removed - the table shows which. A sign-in not used for 90 days expires. Best practice (as CIPP and Microsoft recommend for partners): use Partner sign-in (GDAP) with a dedicated partner admin account protected by phishing-resistant MFA - one sign-in then reaches every customer. ALSecuro never works around Conditional Access or MFA, and write sign-ins (Enable changes) are never remembered or renewed in the background.' })
         memoryOnly = @('Access tokens (about 1 hour, never written to disk)', 'Azure READ access is derived from the remembered read-only customer sign-in when Azure and Microsoft 365 use the same ALSecuro app (Azure grants access by the signed-in user''s Azure roles - there is no separate read-only Azure permission)', 'Write-access sign-ins used to deploy policies or change Azure (never stored, ask again each session)', 'Azure audit window: its short-lived tokens are handed over in a file in the locked data folder\tokens that the window deletes within seconds')
         leaves = @('login.microsoftonline.com - Microsoft sign-in', 'graph.microsoft.com - reading (and, only when you deploy, changing) customer tenant settings', 'management.azure.com - Azure subscriptions and the Azure baseline (only if you run it)', 'github.com / codeload.github.com - one-way download of ALSO policies and licensing guides (nothing is uploaded)', 'raw.githubusercontent.com / api.github.com / codeload.github.com - ALSecuro update check (every 6 hours) and update download (nothing is uploaded)', 'outlook.office365.com / ps.compliance.protection.outlook.com - Exchange Online and Purview settings (reading; changing only when you deploy)', 'api.security.microsoft.com / api.securitycenter.microsoft.com - Defender for Endpoint indicators (only when you import or delete them)', 'DNS queries for the verified domains of your customers - email authentication (SPF / DMARC / DKIM) checks', 'github.com (PowerShell releases) - only if you let the tool install PowerShell 7 for your user (Start.cmd only)')
-        network = 'The console listens on 127.0.0.1 only (this computer), on a random port, protected by a one-time secret; it stops after 30 idle minutes.'
+        network = 'The console listens on 127.0.0.1 only (this computer), on a random port, protected by a one-time secret; it stops when no browser window has used it for 8 hours (config\app.json: server.idleShutdownMinutes).'
         scopes = @($script:AsoBaseScopes); sectionScopes = @($script:AsoSectionScopes.Keys | Sort-Object | ForEach-Object { [pscustomobject]@{ section = (Get-AsoSectionTitle $_); scopes = @($script:AsoSectionScopes[$_]) } }); writeScopes = @($script:AsoWriteScopeByType.Keys | Sort-Object | ForEach-Object { [pscustomobject]@{ type = $_; scopes = @($script:AsoWriteScopeByType[$_]) } }); apps = (Get-AsoAppStatus)
     }
 }

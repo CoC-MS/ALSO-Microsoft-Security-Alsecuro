@@ -103,11 +103,15 @@ function waitJobs(prefix, minMs) {
 }
 function ensureWrite(ids, scopes) {
   toast('A Microsoft sign-in window opens - sign in with an admin of the customer to allow this change.');
-  return api('POST', 'writesignin', { tenantIds: ids, scopes: scopes || [], confirmed: true }).then(function () {
+  var t0 = Date.now();
+  return api('POST', 'writesignin', { tenantIds: ids, scopes: scopes || [], confirmed: true }).then(function (w) {
+    if (w && w.ok === false) { S.lastWriteError = w.error || ''; return false; }
     return waitJobs('Enable changes').then(function () {
       return api('GET', 'state').then(function (s) {
         S.state = s; S.lastWriteError = '';
         var okAll = (s.customers || []).filter(function (c) { return ids.indexOf(c.tenantId) >= 0; }).every(function (c) { return c.write; });
+        // a sign-in of THIS request that failed or was cancelled is never a success - an older write sign-in of the customer (with fewer permissions) does not count
+        if ((s.jobs || []).some(function (j) { return j.name.indexOf('Enable changes') === 0 && j.state === 'failed' && Date.parse(j.finished || j.started || '') >= t0 - 2000; })) { okAll = false; }
         if (!okAll) { var fj = (s.jobs || []).filter(function (j) { return j.name.indexOf('Enable changes') === 0 && j.state === 'failed'; }).sort(function (a, b) { return b.id - a.id; })[0]; if (fj && fj.error && !/cancelled/i.test(fj.error)) { S.lastWriteError = fj.error; } }
         return okAll;
       });
@@ -725,11 +729,11 @@ function dashDetail(label, action, tid, fb) {
     });
   }
 }
-var AZ_LABEL = { Connected: 'Connected', NoSubscriptions: 'No subscriptions', NoAccess: 'No access', NotConnected: 'Not connected', Error: 'Could not check' };
+var AZ_LABEL = { Connected: 'Connected', NoSubscriptions: 'None visible', NoAccess: 'No access', NotConnected: 'Not connected', Error: 'Could not check' };
 function azureCell(td, r) {
   var st = r.azureStatus || '';
   if (!st) { td.appendChild(el('span', { class: 'muted', text: r.source === 'GDAP' ? 'not checked' : 'not checked yet' })); return; }
-  if (st === 'Connected' || st === 'NoSubscriptions') { td.appendChild(el('span', { class: st === 'Connected' ? '' : 'muted', text: AZ_LABEL[st], title: r.azureMessage || '' })); return; }   // plain status text - nothing to click
+  if (st === 'Connected') { td.appendChild(el('span', { text: AZ_LABEL[st], title: r.azureMessage || '' })); return; }   // plain status text - nothing to click ('None visible' stays clickable: Re-check Azure after a role was assigned)
   var b = el('button', { class: 'btn sm', type: 'button', text: AZ_LABEL[st] || st, title: r.azureMessage || '' });
   b.onclick = function (e) { e.stopPropagation(); azureInfo(r); }; td.appendChild(b);
 }
@@ -1800,6 +1804,16 @@ $('#themebtn').onclick = function () { setTheme(document.documentElement.getAttr
 $('#selchip').onclick = openCustomerPicker;
 window.addEventListener('hashchange', function () { show(location.hash.replace('#', '')); });
 setInterval(function () { if (S.page === 'dashboard' || S.page === 'alerts') { refreshPage(); } }, 30000);
+// Heartbeat: an open window keeps the local server running, and a server that is gone is said clearly (instead of pages that silently stay empty or show old data).
+(function () {
+  var miss = 0, bar = null;
+  function show(on) {
+    if (on && !bar) { bar = el('div', { id: 'srvdown', role: 'alert', style: 'position:fixed;left:0;right:0;top:0;z-index:9999;padding:10px 16px;background:#8a1c1c;color:#fff;font-weight:600;text-align:center', text: 'ALSecuro is no longer running on this computer, so nothing on this page is current. Start ALSecuro again from the Start shortcut - it opens a new window; this one can be closed.' }); document.body.appendChild(bar); }
+    else if (!on && bar) { bar.remove(); bar = null; refreshPage(); }
+  }
+  function beat() { fetch('/api/ping', { credentials: 'same-origin', headers: { 'X-ALSecuro': '1' } }).then(function (r) { if (r.status === 403) { miss = 2; show(true); return; } miss = 0; show(false); }).catch(function () { miss++; if (miss >= 2) { show(true); } else { setTimeout(beat, 3000); } }); }
+  setInterval(beat, 60000); document.addEventListener('visibilitychange', function () { if (!document.hidden) { beat(); } }); window.addEventListener('focus', beat);
+})();
 Promise.all([api('GET', 'state'), api('GET', 'uistate')]).then(function (rs) {
   var r = rs[0]; S.state = r; S.ui = (rs[1] && rs[1].state) || {};
   buildNav();

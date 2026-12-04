@@ -2210,4 +2210,44 @@ $b3Api = Get-Content (Join-Path $root 'src/Server/Api.ps1') -Raw; $b3Js = Get-Co
 $b3Src = ($b3Api -match 'was taken from another customer') -and ($b3Api -match "Asg = \(\[bool\]\`$Body\.assign -and \`$Kind -ne 'pkg'\)") -and ($b3Js -match "assign: restore && !!W\.assign") -and ($b3Js -match 'Also restore assignments') -and ($b3Cl -match 'Test-AsoTenantAgainstSnapshot -Tenant \$Tenant -Snapshot \$snap -OnProgress \$OnProgress -CompareAssignments') -and (@([regex]::Matches($b3Cl, 'Test-AsoTenantAgainstSnapshot [^\n]*-CompareAssignments')).Count -eq 1)
 Write-Host ("1.1.43: assignment helpers={0}; restored only when asked + same tenant, gone group left out, restore point={1}; undo puts the earlier list back={2}; in backups only={3}; golden in the trusted location, earlier files and locations stay listed={4}; wiring={5}" -f $b3Help, $b3Rest, $b3Undo, $b3Exp, $b3Gold, $b3Src)
 if (-not ($b3Help -and $b3Rest -and $b3Undo -and $b3Exp -and $b3Gold -and $b3Src)) { Write-Host "  1.1.43 check FAILED: live=$($b3L | ConvertTo-Json -Depth 5 -Compress) | a1=$($b3A1[0].Outcome):$($b3A1[0].Detail) | a2=$($b3A2[0].Outcome):$($b3A2[0].Detail) | a3=$($b3A3[0].Outcome):$($b3A3[0].Detail) | a4=$($b3A4[0].Outcome):$($b3A4[0].Detail) w=$(($b3W4 | ForEach-Object { "$($_.M) $($_.U)" }) -join ',') rp=$($b3RpU.Count) | undo=$($b3Un[0].Outcome):$($b3Un[0].Detail) | exp=$($b3B.resources | ConvertTo-Json -Depth 6 -Compress) err=$($b3B.errors -join ';') | gold f1=$b3F1 f2=$b3F2 f1b=$b3F1b names=$($b3Names -join ',') dir=$(Get-AsoGoldenDir) bk=$($b3BkList.Count)" -ForegroundColor Red; $fail++ }
+# ---- 1.1.44: sign-in / consent / Azure fixes (write scopes with a hyphen, expired write sign-in, leftover GDAP sessions, Azure messages), idle shutdown + heartbeat ----
+$b4Save = @{}; foreach ($f in 'Invoke-AsoRefreshToken', 'Save-AsoTokenCache', 'Get-AsoToken') { $b4Save[$f] = (Get-Item "function:$f" -ErrorAction SilentlyContinue).ScriptBlock }
+$b4H = $script:AsoHttpHandler; $script:AsoHttpHandler = $null; $b4St = Get-AsoAuthState
+$b4D = [pscustomobject]@{ TenantId = 'b4000000-0000-0000-0000-000000000001'; DisplayName = 'B4 Direct'; Source = 'Direct'; Via = '' }
+$b4G = [pscustomobject]@{ TenantId = 'b4000000-0000-0000-0000-000000000002'; DisplayName = 'B4 Gdap'; Source = 'GDAP'; Via = 'b4000000-0000-0000-0000-0000000000aa'; GdapStatus = 'active' }
+# the REAL Get-AsoToken is tested here (earlier sections may have left a stand-in behind)
+$b4Ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'src/Core/Auth.ps1'), [ref]$null, [ref]$null); Set-Item 'function:global:Get-AsoToken' ([scriptblock]::Create(($b4Ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-AsoToken' }, $true)).Body.GetScriptBlock().ToString()))
+function global:Save-AsoTokenCache { }
+$global:b4Used = New-Object System.Collections.Generic.List[string]
+function global:Invoke-AsoRefreshToken { param($Session, $Client, $Authority, $Scope) $global:b4Used.Add([string]$Session.RefreshToken)
+    if ([string]$Session.RefreshToken -like 'bad*') { $er = [System.Management.Automation.ErrorRecord]::new([Exception]::new('400'), 'x', 'NotSpecified', $null); $er.ErrorDetails = [System.Management.Automation.ErrorDetails]::new('{"error":"invalid_grant","error_description":"AADSTS70043: The refresh token has expired"}'); throw $er }
+    [pscustomobject]@{ access_token = "at-$($Session.RefreshToken)"; refresh_token = $Session.RefreshToken; expires_in = 3600 } }
+# an expired WRITE sign-in is dropped (so "Enable changes" is offered again), and "not signed in" is not remembered as a failed token read
+$b4St.Sessions["GraphWrite|$($b4D.TenantId)"] = @{ RefreshToken = 'bad-w'; ClientId = 'c'; Account = 'a'; HomeTenantId = $b4D.TenantId }
+$b4E1 = ''; try { [void](Get-AsoToken -Tenant $b4D -Resource graphwrite) } catch { $b4E1 = [string]$_.Exception.Message }
+$script:AsoTokFail = @{}; $b4Gr = Get-AsoGrantedScopes -Tenant $b4D -Resource graphwrite
+$b4Write = ($b4E1 -match '^NotSignedIn:.*Enable changes') -and -not $b4St.Sessions.ContainsKey("GraphWrite|$($b4D.TenantId)") -and -not (Test-AsoSignedIn $b4D -Client GraphWrite) -and ($null -eq $b4Gr) -and ($script:AsoTokFail.Count -eq 0)
+# GDAP customer: its own refused Azure session no longer shadows the partner Azure sign-in; a Direct customer's own sign-in is never replaced
+$b4St.Sessions["Arm|$($b4G.TenantId)"] = @{ RefreshToken = 'bad-own'; ClientId = 'c'; Account = 'a'; HomeTenantId = $b4G.TenantId }
+$b4St.Sessions["Arm|$($b4G.Via)"] = @{ RefreshToken = 'good-partner'; ClientId = 'c'; Account = 'p'; HomeTenantId = $b4G.Via }
+$b4T1 = ''; try { $b4T1 = Get-AsoToken -Tenant $b4G -Resource arm } catch { $b4T1 = "ERR $($_.Exception.Message)" }
+$b4D2 = [pscustomobject]@{ TenantId = 'b4000000-0000-0000-0000-000000000003'; DisplayName = 'B4 Direct+Via'; Source = 'Direct'; Via = $b4G.Via }
+$b4St.Sessions["Graph|$($b4D2.TenantId)"] = @{ RefreshToken = 'bad-direct'; ClientId = 'c'; Account = 'admin@cust'; HomeTenantId = $b4D2.TenantId }
+$b4St.Sessions["Graph|$($b4G.Via)"] = @{ RefreshToken = 'good-partner-g'; ClientId = 'c'; Account = 'p'; HomeTenantId = $b4G.Via }
+$b4E2 = ''; try { [void](Get-AsoToken -Tenant $b4D2 -Resource graph) } catch { $b4E2 = [string]$_.Exception.Message }
+$b4Via = ($b4T1 -eq 'at-good-partner') -and -not $b4St.Sessions.ContainsKey("Arm|$($b4G.TenantId)") -and ($b4E2 -match '^NeedsReauth') -and $b4St.Sessions.ContainsKey("Graph|$($b4D2.TenantId)")
+# the customer tenant refusing the partner sign-in is not reported as a missing Azure role
+$b4St.Sessions["Arm|$($b4G.Via)"].RefreshToken = 'bad-partner'; $b4St.Tokens.Clear(); $b4E3 = ''; try { [void](Get-AsoToken -Tenant $b4G -Resource arm) } catch { $b4E3 = [string]$_.Exception.Message }
+$b4O1 = Get-AsoAzureOutcome -Text $b4E3 -Gdap; $b4O2 = Get-AsoAzureOutcome -Count 0; $b4O3 = Get-AsoAzureOutcome -Text 'AuthorizationFailed 403'
+$b4Az = ($b4E3 -match '^AzureSignInRefused') -and ($b4O1.Status -eq 'NoAccess') -and ($b4O1.Message -match 'refused the partner sign-in') -and ($b4O1.Message -notmatch 'needs at least Reader') -and ($b4O2.Message -match 'gives no access to subscriptions') -and ($b4O3.Message -match 'Reader')
+foreach ($k in @($b4St.Sessions.Keys | Where-Object { $_ -like '*|b4000000-*' })) { $b4St.Sessions.Remove($k) }; foreach ($k in @($b4St.NeedsReauth.Keys | Where-Object { $_ -like '*|b4000000-*' })) { $b4St.NeedsReauth.Remove($k) }; $b4St.Tokens.Clear(); (Get-AsoBlocked).Clear(); $script:AsoTokFail = @{}
+$script:AsoHttpHandler = $b4H
+foreach ($f in $b4Save.Keys) { if ($b4Save[$f]) { Set-Item "function:global:$f" $b4Save[$f] } else { Remove-Item "function:global:$f" -ErrorAction SilentlyContinue } }
+$b4Api = Get-Content (Join-Path $root 'src/Server/Api.ps1') -Raw; $b4Js = Get-Content (Join-Path $root 'src/Web/app.js') -Raw; $b4Srv = Get-Content (Join-Path $root 'src/Server/Server.ps1') -Raw; $b4Au = Get-Content (Join-Path $root 'src/Core/Auth.ps1') -Raw; $b4Css = Get-Content (Join-Path $root 'src/Web/app.css') -Raw
+$b4Sc = @(Get-AsoWriteScopesFor @('AgentLifecycle') | Where-Object { $_ -match '^[A-Za-z0-9\.\-]+$' })
+$b4Src = ($b4Sc.Count -ge 1) -and (@([regex]::Matches($b4Api, [regex]::Escape("-match '^[A-Za-z0-9\.]+`$'"))).Count -eq 0) -and ($b4Api -match "notlike '\*ReadWrite\*' \}\); if \(-not \`$sc\.Count\)") -and ($b4Api -match 'are not valid - nothing was asked for') -and
+    ($b4Au -match "if \(\`$Account -and -not \`$keepDirect\)") -and ($b4Au -match 'relFail = \$true') -and ($b4Js -match "j\.state === 'failed' && Date\.parse\(j\.finished") -and ($b4Api -match 'GdapCheckedUtc \} \| ForEach-Object')
+$b4Idle = ($b4Srv -match 'function Get-AsoIdleMinutes') -and ($b4Srv -match 'The computer was asleep') -and ($b4Srv -notmatch 'TotalMinutes -gt 30 -and') -and ($b4Api -match "'GET ping' \{ return @\{ ok = \`$true \} \}") -and ($b4Js -match "fetch\('/api/ping'") -and ($b4Js -match 'ALSecuro is no longer running on this computer') -and ((Get-AsoConfig).server.idleShutdownMinutes -eq 480) -and ($b4Css -match '\.toolbar:has\(>\.btn:not\(\.sm\)\)>\.btn\.sm')
+Write-Host ("1.1.44: expired write sign-in dropped + no stale 'cannot tell'={0}; GDAP leftover session falls back to the partner, Direct stays={1}; Azure messages (tenant refusal vs no role)={2}; scope names, extend, write result, GDAP wiring={3}; idle shutdown, heartbeat, button row={4}" -f $b4Write, $b4Via, $b4Az, $b4Src, $b4Idle)
+if (-not ($b4Write -and $b4Via -and $b4Az -and $b4Src -and $b4Idle)) { Write-Host "  1.1.44 check FAILED: e1=$b4E1 gr=$($b4Gr -join ',') fail=$($script:AsoTokFail.Count) | t1=$b4T1 e2=$b4E2 used=$($global:b4Used -join ',') | e3=$b4E3 o1=$($b4O1.Status):$($b4O1.Message) o2=$($b4O2.Message) | sc=$($b4Sc -join ',')" -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

@@ -179,7 +179,9 @@ pre.log{background:#1b1a19;border-radius:4px;color:#e1dfdd}
 /* wider wizards and breathing room between toolbar buttons and counters ("0 selected in this tab") */
 .modalbox.wizard{max-width:1480px;width:calc(100% - 64px);padding:26px 30px}
 .modalbox.wide{max-width:1000px}
-.toolbar{gap:8px 10px;row-gap:8px}.toolbar .btn,.toolbar .btn.sm{margin:0}.toolbar>span,.toolbar>b{margin-left:6px}
+.toolbar{gap:8px 10px;row-gap:8px}.toolbar .btn,.toolbar .btn.sm{margin:0}
+/* buttons on one line have one height: a small button next to a normal one takes the normal height */
+.toolbar:has(>.btn:not(.sm))>.btn.sm{min-height:32px;padding-top:0;padding-bottom:0}.toolbar>span,.toolbar>b{margin-left:6px}
 .mactions{gap:10px}
 .tile.dragging{opacity:.45;outline:2px dashed var(--accent)}.tile[draggable=true]{cursor:grab}.tile[draggable=true]:active{cursor:grabbing}
 /* alignment: same things have the same size everywhere */

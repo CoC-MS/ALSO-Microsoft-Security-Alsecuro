@@ -101,6 +101,9 @@
       "family": "AIWindows11"
     }
   ],
+  "server": {
+    "idleShutdownMinutes": 480
+  },
   "autoSync": {
     "enabled": true,
     "checkOnStart": true,

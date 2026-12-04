@@ -96,7 +96,7 @@ The data folder is locked to your Windows account (and SYSTEM). Keep the disk en
 - Binds to `127.0.0.1` only, on a random port; unreachable from other computers.
 - A one-time 256-bit secret in the start link becomes an HttpOnly, SameSite=Strict cookie; every request must carry the cookie, a matching `Host` and `Origin`, and a custom header. No CORS.
 - Strict Content-Security-Policy; the UI has no external scripts, fonts or images and builds all tables with `textContent` (no HTML injection).
-- Reports are served from a path-traversal-guarded folder; the server stops after 30 idle minutes; only one instance runs at a time.
+- Reports are served from a path-traversal-guarded folder; the server stops when no browser window has used it for 8 hours (`server.idleShutdownMinutes`); only one instance runs at a time.
 - Every change to a tenant is re-checked on the server (`confirmed: true`), not just in the UI.
 - Read-only by default: sign-ins use read scopes; write scopes are requested separately and only when you click **Enable changes**.
 

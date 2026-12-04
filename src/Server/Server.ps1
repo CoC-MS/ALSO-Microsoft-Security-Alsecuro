@@ -114,6 +114,10 @@ function Handle-AsoRequest($Ctx) {
     }
 }
 
+function Get-AsoIdleMinutes {
+    # How long the server keeps running with no request from a browser window (the open window sends a heartbeat every minute). config\app.json: server.idleShutdownMinutes (default 480, minimum 30).
+    $n = 480; try { $x = [int](Get-AsoConfig).server.idleShutdownMinutes; if ($x -ge 30) { $n = $x } } catch { }; $n
+}
 function Open-AsoRunningInstance {
     # $true when ALSecuro already runs for this user and its console was opened in the browser again
     param([switch]$NoBrowser)
@@ -147,8 +151,10 @@ function Start-AsoWebApp {
         while ($script:Web.Running) {
             $task = $listener.GetContextAsync()
             while (-not $task.Wait(400)) {
+                # the PC slept (or the process was suspended): the browser gets a fresh idle window instead of the server stopping the moment the PC wakes up
+                if ($script:LastTickAt -and ((Get-Date) - $script:LastTickAt).TotalMinutes -gt 2) { $script:Web.LastPing = Get-Date; Write-AsoLog 'The computer was asleep - ALSecuro keeps running' }
                 $script:LastTickAt = Get-Date; try { Invoke-AsoTick } catch { Write-AsoLog "Tick error: $($_.Exception.Message)" 'ERROR' }
-                if (((Get-Date) - $script:Web.LastPing).TotalMinutes -gt 30 -and $script:ActiveJobs.Count -eq 0 -and $script:ConsoleQueue.Count -eq 0) { $script:Web.Running = $false; Write-AsoLog 'Idle timeout - shutting down'; break }
+                if (((Get-Date) - $script:Web.LastPing).TotalMinutes -gt (Get-AsoIdleMinutes) -and $script:ActiveJobs.Count -eq 0 -and $script:ConsoleQueue.Count -eq 0) { $script:Web.Running = $false; Write-AsoLog "No browser window has used ALSecuro for $(Get-AsoIdleMinutes) minutes - shutting down"; break }
                 if (-not $script:Web.Running) { break }
             }
             if ($task.IsCompleted -and -not $task.IsFaulted) { Handle-AsoRequest $task.Result }
