@@ -864,6 +864,7 @@ function drawGdapPanel(all, cf) {
       if (!q || q.ok === false) { return; } auto.input.checked = !!q.autoConsent; accBox.textContent = '';
       // the ALSecuro app approval exists only when the own ALSecuro apps are switched on; normally GDAP signs in with Microsoft Graph Command Line Tools
       auto.el.style.display = q.appReady ? '' : 'none'; appBtn.style.display = q.appReady ? '' : 'none';
+      if (q.appReady && steps.children[2]) { steps.children[2].lastChild.nodeValue = 'The ALSecuro apps for GDAP are switched on (Settings): your partner sign-in uses the ALSecuro read app, which has read permissions only. It is approved in each GDAP customer through Partner Center (automatically, or with Approve ALSecuro app in GDAP customers); your GDAP role must allow it - Cloud Application Administrator or higher. Changes (Enable changes) sign in to the separate ALSecuro write app, which is approved only in the customers you choose in Settings; that sign-in is not remembered.'; }
       var rows = q.rows || []; if (!rows.length) { return; }
       var t = el('table', {}); t.appendChild(el('tr', {}, ['Customer', 'Relationship'].concat(q.appReady ? ['ALSecuro app'] : []).concat(['Your roles', 'Missing for read', 'Microsoft 365', 'Exchange / Purview', 'Azure', 'Checked']).map(function (h) { return el('th', { text: h }); })));
       var cell = function (v) { var ok = /^OK|^Approved|^Active/.test(v || ''); return el('td', {}, [v ? el('span', { class: ok ? 'badge b-ok' : 'badge b-warn', text: ok ? (v.length > 40 ? v.slice(0, 40) + '...' : v) : 'Attention' }) : el('span', { class: 'muted', text: '-' }), v && !ok ? el('div', { class: 'muted', text: v }) : null]); };
@@ -1736,6 +1737,22 @@ var pageRefresh = {
       if (!view.set) { return; } var ssig = JSON.stringify(r); if (view.setSig === ssig) { return; } view.setSig = ssig; view.set.textContent = '';   // unchanged settings: keep the page
       var ap = r.apps || {}; view.set.appendChild(el('div', { class: 'kv' }, [el('b', { text: 'Version' }), el('span', { text: 'ALSecuro ' + (r.version || '') }), el('b', { text: 'Data folder' }), el('span', { text: r.dataDir }), el('b', { text: 'PowerShell' }), el('span', { text: r.pwsh })]));
       view.set.appendChild(el('div', { class: 'toolbar' }, [btn('Edit thresholds and refresh intervals (config\\app.json)', '', function () { api('POST', 'openconfig', {}).then(handle); }), btn('Quit ALSecuro', 'danger', function () { modal('Quit ALSecuro', 'Stop the local server and close the tool? Running jobs will be cancelled.', { ok: 'Quit' }).then(function (ok) { if (ok) { api('POST', 'quit', {}).then(function () { document.body.textContent = 'ALSecuro has stopped. You can close this tab.'; }); } }); })]));
+      // ALSecuro apps for GDAP customers (opt-in, off by default; direct customers always keep the Microsoft sign-in)
+      var ga = r.gdapApps || {};
+      view.set.appendChild(el('h3', { text: 'ALSecuro apps for GDAP customers (optional)' }));
+      view.set.appendChild(el('p', { class: 'muted', text: 'Off (default): GDAP customers are read and changed with Microsoft Graph Command Line Tools through your partner sign-in, like direct customers. On: GDAP customers are read with the ALSecuro read app (read permissions only) and changed with the separate ALSecuro write app, so the remembered partner sign-in cannot make changes. Direct customers are never affected. This route could not be tested against real tenants by the developer; switching it off returns to the Microsoft sign-in at the next Partner sign-in and removes nothing from customers.' }));
+      var gsw = check('Use the ALSecuro apps for GDAP customers', ga.enabled);
+      gsw.input.onchange = function () { var want = gsw.input.checked; act('gdap/ownapps', { enabled: want }).then(function (x) { if (!x || x.ok === false) { gsw.input.checked = !want; } view.setSig = ''; pageRefresh.settings(); }); };
+      view.set.appendChild(el('div', { class: 'toolbar' }, [gsw.el]));
+      if (ga.forAll) { view.set.appendChild(note('The ALSecuro apps are switched on for ALL customers in config\\app.json (entraApps.enabled) - this switch then changes nothing.')); }
+      if (ga.enabled) {
+        var gst = !ga.registered ? 'Step 1 of 3: the two ALSecuro apps are not registered in your partner tenant yet.' : ga.needsUpdate ? 'Step 1 of 3: this ALSecuro version needs more permissions - update the apps.' : !ga.partnerUsesApp ? 'Step 2 of 3: use Partner sign-in again (Customers page) so it signs in with the ALSecuro read app.' : 'Step 3 of 3: the partner sign-in uses the ALSecuro read app. Approve the write app in the customers you want to make changes in (select them on the Customers page first).';
+        view.set.appendChild(el('div', { class: 'kv' }, [el('b', { text: 'Status' }), el('span', { text: gst }), el('b', { text: 'Read app ID' }), el('span', { text: ga.assessmentAppId || '-' }), el('b', { text: 'Write app ID' }), el('span', { text: ga.enforceAppId || '-' })]));
+        view.set.appendChild(el('div', { class: 'toolbar' }, [
+          btn(ga.registered ? 'Update the ALSecuro apps' : 'Register the ALSecuro apps', ga.registered && !ga.needsUpdate ? '' : 'primary', function () { act('apps/register', {}).then(function () { view.setSig = ''; }); }),
+          btn('Enter app IDs by hand', '', function () { showAppSetup().then(function () { view.setSig = ''; pageRefresh.settings(); }); }),
+          btn('Approve the write app in selected GDAP customers', '', function () { act('gdap/consentwrite', { tenantIds: selIds() }); }, { disabled: !ga.writeReady })]));
+      }
     });
     api('GET', 'log?pos=0').then(function (r) { var b = $('#logbox'); if (b) { var atEnd = !b.textContent || b.scrollTop + b.clientHeight >= b.scrollHeight - 30, top = b.scrollTop; b.textContent = r.text; b.scrollTop = atEnd ? b.scrollHeight : top; S.logPos = r.pos; } });   // a reader scrolled up stays where they are
   }

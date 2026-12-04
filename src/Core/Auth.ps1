@@ -30,6 +30,15 @@ function Get-AsoClientId {
         default { return $script:AsoClients[$Kind] }
     }
 }
+function Get-AsoWriteClientFor([string]$TenantId, [ValidateSet('GraphWrite', 'ArmWrite')][string]$Kind = 'GraphWrite') {
+    <# The client 'Enable changes' signs in with. A GDAP customer uses the ALSecuro write app when the Settings switch 'ALSecuro apps for GDAP customers'
+       is on and the app is registered (then the remembered read sign-in - another app with read permissions only - cannot make changes).
+       Direct customers and everything else: as before (Get-AsoClientId). #>
+    try {
+        if ((Test-AsoGdapWriteApp) -and ($Kind -ne 'ArmWrite' -or (Get-AsoGdapAppsVer) -ge 4)) { $c = Get-AsoCustomer $TenantId; if ($c -and $c.Via -and [string]$c.Source -eq 'GDAP') { return (Get-AsoEnforceAppId) } }
+    } catch { }
+    Get-AsoClientId $Kind
+}
 # Write scopes are requested ONLY when the operator explicitly enables changes for a tenant.
 $script:AsoWriteScopes = @(
     'Policy.Read.All', 'Policy.ReadWrite.ConditionalAccess', 'Policy.ReadWrite.Authorization', 'Policy.ReadWrite.AuthenticationMethod', 'Policy.ReadWrite.ConsentRequest',
@@ -671,20 +680,29 @@ function Grant-AsoGdapAppConsent {
        Administrator) through GDAP in that customer.
        Re-approval like CIPP: when a newer ALSecuro version needs more permissions (the recorded permission signature differs), the app's approval in
        that customer is removed (DELETE .../applicationconsents/{appId}) and granted again with the full list. A failed POST after that DELETE is
-       recorded as 'removed' and the next run only POSTs (never DELETEs again). Every action is logged; failures are not retried in the same run. #>
-    param([Parameter(Mandatory)][string]$PartnerTenantId, $Tenants, [switch]$Interactive, [switch]$Force)
+       recorded as 'removed' and the next run only POSTs (never DELETEs again). Every action is logged; failures are not retried in the same run.
+       Rules that keep this safe (1.1.46):
+        - an approval ALSecuro has NO record of ('already exists') is never removed by itself: it is recorded as 'approved earlier, permission list not
+          verified'. Only an explicit action (-Force: the Approve button / Grant access) re-approves it with the current list.
+        - 'already exists' AFTER a removal is a failure, not an approval.
+        - Partner Center takes ONE request per app. When Microsoft refuses the full list for a reason other than access (for example a service the
+          customer does not have), shorter lists are tried: without Defender for Endpoint, then Graph + Azure, then Graph only. What was left out
+          is recorded and shown; it is tried again only on an explicit action.
+        - the write app (Enforce) is approved only with -IncludeWrite (explicit action), never at the automatic refresh. #>
+    param([Parameter(Mandatory)][string]$PartnerTenantId, $Tenants, [switch]$Interactive, [switch]$Force, [switch]$IncludeWrite, [switch]$WriteOnly)
     $st = Get-AsoAuthState; $ptid = $PartnerTenantId.ToLowerInvariant(); $sess = $st.Sessions["Graph|$ptid"]
     $sum = [ordered]@{ Approved = 0; Already = 0; Reapproved = 0; Failed = 0; Skipped = 0; Why = '' }
     $app = Get-AsoGdapAppId
     if (-not $sess -or -not $app -or [string]$sess.ClientId -ne $app) { $sum.Why = 'the partner sign-in does not use the ALSecuro app - use Partner sign-in again'; return [pscustomobject]$sum }
-    $apps = @([pscustomobject]@{ Key = 'Assessment'; Id = $app; Label = 'read app' })
+    $apps = @(); if (-not $WriteOnly) { $apps += [pscustomobject]@{ Key = 'Assessment'; Id = $app; Label = 'read app' } }
+    if ($IncludeWrite -or $WriteOnly) { if (Test-AsoEnforceAppReady) { $apps += [pscustomobject]@{ Key = 'Enforce'; Id = (Get-AsoEnforceAppId); Label = 'write app' } } elseif ($WriteOnly) { $sum.Why = 'the ALSecuro write app is not registered (or needs an update) - see Settings'; return [pscustomobject]$sum } }
     foreach ($a in $apps) { $a | Add-Member -NotePropertyName Sig -NotePropertyValue (Get-AsoGdapConsentSignature -Key $a.Key); $a | Add-Member -NotePropertyName Grants -NotePropertyValue @(Get-AsoGdapConsentGrants -Key $a.Key) }
     $done = Get-AsoGdapConsentMap
     $list = @(@($(if ($Tenants) { $Tenants } else { Get-AsoCustomers })) | Where-Object { [string]$_.Via -ieq $ptid -and [string]$_.Source -eq 'GDAP' -and (Test-AsoGdapUsable $_) })
     $work = @(); $skip = 0
     foreach ($t in $list) { foreach ($a in $apps) {
             $k = Get-AsoGdapConsentKey ([string]$t.TenantId) $a.Key; $x = $done[$k]
-            if (-not $Force -and $x -and [string]$x.sig -eq $a.Sig -and [string]$x.state -in 'approved', 'exists') { $skip++; continue }
+            if (-not $Force -and $x -and [string]$x.state -in 'approved', 'exists' -and ([string]$x.sig -eq $a.Sig -or $x.unverified)) { $skip++; continue }   # 'unverified' (approved by something else): left alone until an explicit action
             $work += [pscustomobject]@{ T = $t; A = $a; K = $k; Prev = $x }
         } }
     $sum.Skipped = $skip
@@ -699,42 +717,66 @@ function Grant-AsoGdapAppConsent {
         $base = "https://api.partnercenter.microsoft.com/v1/customers/$tid/applicationconsents"
         $body = [pscustomobject]@{ applicationId = $a.Id; applicationGrants = $a.Grants }
         $prevState = if ($w.Prev) { [string]$w.Prev.state } else { '' }
-        # re-approval needed: approved before with a different permission list (removed-but-not-re-added records POST only)
-        $reset = $prevState -in 'approved', 'exists' -and [string]$w.Prev.sig -ne $a.Sig
-        $state = ''; $why = ''
-        for ($round = 0; $round -lt 2 -and -not $state; $round++) {
-            if ($reset) {
-                try { [void](Invoke-AsoHttp -Method DELETE -Uri "$base/$($a.Id)" -Headers $hdr -MaxRetries 1 -TenantId $tid); Write-AsoLog "ALSecuro $($a.Label): approval removed in GDAP customer '$name' to approve the new permission list (Partner Center)" }
-                catch { $i = & $errInfo $_; if ($i.Code -ne 404) { $state = 'failed'; $why = "Re-approval not started (removing the old approval failed): $(& $refusal $i)"; break } }
+        # re-approval (remove + grant again) only with a record of OURS: approved before with a different permission list, or - on an explicit action -
+        # an approval we could not verify / one that left services out. A 'removed' record only POSTs.
+        $prevLeft = @(); if ($w.Prev -and $w.Prev.PSObject.Properties['left']) { $prevLeft = @($w.Prev.left | Where-Object { $_ }) }
+        $reset = $prevState -in 'approved', 'exists' -and (([string]$w.Prev.sig -ne $a.Sig -and -not $w.Prev.unverified) -or ($Force -and ($w.Prev.unverified -or $prevLeft.Count)))
+        $state = ''; $why = ''; $left = @(); $unverified = $false
+        if ($reset) {
+            try { [void](Invoke-AsoHttp -Method DELETE -Uri "$base/$($a.Id)" -Headers $hdr -MaxRetries 1 -TenantId $tid); Write-AsoLog "ALSecuro $($a.Label): approval removed in GDAP customer '$name' to approve the new permission list (Partner Center)" }
+            catch { $i = & $errInfo $_; if ($i.Code -ne 404) { $state = 'failed'; $why = "Re-approval not started (removing the old approval failed): $(& $refusal $i)" } }
+        }
+        if (-not $state) {
+            # the ladder: full list first, then shorter ones - only after a refusal that is neither 'already exists' nor an access / transport problem
+            $steps = @(Get-AsoGdapConsentLadder $a.Grants); $i = $null
+            foreach ($step in $steps) {
+                try {
+                    [void](Invoke-AsoHttp -Method POST -Uri $base -Headers $hdr -Body ([pscustomobject]@{ applicationId = $a.Id; applicationGrants = @($step.Grants) }) -MaxRetries 1 -TenantId $tid)
+                    $state = 'approved'; $left = @($step.Left); $i = $null; break
+                } catch { $i = & $errInfo $_; if ($i.Exists -or $i.Code -in 401, 403 -or $i.Code -lt 400 -or $i.Code -ge 500) { break } }
             }
-            try {
-                [void](Invoke-AsoHttp -Method POST -Uri $base -Headers $hdr -Body $body -MaxRetries 1 -TenantId $tid)
-                $state = 'approved'; if ($reset -or $prevState -eq 'removed') { $sum.Reapproved++ } else { $sum.Approved++ }
-                Write-AsoLog "ALSecuro $($a.Label) approved in GDAP customer '$name' through Partner Center$(if ($reset) { ' (new permission list)' })"
-            } catch {
-                $i = & $errInfo $_
-                if ($i.Exists -and -not $reset -and $round -eq 0) {
-                    # approved earlier by something else (or an older version) - we cannot see its permission list: approve again with the full list (once)
-                    if ([string]$w.Prev.sig -eq $a.Sig -and $prevState -ne 'removed') { $state = 'exists'; $sum.Already++; break }
-                    $reset = $true; continue
-                }
-                if ($i.Exists) { $state = 'exists'; $sum.Already++; break }
-                $state = if ($reset) { 'removed' } else { 'failed' }
-                $why = if ($reset) { "Approval removed - re-approval failed: $(& $refusal $i) It is approved again on the next GDAP refresh, or use Grant access." } else { & $refusal $i }
+            if ($state -eq 'approved') {
+                if ($reset -or $prevState -eq 'removed') { $sum.Reapproved++ } else { $sum.Approved++ }
+                if ($left.Count) { $why = "Approved without: $($left -join ', ') (Microsoft refused the full list for this customer). Use Approve again when the customer has the service." }
+                Write-AsoLog "ALSecuro $($a.Label) approved in GDAP customer '$name' through Partner Center$(if ($reset) { ' (new permission list)' })$(if ($left.Count) { ' - WITHOUT ' + ($left -join ', ') })"
             }
+            elseif ($i -and $i.Exists -and $reset) { $state = 'failed'; $why = 'Microsoft still reports the old approval after it was removed, so the new permission list was not approved. Try Approve again in a few minutes.' }
+            elseif ($i -and $i.Exists) {
+                # approved earlier - by this record (same list) or by something we have no record of: never removed here
+                $state = 'exists'; $sum.Already++; $unverified = -not ($w.Prev -and [string]$w.Prev.sig -eq $a.Sig -and $prevState -in 'approved', 'exists' -and -not $w.Prev.unverified)
+                if ($unverified) { $why = 'Approved earlier (not by this ALSecuro) - its permission list is not verified. Use Approve to grant the current list.' }
+            }
+            else { $state = if ($reset) { 'removed' } else { 'failed' }; $why = if ($reset) { "Approval removed - re-approval failed: $(& $refusal $i) Use Approve again, or Grant access." } else { & $refusal $i } }
         }
         if ($state -in 'failed', 'removed') { $sum.Failed++; Write-AsoLog "ALSecuro $($a.Label) approval in GDAP customer '$name' failed: $why" 'WARN' }
         elseif ($a.Key -eq 'Assessment') { $st.NeedsConsent.Remove($tid) }
         # a record keeps the signature it was APPROVED with: a failed / removed one keeps the old one so the next run knows what to do
         $sig = if ($state -in 'approved', 'exists') { $a.Sig } elseif ($w.Prev) { [string]$w.Prev.sig } else { '' }
-        $res[$w.K] = [pscustomobject]@{ state = $state; why = $why; utc = $now; sig = $sig; app = $a.Key }
+        $res[$w.K] = [pscustomobject]@{ state = $state; why = $why; utc = $now; sig = $sig; app = $a.Key; left = @($left); unverified = [bool]$unverified }
     }
     if ($res.Count) { Set-AsoGdapConsentResults $res }
     [pscustomobject]$sum
 }
+function Get-AsoGdapConsentLadder($Grants) {
+    <# The permission lists to try for one app in one customer, longest first: full; without Defender for Endpoint; Graph + Azure; Graph only. Each step
+       says what it leaves out (by name). Steps that equal an earlier one are dropped. #>
+    $names = @{ $script:AsoMdeAppId = 'Defender for Endpoint'; $script:AsoExoAppId = 'Exchange / Purview'; $script:AsoArmAppId = 'Azure' }
+    $all = @($Grants); $out = @(); $seen = @{}
+    foreach ($keep in @(@($script:AsoGraphAppId, $script:AsoArmAppId, $script:AsoExoAppId, $script:AsoMdeAppId), @($script:AsoGraphAppId, $script:AsoArmAppId, $script:AsoExoAppId), @($script:AsoGraphAppId, $script:AsoArmAppId), @($script:AsoGraphAppId))) {
+        $g = @($all | Where-Object { [string]$_.enterpriseApplicationId -in $keep }); $k = (@($g | ForEach-Object { [string]$_.enterpriseApplicationId }) -join ',')
+        if (-not $g.Count -or $seen[$k]) { continue }; $seen[$k] = $true
+        $out += [pscustomobject]@{ Grants = $g; Left = @($all | Where-Object { [string]$_.enterpriseApplicationId -notin $keep } | ForEach-Object { $n = $names[[string]$_.enterpriseApplicationId]; if ($n) { $n } else { [string]$_.enterpriseApplicationId } }) }
+    }
+    $out
+}
+function Test-AsoGdapWriteApproved($Tenant) {
+    <# $true when the ALSecuro write app is recorded as approved in this GDAP customer (Partner Center) #>
+    $x = (Get-AsoGdapConsentMap)[(Get-AsoGdapConsentKey ([string]$Tenant.TenantId) 'Enforce')]
+    [bool]($x -and [string]$x.state -in 'approved', 'exists')
+}
 function Format-AsoGdapConsentState($Cs) {
     if (-not $Cs) { return 'not approved by ALSecuro yet' }
-    switch ([string]$Cs.state) { 'approved' { 'approved (Partner Center)' } 'exists' { 'approved earlier' } 'removed' { "approval removed - re-approval failed: $([string]$Cs.why)" } default { "not approved: $([string]$Cs.why)" } }
+    switch ([string]$Cs.state) { 'approved' { 'approved (Partner Center)' + $(if (@($Cs.left | Where-Object { $_ }).Count) { ' without ' + (@($Cs.left) -join ', ') } else { '' }) } 'exists' { 'approved earlier' + $(if ($Cs.unverified) { ' (permission list not verified)' } else { '' }) } 'removed' { "approval removed - re-approval failed: $([string]$Cs.why)" } default { "not approved: $([string]$Cs.why)" } }
 }
 function Format-AsoGdapConsentSummary($R) {
     if (-not $R) { return '' }
@@ -931,14 +973,15 @@ function Connect-AsoTenantWrite {
     # Write permissions ACCUMULATE: a new sign-in asks for what is needed now plus what this session already has, so later steps never ask again.
     $have = @(); try { $have = @(Get-AsoGrantedScopes -Tenant ([pscustomobject]@{ TenantId = $TenantId; DisplayName = $TenantId; Via = '' }) -Resource graphwrite | Where-Object { $_ -and $_ -ne '*' -and $_ -like '*.*' }) } catch { }
     $want = if ($Scopes.Count) { @($Scopes | Select-Object -Unique) } else { @($script:AsoWriteScopes) }   # only what is needed now: earlier permissions stay consented and come back with the next token (.default)
-    $scopes = Get-AsoGraphScopeList 'GraphWrite'; if (-not $scopes) { $scopes = $want | ForEach-Object { "https://graph.microsoft.com/$_" } }
+    $wcid = Get-AsoWriteClientFor $TenantId 'GraphWrite'; $ownGdap = ($wcid -ne (Get-AsoClientId 'GraphWrite'))
+    $scopes = if ($ownGdap) { @('https://graph.microsoft.com/.default') } else { Get-AsoGraphScopeList 'GraphWrite' }; if (-not $scopes) { $scopes = $want | ForEach-Object { "https://graph.microsoft.com/$_" } }
     $haveL = @($have | ForEach-Object { $_.ToLowerInvariant() }); $new = @($want | Where-Object { $_.ToLowerInvariant() -notin $haveL })
     # silent sign-in only when no NEW permission is needed; new permissions need the Microsoft consent screen
     $prompt = if ($LoginHint -and -not $new.Count) { '' } else { 'select_account' }
     Write-AsoLog "WRITE sign-in for ${TenantId}: asking for $($want -join ', ') (new: $(if ($new.Count) { $new -join ', ' } else { 'none' }); prompt: $(if ($prompt) { $prompt } else { 'silent' }))" 'INFO'
-    try { $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'GraphWrite') -Scopes $scopes -Authority $TenantId -LoginHint $LoginHint -Prompt $prompt -StepTitle 'Permission to make changes approved' -StepText 'You can close this tab and go back to ALSecuro: the deployment continues there.' }
+    try { $tok = Invoke-AsoBrowserSignIn -ClientId $wcid -Scopes $scopes -Authority $TenantId -LoginHint $LoginHint -Prompt $prompt -StepTitle 'Permission to make changes approved' -StepText 'You can close this tab and go back to ALSecuro: the deployment continues there.' }
     catch {
-        if ($prompt -eq '' -and [string]$_.Exception.Message -match '^InteractionRequired') { Write-AsoLog 'Silent write sign-in was refused - asking again with the Microsoft screen' 'INFO'; $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'GraphWrite') -Scopes $scopes -Authority $TenantId -LoginHint $LoginHint -Prompt 'select_account' -StepTitle 'Permission to make changes approved' -StepText 'You can close this tab and go back to ALSecuro: the deployment continues there.' }
+        if ($prompt -eq '' -and [string]$_.Exception.Message -match '^InteractionRequired') { Write-AsoLog 'Silent write sign-in was refused - asking again with the Microsoft screen' 'INFO'; $tok = Invoke-AsoBrowserSignIn -ClientId $wcid -Scopes $scopes -Authority $TenantId -LoginHint $LoginHint -Prompt 'select_account' -StepTitle 'Permission to make changes approved' -StepText 'You can close this tab and go back to ALSecuro: the deployment continues there.' }
         else { throw }
     }
     $id = ConvertFrom-AsoJwt $tok.id_token
@@ -1473,13 +1516,15 @@ function Grant-AsoMdeConsent {
     param([Parameter(Mandatory)]$Tenant, [ValidateSet('Read', 'Write', 'Both')][string]$Mode = 'Both', [switch]$InTab)
     $state = Get-AsoAuthState; $tid = ([string]$Tenant.TenantId).ToLowerInvariant(); $who = [string]$Tenant.SignedInAs
     $done = 'Go back to ALSecuro - it continues by itself.'
+    # the consent goes to the client that will read / change: for a GDAP customer the ALSecuro apps when they are in use, otherwise the Microsoft client
+    $mdeRead = if ($Tenant.Via -and [string]$Tenant.Source -eq 'GDAP' -and (Test-AsoGdapAppReady)) { Get-AsoGdapAppId } else { Get-AsoClientId 'Graph' }
     try {
         if ($Mode -in 'Read', 'Both') {
-            $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Graph') -Scopes @($script:AsoMdeConsentScope) -Authority $tid -LoginHint $who -Prompt 'consent' -HoldTab -UseTab:$InTab -StepTitle $(if ($Mode -eq 'Both') { 'Step 1 of 2 done' } else { 'Defender for Endpoint approved for reading' }) -StepText $(if ($Mode -eq 'Both') { 'Defender for Endpoint approved for reading. Continue with step 2 (making changes) in this tab.' } else { $done })
+            $tok = Invoke-AsoBrowserSignIn -ClientId $mdeRead -Scopes @($script:AsoMdeConsentScope) -Authority $tid -LoginHint $who -Prompt 'consent' -HoldTab -UseTab:$InTab -StepTitle $(if ($Mode -eq 'Both') { 'Step 1 of 2 done' } else { 'Defender for Endpoint approved for reading' }) -StepText $(if ($Mode -eq 'Both') { 'Defender for Endpoint approved for reading. Continue with step 2 (making changes) in this tab.' } else { $done })
             $id = ConvertFrom-AsoJwt $tok.id_token; if ($id.preferred_username) { $who = [string]$id.preferred_username }
         }
         if ($Mode -in 'Write', 'Both') {
-            [void](Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'GraphWrite') -Scopes @($script:AsoMdeConsentScope) -Authority $tid -LoginHint $who -Prompt 'consent' -UseTab:($Mode -eq 'Both') -HoldTab:($Mode -eq 'Write'))
+            [void](Invoke-AsoBrowserSignIn -ClientId (Get-AsoWriteClientFor $tid 'GraphWrite') -Scopes @($script:AsoMdeConsentScope) -Authority $tid -LoginHint $who -Prompt 'consent' -UseTab:($Mode -eq 'Both') -HoldTab:($Mode -eq 'Write'))
         }
         if (-not $InTab) { Close-AsoBrowserTab -Title $(if ($Mode -eq 'Write') { 'Defender for Endpoint approved for changes' } else { 'Defender for Endpoint approved' }) -Text $done }
     } catch { if (-not $InTab) { Close-AsoBrowserTab -Title 'Defender for Endpoint was not approved' -Text 'Go back to ALSecuro. Nothing was changed.' }; throw }
@@ -1494,7 +1539,7 @@ function Connect-AsoAzureWrite {
     # Azure Resource Manager sign-in with the ALSecuro by ALSO Group Enforce/Delete app - only for Azure remediation / rollback (changes Azure resources).
     param([Parameter(Mandatory)][string]$TenantId, [string]$LoginHint = '')
     $state = Get-AsoAuthState; $tid = $TenantId.ToLowerInvariant()
-    $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'ArmWrite') -Scopes @('https://management.azure.com/user_impersonation') -Authority $TenantId -LoginHint $LoginHint -Prompt $(if ($LoginHint) { '' } else { 'select_account' })
+    $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoWriteClientFor $TenantId 'ArmWrite') -Scopes @('https://management.azure.com/user_impersonation') -Authority $TenantId -LoginHint $LoginHint -Prompt $(if ($LoginHint) { '' } else { 'select_account' })
     $id = ConvertFrom-AsoJwt $tok.id_token
     $state.NeedsReauth.Remove("ArmWrite|$tid")
     $state.Sessions["ArmWrite|$tid"] = @{ RefreshToken = $tok.refresh_token; ClientId = [string]$tok.client_id; Account = [string]$id.preferred_username; HomeTenantId = [string]$id.tid }

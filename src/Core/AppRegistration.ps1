@@ -30,6 +30,7 @@ function Get-AsoAppScopeSignature {
 }
 
 function Test-AsoOwnAppsEnabled { $e = (Get-AsoConfig).entraApps; [bool]($e -and $e.enabled -eq $true) }   # own Entra apps are OFF by default: ALSecuro signs in with the Microsoft Graph Command Line Tools client
+function Test-AsoGdapOwnApps { [bool](Get-AsoLocalSetting 'gdapOwnApps' $false) }   # Settings switch (off by default): GDAP customers - and ONLY they - use the ALSecuro apps; direct customers keep Microsoft Graph Command Line Tools
 function Get-AsoAppId([string]$Key) {
     if (-not (Test-AsoOwnAppsEnabled)) { return '' }
     # this PC's own registration first, otherwise the IDs shipped in config/app.json (registered once by the publisher)
@@ -41,10 +42,21 @@ function Get-AsoAppId([string]$Key) {
 function Get-AsoGdapAppId {
     <# The ALSecuro read app for GDAP - ONLY when the own apps are switched on (entraApps.enabled). Otherwise GDAP signs in with Microsoft Graph
        Command Line Tools like direct customers (the operator's choice), and nothing ALSecuro-specific is approved in customer tenants. #>
-    if (-not (Test-AsoOwnAppsEnabled)) { return '' }
+    if (-not (Test-AsoOwnAppsEnabled) -and -not (Test-AsoGdapOwnApps)) { return '' }
     $l = [string](Get-AsoLocalSetting 'assessmentAppId' ''); if ($l) { return $l }
     $e = (Get-AsoConfig).entraApps; if ($e -and $e.PSObject.Properties['assessmentAppId']) { return [string]$e.assessmentAppId }
     ''
+}
+function Test-AsoGdapWriteApp { (Test-AsoGdapOwnApps) -and (Test-AsoEnforceAppReady) }   # GDAP changes go through the ALSecuro write app (so the remembered read sign-in cannot make changes)
+function Get-AsoGdapAppsView {
+    <# For the Settings page: the 'ALSecuro apps for GDAP customers' switch and what is still missing. No secrets (the apps are public clients without one). #>
+    $a = [string](Get-AsoLocalSetting 'assessmentAppId' ''); $w = [string](Get-AsoLocalSetting 'enforceAppId' ''); $local = [bool]$a
+    $e = (Get-AsoConfig).entraApps; if (-not $a -and $e -and $e.assessmentAppId) { $a = [string]$e.assessmentAppId }; if (-not $w -and $e -and $e.enforceAppId) { $w = [string]$e.enforceAppId }
+    $on = Test-AsoGdapOwnApps; $ready = [bool]($on -and (Test-AsoGdapAppReady))
+    $uses = $false; try { if ($ready) { $st = Get-AsoAuthState; $uses = @($st.Sessions.Keys | Where-Object { $_ -like 'Graph|*' -and [string]$st.Sessions[$_].ClientId -eq $a }).Count -gt 0 } } catch { }
+    [pscustomobject]@{ enabled = $on; forAll = (Test-AsoOwnAppsEnabled); registered = [bool]($a -and $w); assessmentAppId = $a; enforceAppId = $w
+        needsUpdate = [bool]($a -and $w -and $local -and ((Get-AsoGdapAppsVer) -lt $script:AsoAppsVersion -or [string](Get-AsoLocalSetting 'appsScopeSig' '') -ne (Get-AsoAppScopeSignature)))
+        ready = $ready; writeReady = [bool]($on -and (Test-AsoEnforceAppReady)); partnerUsesApp = $uses }
 }
 function Get-AsoEnforceAppId {
     # the ALSecuro WRITE app ('Enforce/Delete'): this PC's registration, otherwise the shipped one - also when entraApps.enabled is off (like the read app)
@@ -155,7 +167,7 @@ function Register-AsoApps {
     $r
 }
 
-function Reset-AsoApps { Set-AsoLocalSetting 'assessmentAppId' ''; Set-AsoLocalSetting 'enforceAppId' ''; Set-AsoLocalSetting 'appsVersion' 0; Disconnect-AsoAll }
+function Reset-AsoApps { foreach ($k in 'assessmentAppId', 'enforceAppId', 'appsScopeSig', 'appsMdeScopeA', 'appsMdeScopeE') { Set-AsoLocalSetting $k '' }; Set-AsoLocalSetting 'appsVersion' 0; Set-AsoLocalSetting 'gdapOwnApps' $false; Disconnect-AsoAll }   # nothing of the old apps stays behind (permission signature, Defender scopes, GDAP switch)
 
 function Get-AsoConsentLinks([string]$TenantId) {
     $st = Get-AsoAppStatus; if (-not $st.Registered) { return @() }
@@ -182,6 +194,14 @@ function Set-AsoAppIds {
     param([Parameter(Mandatory)][string]$AssessmentAppId, [Parameter(Mandatory)][string]$EnforceAppId)
     foreach ($x in $AssessmentAppId, $EnforceAppId) { if ($x -notmatch '^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$') { throw "'$x' is not an Application (client) ID (a GUID)." } }
     Set-AsoLocalSetting 'assessmentAppId' $AssessmentAppId.ToLowerInvariant(); Set-AsoLocalSetting 'enforceAppId' $EnforceAppId.ToLowerInvariant(); Set-AsoLocalSetting 'appsVersion' $script:AsoAppsVersion
+    # apps created by hand from the manifest ALSecuro shows carry the current permission list (the Defender for Endpoint scope is not part of that manifest)
+    Set-AsoLocalSetting 'appsScopeSig' (Get-AsoAppScopeSignature); Set-AsoLocalSetting 'appsMdeScopeA' ''; Set-AsoLocalSetting 'appsMdeScopeE' ''
     Save-AsoAppConfig -AssessmentAppId $AssessmentAppId.ToLowerInvariant() -EnforceAppId $EnforceAppId.ToLowerInvariant() -TenantId '' -Version $script:AsoAppsVersion
-    Disconnect-AsoAll
+    if (Test-AsoOwnAppsEnabled) { Disconnect-AsoAll }
+    else {
+        # the apps are used for GDAP only: direct customers stay signed in; only the partner sign-ins have to be made again with the new app
+        $st = Get-AsoAuthState; $via = @(Get-AsoCustomers | Where-Object { $_.Via } | ForEach-Object { ([string]$_.Via).ToLowerInvariant() } | Select-Object -Unique); $n = 0
+        foreach ($k in @($st.Sessions.Keys)) { $t = ($k -split '\|', 2)[1]; if ($t -in $via -and $k -notlike 'GraphWrite|*' -and $k -notlike 'ArmWrite|*') { $direct = Get-AsoCustomer $t; if (-not $direct -or [string]$direct.Source -ne 'Direct') { $st.Sessions.Remove($k); $n++ } } }
+        if ($n) { $st.Tokens.Clear(); Save-AsoTokenCache; Write-AsoLog "ALSecuro app IDs saved - $n partner sign-in(s) cleared (use Partner sign-in again)" }
+    }
 }

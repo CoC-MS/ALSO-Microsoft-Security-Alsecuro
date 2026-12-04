@@ -1681,8 +1681,8 @@ $g1Map = Get-AsoGdapConsentMap
 $g1Body = $script:g1Posts[0].b; $g1Graph = @($g1Body.applicationGrants | Where-Object { $_.enterpriseApplicationId -eq '00000003-0000-0000-c000-000000000000' })[0]
 $g1Write = @(Get-AsoAllWriteScopes | ForEach-Object { ([string]$_) -replace '^https://graph\.microsoft\.com/', '' }) | Where-Object { $_ -notin @(Get-AsoAllReadScopes -IncludeRefused) }
 $g1WriteIn = @(([string]$g1Graph.scope).Split(',') | Where-Object { $_ -in $g1Write })
-# B answers 'already exists' without a record of ours: like CIPP it is re-approved once with the full list (DELETE, POST) - 4 POSTs, 1 DELETE
-$g1Ok = $g1Ok -and $g1C1.Approved -eq 1 -and $g1C1.Already -eq 1 -and $g1C1.Failed -eq 1 -and $script:g1Posts.Count -eq 4 -and @($script:g1Dels).Count -eq 1 -and $script:g1Dels[0] -like "*$g1B/applicationconsents/alsecuro-app-1" -and $g1Body.applicationId -eq 'alsecuro-app-1' -and $g1Graph.scope -match 'Directory\.Read\.All' -and -not $g1WriteIn.Count `
+# B answers 'already exists' without a record of ours: since 1.1.46 it is recorded as approved earlier (not verified) and NEVER removed by itself - 3 POSTs, no DELETE
+$g1Ok = $g1Ok -and $g1C1.Approved -eq 1 -and $g1C1.Already -eq 1 -and $g1C1.Failed -eq 1 -and $script:g1Posts.Count -eq 3 -and @($script:g1Dels).Count -eq 0 -and $g1Map[$g1B].unverified -eq $true -and $g1Body.applicationId -eq 'alsecuro-app-1' -and $g1Graph.scope -match 'Directory\.Read\.All' -and -not $g1WriteIn.Count `
     -and $script:g1PcScope -like 'https://api.partnercenter.microsoft.com/user_impersonation*' -and $g1Map[$g1A].state -eq 'approved' -and $g1Map[$g1B].state -eq 'exists' -and $g1Map[$g1E].state -eq 'failed' -and $g1Map[$g1E].why -match 'AdminAgents' -and -not $g1Map.ContainsKey($g1D) -and -not $g1Map.ContainsKey($g1C) -and -not $g1St.NeedsConsent.ContainsKey($g1A)
 $script:g1Posts = @(); $script:g1Fail403 = 'none'
 $g1C2 = Grant-AsoGdapAppConsent -PartnerTenantId $g1P
@@ -2333,4 +2333,88 @@ $c5Pv = $c5Pv -and ($c5ConG -notmatch 'UserPrincipalName') -and ($c5ConG -match 
 $c5Txt = ($c5Js -match 'GDAP end date passed') -and ($c5Api -match 'ALSecuro registers no app of its own in customer tenants') -and ($c5Api -match "Test-AsoGdapStale")
 Write-Host ("1.1.45: GDAP end date / auto-extend / stale={0}; group + assignment helpers={1}; which role knowledge wins={2}; Azure sign-in renewal file (written, read, kept on failure, no token in logs)={3}; Purview fallback rules + no interactive sign-in for GDAP={4}; texts={5}" -f $c5End, $c5Helpers, $c5Roles, $c5Az, $c5Pv, $c5Txt)
 if (-not ($c5End -and $c5Helpers -and $c5Roles -and $c5Az -and $c5Pv -and $c5Txt)) { Write-Host "  1.1.45 check FAILED: txt=[$(Get-AsoGdapText $c5No)] r1=$($c5R1.Ids -join ',') r2=$(@($c5R2.Ids).Count) r3=$($c5R3.Error) | i=$(@($c5I1.Granted).Count),$(@($c5I2.Granted).Count),$(@($c5I3.Granted).Count),$(@($c5I4.Granted).Count),$(@($c5I5.Granted).Count),$(@($c5I6.Granted).Count) | rf=$($c5Rf.Count) none=[$c5None] gone=[$c5Gone] first=$c5First after=$c5After g=$c5AfterG w=$c5WTok upd=$(@($c5Upd).Count) upd2=$(@($c5Upd2).Count) kept=$c5Kept bad=$c5BadKept log=$($c5LogAll -match 'could not be renewed')" -ForegroundColor Red; $fail++ }
+# ---- 1.1.46: ALSecuro apps for GDAP customers (opt-in switch), write app only on an explicit action, safe re-approval, permission ladder, write sign-in gate ----
+$c6Keys = 'assessmentAppId', 'enforceAppId', 'appsVersion', 'appsScopeSig', 'appsMdeScopeA', 'appsMdeScopeE', 'gdapOwnApps'; $c6Set = @{}; foreach ($k in $c6Keys) { $c6Set[$k] = Get-AsoLocalSetting $k $null }
+$c6Save = @{}; foreach ($f in 'Get-AsoPartnerCenterToken', 'Save-AsoAppConfig', 'Save-AsoTokenCache', 'Clear-AsoTokenCache') { $c6Save[$f] = (Get-Item "function:$f" -ErrorAction SilentlyContinue).ScriptBlock }
+function global:Get-AsoPartnerCenterToken { param($PartnerTenantId, [switch]$Interactive) 'pc-token' }
+function global:Save-AsoAppConfig { }
+function global:Save-AsoTokenCache { }
+function global:Clear-AsoTokenCache { }
+Remove-Item -LiteralPath (Join-Path (Get-AsoDataDir) 'app.override.json') -Force -ErrorAction SilentlyContinue   # own apps for ALL customers off (the shipped default)
+$c6P = 'c6000000-0000-4000-8000-0000000000aa'; $c6X = 'c6000000-0000-4000-8000-000000000001'; $c6Y = 'c6000000-0000-4000-8000-000000000002'; $c6Z = 'c6000000-0000-4000-8000-000000000003'; $c6W = 'c6000000-0000-4000-8000-000000000004'; $c6D = 'c6000000-0000-4000-8000-000000000005'; $c6Gone = 'c6000000-0000-4000-8000-000000000006'
+$c6Fut = [datetime]::UtcNow.AddDays(100).ToString('o')
+foreach ($x in @(@($c6X, 'C6 X'), @($c6Y, 'C6 Y'), @($c6Z, 'C6 Z'), @($c6W, 'C6 W'))) { [void](Set-AsoCustomer -TenantId $x[0] -DisplayName $x[1] -Source GDAP -Via $c6P -GdapStatus 'active' -GdapEnds $c6Fut) }
+[void](Set-AsoCustomer -TenantId $c6Gone -DisplayName 'C6 Ended' -Source GDAP -Via $c6P -GdapStatus 'terminated'); [void](Set-AsoCustomer -TenantId $c6D -DisplayName 'C6 Direct' -Source Direct)
+Set-AsoLocalSetting 'assessmentAppId' 'c6-read-app'; Set-AsoLocalSetting 'enforceAppId' 'c6-write-app'; Set-AsoLocalSetting 'appsVersion' $script:AsoAppsVersion; Set-AsoLocalSetting 'appsScopeSig' (Get-AsoAppScopeSignature); Set-AsoLocalSetting 'appsMdeScopeA' 'Ti.Read'; Set-AsoLocalSetting 'appsMdeScopeE' 'Ti.ReadWrite'
+$c6Cmd = '14d82eec-204b-4c2f-b7e8-296a70dab67e'; $c6Az = '1950a258-227b-4e31-a9cf-717495945fc2'
+# switch off (default): nothing uses the apps
+Set-AsoLocalSetting 'gdapOwnApps' $false
+$c6Off = ((Get-AsoGdapAppId) -eq '') -and (-not (Test-AsoGdapAppReady)) -and (-not (Test-AsoGdapWriteApp)) -and ((Get-AsoWriteClientFor $c6X 'GraphWrite') -eq $c6Cmd) -and ((Get-AsoWriteClientFor $c6X 'ArmWrite') -eq $c6Az) -and ((Get-AsoClientId 'Graph') -eq $c6Cmd) -and (-not (Get-AsoGdapAppsView).enabled)
+# switch on: GDAP customers only; direct customers keep the Microsoft clients
+$c6R1 = Invoke-AsoApi -Method 'POST' -Path 'gdap/ownapps' -Body ([pscustomobject]@{ enabled = $true }) -Query @{}
+$c6R2 = Invoke-AsoApi -Method 'POST' -Path 'gdap/ownapps' -Body ([pscustomobject]@{ enabled = $true; confirmed = $true }) -Query @{}
+$c6V = Get-AsoGdapAppsView
+$c6On = ($c6R1.needsConfirm -eq $true) -and ($c6R2.ok -eq $true) -and ($c6R2.message -match 'Partner sign-in again') -and $c6V.enabled -and $c6V.registered -and $c6V.ready -and $c6V.writeReady -and (-not $c6V.partnerUsesApp) -and
+    ((Get-AsoGdapAppId) -eq 'c6-read-app') -and (Test-AsoGdapAppReady) -and ((Get-AsoAppId 'Assessment') -eq '') -and ((Get-AsoClientId 'Graph') -eq $c6Cmd) -and ((Get-AsoClientId 'GraphWrite') -eq $c6Cmd) -and
+    ((Get-AsoWriteClientFor $c6X 'GraphWrite') -eq 'c6-write-app') -and ((Get-AsoWriteClientFor $c6X 'ArmWrite') -eq 'c6-write-app') -and ((Get-AsoWriteClientFor $c6D 'GraphWrite') -eq $c6Cmd) -and ((Get-AsoWriteClientFor $c6D 'ArmWrite') -eq $c6Az) -and ((Get-AsoWriteClientFor 'c6000000-0000-4000-8000-0000000000ff' 'GraphWrite') -eq $c6Cmd)
+# the ladder
+$c6L = @(Get-AsoGdapConsentLadder @(Get-AsoGdapConsentGrants -Key Assessment)); $c6L2 = @(Get-AsoGdapConsentLadder @(@(Get-AsoGdapConsentGrants -Key Assessment) | Where-Object { $_.enterpriseApplicationId -ne $script:AsoMdeAppId }))
+$c6Lad = ($c6L.Count -eq 4) -and (@($c6L[0].Left).Count -eq 0) -and ((@($c6L[1].Left) -join ',') -eq 'Defender for Endpoint') -and (@($c6L[2].Grants).Count -eq 2) -and (@($c6L[3].Grants).Count -eq 1) -and ($c6L[3].Grants[0].enterpriseApplicationId -eq $script:AsoGraphAppId) -and ((@($c6L[3].Left) -join ',') -match 'Azure') -and ($c6L2.Count -eq 3)
+# Partner Center stand-in: Y and W already hold an approval; Z refuses any list with Defender for Endpoint (HTTP 400)
+$c6H = $script:AsoHttpHandler; $global:c6Posts = New-Object System.Collections.Generic.List[object]; $global:c6Dels = New-Object System.Collections.Generic.List[string]; $global:c6Has = @{ $c6Y = $true; $c6W = $true }; $global:c6Ids = @{ Y = $c6Y; Z = $c6Z; W = $c6W }; $global:c6Mde = $script:AsoMdeAppId
+$script:AsoHttpHandler = {
+    param($m, $u, $b)
+    if ($u -notmatch 'api\.partnercenter\.microsoft\.com/v1/customers/([0-9a-f\-]{36})/applicationconsents') { throw "unexpected $m $u" }
+    $t = $Matches[1]
+    if ($m -eq 'DELETE') { $global:c6Dels.Add($u); if ($t -ne $global:c6Ids.W) { $global:c6Has[$t] = $false }; return $null }   # W: Microsoft keeps reporting the old approval
+    $global:c6Posts.Add([pscustomobject]@{ t = $t; app = [string]$b.applicationId; n = @($b.applicationGrants).Count })
+    if ($global:c6Has[$t]) { $e = New-Object System.Exception('HTTP 409 Permission entry already exists'); $e.Data['StatusCode'] = 409; throw $e }
+    if ($t -eq $global:c6Ids.Z -and @($b.applicationGrants | Where-Object { $_.enterpriseApplicationId -eq $global:c6Mde }).Count) { $e = New-Object System.Exception('HTTP 400 The resource service principal was not found'); $e.Data['StatusCode'] = 400; throw $e }
+    [pscustomobject]@{ applicationId = [string]$b.applicationId }
+}
+$c6St = Get-AsoAuthState; $c6SessOld = $c6St.Sessions["Graph|$c6P"]; $c6St.Sessions["Graph|$c6P"] = @{ RefreshToken = 'c6-rt'; ClientId = 'c6-read-app'; Account = 'p@partner.example'; HomeTenantId = $c6P }
+$c6St.Sessions["Graph|$c6D"] = @{ RefreshToken = 'c6-direct'; ClientId = $c6Cmd; Account = 'a@direct.example'; HomeTenantId = $c6D }
+Set-AsoGdapConsentResults @{ $c6W = [pscustomobject]@{ state = 'approved'; why = ''; utc = 'x'; sig = 'c6-read-app|old-list'; app = 'Assessment' } }
+$c6Mine = @($c6X, $c6Y, $c6Z, $c6W | ForEach-Object { Get-AsoCustomer $_ })
+$c6G1 = Grant-AsoGdapAppConsent -PartnerTenantId $c6P -Tenants $c6Mine; $c6M = Get-AsoGdapConsentMap
+$c6Run1 = ($c6G1.Approved -eq 2) -and ($c6G1.Already -eq 1) -and ($c6G1.Failed -eq 1) -and (@($global:c6Posts | Where-Object { $_.app -ne 'c6-read-app' }).Count -eq 0) -and
+    ($c6M[$c6X].state -eq 'approved' -and @($c6M[$c6X].left).Count -eq 0) -and ($c6M[$c6Y].state -eq 'exists' -and $c6M[$c6Y].unverified -eq $true -and $c6M[$c6Y].why -match 'not verified') -and
+    ($c6M[$c6Z].state -eq 'approved' -and (@($c6M[$c6Z].left) -join ',') -eq 'Defender for Endpoint' -and @($global:c6Posts | Where-Object { $_.t -eq $c6Z }).Count -eq 2) -and
+    ($c6M[$c6W].state -eq 'failed' -and $c6M[$c6W].why -match 'still reports the old approval') -and ($global:c6Dels.Count -eq 1 -and $global:c6Dels[0] -like "*$c6W*") -and (-not $c6M.ContainsKey("$c6X|enforce"))
+# the automatic run leaves the unverified and the partly approved ones alone
+$global:c6Posts.Clear(); $global:c6Dels.Clear(); $c6G2 = Grant-AsoGdapAppConsent -PartnerTenantId $c6P -Tenants @($c6X, $c6Y, $c6Z | ForEach-Object { Get-AsoCustomer $_ })
+$c6Run2 = ($c6G2.Skipped -eq 3) -and ($global:c6Posts.Count -eq 0) -and ($global:c6Dels.Count -eq 0)
+# explicit action on Y: now it is re-approved with the current list (one DELETE, one POST)
+$c6G3 = Grant-AsoGdapAppConsent -PartnerTenantId $c6P -Tenants @(Get-AsoCustomer $c6Y) -Force; $c6M = Get-AsoGdapConsentMap
+$c6Run3 = ($c6G3.Reapproved -eq 1) -and ($global:c6Dels.Count -eq 1) -and ($c6M[$c6Y].state -eq 'approved') -and (-not $c6M[$c6Y].unverified)
+# the write app: only with the explicit action, only in the chosen customer
+$global:c6Posts.Clear(); $c6W0 = Test-AsoGdapWriteApproved (Get-AsoCustomer $c6X)
+$c6G4 = Grant-AsoGdapAppConsent -PartnerTenantId $c6P -Tenants @(Get-AsoCustomer $c6X) -Force -WriteOnly; $c6M = Get-AsoGdapConsentMap
+$c6Run4 = (-not $c6W0) -and ($c6G4.Approved -eq 1) -and ($global:c6Posts.Count -eq 1) -and ($global:c6Posts[0].app -eq 'c6-write-app') -and ($global:c6Posts[0].t -eq $c6X) -and ($c6M["$c6X|enforce"].state -eq 'approved') -and (Test-AsoGdapWriteApproved (Get-AsoCustomer $c6X)) -and (-not (Test-AsoGdapWriteApproved (Get-AsoCustomer $c6Y))) -and ($c6M[$c6X].state -eq 'approved')
+# write sign-in gate (nothing is started: every answer is a refusal or the confirmation question)
+$c6A1 = Invoke-AsoApi -Method 'POST' -Path 'writesignin' -Body ([pscustomobject]@{ tenantIds = @($c6Y) }) -Query @{}
+$c6A2 = Invoke-AsoApi -Method 'POST' -Path 'writesignin' -Body ([pscustomobject]@{ tenantIds = @($c6Gone) }) -Query @{}
+$c6A3 = Invoke-AsoApi -Method 'POST' -Path 'writesignin' -Body ([pscustomobject]@{ tenantIds = @($c6X) }) -Query @{}
+$c6A4 = Invoke-AsoApi -Method 'POST' -Path 'writesignin' -Body ([pscustomobject]@{ tenantIds = @($c6D) }) -Query @{}
+$c6A5 = Invoke-AsoApi -Method 'POST' -Path 'gdap/consentwrite' -Body ([pscustomobject]@{ tenantIds = @() }) -Query @{}
+$c6A6 = Invoke-AsoApi -Method 'POST' -Path 'gdap/consentwrite' -Body ([pscustomobject]@{ tenantIds = @($c6Y) }) -Query @{}
+$c6Gate = ($c6A1.ok -eq $false -and $c6A1.error -match 'write app is not approved in C6 Y') -and ($c6A2.ok -eq $false -and $c6A2.error -match 'not active for C6 Ended') -and ($c6A3.needsConfirm -eq $true -and $c6A3.message -match 'ALSecuro write app') -and
+    ($c6A4.needsConfirm -eq $true -and $c6A4.message -match 'same Microsoft client') -and ($c6A5.ok -eq $false -and $c6A5.error -match 'Select the GDAP customers') -and ($c6A6.needsConfirm -eq $true -and $c6A6.message -match 'WRITE app in 1 selected')
+# hand-entered IDs: usable for GDAP (permission signature stored), direct sign-ins stay, the partner sign-in has to be made again
+Set-AsoLocalSetting 'appsScopeSig' ''; $c6NotReady = -not (Test-AsoGdapAppReady)
+Set-AsoAppIds -AssessmentAppId 'C6000000-1111-4000-8000-000000000001' -EnforceAppId 'c6000000-1111-4000-8000-000000000002'
+$c6Ids = $c6NotReady -and (Test-AsoGdapAppReady) -and ((Get-AsoGdapAppId) -eq 'c6000000-1111-4000-8000-000000000001') -and $c6St.Sessions.ContainsKey("Graph|$c6D") -and (-not $c6St.Sessions.ContainsKey("Graph|$c6P")) -and ((Get-AsoLocalSetting 'appsMdeScopeA' 'x') -eq '')
+# switch off again: back to the Microsoft client, nothing else touched
+$c6R3 = Invoke-AsoApi -Method 'POST' -Path 'gdap/ownapps' -Body ([pscustomobject]@{ enabled = $false }) -Query @{}
+$c6Back = ($c6R3.ok -eq $true) -and ((Get-AsoGdapAppId) -eq '') -and ((Get-AsoWriteClientFor $c6X 'GraphWrite') -eq $c6Cmd) -and ((Get-AsoLocalSetting 'assessmentAppId' '') -ne '')
+$c6A7 = Invoke-AsoApi -Method 'POST' -Path 'gdap/consentwrite' -Body ([pscustomobject]@{ tenantIds = @($c6X) }) -Query @{}; $c6Back = $c6Back -and ($c6A7.ok -eq $false -and $c6A7.error -match 'switched on')
+$script:AsoHttpHandler = $c6H
+$c6St.Sessions.Remove("Graph|$c6D"); if ($c6SessOld) { $c6St.Sessions["Graph|$c6P"] = $c6SessOld } else { $c6St.Sessions.Remove("Graph|$c6P") }
+foreach ($k in $c6Keys) { Set-AsoLocalSetting $k $c6Set[$k] }
+foreach ($f in $c6Save.Keys) { if ($c6Save[$f]) { Set-Item "function:global:$f" $c6Save[$f] } else { Remove-Item "function:global:$f" -ErrorAction SilentlyContinue } }
+$c6ApiS = Get-Content (Join-Path $root 'src/Server/Api.ps1') -Raw; $c6JsS = Get-Content (Join-Path $root 'src/Web/app.js') -Raw; $c6Reg = Get-Content (Join-Path $root 'src/Core/AppRegistration.ps1') -Raw
+$c6Src = ($c6JsS -match "act\('gdap/ownapps'") -and ($c6JsS -match "act\('gdap/consentwrite', \{ tenantIds: selIds\(\) \}\)") -and ($c6ApiS -match 'gdapApps = \(Get-AsoGdapAppsView\)') -and ($c6ApiS -notmatch 'Grant-AsoGdapAppConsent[^\r\n]*-IncludeWrite') -and
+    ($c6Reg -match "'appsScopeSig', 'appsMdeScopeA', 'appsMdeScopeE'") -and ((Get-AsoConfig).entraApps.enabled -ne $true) -and ($c6ApiS -match 'Read and write: both use the same Microsoft client')
+Write-Host ("1.1.46: switch off = Microsoft clients={0}; switch on = GDAP only, direct unchanged={1}; permission ladder={2}; approval run (no DELETE without a record, ladder, 'exists' after removal = failed, read app only)={3}; automatic run leaves them alone={4}; explicit re-approval={5}; write app only on the explicit action={6}; write sign-in gate={7}; hand-entered IDs={8}; switch off again={9}; wiring={10}" -f $c6Off, $c6On, $c6Lad, $c6Run1, $c6Run2, $c6Run3, $c6Run4, $c6Gate, $c6Ids, $c6Back, $c6Src)
+if (-not ($c6Off -and $c6On -and $c6Lad -and $c6Run1 -and $c6Run2 -and $c6Run3 -and $c6Run4 -and $c6Gate -and $c6Ids -and $c6Back -and $c6Src)) { Write-Host "  1.1.46 check FAILED: r1=$($c6R1 | ConvertTo-Json -Compress) r2=$($c6R2.message) v=$($c6V | ConvertTo-Json -Compress) | lad=$($c6L.Count)/$($c6L2.Count) | g1=$($c6G1 | ConvertTo-Json -Compress) map=$((Get-AsoGdapConsentMap).GetEnumerator() | Where-Object { $_.Key -like 'c6*' } | ForEach-Object { "$($_.Key.Substring(32)):$($_.Value.state):$($_.Value.unverified):$(@($_.Value.left) -join '+')" }) dels=$($global:c6Dels -join ' ') posts=$($global:c6Posts.Count) | g2=$($c6G2 | ConvertTo-Json -Compress) g3=$($c6G3 | ConvertTo-Json -Compress) g4=$($c6G4 | ConvertTo-Json -Compress) | a1=$($c6A1.error) a2=$($c6A2.error) a3=$($c6A3.message) a4=$($c6A4.message) a5=$($c6A5.error) a6=$($c6A6.message) a7=$($c6A7.error)" -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }
