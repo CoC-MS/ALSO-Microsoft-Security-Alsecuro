@@ -71,7 +71,7 @@ function Set-AsoCustomer {
         [Parameter(Mandatory)][string]$TenantId, [string]$DisplayName, [string]$DefaultDomain,
         [ValidateSet('Direct', 'GDAP', 'Demo')][string]$Source, [string]$Via, [string[]]$Tags, [string]$Notes,
         [string]$SignedInAs, [string[]]$AzureSubscriptionIds, [string]$LicenseOverride, [string]$AzureCheckedUtc, $AzureSubCount, [string]$AzureStatus, [string]$AzureMessage, [string]$AzureAccess, [string]$InitialDomain,
-        [string]$GdapStatus, [string]$GdapEnds, [string[]]$GdapRoles, [string]$GdapCheckedUtc
+        [string]$GdapStatus, [string]$GdapEnds, [string[]]$GdapRoles, [string]$GdapCheckedUtc, $GdapAccess, [string]$GdapAccessCheckedUtc
     )
     $bp = $PSBoundParameters
     Invoke-AsoStoreLocked { Set-AsoCustomerUnlocked @bp }
@@ -81,7 +81,7 @@ function Set-AsoCustomerUnlocked {
         [Parameter(Mandatory)][string]$TenantId, [string]$DisplayName, [string]$DefaultDomain,
         [ValidateSet('Direct', 'GDAP', 'Demo')][string]$Source, [string]$Via, [string[]]$Tags, [string]$Notes,
         [string]$SignedInAs, [string[]]$AzureSubscriptionIds, [string]$LicenseOverride, [string]$AzureCheckedUtc, $AzureSubCount, [string]$AzureStatus, [string]$AzureMessage, [string]$AzureAccess, [string]$InitialDomain,
-        [string]$GdapStatus, [string]$GdapEnds, [string[]]$GdapRoles, [string]$GdapCheckedUtc
+        [string]$GdapStatus, [string]$GdapEnds, [string[]]$GdapRoles, [string]$GdapCheckedUtc, $GdapAccess, [string]$GdapAccessCheckedUtc
     )
     $all = @(Get-AsoCustomers)
     $c = $all | Where-Object { $_.TenantId -ieq $TenantId } | Select-Object -First 1
@@ -93,11 +93,12 @@ function Set-AsoCustomerUnlocked {
             AddedUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); SignedInAs = ''; AzureSubscriptionIds = @() }
         $all += $c
     }
-    foreach ($k in 'DisplayName', 'DefaultDomain', 'Source', 'Via', 'Notes', 'SignedInAs', 'LicenseOverride', 'AzureCheckedUtc', 'AzureStatus', 'AzureMessage', 'AzureAccess', 'InitialDomain', 'GdapStatus', 'GdapEnds', 'GdapCheckedUtc') {
+    foreach ($k in 'DisplayName', 'DefaultDomain', 'Source', 'Via', 'Notes', 'SignedInAs', 'LicenseOverride', 'AzureCheckedUtc', 'AzureStatus', 'AzureMessage', 'AzureAccess', 'InitialDomain', 'GdapStatus', 'GdapEnds', 'GdapCheckedUtc', 'GdapAccessCheckedUtc') {
         if ($PSBoundParameters.ContainsKey($k) -and $null -ne $PSBoundParameters[$k]) { $c | Add-Member -NotePropertyName $k -NotePropertyValue $PSBoundParameters[$k] -Force }
     }
     if ($PSBoundParameters.ContainsKey('AzureSubCount')) { $c | Add-Member -NotePropertyName AzureSubCount -NotePropertyValue $AzureSubCount -Force }
     if ($PSBoundParameters.ContainsKey('Tags')) { $c | Add-Member -NotePropertyName Tags -NotePropertyValue @($Tags) -Force }
+    if ($PSBoundParameters.ContainsKey('GdapAccess') -and $null -ne $GdapAccess) { $c | Add-Member -NotePropertyName GdapAccess -NotePropertyValue $GdapAccess -Force }   # the last GDAP access check (no tokens)
     if ($PSBoundParameters.ContainsKey('GdapRoles')) { $c | Add-Member -NotePropertyName GdapRoles -NotePropertyValue @($GdapRoles) -Force }
     if ($PSBoundParameters.ContainsKey('AzureSubscriptionIds')) { $c | Add-Member -NotePropertyName AzureSubscriptionIds -NotePropertyValue @($AzureSubscriptionIds) -Force }
     Save-AsoCustomers $all

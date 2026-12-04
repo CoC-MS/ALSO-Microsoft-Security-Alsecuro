@@ -18,7 +18,7 @@ function Initialize-AsoApp {
     [void](Restore-AsoTokenCache)
     try { Complete-AsoPendingDeletes } catch { }
     try { Sync-AsoAppConfig } catch { }
-    $script:SessionCheckTick = (Get-Date).AddMinutes(-9999); $script:KeepAliveTick = (Get-Date).AddMinutes(-9999); $script:KeepAliveStart = Get-Date; $script:AlertsTick = (Get-Date).AddMinutes(-9999); $script:AssessTick = (Get-Date).AddMinutes(-9999)
+    $script:SessionCheckTick = (Get-Date).AddMinutes(-9999); $script:KeepAliveTick = (Get-Date).AddMinutes(-9999); $script:KeepAliveStart = Get-Date; $script:GdapSyncTick = Get-Date; $script:AlertsTick = (Get-Date).AddMinutes(-9999); $script:AssessTick = (Get-Date).AddMinutes(-9999)
     $script:SyncTick = (Get-Date).AddMinutes(-9999)
     if ((Get-AsoConfig).autoSync.checkOnStart -ne $false) { [void](Start-AsoSyncJob $false) }
 }
@@ -190,6 +190,10 @@ function Invoke-AsoScheduler {
         $script:KeepAliveTick = $now
         [void](Add-AsoWebJob -Quiet -Name 'Sign-in keep-alive' -Arguments @{ Force = $false } -Script { Invoke-AsoSessionKeepAlive -Force:([bool]$AsoArgs.Force) } -OnDone { param($s) $x = @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['Renewed'] }) | Select-Object -Last 1; if ($x -and ($x.Renewed -or $x.NeedsReauth)) { Write-AsoLog "Sign-in keep-alive: $($x.Renewed) renewed, $($x.NeedsReauth) need a new sign-in, $($x.Errors) not reached" }; '' })
     }
+    # 2c) GDAP like CIPP: refresh the GDAP customer list from the remembered partner sign-in (new customers, ended relationships, roles) and approve the
+    # ALSecuro app in new GDAP customers. Read only apart from that approval (switch 'gdapAutoConsent' off to approve by hand). Never removes a customer.
+    $gh = if ($r.gdapSyncHours) { [double]$r.gdapSyncHours } else { 24 }; if ($gh -lt 1) { $gh = 1 }
+    if (($now - $script:GdapSyncTick).TotalHours -ge $gh -and -not (Test-AsoJobRunning 'GDAP customer sync')) { $script:GdapSyncTick = $now; [void](Start-AsoGdapSyncJob -Quiet) }
     # 2b) New customers: assess them as soon as they are signed in (read-only, no deep scan). Once per customer per run; a few at a time.
     # ...but only once the sign-in has finished: the customer is saved at step 1 of 3, and assessing then ran Azure, Exchange and Purview before their sign-ins existed
     if (($now - $script:NewCustTick).TotalSeconds -ge 8 -and -not (Test-AsoAutoAssessWait)) {
@@ -322,6 +326,19 @@ function New-AsoNeedScopes($Tenants, [string[]]$Sections) {
     @{ ok = $false; needsScopes = $true; tenantIds = @($need | ForEach-Object { $_.TenantId }); names = @($need | ForEach-Object { $_.DisplayName }); scopes = @($scopes.Keys | Sort-Object); sections = @($secs.Keys | ForEach-Object { Get-AsoSectionTitle $_ }); error = "More permissions are needed for: $(($secs.Keys | ForEach-Object { Get-AsoSectionTitle $_ }) -join ', ')" }
 }
 function New-AsoNeedApps { if (-not (Test-AsoOwnAppsEnabled)) { return $null }; if ((Get-AsoConfig).auth.allowGenericSignIn -eq $true) { return $null }; $st0 = Get-AsoAppStatus; if ($st0.Registered -and -not $st0.NeedsUpdate) { return $null }; @{ ok = $false; needsApps = $true; error = 'ALSecuro has to register its own Microsoft Entra apps first (one time).' } }
+function New-AsoNeedGdapApp { if (Test-AsoGdapAppReady) { return $null }; @{ ok = $false; needsApps = $true; gdap = $true; error = 'Reading customers uses only the ALSecuro app (like CIPP - never the broad Microsoft Graph Command Line Tools app): register it once in YOUR tenant first, or update it when ALSecuro needs new permissions.' } }
+function Start-AsoGdapSyncJob([switch]$Quiet) {
+    # every remembered partner sign-in: refresh the GDAP customer list, then approve the ALSecuro app in new customers (no browser - a missing approval is only reported)
+    $pt = @((Get-AsoAuthState).Sessions.Keys | Where-Object { [string]$_ -like 'Graph|*' } | ForEach-Object { ([string]$_).Split('|')[1] } | Where-Object { $p = $_; @(Get-AsoCustomers | Where-Object { [string]$_.Via -ieq $p }).Count })
+    if (-not $pt.Count) { return $false }
+    [void](Add-AsoWebJob -Quiet:$Quiet -Name 'GDAP customer sync' -Arguments @{ P = @($pt); C = [bool](Get-AsoLocalSetting 'gdapAutoConsent' $true) } -Script {
+            foreach ($p in @($AsoArgs.P)) {
+                try { $c = @(Sync-AsoGdapCustomers -PartnerTenantId $p); $c | ForEach-Object { [pscustomobject]@{ TenantId = [string]$_.TenantId } }; "GDAP customers refreshed: $($c.Count) listed." } catch { "GDAP customer sync: $(([string]$_.Exception.Message) -replace '^\w+:\s*', '')" ; continue }
+                if ($AsoArgs.C) { try { Format-AsoGdapConsentSummary (Grant-AsoGdapAppConsent -PartnerTenantId $p) } catch { "ALSecuro app approval: $($_.Exception.Message)" } }
+            }
+        } -OnDone { param($s) $m = @($s.Output | Where-Object { $_ -is [string] -and $_ }); if ($m.Count) { Write-AsoLog ($m -join ' ') }; $m -join ' ' })
+    $true
+}
 function New-AsoErr([string]$Msg) { @{ ok = $false; error = $Msg } }
 function New-AsoNeedConfirm([string]$Msg, [string]$Typed = '') { @{ ok = $false; needsConfirm = $true; message = $Msg; typed = $Typed } }
 function Test-AsoConfirmed($Body, [string]$Word = '') { [bool]$Body.confirmed -and (-not $Word -or [string]$Body.typed -ceq $Word) }   # delete / undo operations also need the word typed ('DELETE' / 'UNDO')
@@ -382,6 +399,24 @@ function Invoke-AsoApi {
             $script:KeepAliveTick = Get-Date
             [void](Add-AsoWebJob -Quiet -Immediate -Name 'Sign-in keep-alive' -Arguments @{ Force = $true } -Script { Invoke-AsoSessionKeepAlive -Force:([bool]$AsoArgs.Force) } -OnDone { param($s) $x = @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['Renewed'] }) | Select-Object -Last 1; if ($x) { Write-AsoLog "Sign-in check: $($x.Renewed) renewed, $($x.NeedsReauth) need a new sign-in, $($x.Errors) not reached" }; '' })
             return @{ ok = $true; message = 'Checking the remembered sign-ins - the table updates in a few seconds.' } }
+        'POST gdap/sync' { if (Test-AsoJobRunning 'GDAP customer sync') { return @{ ok = $true; message = 'The GDAP customer sync is already running.' } }; $script:GdapSyncTick = Get-Date; if (-not (Start-AsoGdapSyncJob)) { return New-AsoErr 'No partner sign-in yet - use Partner sign-in first.' }; return @{ ok = $true; message = 'Refreshing the GDAP customer list...' } }
+        'POST gdap/consent' {
+            # explicit operator action: approves the ALSecuro app (read permissions) in the selected GDAP customers - or all - through Partner Center
+            $na = New-AsoNeedGdapApp; if ($na) { return $na }
+            $t = @(Get-AsoTenantsFromBody $Body | Where-Object { $_.Source -eq 'GDAP' -and $_.Via }); if (-not $t.Count) { $t = @(Get-AsoCustomers | Where-Object { $_.Source -eq 'GDAP' -and $_.Via }) }
+            if (-not $t.Count) { return New-AsoErr 'No GDAP customers - use Partner sign-in first.' }
+            if (-not $Body.confirmed) { return New-AsoNeedConfirm "Approve the ALSecuro app (read permissions only) in $($t.Count) GDAP customer(s) through Partner Center? This adds the ALSecuro app as an enterprise app in each customer, as an admin consent would. Your partner user needs the AdminAgents group and Cloud Application Administrator through GDAP." }
+            [void](Add-AsoWebJob -Name 'Approve ALSecuro app (GDAP)' -Arguments @{ T = @($t) } -Script {
+                    $o = @(); foreach ($g in @($AsoArgs.T | Group-Object { ([string]$_.Via).ToLowerInvariant() })) { $o += Format-AsoGdapConsentSummary (Grant-AsoGdapAppConsent -PartnerTenantId $g.Name -Tenants @($g.Group) -Interactive -Force) }
+                    $o -join ' ' } -OnDone { param($s) $m = @($s.Output | Where-Object { $_ -is [string] }) | Select-Object -Last 1; if ($m) { $m } else { 'Done.' } })
+            return @{ ok = $true } }
+        'POST gdap/check' {
+            $t = @(Get-AsoTenantsFromBody $Body | Where-Object { $_.Via }); if (-not $t.Count) { $t = @(Get-AsoCustomers | Where-Object { $_.Source -eq 'GDAP' -and $_.Via }) }
+            if (-not $t.Count) { return New-AsoErr 'No GDAP customers - use Partner sign-in first.' }
+            [void](Add-AsoWebJob -Name 'GDAP access check' -Arguments @{ T = @($t) } -Script { $r = @(Test-AsoGdapAccess -Tenants @($AsoArgs.T)); $bad = @($r | Where-Object { $_.Access.graph -ne 'OK' -or @($_.Access.missing).Count }).Count; "GDAP access checked for $($r.Count) customer(s)$(if ($bad) { " - $bad need attention" } else { ' - all OK' })." } -OnDone { param($s) $m = @($s.Output | Where-Object { $_ -is [string] }) | Select-Object -Last 1; if ($m) { $m } else { 'Done.' } })
+            return @{ ok = $true } }
+        'GET gdap/access' { return (Get-AsoGdapAccessView) }
+        'POST gdap/autoconsent' { Set-AsoLocalSetting 'gdapAutoConsent' ([bool]$Body.enabled); return @{ ok = $true; message = $(if ($Body.enabled) { 'The ALSecuro app is approved automatically in new GDAP customers.' } else { 'Automatic approval is off - use Approve ALSecuro app in GDAP customers when needed.' }) } }
         'POST security/forget' { if (-not (Test-AsoConfirmed $Body 'DELETE')) { return New-AsoNeedConfirm -Typed 'DELETE' 'Sign out of every customer and delete the remembered sign-ins? You will need to sign in again.' }; Disconnect-AsoAll; return @{ ok = $true; message = 'All sign-ins removed.' } }
         'POST perms/update' {
             # ONE action for every customer that misses permissions (new ALSecuro version, older consent): asks exactly for what is missing, per customer
@@ -413,7 +448,7 @@ function Invoke-AsoApi {
             $need = @(([string]$Query['scopes']) -split ',' | Where-Object { $_ -match '^[A-Za-z0-9\.]+$' })
             foreach ($id in @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' })) { $c = Get-AsoCustomer $id; if (-not $c -or $c.Source -eq 'Demo') { continue }; $m = @(Get-AsoMissingScopes -Tenant $c -Needed $need -Resource $kind); $out += [pscustomobject]@{ tenantId = $id; name = $c.DisplayName; missing = $m } }
             return @{ ok = $true; tenants = $out } }
-        'POST reauth' { $na = New-AsoNeedApps; if ($na) { return $na };
+        'POST reauth' { $na = New-AsoNeedGdapApp; if ($na) { return $na };
             $c = Get-AsoCustomer ([string]$Body.tenantId); if (-not $c) { return New-AsoErr 'Unknown customer.' }
             if ($c.Source -eq 'GDAP') { return New-AsoErr 'GDAP customers use the partner sign-in - use Partner sign-in.' }
             $keep = @(); $ss = (Get-AsoAuthState).Sessions["Graph|$($c.TenantId.ToLowerInvariant())"]; if ($ss -and $ss.Scopes) { $keep = @($ss.Scopes) }
@@ -432,13 +467,15 @@ function Invoke-AsoApi {
         }
         'POST openconfig' { Start-Process (Join-Path (Get-AsoRoot) 'config/app.json'); return @{ ok = $true } }
         # --- customers & sign-in ---
-        'POST signin' { $na = New-AsoNeedApps; if ($na) { return $na }; [void](Add-AsoWebJob -Name 'Customer sign-in (browser)' -Script { $c = $null; $miss = ''; try { $c = Connect-AsoTenant -AzureFollows; if ($c -and $c.Source -ne 'GDAP') { $miss = Connect-AsoFollowUps -TenantId $c.TenantId -LoginHint ([string]$c.SignedInAs) } } finally { Close-AsoBrowserTab }; if ($c -and $c.Source -ne 'GDAP') { try { [void](Invoke-AsoAzurePrecheck -Tenant $c -Force -NoPrompt) } catch { Write-AsoLog "Azure check after sign-in: $(Get-AsoAadstsShort $_.Exception.Message)" 'WARN' } }; [pscustomobject]@{ TenantId = [string]$c.TenantId }; if ($miss) { "Signed in. $miss" } else { 'Signed in.' } } -OnDone { param($s) Invoke-AsoAfterSignIn @($s.Output | Where-Object { $_ -isnot [string] -and $_.TenantId } | ForEach-Object { $_.TenantId }); $m = @($s.Output | Where-Object { $_ -is [string] }) | Select-Object -Last 1; if ($m) { $m } else { 'Signed in.' } }); return @{ ok = $true } }
-        'POST partner' { $na = New-AsoNeedApps; if ($na) { return $na }; [void](Add-AsoWebJob -Name 'Partner sign-in (GDAP import)' -Script {
+        'POST signin' { $na = New-AsoNeedGdapApp; if ($na) { return $na }; [void](Add-AsoWebJob -Name 'Customer sign-in (browser)' -Script { $c = $null; $miss = ''; try { $c = Connect-AsoTenant -AzureFollows; if ($c -and $c.Source -ne 'GDAP') { $miss = Connect-AsoFollowUps -TenantId $c.TenantId -LoginHint ([string]$c.SignedInAs) } } finally { Close-AsoBrowserTab }; if ($c -and $c.Source -ne 'GDAP') { try { [void](Invoke-AsoAzurePrecheck -Tenant $c -Force -NoPrompt) } catch { Write-AsoLog "Azure check after sign-in: $(Get-AsoAadstsShort $_.Exception.Message)" 'WARN' } }; [pscustomobject]@{ TenantId = [string]$c.TenantId }; if ($miss) { "Signed in. $miss" } else { 'Signed in.' } } -OnDone { param($s) Invoke-AsoAfterSignIn @($s.Output | Where-Object { $_ -isnot [string] -and $_.TenantId } | ForEach-Object { $_.TenantId }); $m = @($s.Output | Where-Object { $_ -is [string] }) | Select-Object -Last 1; if ($m) { $m } else { 'Signed in.' } }); return @{ ok = $true } }
+        'POST partner' { $na = New-AsoNeedGdapApp; if ($na) { return $na }; [void](Add-AsoWebJob -Name 'Partner sign-in (GDAP import)' -Script {
                 $c = @(Connect-AsoPartner); $sum = Get-AsoPartnerImportSummary $c; Send-AsoMessage "Imported $($c.Count) GDAP customer(s)$sum"
                 $ptid = [string]@($c | Where-Object { $_.Via } | Select-Object -First 1).Via; $miss = ''
                 if ($ptid) { $pa = (Get-AsoAuthState).Sessions["Graph|$($ptid.ToLowerInvariant())"]; $miss = Connect-AsoFollowUps -TenantId $ptid -LoginHint $(if ($pa) { [string]$pa.Account } else { '' }) -Partner }   # ONE partner Exchange / Purview sign-in covers every GDAP customer
+                # like CIPP: the ALSecuro app is approved in every GDAP customer through Partner Center (read permissions; the first time your tenant approves Partner Center access once)
+                $cs = ''; if ($ptid -and (Get-AsoLocalSetting 'gdapAutoConsent' $true)) { try { Send-AsoMessage 'Approving the ALSecuro app in your GDAP customers (Partner Center)...'; $cr = Grant-AsoGdapAppConsent -PartnerTenantId $ptid -Interactive; $cs = Format-AsoGdapConsentSummary $cr } catch { $cs = "ALSecuro app approval: $($_.Exception.Message)" } }
                 $c | ForEach-Object { [pscustomobject]@{ TenantId = [string]$_.TenantId } }
-                "Imported $($c.Count) GDAP customer(s)$sum.$(if ($miss) { ' ' + $miss })"
+                "Imported $($c.Count) GDAP customer(s)$sum.$(if ($cs) { ' ' + $cs })$(if ($miss) { ' ' + $miss })"
             } -OnDone { param($s) Invoke-AsoAfterSignIn @($s.Output | Where-Object { $_ -isnot [string] -and $_.TenantId } | ForEach-Object { $_.TenantId }); $m = @($s.Output | Where-Object { $_ -is [string] }) | Select-Object -Last 1; if ($m) { $m } else { 'GDAP customers imported.' } }); return @{ ok = $true } }
         'POST demo' { Initialize-AsoDemo -RegisterCustomers; Stop-AsoDemo; return @{ ok = $true; message = 'Demo customers loaded (fake data).' } }
         'POST remove' {
@@ -451,8 +488,8 @@ function Invoke-AsoApi {
             return @{ ok = $true; message = "Removed $($t.Count) customer(s)." + $(if ($bad.Count) { " The stored data of $($bad.Count) could not be fully deleted because a running job still uses it - it is cleaned up automatically next time ALSecuro starts." } else { '' }) }
         }
         'POST signout' { if (-not (Test-AsoConfirmed $Body 'DELETE')) { return New-AsoNeedConfirm -Typed 'DELETE' 'Sign out of every customer and delete the remembered sign-ins on this PC? You will need to sign in again.' }; Disconnect-AsoAll; return @{ ok = $true; message = 'Signed out of all customers.' } }
-        'POST partner/azure' { $na = New-AsoNeedApps; if ($na) { return $na }; return (Start-AsoPartnerAzure -Write:([bool]$Body.write)) }
-        'POST azuresignin' { $na = New-AsoNeedApps; if ($na) { return $na }
+        'POST partner/azure' { $na = if ($Body.write) { New-AsoNeedApps } else { New-AsoNeedGdapApp }; if ($na) { return $na }; return (Start-AsoPartnerAzure -Write:([bool]$Body.write)) }
+        'POST azuresignin' { $na = New-AsoNeedGdapApp; if ($na) { return $na }
             $sel = @(Get-AsoTenantsFromBody $Body); if (@($sel | Where-Object { $_.Via }).Count) { [void](Start-AsoPartnerAzure) }   # GDAP customers: one partner sign-in reaches all of them
             foreach ($c in @($sel | Where-Object { -not $_.Via })) { [void](Add-AsoWebJob -Name "Azure sign-in $($c.DisplayName)" -Arguments @{ T = $c.TenantId } -Script { $tt = Get-AsoCustomer $AsoArgs.T; try { Connect-AsoAzure -TenantId $AsoArgs.T -LoginHint ([string]$tt.SignedInAs) | Out-Null } catch { $o = Get-AsoAzureOutcome -Text $_.Exception.Message; [void](Set-AsoCustomer -TenantId $AsoArgs.T -AzureStatus $o.Status -AzureMessage $o.Message); Send-AsoMessage $o.Message; return }; $r = Invoke-AsoAzurePrecheck -Tenant $tt -Force; Send-AsoMessage $r.Message } -OnDone { param($s) 'Azure sign-in finished - see the Azure status of the customer.' }) }; return @{ ok = $true } }
         'POST writesignin' { $na = New-AsoNeedApps; if ($na) { return $na };
@@ -484,14 +521,14 @@ function Invoke-AsoApi {
         'GET docs' { return Api-DocsList }
         'GET apps' { return @{ ok = $true; status = (Get-AsoAppStatus) } }
         'POST apps/register' {
-            if (-not $Body.confirmed) { return New-AsoNeedConfirm 'Register the two ALSecuro apps in YOUR Microsoft Entra tenant? A browser window asks you to sign in with an Application Administrator or Global Administrator of your own tenant. Existing sign-ins to customers are cleared (you sign in again once; customers approve the apps once).' }
+            if (-not $Body.confirmed) { return New-AsoNeedConfirm 'Register the two ALSecuro apps in YOUR Microsoft Entra tenant? A browser window asks you to sign in with an Application Administrator or Global Administrator of your own tenant. Only sign-ins of earlier ALSecuro apps are cleared; GDAP customers then approve the ALSecuro app automatically through Partner Center (read permissions).' }
             [void](Add-AsoWebJob -Name 'Register ALSecuro apps' -Script { try { $r = Register-AsoApps; foreach ($n in $r.Notes) { Send-AsoMessage $n } } catch { throw (Get-AsoErrText $_) } } -OnDone { param($s) 'ALSecuro apps registered. Their IDs are saved in config\app.json - commit that file so every installation uses these apps (nobody sees the generic Microsoft Graph Command Line Tools app again).' }); return @{ ok = $true } }
         'GET apps/manifest' { return @{ ok = $true; assessment = (Get-AsoAppManifest 'Assessment'); enforce = (Get-AsoAppManifest 'Enforce') } }
         'POST apps/ids' { try { Set-AsoAppIds -AssessmentAppId ([string]$Body.assessmentAppId).Trim() -EnforceAppId ([string]$Body.enforceAppId).Trim(); return @{ ok = $true; message = 'ALSecuro apps saved.' } } catch { return New-AsoErr $_.Exception.Message } }
         'POST apps/reset' { if (-not $Body.confirmed) { return New-AsoNeedConfirm 'Go back to the generic Microsoft Graph Command Line Tools sign-in? Customer sign-ins are cleared.' }; Reset-AsoApps; return @{ ok = $true; message = 'Using the generic sign-in again.' } }
         'GET apps/consent' { $out = foreach ($id in @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' })) { $c = Get-AsoCustomer $id; [pscustomobject]@{ tenant = $(if ($c) { $c.DisplayName } else { $id }); links = @(Get-AsoConsentLinks $id) } }; return @{ ok = $true; rows = @($out); registered = (Get-AsoAppStatus).Registered } }
         'POST azurewritesignin' { $na = New-AsoNeedApps; if ($na) { return $na }; $sel = @(Get-AsoTenantsFromBody $Body); if (@($sel | Where-Object { $_.Via }).Count) { [void](Start-AsoPartnerAzure -Write) }; foreach ($c in @($sel | Where-Object { -not $_.Via })) { [void](Add-AsoWebJob -Name "Azure changes sign-in $($c.DisplayName)" -Arguments @{ T = $c.TenantId; U = [string]$c.SignedInAs } -Script { Connect-AsoAzureWrite -TenantId $AsoArgs.T -LoginHint $AsoArgs.U | Out-Null } -OnDone { param($s) 'Azure changes sign-in complete.' }) }; return @{ ok = $true } }
-        'POST consent' { $na = New-AsoNeedApps; if ($na) { return $na }; $t = @(Get-AsoTenantsFromBody $Body | Where-Object { $_.Source -ne 'Demo' }); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
+        'POST consent' { $na = New-AsoNeedGdapApp; if ($na) { return $na }; $t = @(Get-AsoTenantsFromBody $Body | Where-Object { $_.Source -ne 'Demo' }); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
             foreach ($c in $t) { [void](Add-AsoWebJob -Name "Grant access $($c.DisplayName)" -Arguments @{ T = $c } -Script { Grant-AsoConsent -Tenant $AsoArgs.T -Kind Graph } -OnDone { param($s) 'Access granted.' }) }; return @{ ok = $true; message = 'A browser window opens: sign in with your partner account and approve the app for the customer.' } }
         'GET vulns' { return Api-Vulns }
         'GET dashboard' {
@@ -619,6 +656,22 @@ function Api-Security {
         network = 'The console listens on 127.0.0.1 only (this computer), on a random port, protected by a one-time secret; it stops after 30 idle minutes.'
         scopes = @($script:AsoBaseScopes); sectionScopes = @($script:AsoSectionScopes.Keys | Sort-Object | ForEach-Object { [pscustomobject]@{ section = (Get-AsoSectionTitle $_); scopes = @($script:AsoSectionScopes[$_]) } }); writeScopes = @($script:AsoWriteScopeByType.Keys | Sort-Object | ForEach-Object { [pscustomobject]@{ type = $_; scopes = @($script:AsoWriteScopeByType[$_]) } }); apps = (Get-AsoAppStatus)
     }
+}
+
+function Get-AsoGdapAccessView {
+    # the GDAP page: one row per GDAP customer with the last access check and the ALSecuro app approval (never a token)
+    $consent = Get-AsoGdapConsentMap
+    $rows = @(Get-AsoCustomers | Where-Object { $_.Via -and $_.Source -eq 'GDAP' } | Sort-Object DisplayName | ForEach-Object {
+            $a = $_.GdapAccess; $cs = $consent[([string]$_.TenantId).ToLowerInvariant()]
+            [pscustomobject]@{ tenantId = [string]$_.TenantId; customer = [string]$_.DisplayName
+                relationship = $(if (Test-AsoGdapUsable $_) { 'Active' + $(if ($_.GdapEnds) { ' until ' + ([string]$_.GdapEnds).Substring(0, [Math]::Min(10, ([string]$_.GdapEnds).Length)) } else { '' }) } else { "Inactive ($([string]$_.GdapStatus))" })
+                app = $(if ($cs) { switch ([string]$cs.state) { 'approved' { 'Approved' } 'exists' { 'Approved (earlier)' } default { 'Failed: ' + [string]$cs.why } } } else { 'Not approved yet' })
+                roles = $(if ($a) { (@($a.roles) -join ', ') + $(if (-not $a.membershipChecked) { ' (group membership not checked)' } else { '' }) } else { '' })
+                missing = $(if ($a) { @($a.missing) -join ', ' } else { '' })
+                m365 = $(if ($a) { [string]$a.graph } else { '' }); exchange = $(if ($a) { [string]$a.exchange } else { '' }); azure = $(if ($a) { [string]$a.azure } else { '' })
+                note = $(if ($a) { [string]$a.note } else { '' }); checked = [string]$_.GdapAccessCheckedUtc }
+        })
+    @{ ok = $true; rows = $rows; autoConsent = [bool](Get-AsoLocalSetting 'gdapAutoConsent' $true); appReady = (Test-AsoGdapAppReady); appId = (Get-AsoGdapAppId) }
 }
 
 function Get-AsoApiState {

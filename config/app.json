@@ -114,7 +114,8 @@
     "azureAuditHours": 24,
     "alertsSeconds": 90,
     "signInCheckMinutes": 60,
-    "keepAliveHours": 6
+    "keepAliveHours": 6,
+    "gdapSyncHours": 24
   },
   "entraApps": {
     "enabled": false,

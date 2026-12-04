@@ -587,12 +587,12 @@ $fu2 = Connect-AsoFollowUps -TenantId $fuT -LoginHint 'a@x.example'
 $fuWhy = Get-AsoIppsWhyText ([pscustomobject]@{ TenantId = $fuT })
 $fuOk2 = ($fu2 -match 'Exchange / Purview \(AADSTS50076') -and -not (Get-AsoAuthState).Sessions.ContainsKey("Ipps|$fuT") -and ($fuWhy -match 'AADSTS50076') -and @($script:fuCalls | Where-Object { $_ -notlike 'none|*' }).Count -eq 0
 $script:fuCalls = @(); $fu3 = Connect-AsoFollowUps -TenantId 'aaaaaaaa-0000-0000-0000-00000000000a' -LoginHint 'p@partner.example' -Partner
-$fuOk3 = ($script:fuCalls.Count -eq 1) -and ($script:fuCalls[0] -like 'none|*GDAP*')
+$fuOk3 = ($script:fuCalls.Count -eq 2) -and @($script:fuCalls | Where-Object { $_ -like 'none|*GDAP*' }).Count -eq 2   # 1.1.23: partner = Azure AND Exchange / Purview, both silent (like CIPP: one partner sign-in)
 Set-Item function:Invoke-AsoBrowserSignIn $fuOrig
 foreach ($k in "Arm|$fuT", "Ipps|$fuT") { (Get-AsoAuthState).Sessions.Remove($k) }
 $fuEx = Invoke-AsoExchangeAssessment -Tenant ([pscustomobject]@{ TenantId = $fuT; DisplayName = 'FU Co'; Source = 'Direct'; DefaultDomain = 'fu.example' }) -Config (Get-AsoConfig)
 $fuNoteOk = ($fuEx.Status -eq 'Unavailable') -and (@($fuEx.Notes) -join ' ') -match 'connects by itself when you sign in.*AADSTS50076'
-Write-Host ("Sign-in follow-ups: all connected silently={0}; Exchange refused -> reported, no window={1}; partner = Exchange only={2}; report note explains={3}" -f $fuOk1, $fuOk2, $fuOk3, $fuNoteOk)
+Write-Host ("Sign-in follow-ups: all connected silently={0}; Exchange refused -> reported, no window={1}; partner = Azure + Exchange={2}; report note explains={3}" -f $fuOk1, $fuOk2, $fuOk3, $fuNoteOk)
 if (-not ($fuOk1 -and $fuOk2 -and $fuOk3 -and $fuNoteOk)) { Write-Host '  sign-in follow-up check FAILED' -ForegroundColor Red; Write-Host "   fu1=$fu1; fu2=$fu2; calls=$($script:fuCalls -join ' ; '); notes=$(@($fuEx.Notes) -join ' | ')"; $fail++ }
 # ---- Purview run log -> result rows for the GUI (no console text) ----
 $pvLt = (Get-AsoCustomers | Where-Object { $_.Source -ne 'Demo' } | Select-Object -First 1); if (-not $pvLt) { $pvLt = $rt }
@@ -651,7 +651,9 @@ $auOrigBs = ${function:Invoke-AsoBrowserSignIn}
 function Invoke-AsoBrowserSignIn { param($ClientId, $Scopes, $Authority, $LoginHint, $Prompt, $TimeoutSeconds, $StepTitle, $StepText) [pscustomobject]@{ id_token = $auJwt; access_token = 'at'; refresh_token = 'rt-cust'; expires_in = 3600 } }
 $auSt.Sessions["Graph|$auP"] = @{ RefreshToken = 'rt-partner'; Account = 'adm@partner.example'; HomeTenantId = $auP }
 $auSt.Sessions["Graph|$auC"] = @{ RefreshToken = 'rt-old'; Account = 'x'; HomeTenantId = $auP }; $auSt.NeedsReauth["Graph|$auC"] = 'AADSTS700082'
+$auApp0 = Get-AsoLocalSetting 'assessmentAppId' ''; Set-AsoLocalSetting 'assessmentAppId' 'alsecuro-test-app'   # GDAP approves the ALSecuro app only (1.1.23)
 Grant-AsoConsent -Tenant $auT -Kind Graph
+Set-AsoLocalSetting 'assessmentAppId' $auApp0
 $au1 = (-not $auSt.Sessions.ContainsKey("Graph|$auC")) -and (-not $auSt.NeedsReauth.ContainsKey("Graph|$auC")) -and (Get-AsoSessionState $auT) -eq 'signed-in'
 Set-Item function:Invoke-AsoBrowserSignIn $auOrigBs
 # an old customer session that expired falls back to the partner sign-in
@@ -859,7 +861,9 @@ function Invoke-AsoBrowserSignIn { param($ClientId, $Scopes, $Authority, $LoginH
 [void](Set-AsoCustomer -TenantId $gC[9] -DisplayName 'Direct Co' -Source Direct)
 $st = Get-AsoAuthState; $st.Sessions["Graph|$($gC[9])"] = @{ RefreshToken = 'direct-rt'; ClientId = 'cid'; Account = 'a@direct.example'; HomeTenantId = $gC[9]; Scopes = @('Directory.Read.All', 'Policy.Read.All') }
 [void](Set-AsoCustomer -TenantId $gOld -DisplayName 'Old GDAP Co' -Source GDAP -Via $gP)
+$gdApp0 = Get-AsoLocalSetting 'assessmentAppId' ''; Set-AsoLocalSetting 'assessmentAppId' 'alsecuro-test-app'   # 1.1.23: GDAP signs in with the ALSecuro app only
 $gdErr = ''; $gdImp = @(); try { $gdImp = @(Connect-AsoPartner) } catch { $gdErr = $_.Exception.Message }
+Set-AsoLocalSetting 'assessmentAppId' $gdApp0
 $gS = @{}; foreach ($n in 1..9) { $gS[$n] = Get-AsoSessionState (Get-AsoCustomer $gC[$n]) }
 $gOldS = Get-AsoSessionState (Get-AsoCustomer $gOld)
 $gRows = @{}; foreach ($r in @(Get-AsoCustomerRows)) { $gRows[$r.tenantId] = $r }
@@ -1541,4 +1545,87 @@ $z1St.Sessions.Remove("Graph|$z1Tid"); foreach ($k in $z2Hold.Keys) { $z1St.Sess
 $z2Ok = -not $z2Bad.Count -and -not $z2NoSess -and $z2Due -and -not $z2Off -and -not $z2Early
 Write-Host ("Fixes 1.1.22: read sign-ins kept alive (Graph / Azure / Exchange-Purview, direct + partner; write never; once a day; one save), real refusals flagged with the reason, network errors not, no token on the Security page={0}; reasons per AADSTS code, scheduler only with Remember on={1}" -f $z1Ok, $z2Ok)
 if (-not ($z1Ok -and $z2Ok)) { Write-Host "  1.1.22 check FAILED (steps=$z1Ok1/$z1Ok2/$z1Ok3 r=$($z1R | ConvertTo-Json -Compress) r2=$($z1R2 | ConvertTo-Json -Compress) r3=$($z1R3 | ConvertTo-Json -Compress) r4=$($z1R4 | ConvertTo-Json -Compress) why=$z1Why calls=$($script:z1Calls -join ';') bad=$($z2Bad -join ',') noSess=$z2NoSess due=$z2Due off=$z2Off early=$z2Early json=$z1Json)"; $fail++ }
+# ---------- 1.1.23: GDAP like CIPP - ALSecuro app only, customer list sync, app approval through Partner Center, access check ----------
+$g1St = Get-AsoAuthState; $g1P = '23232323-0000-0000-0000-00000000aaaa'
+$g1A = '23232323-0000-0000-0000-00000000000a'; $g1B = '23232323-0000-0000-0000-00000000000b'; $g1C = '23232323-0000-0000-0000-00000000000c'; $g1D = '23232323-0000-0000-0000-00000000000d'; $g1E = '23232323-0000-0000-0000-00000000000e'
+$g1Keep = @{}; foreach ($n in 'assessmentAppId', 'appsVersion', 'appsScopeSig', 'gdapAutoConsent') { $g1Keep[$n] = Get-AsoLocalSetting $n $null }
+Set-AsoLocalSetting 'assessmentAppId' 'alsecuro-app-1'; Set-AsoLocalSetting 'appsVersion' $script:AsoAppsVersion; Set-AsoLocalSetting 'appsScopeSig' (Get-AsoAppScopeSignature)
+$g1Ready = (Test-AsoGdapAppReady) -and (Get-AsoGdapAppId) -eq 'alsecuro-app-1' -and -not (New-AsoNeedGdapApp)
+$g1St.Sessions["Graph|$g1P"] = @{ RefreshToken = 'rt-p'; ClientId = 'alsecuro-app-1'; Account = 'gdap@partner.example'; HomeTenantId = $g1P }
+[void](Set-AsoCustomer -TenantId $g1A -DisplayName 'GA' -Source GDAP -Via $g1P -GdapStatus active)
+[void](Set-AsoCustomer -TenantId $g1C -DisplayName 'GC' -Source GDAP -Via $g1P -GdapStatus active)
+[void](Set-AsoCustomer -TenantId $g1D -DisplayName 'GD' -Source Direct)
+$script:g1Posts = @(); $script:g1Fail403 = $g1E
+$g1H = $script:AsoHttpHandler
+$script:AsoHttpHandler = {
+    param($m, $u, $b)
+    if ($u -like '*delegatedAdminRelationships/rel-a/accessAssignments*') { return [pscustomobject]@{ value = @(
+                [pscustomobject]@{ status = 'active'; accessContainer = [pscustomobject]@{ accessContainerId = 'grp-1' }; accessDetails = [pscustomobject]@{ unifiedRoles = @([pscustomobject]@{ roleDefinitionId = 'f2ef992c-3afb-46b9-b7cf-a126ee74c451' }) } },
+                [pscustomobject]@{ status = 'active'; accessContainer = [pscustomobject]@{ accessContainerId = 'grp-2' }; accessDetails = [pscustomobject]@{ unifiedRoles = @([pscustomobject]@{ roleDefinitionId = '5d6b6bb7-de71-4623-b4af-96380a352509' }) } }) } }
+    if ($u -like '*delegatedAdminRelationships*') { return [pscustomobject]@{ value = @(
+                [pscustomobject]@{ id = 'rel-a'; status = 'active'; displayName = 'A'; endDateTime = (Get-Date).AddDays(200).ToUniversalTime().ToString('o'); customer = [pscustomobject]@{ tenantId = $g1A }; accessDetails = [pscustomobject]@{ unifiedRoles = @([pscustomobject]@{ roleDefinitionId = 'f2ef992c-3afb-46b9-b7cf-a126ee74c451' }) } },
+                [pscustomobject]@{ id = 'rel-b'; status = 'active'; displayName = 'B'; endDateTime = (Get-Date).AddDays(100).ToUniversalTime().ToString('o'); customer = [pscustomobject]@{ tenantId = $g1B }; accessDetails = [pscustomobject]@{ unifiedRoles = @() } },
+                [pscustomobject]@{ id = 'rel-e'; status = 'active'; displayName = 'E'; endDateTime = (Get-Date).AddDays(100).ToUniversalTime().ToString('o'); customer = [pscustomobject]@{ tenantId = $g1E }; accessDetails = [pscustomobject]@{ unifiedRoles = @() } },
+                [pscustomobject]@{ id = 'rel-d'; status = 'active'; displayName = 'D'; endDateTime = (Get-Date).AddDays(100).ToUniversalTime().ToString('o'); customer = [pscustomobject]@{ tenantId = $g1D }; accessDetails = [pscustomobject]@{ unifiedRoles = @() } }) } }
+    if ($u -like '*delegatedAdminCustomers*') { return [pscustomobject]@{ value = @([pscustomobject]@{ tenantId = $g1A; displayName = 'GA' }, [pscustomobject]@{ tenantId = $g1B; displayName = 'GB new' }, [pscustomobject]@{ tenantId = $g1D; displayName = 'GD' }, [pscustomobject]@{ tenantId = $g1E; displayName = 'GE' }) } }
+    if ($u -like '*transitiveMemberOf*') { return [pscustomobject]@{ value = @([pscustomobject]@{ id = 'grp-1' }) } }
+    if ($u -like '*/organization*') { return [pscustomobject]@{ value = @([pscustomobject]@{ id = 'x' }) } }
+    if ($u -like '*management.azure.com/subscriptions*') { return [pscustomobject]@{ value = @([pscustomobject]@{ subscriptionId = 's1' }) } }
+    if ($u -like '*api.partnercenter.microsoft.com/v1/customers/*/applicationconsents') {
+        $script:g1Posts += [pscustomobject]@{ u = $u; b = $b }
+        if ($u -like "*$g1B*") { $e = New-Object System.Exception('HTTP 409 POST conflict'); $e.Data['StatusCode'] = 409; throw $e }
+        if ($u -like "*$($script:g1Fail403)*") { $e = New-Object System.Exception('HTTP 403 POST forbidden'); $e.Data['StatusCode'] = 403; throw $e }
+        return [pscustomobject]@{ applicationId = 'alsecuro-app-1' }
+    }
+    throw "unexpected $m $u"
+}
+# 1) sync from the remembered partner sign-in: new customer imported, ended one kept (terminated), Direct stays Direct
+$g1Sync = @(Sync-AsoGdapCustomers -PartnerTenantId $g1P)
+$cA = Get-AsoCustomer $g1A; $cB = Get-AsoCustomer $g1B; $cC = Get-AsoCustomer $g1C; $cD = Get-AsoCustomer $g1D
+$g1Ok = $g1Ready -and $g1Sync.Count -eq 4 -and $cB -and $cB.Source -eq 'GDAP' -and $cB.Via -eq $g1P -and $cB.GdapStatus -eq 'active' -and $cC -and $cC.GdapStatus -eq 'terminated' -and $cD.Source -eq 'Direct' -and @($cA.GdapRoles).Count -eq 1 -and $cA.SignedInAs -eq 'gdap@partner.example'
+$g1Ok1 = $g1Ok
+# 2) app approval through Partner Center: read permissions only, 201 / 409 / 403 recorded, never retried, second run skips
+$g1RtOrig = (Get-Item Function:\Invoke-AsoRefreshToken).ScriptBlock
+Set-Item Function:\Invoke-AsoRefreshToken { param($Session, $Client, $Authority, $Scope) $script:g1PcScope = $Scope; [pscustomobject]@{ access_token = 'pc-token'; refresh_token = 'rt-p2'; expires_in = 3600 } }
+$g1St.NeedsConsent[$g1A] = 'x'
+$g1C1 = Grant-AsoGdapAppConsent -PartnerTenantId $g1P
+$g1Map = Get-AsoGdapConsentMap
+$g1Body = $script:g1Posts[0].b; $g1Graph = @($g1Body.applicationGrants | Where-Object { $_.enterpriseApplicationId -eq '00000003-0000-0000-c000-000000000000' })[0]
+$g1Write = @(Get-AsoAllWriteScopes | ForEach-Object { ([string]$_) -replace '^https://graph\.microsoft\.com/', '' }) | Where-Object { $_ -notin @(Get-AsoAllReadScopes -IncludeRefused) }
+$g1WriteIn = @(([string]$g1Graph.scope).Split(',') | Where-Object { $_ -in $g1Write })
+$g1Ok = $g1Ok -and $g1C1.Approved -eq 1 -and $g1C1.Already -eq 1 -and $g1C1.Failed -eq 1 -and $script:g1Posts.Count -eq 3 -and $g1Body.applicationId -eq 'alsecuro-app-1' -and $g1Graph.scope -match 'Directory\.Read\.All' -and -not $g1WriteIn.Count `
+    -and $script:g1PcScope -like 'https://api.partnercenter.microsoft.com/user_impersonation*' -and $g1Map[$g1A].state -eq 'approved' -and $g1Map[$g1B].state -eq 'exists' -and $g1Map[$g1E].state -eq 'failed' -and $g1Map[$g1E].why -match 'AdminAgents' -and -not $g1Map.ContainsKey($g1D) -and -not $g1Map.ContainsKey($g1C) -and -not $g1St.NeedsConsent.ContainsKey($g1A)
+$script:g1Posts = @(); $script:g1Fail403 = 'none'
+$g1C2 = Grant-AsoGdapAppConsent -PartnerTenantId $g1P
+$g1Ok = $g1Ok -and $g1C2.Skipped -eq 2 -and $script:g1Posts.Count -eq 1 -and $script:g1Posts[0].u -like "*$g1E*" -and (Get-AsoGdapConsentMap)[$g1E].state -eq 'approved'
+# a partner sign-in with a Microsoft app never approves anything
+$g1St.Sessions["Graph|$g1P"].ClientId = '14d82eec-204b-4c2f-b7e8-296a70dab67e'; $script:g1Posts = @()
+$g1C3 = Grant-AsoGdapAppConsent -PartnerTenantId $g1P -Force; $g1Ok = $g1Ok -and $script:g1Posts.Count -eq 0 -and $g1C3.Why -match 'ALSecuro app'
+$g1St.Sessions["Graph|$g1P"].ClientId = 'alsecuro-app-1'
+Set-Item Function:\Invoke-AsoRefreshToken $g1RtOrig
+$g1Ok2 = $g1Ok
+# 3) access check: roles only through YOUR groups (grp-1 = Global Reader; grp-2 = Security Reader is not yours)
+$g1Acc = @(Test-AsoGdapAccess -Tenants @((Get-AsoCustomer $g1A), (Get-AsoCustomer $g1C)))
+$aA = @($g1Acc | Where-Object { $_.TenantId -eq $g1A })[0].Access; $aC = @($g1Acc | Where-Object { $_.TenantId -eq $g1C })[0].Access
+$g1Ok = $g1Ok -and $aA.membershipChecked -and (@($aA.roles) -join ',') -eq 'Global Reader' -and (@($aA.missing) -join ',') -eq 'Security Reader' -and $aA.graph -eq 'OK' -and $aA.azure -like 'OK (1 *' -and $aA.exchange -like 'not connected*' -and $aA.app -like 'approved*' -and $aC.graph -like 'skipped*'
+$g1Info = Get-AsoGdapRoleInfo (Get-AsoCustomer $g1A); $g1Ok = $g1Ok -and (@($g1Info.Granted) -join ',') -eq 'Global Reader'
+$g1View = Invoke-AsoApi -Method 'GET' -Path 'gdap/access' -Body $null; $g1Json = $g1View | ConvertTo-Json -Depth 6
+$g1Ok = $g1Ok -and @($g1View.rows).Count -ge 3 -and $g1Json -notmatch 'pc-token|rt-p|RefreshToken|AccessToken|demo-token'
+$g1Ok3 = $g1Ok
+# 4) a dead partner sign-in: the sync stops and imports nothing
+$script:AsoHttpHandler = $g1H
+$g1TokOrig = (Get-Item Function:\Get-AsoToken).ScriptBlock; Set-Item Function:\Get-AsoToken { param($Tenant, $Resource) throw 'NeedsReauth: the partner sign-in has expired' }
+$g1Before = @(Get-AsoCustomers).Count; $g1Dead = try { [void](Sync-AsoGdapCustomers -PartnerTenantId $g1P); 'no error' } catch { [string]$_.Exception.Message }
+Set-Item Function:\Get-AsoToken $g1TokOrig
+$g1Ok = $g1Ok -and $g1Dead -match 'NeedsReauth' -and @(Get-AsoCustomers).Count -eq $g1Before
+# 5) source checks: partner sign-in / Grant access / partner Azure use the ALSecuro app; the scheduler only syncs with a partner sign-in
+$g1Auth = Get-Content (Join-Path $root 'src/Core/Auth.ps1') -Raw
+$g1Ok = $g1Ok -and $g1Auth -match 'Invoke-AsoBrowserSignIn -ClientId \$gdapApp' -and $g1Auth -match '\$azCid = if \(\$Partner' -and $g1Auth -match "cid = Get-AsoGdapAppId; if \(-not \`$cid\)"
+$g1St.Sessions.Remove("Graph|$g1P"); $g1NoJob = -not (Start-AsoGdapSyncJob -Quiet)
+$g1Ok = $g1Ok -and $g1NoJob
+# clean up
+[void](Remove-AsoCustomers -TenantIds @($g1A, $g1B, $g1C, $g1D, $g1E) -DeleteData); Remove-Item -LiteralPath (Get-AsoGdapConsentPath) -Force -ErrorAction SilentlyContinue
+foreach ($n in $g1Keep.Keys) { Set-AsoLocalSetting $n $(if ($null -eq $g1Keep[$n]) { $(if ($n -eq 'appsVersion') { 0 } elseif ($n -eq 'gdapAutoConsent') { $true } else { '' }) } else { $g1Keep[$n] }) }
+Write-Host ("Fixes 1.1.23: GDAP like CIPP - customer sync (new imported, ended kept, Direct stays)={0}; ALSecuro app approved through Partner Center (read only, 409/403 recorded, no retry, Microsoft app never)={1}; access check (roles via your groups, M365/Exchange/Azure, no tokens)={2}; dead partner sign-in, ALSecuro app only, scheduler={3}" -f $g1Ok1, $g1Ok2, $g1Ok3, $g1Ok)
+if (-not $g1Ok) { Write-Host "  1.1.23 check FAILED (ready=$g1Ready sync=$($g1Sync.Count) B=$($cB.Source)/$($cB.GdapStatus) C=$($cC.GdapStatus) D=$($cD.Source) rolesA=$(@($cA.GdapRoles).Count) c1=$($g1C1 | ConvertTo-Json -Compress) posts=$($script:g1Posts.Count) pcScope=$($script:g1PcScope) writeIn=$($g1WriteIn -join ',') c2=$($g1C2 | ConvertTo-Json -Compress) c3=$($g1C3 | ConvertTo-Json -Compress) aA=$($aA | ConvertTo-Json -Compress) aC=$($aC.graph) info=$($g1Info.Granted -join ',') dead=$g1Dead noJob=$g1NoJob)"; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

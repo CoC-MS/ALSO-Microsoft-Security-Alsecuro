@@ -34,6 +34,24 @@ function Get-AsoAppId([string]$Key) {
     $e = (Get-AsoConfig).entraApps; if ($e -and $e.PSObject.Properties[$name]) { return [string]$e.$name }
     ''
 }
+function Get-AsoGdapAppId {
+    <# The ALSecuro read app used for GDAP (like CIPP's own app): this PC's registration, otherwise the shipped one - ALSO when the own apps are
+       switched off for direct sign-in (direct customers keep today's sign-in). GDAP never falls back to the Microsoft Graph Command Line Tools app. #>
+    $l = [string](Get-AsoLocalSetting 'assessmentAppId' ''); if ($l) { return $l }
+    $e = (Get-AsoConfig).entraApps; if ($e -and $e.PSObject.Properties['assessmentAppId']) { return [string]$e.assessmentAppId }
+    ''
+}
+function Get-AsoGdapAppsVer {
+    $l = [int](Get-AsoLocalSetting 'appsVersion' 0); if ($l -and [string](Get-AsoLocalSetting 'assessmentAppId' '')) { return $l }
+    $e = (Get-AsoConfig).entraApps; if ($e -and $e.appsVersion) { return [int]$e.appsVersion }
+    0
+}
+function Test-AsoGdapAppReady {
+    # registered, and (for this PC's own registration) with every permission the current version needs
+    $a = Get-AsoGdapAppId; if (-not $a) { return $false }
+    if ([string](Get-AsoLocalSetting 'assessmentAppId' '')) { return ((Get-AsoGdapAppsVer) -ge $script:AsoAppsVersion -and [string](Get-AsoLocalSetting 'appsScopeSig' '') -eq (Get-AsoAppScopeSignature)) }
+    $true
+}
 function Get-AsoAppsVer {
     if (-not (Test-AsoOwnAppsEnabled)) { return 0 }
     $l = [int](Get-AsoLocalSetting 'appsVersion' 0); if ($l -and [string](Get-AsoLocalSetting 'assessmentAppId' '')) { return $l }
@@ -58,7 +76,7 @@ function Get-AsoAppStatus {
     $v = Get-AsoAppsVer
     [pscustomobject]@{ Registered = [bool]($a -and $e); AssessmentAppId = $a; EnforceAppId = $e; AssessmentName = $script:AsoAppDefs[0].Name; EnforceName = $script:AsoAppDefs[1].Name; Source = $(if ($local) { 'local' } else { 'shipped' })
         Version = $v; NeedsUpdate = [bool](($a -and $e) -and $local -and ($v -lt $script:AsoAppsVersion -or [string](Get-AsoLocalSetting 'appsScopeSig' '') -ne (Get-AsoAppScopeSignature)))
-        Tenant = $(if ($local) { [string](Get-AsoLocalSetting 'appsTenantId' '') } else { [string](Get-AsoConfig).entraApps.tenantId }); RegisteredUtc = [string](Get-AsoLocalSetting 'appsRegisteredUtc' ''); Fallback = (-not ($a -and $e)) }
+        GdapReady = (Test-AsoGdapAppReady); GdapAppId = (Get-AsoGdapAppId); Tenant = $(if ($local) { [string](Get-AsoLocalSetting 'appsTenantId' '') } else { [string](Get-AsoConfig).entraApps.tenantId }); RegisteredUtc = [string](Get-AsoLocalSetting 'appsRegisteredUtc' ''); Fallback = (-not ($a -and $e)) }
 }
 
 function New-AsoAppRegistrations {
@@ -101,7 +119,7 @@ function New-AsoAppRegistrations {
 function Register-AsoApps {
     # Operator signs in once with an admin account of their OWN (partner) tenant; the two apps are created there.
     $scopes = @('https://graph.microsoft.com/Application.ReadWrite.All')
-    $oldA = Get-AsoAppId 'Assessment'; $oldE = Get-AsoAppId 'Enforce'
+    $oldA = [string](Get-AsoLocalSetting 'assessmentAppId' ''); if (-not $oldA) { $oldA = Get-AsoGdapAppId }; $oldE = [string](Get-AsoLocalSetting 'enforceAppId' ''); if (-not $oldE) { $oldE = Get-AsoAppId 'Enforce' }
     $tok = Invoke-AsoBrowserSignIn -ClientId $script:AsoClients.Graph -Scopes $scopes -Authority 'organizations'
     $id = ConvertFrom-AsoJwt $tok.id_token
     Send-AsoMessage 'Registering the ALSecuro apps in Microsoft Entra...'
@@ -111,7 +129,12 @@ function Register-AsoApps {
     Save-AsoAppConfig -AssessmentAppId $r.AssessmentAppId -EnforceAppId $r.EnforceAppId -TenantId ([string]$id.tid) -Version $script:AsoAppsVersion
     Set-AsoLocalSetting 'appsScopeSig' (Get-AsoAppScopeSignature)
     # only a NEW app id makes the earlier sign-ins useless; updating the permissions of the same apps keeps every customer signed in (new permissions are then approved per customer with Update permissions)
-    if ($oldA -ne $r.AssessmentAppId -or $oldE -ne $r.EnforceAppId) { Disconnect-AsoAll } else { Write-AsoLog 'ALSecuro apps updated in place - existing sign-ins are kept' }
+    if ($oldA -ne $r.AssessmentAppId -or $oldE -ne $r.EnforceAppId) {
+        # only the sign-ins issued by the REPLACED apps stop working; sign-ins of other apps (direct sign-in with Microsoft's apps) are kept
+        $st = Get-AsoAuthState; $gone = @($oldA, $oldE | Where-Object { $_ }); $n = 0
+        foreach ($k in @($st.Sessions.Keys)) { if ([string]$st.Sessions[$k].ClientId -in $gone) { $st.Sessions.Remove($k); $n++ } }
+        if ($n) { $st.Tokens.Clear(); Save-AsoTokenCache; Write-AsoLog "ALSecuro apps replaced - $n sign-in(s) of the old apps cleared (sign in again)" }
+    } else { Write-AsoLog 'ALSecuro apps updated in place - existing sign-ins are kept' }
     Write-AsoLog "ALSecuro apps registered in tenant $($id.tid): $($r.AssessmentAppId), $($r.EnforceAppId). $($r.Notes -join ' | ')"
     $r
 }

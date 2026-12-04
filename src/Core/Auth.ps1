@@ -12,18 +12,18 @@ $script:AsoClients = @{
 }
 function Get-AsoGraphScopeList([string]$Kind) {
     # With ALSecuro's own apps the sign-in asks for everything the app was registered with (.default): the customer approves ONCE.
-    $own = if ($Kind -eq 'GraphWrite') { (Get-AsoAppId 'Enforce') } else { (Get-AsoAppId 'Assessment') }
-    if ($own) { return @('https://graph.microsoft.com/.default') }   # only when entraApps.enabled = true
+    $own = if ($Kind -eq 'GraphWrite') { (Get-AsoAppId 'Enforce') } else { Get-AsoClientId 'Graph' }
+    if ($own -and $own -ne $script:AsoClients.Graph -and $own -ne $script:AsoClients.GraphWrite) { return @('https://graph.microsoft.com/.default') }   # an ALSecuro app (read: also when entraApps.enabled is off, like CIPP)
     $null
 }
 function Get-AsoClientId {
     # Own multi-tenant apps ("ALSecuro by ALSO Group Assessment" / "... Enforce/Delete") once registered; until then the Microsoft Graph Command Line Tools client is the fallback.
     param([string]$Kind)
     switch ($Kind) {
-        'Graph' { $a = (Get-AsoAppId 'Assessment'); if ($a) { return $a }; return $script:AsoClients.Graph }
+        'Graph' { $a = (Get-AsoAppId 'Assessment'); if ($a) { return $a }; if (Test-AsoGdapAppReady) { return (Get-AsoGdapAppId) }; return $script:AsoClients.Graph }   # reading: the ALSecuro app (direct and GDAP, like CIPP); the Microsoft app only before it is registered
         'GraphWrite' { $a = (Get-AsoAppId 'Enforce'); if ($a) { return $a }; return $script:AsoClients.GraphWrite }
         'ArmWrite' { $x = (Get-AsoAppId 'Enforce'); if ($x -and (Get-AsoAppsVer) -ge 4) { return $x }; return $script:AsoClients.Arm }
-        'Arm' { $x = (Get-AsoAppId 'Assessment'); if ($x -and (Get-AsoAppsVer) -ge 2) { return $x }; return $script:AsoClients.Arm }
+        'Arm' { $x = (Get-AsoAppId 'Assessment'); if ($x -and (Get-AsoAppsVer) -ge 2) { return $x }; if ((Test-AsoGdapAppReady) -and (Get-AsoGdapAppsVer) -ge 2) { return (Get-AsoGdapAppId) }; return $script:AsoClients.Arm }
         default { return $script:AsoClients[$Kind] }
     }
 }
@@ -504,8 +504,10 @@ function Connect-AsoPartner {
     #>
     param([string]$LoginHint = '')
     $state = Get-AsoAuthState
-    $scopes = Get-AsoGraphScopeList 'Graph'; if (-not $scopes) { $scopes = ($script:AsoPartnerScopes | Select-Object -Unique) | ForEach-Object { "https://graph.microsoft.com/$_" } }
-    $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Graph') -Scopes $scopes -Authority 'organizations' -LoginHint $LoginHint
+    $scopes = @('https://graph.microsoft.com/.default')   # everything the ALSecuro app is registered with - approved once in YOUR tenant
+    # GDAP signs in with the ALSecuro app only (like CIPP) - never with the broad Microsoft Graph Command Line Tools app
+    $gdapApp = Get-AsoGdapAppId; if (-not $gdapApp) { throw 'Partner sign-in: register the ALSecuro app first (one time) - GDAP uses only the ALSecuro app.' }
+    $tok = Invoke-AsoBrowserSignIn -ClientId $gdapApp -Scopes $scopes -Authority 'organizations' -LoginHint $LoginHint
     $id = ConvertFrom-AsoJwt $tok.id_token
     if (-not $id -or -not $id.tid) { throw 'Partner sign-in: Microsoft did not say which partner tenant signed in. Please try again.' }
     $ptid = ([string]$id.tid).ToLowerInvariant()
@@ -516,23 +518,39 @@ function Connect-AsoPartner {
     else { $state.Tokens["Graph|$ptid|graph"] = @{ AccessToken = $tok.access_token; Expires = (Get-Date).AddSeconds([int]$tok.expires_in - 120) } }
     $state.Sessions["Graph|$ptid"] = $ns
     $state.NeedsReauth.Remove("Graph|$ptid"); Save-AsoTokenCache
-    $h = @{ Authorization = "Bearer $($tok.access_token)" }
+    $added = @(Sync-AsoGdapCustomers -PartnerTenantId $ptid -Account ([string]$id.preferred_username) -Headers @{ Authorization = "Bearer $($tok.access_token)" })
+    $script:AsoPartnerCheck = @{}
+    $added
+}
+function Sync-AsoGdapCustomers {
+    <# The GDAP customer list of one partner sign-in (like CIPP's tenant list refresh): imports new customers, updates relationship status, end date and roles.
+       Without -Headers it uses the REMEMBERED partner sign-in (no browser) - the daily automatic sync. Never removes a customer (no data loss): a relationship
+       that is gone only changes its status to 'terminated', so the customer shows 'GDAP inactive'. A customer added with its own sign-in stays Direct. Read only. #>
+    param([Parameter(Mandatory)][string]$PartnerTenantId, [string]$Account = '', [hashtable]$Headers)
+    $state = Get-AsoAuthState; $ptid = $PartnerTenantId.ToLowerInvariant()
+    if (-not $Headers) {
+        $ps = $state.Sessions["Graph|$ptid"]; if (-not $ps) { throw "NotSignedIn: no remembered partner sign-in for tenant $ptid. Use Partner sign-in." }
+        if (-not $Account) { $Account = [string]$ps.Account }
+        $Headers = @{ Authorization = "Bearer $(Get-AsoToken -Tenant ([pscustomobject]@{ TenantId = $ptid; DisplayName = 'your partner sign-in'; Source = 'Direct' }) -Resource graph)" }   # NeedsReauth -> the GDAP customers show 'partner sign-in expired'
+    }
     # GDAP relationships: only an ACTIVE relationship gives access. Pending, approved-but-not-active, expired and terminated ones must never count as connected.
     $rel = $null
-    try { $rel = Get-AsoGdapRelationshipMap -Headers $h }
-    catch { Write-AsoLog "Partner sign-in: the GDAP relationships could not be read ($($_.Exception.Message)) - relationship status is not checked this time" 'WARN' }
+    try { $rel = Get-AsoGdapRelationshipMap -Headers $Headers }
+    catch { Write-AsoLog "GDAP sync: the GDAP relationships could not be read ($($_.Exception.Message)) - relationship status is not checked this time" 'WARN' }
     $nowUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     $uri = 'https://graph.microsoft.com/v1.0/tenantRelationships/delegatedAdminCustomers'
-    $added = New-Object System.Collections.Generic.List[object]
+    $added = New-Object System.Collections.Generic.List[object]; $seen = @{}
     try {
         while ($uri) {
-            $r = Invoke-AsoHttp -Uri $uri -Headers $h
+            $r = Invoke-AsoHttp -Uri $uri -Headers $Headers
             foreach ($cu in @($r.value)) {
                 $ctid = ([string]$cu.tenantId).ToLowerInvariant()
                 if ($ctid -notmatch '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') { continue }
+                $seen[$ctid] = 1
                 $ex = Get-AsoCustomer $ctid
                 $keepDirect = $ex -and [string]$ex.Source -eq 'Direct'   # a customer you added with its own sign-in stays Direct; GDAP is only remembered as a second route
-                $p = @{ TenantId = $ctid; DisplayName = [string]$cu.displayName; Via = $ptid; SignedInAs = [string]$id.preferred_username }
+                $p = @{ TenantId = $ctid; DisplayName = [string]$cu.displayName; Via = $ptid }
+                if ($Account) { $p.SignedInAs = $Account }
                 if (-not $keepDirect) { $p.Source = 'GDAP' }
                 if ($rel) { $g = $rel[$ctid]; $p.GdapStatus = $(if ($g) { $g.Status } else { 'none' }); $p.GdapEnds = $(if ($g) { [string]$g.Ends } else { '' }); $p.GdapRoles = $(if ($g) { @($g.Roles) } else { @() }); $p.GdapCheckedUtc = $nowUtc }
                 $added.Add((Set-AsoCustomer @p))
@@ -546,13 +564,166 @@ function Connect-AsoPartner {
         if ($added.Count) { throw "Partner sign-in: the customer list stopped after $($added.Count) customer(s) ($($_.Exception.Message)). Those are imported; run Partner sign-in again to import the rest." }
         throw
     }
-    Save-AsoTokenCache; $script:AsoPartnerCheck = @{}
+    # GDAP customers of THIS partner sign-in that Microsoft no longer lists: the relationship is gone. Kept (with their data), marked so nothing reads through GDAP.
+    $gone = 0
+    if ($rel) {
+        foreach ($c in @(Get-AsoCustomers | Where-Object { [string]$_.Via -ieq $ptid -and [string]$_.Source -eq 'GDAP' -and [string]$_.GdapStatus -and -not $seen.ContainsKey(([string]$_.TenantId).ToLowerInvariant()) })) {   # never-checked customers (older versions) keep working as before
+            $g = $rel[([string]$c.TenantId).ToLowerInvariant()]
+            $stNew = if ($g -and $g.Status -ne 'active') { [string]$g.Status } else { 'terminated' }
+            if ([string]$c.GdapStatus -ne $stNew) { [void](Set-AsoCustomer -TenantId $c.TenantId -GdapStatus $stNew -GdapRoles @() -GdapCheckedUtc $nowUtc); $gone++ }
+        }
+    }
+    Save-AsoTokenCache
     $inactive = @($added | Where-Object { $_ -and -not (Test-AsoGdapUsable $_) }).Count
-    Write-AsoLog "Partner sign-in $($id.preferred_username): imported $($added.Count) GDAP customer(s)$(if ($inactive) { " - $inactive without an active GDAP relationship" })"
+    Write-AsoLog "GDAP customers of $(if ($Account) { $Account } else { $ptid }): $($added.Count) listed$(if ($inactive) { " - $inactive without an active GDAP relationship" })$(if ($gone) { " - $gone no longer listed by Microsoft (kept, marked GDAP inactive)" })"
     $added.ToArray()
 }
 
 $script:AsoGdapOrder = @('activating', 'approved', 'approvalPending', 'created', 'terminationRequested', 'terminating', 'expired', 'terminated', 'none')
+# ---------- GDAP like CIPP: the ALSecuro app approved in every GDAP customer through Partner Center, and a per-customer access check ----------
+$script:AsoPartnerCenterScope = 'https://api.partnercenter.microsoft.com/user_impersonation'
+function Get-AsoGdapConsentPath { Join-Path (Get-AsoSubDir 'store') 'gdap-app-consent.json' }
+function Get-AsoGdapConsentMap {
+    $o = Read-AsoJson (Get-AsoGdapConsentPath); $m = @{}
+    if ($o) { foreach ($p in $o.PSObject.Properties) { $m[$p.Name] = $p.Value } }
+    $m
+}
+function Set-AsoGdapConsentResults([hashtable]$Results) {
+    # one locked write for many customers (results of one run)
+    $mx = New-Object System.Threading.Mutex($false, 'ALSecuro-gdap-consent'); $got = $false
+    try { try { $got = $mx.WaitOne(10000) } catch [System.Threading.AbandonedMutexException] { $got = $true }
+        $m = Get-AsoGdapConsentMap; foreach ($k in $Results.Keys) { $m[$k] = $Results[$k] }
+        Save-AsoJson -Object ([pscustomobject]$m) -Path (Get-AsoGdapConsentPath) -Depth 5
+    } finally { if ($got) { try { $mx.ReleaseMutex() } catch { } }; $mx.Dispose() }
+}
+function Get-AsoGdapConsentGrants {
+    <# What the ALSecuro app is approved for in a GDAP customer: EVERY read permission the app needs (Microsoft Graph, the same list the app is
+       registered with) and Azure read (Azure Service Management, user_impersonation - what the signed-in partner may do in Azure still depends on
+       their Azure roles). No write permission: changes keep their own approval when you enable them. #>
+    $graph = @(Get-AsoAllReadScopes -IncludeRefused | ForEach-Object { ([string]$_) -replace '^https://graph\.microsoft\.com/', '' } | Where-Object { $_ -and $_ -notmatch '^(openid|profile|offline_access|email)$' } | Select-Object -Unique | Sort-Object)
+    $g = @([pscustomobject]@{ enterpriseApplicationId = $script:AsoGraphAppId; scope = ($graph -join ',') })
+    if ((Get-AsoGdapAppsVer) -ge 2) { $g += [pscustomobject]@{ enterpriseApplicationId = $script:AsoArmAppId; scope = 'user_impersonation' } }
+    $g
+}
+function Get-AsoGdapConsentSignature { $g = Get-AsoGdapConsentGrants; "$(Get-AsoGdapAppId)|" + (($g | ForEach-Object { "$($_.enterpriseApplicationId)=$($_.scope)" }) -join ';') }
+function Get-AsoPartnerCenterToken {
+    <# Partner Center access token from the remembered partner sign-in (same ALSecuro app, same account). The first time, YOUR tenant has to approve
+       Partner Center access for the ALSecuro app: with -Interactive a sign-in window asks for it once; otherwise the reason is thrown. #>
+    param([Parameter(Mandatory)][string]$PartnerTenantId, [switch]$Interactive)
+    $st = Get-AsoAuthState; $ptid = $PartnerTenantId.ToLowerInvariant(); $sess = $st.Sessions["Graph|$ptid"]
+    if (-not $sess) { throw "NotSignedIn: no partner sign-in for tenant $ptid. Use Partner sign-in." }
+    try {
+        $r = Invoke-AsoRefreshToken -Session $sess -Client 'Graph' -Authority $ptid -Scope "$($script:AsoPartnerCenterScope) offline_access"
+        if ($r.refresh_token -and $r.refresh_token -ne $sess.RefreshToken) { $sess.RefreshToken = [string]$r.refresh_token; Save-AsoTokenCache }
+        return [string]$r.access_token
+    } catch {
+        $d = ''; try { $d = [string]$_.ErrorDetails.Message } catch { }; if (-not $d) { $d = [string]$_.Exception.Message }
+        if ($d -notmatch 'consent_required|interaction_required|AADSTS(65001|65004|50076|50079)') { throw "PartnerCenter: $(Get-AsoAadstsShort $d)" }
+        if (-not $Interactive) { throw "PartnerCenter: Partner Center access has not been approved for the ALSecuro app in your tenant yet - use 'Approve ALSecuro app in GDAP customers' once ($(Get-AsoAadstsShort $d))" }
+        $tok = Invoke-AsoBrowserSignIn -ClientId ([string]$sess.ClientId) -Scopes @($script:AsoPartnerCenterScope) -Authority $ptid -LoginHint ([string]$sess.Account) -StepTitle 'Partner Center access approved' -StepText 'ALSecuro can now approve its app in your GDAP customers.'
+        return [string]$tok.access_token
+    }
+}
+function Grant-AsoGdapAppConsent {
+    <# Approves the ALSecuro app in GDAP customers through Microsoft's Partner Center API (POST /v1/customers/{id}/applicationconsents - the documented
+       Control Panel Vendor / secure application model consent, as CIPP does). Microsoft requires: the partner user is in the AdminAgents group and holds
+       Cloud Application Administrator (or Application Administrator) through GDAP in that customer. Read permissions only. Every result is recorded;
+       a failure is never retried automatically (it is a change in the customer tenant) - the reason is shown and 'Grant access' stays available. #>
+    param([Parameter(Mandatory)][string]$PartnerTenantId, $Tenants, [switch]$Interactive, [switch]$Force)
+    $st = Get-AsoAuthState; $ptid = $PartnerTenantId.ToLowerInvariant(); $sess = $st.Sessions["Graph|$ptid"]
+    $sum = [ordered]@{ Approved = 0; Already = 0; Failed = 0; Skipped = 0; Why = '' }
+    $app = Get-AsoGdapAppId
+    if (-not $sess -or -not $app -or [string]$sess.ClientId -ne $app) { $sum.Why = 'the partner sign-in does not use the ALSecuro app - use Partner sign-in again'; return [pscustomobject]$sum }
+    $sig = Get-AsoGdapConsentSignature; $done = Get-AsoGdapConsentMap
+    $list = @(@($(if ($Tenants) { $Tenants } else { Get-AsoCustomers })) | Where-Object { [string]$_.Via -ieq $ptid -and [string]$_.Source -eq 'GDAP' -and (Test-AsoGdapUsable $_) })
+    $todo = @($list | Where-Object { $x = $done[([string]$_.TenantId).ToLowerInvariant()]; $Force -or -not $x -or [string]$x.sig -ne $sig -or [string]$x.state -notin 'approved', 'exists' })
+    $sum.Skipped = $list.Count - $todo.Count
+    if (-not $todo.Count) { return [pscustomobject]$sum }
+    $pc = $null; try { $pc = Get-AsoPartnerCenterToken -PartnerTenantId $ptid -Interactive:$Interactive } catch { $sum.Why = ([string]$_.Exception.Message -replace '^PartnerCenter:\s*', ''); $sum.Failed = $todo.Count; Write-AsoLog "GDAP app approval not possible: $($sum.Why)" 'WARN'; return [pscustomobject]$sum }
+    $body = [pscustomobject]@{ applicationId = $app; applicationGrants = @(Get-AsoGdapConsentGrants) }
+    $res = @{}; $now = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    foreach ($t in $todo) {
+        $tid = ([string]$t.TenantId).ToLowerInvariant()
+        try {
+            [void](Invoke-AsoHttp -Method POST -Uri "https://api.partnercenter.microsoft.com/v1/customers/$tid/applicationconsents" -Headers @{ Authorization = "Bearer $pc"; Accept = 'application/json' } -Body $body -MaxRetries 2 -TenantId $tid)
+            $res[$tid] = [pscustomobject]@{ state = 'approved'; why = ''; utc = $now; sig = $sig }; $sum.Approved++; $st.NeedsConsent.Remove($tid)
+            Write-AsoLog "ALSecuro app approved (read permissions) in GDAP customer '$($t.DisplayName)' through Partner Center"
+        } catch {
+            $code = 0; try { $code = [int]$_.Exception.Data['StatusCode'] } catch { }
+            $msg = [string]$_.Exception.Message
+            if ($code -eq 409 -or $msg -match 'Permission entry already exists|already exists') {   # Partner Center answers 'Permission entry already exists' (seen in CIPP)
+                # already approved earlier (by an earlier run, a Grant access sign-in or another tool): permissions added since then are approved with 'Update permissions'
+                $res[$tid] = [pscustomobject]@{ state = 'exists'; why = 'The app was already approved in this customer - permissions added later are approved with Update permissions.'; utc = $now; sig = $sig }; $sum.Already++; $st.NeedsConsent.Remove($tid)
+            } else {
+                $why = if ($code -in 401, 403) { "Microsoft refused (HTTP $code): your partner user must be in the AdminAgents group and hold Cloud Application Administrator through GDAP in this customer. Or use Grant access." } else { "Microsoft refused (HTTP $code): $(if ($msg.Length -gt 220) { $msg.Substring(0, 220) } else { $msg })" }
+                $res[$tid] = [pscustomobject]@{ state = 'failed'; why = $why; utc = $now; sig = $sig }; $sum.Failed++
+                Write-AsoLog "ALSecuro app approval in GDAP customer '$($t.DisplayName)' failed: $why" 'WARN'
+            }
+        }
+    }
+    if ($res.Count) { Set-AsoGdapConsentResults $res }
+    [pscustomobject]$sum
+}
+function Format-AsoGdapConsentSummary($R) {
+    if (-not $R) { return '' }
+    $p = @(); if ($R.Approved) { $p += "$($R.Approved) approved" }; if ($R.Already) { $p += "$($R.Already) already approved" }; if ($R.Failed) { $p += "$($R.Failed) failed" }
+    if (-not $p.Count) { return $(if ($R.Why) { "ALSecuro app approval: $($R.Why)." } else { '' }) }
+    "ALSecuro app in GDAP customers: $($p -join ', ')$(if ($R.Why) { " ($($R.Why))" })."
+}
+function Test-AsoGdapAccess {
+    <# Like CIPP's tenant access check, read only: per GDAP customer the relationship, the roles the SIGNED-IN partner user really has (roles of the
+       relationship's access assignments whose security group the user is in), what is missing for reading, and whether Microsoft 365, Exchange /
+       Purview and Azure answer. Stored on the customer (no tokens). #>
+    param([Parameter(Mandatory)]$Tenants)
+    $st = Get-AsoAuthState; $out = @()
+    if (-not $script:AsoGdapRoleCfg) { $script:AsoGdapRoleCfg = Read-AsoJson (Join-Path (Get-AsoRoot) 'config/gdap-roles.json') }
+    $byId = @{}; $byName = @{}; foreach ($p in @($script:AsoGdapRoleCfg.roleTemplateIds.PSObject.Properties)) { $byId[([string]$p.Value).ToLowerInvariant()] = $p.Name; $byName[$p.Name] = ([string]$p.Value).ToLowerInvariant() }
+    $consent = Get-AsoGdapConsentMap
+    foreach ($grp in @($Tenants | Where-Object { $_.Via } | Group-Object { ([string]$_.Via).ToLowerInvariant() })) {
+        $ptid = $grp.Name; $pt = [pscustomobject]@{ TenantId = $ptid; DisplayName = 'your partner sign-in'; Source = 'Direct' }
+        $h = $null; $pWhy = ''; try { $h = @{ Authorization = "Bearer $(Get-AsoToken -Tenant $pt -Resource graph)" } } catch { $pWhy = ([string]$_.Exception.Message -replace '^\w+:\s*', '') }
+        # the partner user's security groups (transitive) and every relationship's access assignments: group -> roles
+        $groups = $null; $memWhy = ''; $assign = @{}; $relIds = @{}
+        if ($h) {
+            try {
+                $groups = New-Object System.Collections.Generic.HashSet[string]; $u = 'https://graph.microsoft.com/v1.0/me/transitiveMemberOf/microsoft.graph.group?$select=id&$top=999'
+                while ($u) { $r = Invoke-AsoHttp -Uri $u -Headers $h; foreach ($g in @($r.value)) { [void]$groups.Add(([string]$g.id).ToLowerInvariant()) }; $u = $r.'@odata.nextLink' }
+            } catch { $groups = $null; $memWhy = 'group membership not checked (Microsoft refused reading your group memberships)' }
+            try {
+                $u = 'https://graph.microsoft.com/v1.0/tenantRelationships/delegatedAdminRelationships?$select=id,status,customer'
+                while ($u) { $r = Invoke-AsoHttp -Uri $u -Headers $h; foreach ($x in @($r.value)) { if ([string]$x.status -in 'active', 'expiring') { $c = ([string]$x.customer.tenantId).ToLowerInvariant(); if (-not $relIds[$c]) { $relIds[$c] = @() }; $relIds[$c] += [string]$x.id } }; $u = $r.'@odata.nextLink' }
+            } catch { }
+        }
+        foreach ($t in @($grp.Group)) {
+            $tid = ([string]$t.TenantId).ToLowerInvariant()
+            $o = [ordered]@{ relationship = $(if (Test-AsoGdapUsable $t) { 'active' } else { [string]$t.GdapStatus }); ends = [string]$t.GdapEnds; roles = @(); roleIds = @(); missing = @(); membershipChecked = $false; note = ''; graph = ''; exchange = ''; azure = ''; app = '' }
+            $cs = $consent[$tid]; $o.app = if ($cs) { switch ([string]$cs.state) { 'approved' { 'approved (Partner Center)' } 'exists' { 'approved earlier' } default { "not approved: $([string]$cs.why)" } } } else { 'not approved by ALSecuro yet' }
+            if (-not (Test-AsoGdapUsable $t)) { $o.note = Get-AsoGdapText $t; $o.graph = $o.exchange = $o.azure = 'skipped (GDAP not active)'; $out += [pscustomobject]@{ TenantId = $tid; Access = [pscustomobject]$o }; continue }
+            if ($pWhy) { $o.note = "partner sign-in: $pWhy"; $o.graph = $o.exchange = $o.azure = 'skipped (partner sign-in)'; $out += [pscustomobject]@{ TenantId = $tid; Access = [pscustomobject]$o }; continue }
+            # effective roles: relationship roles granted to a group the user is in
+            $eff = New-Object System.Collections.Generic.HashSet[string]
+            foreach ($rid in @($relIds[$tid])) {
+                if (-not $rid) { continue }
+                try { $u = "https://graph.microsoft.com/v1.0/tenantRelationships/delegatedAdminRelationships/$rid/accessAssignments"
+                    while ($u) { $r = Invoke-AsoHttp -Uri $u -Headers $h; foreach ($a in @($r.value)) { if ([string]$a.status -and [string]$a.status -ne 'active') { continue }; $gid = ([string]$a.accessContainer.accessContainerId).ToLowerInvariant(); if ($null -eq $groups -or $groups.Contains($gid)) { foreach ($ur in @($a.accessDetails.unifiedRoles)) { if ($ur.roleDefinitionId) { [void]$eff.Add(([string]$ur.roleDefinitionId).ToLowerInvariant()) } } } }; $u = $r.'@odata.nextLink' }
+                } catch { $o.note = "access assignments could not be read: $(Get-AsoAadstsShort ([string]$_.Exception.Message))" }
+            }
+            $o.membershipChecked = ($null -ne $groups); if ($memWhy) { $o.note = (@($o.note, $memWhy) | Where-Object { $_ }) -join '; ' }
+            $o.roleIds = @($eff); $o.roles = @($eff | ForEach-Object { if ($byId[$_]) { $byId[$_] } else { "role $_" } } | Sort-Object -Unique)
+            $covered = @($script:AsoGdapRoleCfg.readBaseline.coveredBy | Where-Object { $byName[$_] -and $eff.Contains($byName[$_]) }).Count -gt 0
+            $o.missing = if ($covered) { @() } else { @($script:AsoGdapRoleCfg.readBaseline.roles | Where-Object { -not $byName[$_] -or -not $eff.Contains($byName[$_]) }) }
+            # can ALSecuro read? (read-only calls)
+            try { $gt = Get-AsoToken -Tenant $t -Resource graph; [void](Invoke-AsoHttp -Uri 'https://graph.microsoft.com/v1.0/organization?$select=id' -Headers @{ Authorization = "Bearer $gt" } -MaxRetries 1 -TenantId $tid); $o.graph = 'OK' } catch { $o.graph = ([string]$_.Exception.Message -replace '^\w+:\s*', '') }
+            try { $xt = Get-AsoIppsToken -Tenant $t -Resource 'exo'; $o.exchange = if ($xt) { 'OK' } else { 'not connected - no Exchange / Purview sign-in (use Partner sign-in again)' } } catch { $o.exchange = ([string]$_.Exception.Message -replace '^\w+:\s*', '') }
+            try { $at = Get-AsoToken -Tenant $t -Resource arm; $sr = Invoke-AsoHttp -Uri 'https://management.azure.com/subscriptions?api-version=2022-12-01' -Headers @{ Authorization = "Bearer $at" } -MaxRetries 1 -TenantId $tid; $n = @($sr.value).Count; $o.azure = if ($n) { "OK ($n subscription(s))" } else { 'OK - no Azure subscription visible (normal without Azure roles / an Azure plan)' } } catch { $o.azure = ([string]$_.Exception.Message -replace '^\w+:\s*', '') }
+            $out += [pscustomobject]@{ TenantId = $tid; Access = [pscustomobject]$o }
+        }
+    }
+    $now = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    foreach ($x in $out) { [void](Set-AsoCustomer -TenantId $x.TenantId -GdapAccess $x.Access -GdapAccessCheckedUtc $now) }
+    $out
+}
+
 function Get-AsoGdapRelationshipMap {
     <# Reads every GDAP relationship of the signed-in partner and folds them per customer tenant:
        Status = 'active' when at least one relationship is active (or 'expiring', which is still active) and not past its end date; otherwise the most hopeful other status.
@@ -599,6 +770,8 @@ function Get-AsoGdapRoleInfo($Tenant) {
        (config/gdap-roles.json readBaseline) are missing. Only known when Partner sign-in read the relationships. NOTE: whether the signed-in
        partner user is a member of the security group the roles were assigned to is not checked (that needs another permission). #>
     $ids = @(); try { $ids = @($Tenant.GdapRoles | Where-Object { $_ } | ForEach-Object { ([string]$_).ToLowerInvariant() }) } catch { }
+    if (-not $script:AsoGdapRoleCfg) { $script:AsoGdapRoleCfg = Read-AsoJson (Join-Path (Get-AsoRoot) 'config/gdap-roles.json') }
+    try { if ($Tenant.GdapAccess -and $Tenant.GdapAccess.membershipChecked) { $ids = @($Tenant.GdapAccess.roleIds | Where-Object { $_ } | ForEach-Object { ([string]$_).ToLowerInvariant() }); if (-not $ids.Count -and [string]$Tenant.GdapStatus -eq 'active') { return [pscustomobject]@{ Granted = @(); Missing = @($script:AsoGdapRoleCfg.readBaseline.roles) } } } } catch { }   # the access check knows what YOUR user really has (group membership)
     if ([string]$Tenant.GdapStatus -ne 'active' -or -not $ids.Count) { return $null }
     if (-not $script:AsoGdapRoleCfg) { $script:AsoGdapRoleCfg = Read-AsoJson (Join-Path (Get-AsoRoot) 'config/gdap-roles.json') }
     $byId = @{}; $byName = @{}
@@ -680,13 +853,14 @@ function Connect-AsoAzure {
     # Azure Resource Manager sign-in for a tenant (Azure roles / Azure baseline). Separate consent (Azure management API).
     # With a login hint the token is first requested SILENTLY (prompt=none: the browser tab opens and closes by itself, no click) because the operator just signed in to Entra.
     # Only when Microsoft needs interaction does a normal sign-in window appear (never with -Silent).
-    param([Parameter(Mandatory)][string]$TenantId, [string]$LoginHint = '', [switch]$Silent, [string]$StepTitle = 'Step 2 of 2 complete - all done', [switch]$InTab)
+    param([Parameter(Mandatory)][string]$TenantId, [string]$LoginHint = '', [switch]$Silent, [string]$StepTitle = 'Step 2 of 2 complete - all done', [switch]$InTab, [string]$ClientId = '')
+    $armCid = if ($ClientId) { $ClientId } else { Get-AsoClientId 'Arm' }   # GDAP: the ALSecuro app (like the partner Microsoft 365 sign-in)
     $state = Get-AsoAuthState; $state["AzureSilentWhy|$($TenantId.ToLowerInvariant())"] = ''
     $scopes = @('https://management.azure.com/user_impersonation'); $tok = $null
     if ($LoginHint) {
         # first WITHOUT the browser: the Microsoft 365 sign-in of a moment ago may already be valid for Azure (same app) - then no page is shown at all
         if ($InTab) { $tok = Get-AsoTokenFromSibling -TenantId $TenantId -Scope 'https://management.azure.com/user_impersonation' }
-        if (-not $tok) { try { $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Arm') -Scopes $scopes -Authority $TenantId -LoginHint $LoginHint -Prompt 'none' -TimeoutSeconds 45 -UseTab:$InTab -HoldTab:$InTab -StepTitle $StepTitle -StepText 'Azure is connected too.' }
+        if (-not $tok) { try { $tok = Invoke-AsoBrowserSignIn -ClientId $armCid -Scopes $scopes -Authority $TenantId -LoginHint $LoginHint -Prompt 'none' -TimeoutSeconds 45 -UseTab:$InTab -HoldTab:$InTab -StepTitle $StepTitle -StepText 'Azure is connected too.' }
         catch {
             # a silent attempt is never fatal: whatever Microsoft says, fall back to the normal Azure sign-in (or report 'not connected' with -Silent)
             $why = Get-AsoAadstsShort ([string]$_.Exception.Message -replace '^InteractionRequired:\s*', '')
@@ -696,7 +870,7 @@ function Connect-AsoAzure {
     }
     if (-not $tok) {
         if ($Silent) { return $null }
-        $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId 'Arm') -Scopes $scopes -Authority $TenantId -LoginHint $LoginHint -Prompt $(if ($LoginHint) { '' } else { 'select_account' })
+        $tok = Invoke-AsoBrowserSignIn -ClientId $armCid -Scopes $scopes -Authority $TenantId -LoginHint $LoginHint -Prompt $(if ($LoginHint) { '' } else { 'select_account' })
     }
     $id = ConvertFrom-AsoJwt $tok.id_token; $acct = if ($id -and $id.preferred_username) { [string]$id.preferred_username } elseif ($LoginHint) { $LoginHint } else { 'signed-in user' }
     $state.Sessions["Arm|$($TenantId.ToLowerInvariant())"] = @{ RefreshToken = $tok.refresh_token; ClientId = [string]$tok.client_id; Account = $acct; HomeTenantId = $(if ($id -and $id.tid) { [string]$id.tid } else { $TenantId.ToLowerInvariant() }) }
@@ -771,11 +945,12 @@ function Connect-AsoFollowUps {
     $tid = $TenantId.ToLowerInvariant(); $st = Get-AsoAuthState; $miss = @()
     $inTab = [bool]$script:AsoTab   # the Microsoft 365 step kept its tab: Azure and Exchange / Purview continue in it, then one summary page
     $lines = @([pscustomobject]@{ Name = 'Microsoft 365 / Entra ID'; Ok = $true; Why = '' })
-    if (-not $Partner) {
-        $az = $null; try { $az = Connect-AsoAzure -TenantId $TenantId -LoginHint $LoginHint -Silent -InTab:$inTab -StepTitle 'Step 2 of 3 complete' } catch { $st["AzureSilentWhy|$tid"] = Get-AsoAadstsShort $_.Exception.Message }
-        if (-not $az) { $miss += "Azure ($([string]$st["AzureSilentWhy|$tid"]))" }
-        $lines += [pscustomobject]@{ Name = 'Azure'; Ok = [bool]$az; Why = $(if (-not $az) { "Not connected: $([string]$st["AzureSilentWhy|$tid"]). Use Connect Azure on the Customers page when needed." } else { '' }) }
-    }
+    # Azure read: for a customer its own Azure sign-in; for the partner (GDAP, like CIPP) ONE partner Azure sign-in ("Arm|<partner tenant>", the same session
+    # Partner Azure creates) that reaches the GDAP customers' Azure through the partner's Azure roles / CSP access - no separate click any more
+    $az = $null; $azCid = if ($Partner -and (Get-AsoGdapAppsVer) -ge 2) { Get-AsoGdapAppId } else { '' }
+    try { $az = Connect-AsoAzure -TenantId $TenantId -LoginHint $LoginHint -Silent -InTab:$inTab -ClientId $azCid -StepTitle $(if ($Partner) { 'Azure connected for your GDAP customers' } else { 'Step 2 of 3 complete' }) } catch { $st["AzureSilentWhy|$tid"] = Get-AsoAadstsShort $_.Exception.Message }
+    if (-not $az) { $miss += "Azure ($([string]$st["AzureSilentWhy|$tid"]))" }
+    $lines += [pscustomobject]@{ Name = $(if ($Partner) { 'Azure (partner, all GDAP customers)' } else { 'Azure' }); Ok = [bool]$az; Why = $(if (-not $az) { "Not connected: $([string]$st["AzureSilentWhy|$tid"]). $(if ($Partner) { 'Use Partner Azure sign-in' } else { 'Use Connect Azure on the Customers page' }) when needed." } else { '' }) }
     $ip = $false; try { $ip = Connect-AsoIpps -TenantId $TenantId -LoginHint $LoginHint -Silent -InTab:$([bool]$script:AsoTab) -StepTitle $(if ($Partner) { 'Exchange and Purview connected for your GDAP customers' } else { 'Step 3 of 3 complete - all done' }) } catch { $st["IppsSilentWhy|$tid"] = Get-AsoAadstsShort $_.Exception.Message }
     if (-not $ip) { $miss += "Exchange / Purview ($([string]$st["IppsSilentWhy|$tid"]))" }
     $lines += [pscustomobject]@{ Name = 'Exchange Online and Purview'; Ok = [bool]$ip; Why = $(if (-not $ip) { "Not connected: $([string]$st["IppsSilentWhy|$tid"]). Use Sign in to Purview on the Customers page when needed." } else { '' }) }
@@ -1112,7 +1287,9 @@ function Grant-AsoConsent {
     param([Parameter(Mandatory)]$Tenant, [ValidateSet('Graph', 'GraphWrite')][string]$Kind = 'Graph', [string[]]$Scopes = @())
     $state = Get-AsoAuthState; $tid = ([string]$Tenant.TenantId).ToLowerInvariant()
     $scopes = Get-AsoGraphScopeList $Kind; if (-not $scopes) { $list = if ($Scopes.Count) { @($script:AsoBaseScopes + $Scopes | Select-Object -Unique) } elseif ($Kind -eq 'Graph') { Get-AsoAllReadScopes } else { $script:AsoWriteScopes }; $scopes = $list | ForEach-Object { "https://graph.microsoft.com/$_" } }
-    $tok = Invoke-AsoBrowserSignIn -ClientId (Get-AsoClientId $Kind) -Scopes $scopes -Authority $tid -LoginHint ([string]$Tenant.SignedInAs) -Prompt 'consent'
+    $cid = Get-AsoClientId $Kind
+    if ($Kind -eq 'Graph' -and $Tenant.Via -and [string]$Tenant.Source -ne 'Direct') { $cid = Get-AsoGdapAppId; if (-not $cid) { throw 'GDAP uses only the ALSecuro app - register it first.' }; $scopes = @('https://graph.microsoft.com/.default') }   # GDAP: approve the SAME app the partner sign-in uses
+    $tok = Invoke-AsoBrowserSignIn -ClientId $cid -Scopes $scopes -Authority $tid -LoginHint ([string]$Tenant.SignedInAs) -Prompt 'consent'
     $id = ConvertFrom-AsoJwt $tok.id_token
     $res = if ($Kind -eq 'Graph') { 'graph' } else { 'graphwrite' }
     if ($Kind -eq 'Graph' -and $Tenant.Via -and [string]$Tenant.Source -ne 'Direct') {
