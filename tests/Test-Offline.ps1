@@ -1876,4 +1876,11 @@ $u1Auth = Get-Content -Raw (Join-Path $PSScriptRoot '..\src\Core\Auth.ps1'); $u1
 $u1SrcOk = ($u1Auth -match "Connect-AsoMdeRead -TenantId \`$tid") -and ($u1Auth -match "Name = 'Defender for Endpoint \(read\)'") -and ($u1Api -match 'Write-AsoLog "Job started: \$Name"') -and ($u1Api -match 'Job finished: ')
 Write-Host ("1.1.33: log lines kept under parallel writes={0} ({1}/900); ADMX one-level expand={2}; Defender read in onboarding={3}; job start/finish logged={4}" -f $u1LogOk, $u1Lines, $u1GpoOk, $u1MdeOk, $u1SrcOk)
 if (-not ($u1LogOk -and $u1GpoOk -and $u1MdeOk -and $u1SrcOk)) { Write-Host '  1.1.33 check FAILED' -ForegroundColor Red; Write-Host "   uris=$($global:u1Uris -join ' ; ') a=$($u1a | ConvertTo-Json -Compress) c=$($u1c | ConvertTo-Json -Compress) d=$($u1d | ConvertTo-Json -Compress) args=$u1aArgs g=$($global:u1Grant)"; $fail++ }
+# ---- 1.1.34: Exchange organisation settings go to Exchange Online, not to Security & Compliance ----
+$v1Exo = @('Get-TransportConfig', 'Set-TransportConfig', 'Get-ExternalInOutlook', 'Set-ExternalInOutlook', 'Get-OwaMailboxPolicy', 'Set-OwaMailboxPolicy', 'Get-OrganizationConfig', 'Get-HostedContentFilterPolicy') | Where-Object { -not (Test-AsoExoCmdlet $_) }
+$v1Cc = @('Get-DlpCompliancePolicy', 'Get-Label', 'Get-LabelPolicy', 'Get-RetentionCompliancePolicy', 'New-ComplianceTag') | Where-Object { Test-AsoExoCmdlet $_ }
+$v1Ex = Get-Content -Raw (Join-Path $PSScriptRoot '..\src\Assessments\16-Exchange.ps1')
+$v1Ok = -not $v1Exo.Count -and -not $v1Cc.Count -and ($v1Ex -match "could not be read: \`$em")
+Write-Host ("1.1.34: Exchange settings routed to Exchange Online={0}; Purview cmdlets stay on Security & Compliance={1}; unread setting reported={2}" -f (-not $v1Exo.Count), (-not $v1Cc.Count), ($v1Ex -match "could not be read: \`$em"))
+if (-not $v1Ok) { Write-Host "  1.1.34 check FAILED: exo-misrouted=$($v1Exo -join ',') cc-misrouted=$($v1Cc -join ',')" -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

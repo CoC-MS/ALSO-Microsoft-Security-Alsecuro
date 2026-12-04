@@ -47,7 +47,7 @@ function Invoke-AsoExchangeAssessment {
         $nn = $n; Add-AsoSafe $res $nn { $c.st[$nn] = & $x "Get-$nn" }
     }
     foreach ($n in 'TransportConfig', 'ExternalInOutlook', 'OwaMailboxPolicy') {   # organisation settings ALSecuro can change (Tenant-wide settings); an older tenant without one of these cmdlets just shows no row
-        try { $c.st[$n] = & $x "Get-$n" } catch { if ([string]$_.Exception.Message -match 'NotSignedIn') { throw } }
+        try { $c.st[$n] = & $x "Get-$n" } catch { $em = [string]$_.Exception.Message; if ($em -match 'NotSignedIn') { throw }; if ($em -notmatch 'not recognized|CommandNotFound') { $res.Notes.Add("Exchange setting '$n' could not be read: $em") } }   # any other refusal is reported, never hidden
     }
     foreach ($n in 'SafeLinksPolicy', 'SafeLinksRule', 'SafeAttachmentPolicy', 'SafeAttachmentRule', 'AtpPolicyForO365', 'ATPProtectionPolicyRule') {
         try { $c.st[$n] = & $x "Get-$n" } catch { if ([string]$_.Exception.Message -match 'not recognized|is not recognized|CommandNotFound|not available|licen') { $c.noMdo = $true } else { $res.Notes.Add("Section '$n' could not be completed: $($_.Exception.Message)"); if ($res.Status -eq 'Completed') { $res.Status = 'Partial' } } }

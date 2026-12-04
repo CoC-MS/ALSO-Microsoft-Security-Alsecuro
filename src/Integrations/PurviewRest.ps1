@@ -57,7 +57,7 @@ function Get-AsoComplianceHost($Tenant, [string]$Token) {
 }
 
 # Exchange Online cmdlets (the unified audit log switch, mail flow and Defender for Office 365 live in Exchange, not in Security & Compliance)
-$script:AsoExoNouns = 'AdminAuditLogConfig|OrganizationConfig|HostedContentFilter(Policy|Rule)|HostedOutboundSpamFilter(Policy|Rule)|HostedConnectionFilterPolicy|AntiPhish(Policy|Rule)|MalwareFilter(Policy|Rule)|SafeLinks(Policy|Rule)|SafeAttachment(Policy|Rule)|AtpPolicyForO365|EOPProtectionPolicyRule|ATPProtectionPolicyRule|TransportRule|QuarantinePolicy|DkimSigningConfig|RemoteDomain|InboundConnector|OutboundConnector|AcceptedDomain|Mailbox|InboxRule|MailboxStatistics|CASMailbox|MailboxPermission|RecipientPermission|EXOMailbox'
+$script:AsoExoNouns = 'AdminAuditLogConfig|OrganizationConfig|HostedContentFilter(Policy|Rule)|HostedOutboundSpamFilter(Policy|Rule)|HostedConnectionFilterPolicy|AntiPhish(Policy|Rule)|MalwareFilter(Policy|Rule)|SafeLinks(Policy|Rule)|SafeAttachment(Policy|Rule)|AtpPolicyForO365|EOPProtectionPolicyRule|ATPProtectionPolicyRule|TransportRule|QuarantinePolicy|DkimSigningConfig|RemoteDomain|InboundConnector|OutboundConnector|AcceptedDomain|TransportConfig|ExternalInOutlook|OwaMailboxPolicy|Mailbox|InboxRule|MailboxStatistics|CASMailbox|MailboxPermission|RecipientPermission|EXOMailbox'
 function Test-AsoExoCmdlet([string]$Cmdlet) { $Cmdlet -match "^(Get|Set|New|Remove|Enable|Disable)-($($script:AsoExoNouns))$" }
 
 function Test-AsoCcReadCmdlet([string]$Cmdlet) { $Cmdlet -match '^(Get|Test|Search|Export|Read)-' }
