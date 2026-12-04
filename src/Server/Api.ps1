@@ -605,10 +605,10 @@ function Invoke-AsoApi {
             try { [void](Import-AsoSnapshotFile $tmp); return @{ ok = $true } } catch { return New-AsoErr $_.Exception.Message } finally { Remove-Item $tmp -Force -ErrorAction SilentlyContinue }
         }
         'GET golden/export' {
-            $n = [string]$Query['id']; $f = Resolve-AsoSafePath (Get-AsoGoldenDir) $n; if (-not $f) { return New-AsoErr 'Not found.' }
+            $n = [string]$Query['id']; $f = Resolve-AsoGoldenPath $n; if (-not $f) { return New-AsoErr 'Not found.' }
             Send-AsoFile $Ctx $f $script:CspApp $n; return [pscustomobject]@{ __sent = $true }
         }
-        'POST golden/delete' { $f = Resolve-AsoSafePath (Get-AsoGoldenDir) ([string]$Body.id); if ($f) { if (-not (Test-AsoConfirmed $Body 'DELETE')) { return New-AsoNeedConfirm -Typed 'DELETE' 'Delete this golden configuration file?' }; Remove-Item $f -Force }; return @{ ok = $true } }
+        'POST golden/delete' { $f = Resolve-AsoGoldenPath ([string]$Body.id); if ($f) { if (-not (Test-AsoConfirmed $Body 'DELETE')) { return New-AsoNeedConfirm -Typed 'DELETE' 'Delete this golden configuration file?' }; Remove-Item $f -Force }; return @{ ok = $true } }
         'POST clone/compare' { return Api-CloneCompare $Body }
         'GET clone' { return Api-ResultSet 'clone' }
         'POST clone/apply' { return Api-ApplyRows $Body 'clone' }
@@ -618,10 +618,11 @@ function Invoke-AsoApi {
         'GET backup/location' { $b = Get-AsoBackupBase; return @{ ok = $true; dir = $b; trusted = [bool](Get-AsoLocalSetting 'backupTrusted' $false); default = (Join-Path (Get-AsoDataDir) 'tenants/<customer>/backups'); effective = $(if ($b) { $b } else { (Join-Path (Get-AsoDataDir) 'tenants') }) } }
         'POST backup/location' {
             $d = [string]$Body.dir
+            Add-AsoBackupBaseSeen (Get-AsoBackupBase)   # the location used until now stays readable (its backups and golden snapshots remain in the lists)
             if (-not $d) { Set-AsoLocalSetting 'backupDir' ''; Set-AsoLocalSetting 'backupTrusted' $false; return @{ ok = $true; dir = '' } }
             if (-not $Body.trusted) { return New-AsoErr 'Confirm that this is a trusted, access-controlled (preferably encrypted) location first.' }
             $r = Test-AsoBackupLocation $d; if (-not $r.ok) { return New-AsoErr $r.error }
-            Set-AsoLocalSetting 'backupDir' $r.path; Set-AsoLocalSetting 'backupTrusted' $true; Write-AsoLog "Backup location set to $($r.path)"; return @{ ok = $true; dir = $r.path } }
+            Set-AsoLocalSetting 'backupDir' $r.path; Set-AsoLocalSetting 'backupTrusted' $true; Add-AsoBackupBaseSeen $r.path; Write-AsoLog "Backup location set to $($r.path)"; return @{ ok = $true; dir = $r.path } }
         'GET fs/dirs' {
             # Folder picker for the backup location. Directory names only; the page is served to this PC only (token cookie).
             $p = [string]$Query['path']; $out = @()
@@ -656,7 +657,7 @@ function Api-Security {
         @{ what = 'Customer list'; path = (Join-Path $d 'store'); note = 'Customer names, tenant IDs, domains, notes.'; size = & $mb (Get-AsoFolderSize (Join-Path $d 'store')) }
         @{ what = 'Assessment results, backups, restore points'; path = (Join-Path $d 'tenants'); note = 'JSON per customer: findings, settings, backups of tenant configuration, restore points. Sensitive - treat like customer data.'; size = & $mb (Get-AsoFolderSize (Join-Path $d 'tenants')) }
         @{ what = 'Reports'; path = (Join-Path $d 'reports'); note = 'Generated HTML reports.'; size = & $mb (Get-AsoFolderSize (Join-Path $d 'reports')) }
-        @{ what = 'Golden configurations'; path = (Join-Path $d 'golden'); note = 'Tenant configuration snapshots you created.'; size = & $mb (Get-AsoFolderSize (Join-Path $d 'golden')) }
+        @{ what = 'Golden configurations'; path = (Get-AsoGoldenDir); note = 'Tenant configuration snapshots you created. New ones are saved in the trusted backup location when one is set; earlier ones stay where they were saved.'; size = & $mb ([long](@(Get-AsoGoldenDirs | ForEach-Object { Get-AsoFolderSize $_ }) | Measure-Object -Sum).Sum) }
         @{ what = 'Policy library cache'; path = (Join-Path $d 'sources'); note = 'ALSO policies and licensing guides downloaded one-way from GitHub.'; size = & $mb (Get-AsoFolderSize (Join-Path $d 'sources')) }
         @{ what = 'Remembered sign-ins'; path = (Get-AsoTokenCachePath); note = $(if (-not $IsWindows) { 'Not available on this operating system - sign-ins are kept in memory only.' } elseif ($remember) { 'Encrypted with Windows DPAPI: only your Windows account on this PC can decrypt it. Contains refresh tokens for the read-only Microsoft Graph sign-ins and for the Exchange Online / Purview sign-ins (the Exchange / Purview sign-in can also change settings when you deploy Exchange or Purview policies). It also holds the Azure sign-ins (direct and GDAP partner) so Azure reports keep working after a restart - Azure has no read-only sign-in, so that token can do what the signed-in account''s Azure roles allow. Write-access sign-ins (Enable changes) are never stored.' } else { 'Switched off - nothing is stored.' }); size = $(if (Test-Path (Get-AsoTokenCachePath)) { & $mb (Get-Item (Get-AsoTokenCachePath)).Length } else { 'none' }) }
         @{ what = 'Activity log'; path = (Join-Path $d 'logs'); note = 'What the tool did. Never contains tokens or passwords.'; size = & $mb (Get-AsoFolderSize (Join-Path $d 'logs')) }
@@ -2355,7 +2356,7 @@ function Api-ResultSet([string]$Kind) {
 
 function Api-CloneCompare($Body) {
     $t = @(Get-AsoTenantsFromBody $Body); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
-    $gf = Resolve-AsoSafePath (Get-AsoGoldenDir) ([string]$Body.golden); if (-not $gf) { return New-AsoErr 'Select a golden configuration.' }
+    $gf = Resolve-AsoGoldenPath ([string]$Body.golden); if (-not $gf) { return New-AsoErr 'Select a golden configuration.' }
     $need = Test-AsoNeedSignIn $t; if ($need.Count) { return New-AsoErr "Sign in first: $($need -join ', ')" }
     $ns = New-AsoNeedScopes $t @('BackupRead'); if ($ns) { return $ns }   # the same read permissions as the golden snapshot itself (every area it can contain)
     $golden = Read-AsoJson $gf; $script:CloneSets = @{}
@@ -2386,6 +2387,8 @@ function Api-BackupCompare($Body) {
                 if (-not $f) { [pscustomobject]@{ Tenant = $t; Snapshot = $null; Rows = @(); Error = 'No backup exists for this customer yet. Run "Back up now" first.' }; continue }
                 try {
                     $snap = Read-AsoJson $f; if (-not $snap -or -not $snap.resources) { throw "The backup file $([IO.Path]::GetFileName($f)) is empty or damaged." }
+                    # a backup holds this tenant's own ids: it is only compared with and restored into the customer it was taken from
+                    if ($snap.source -and $snap.source.tenantId -and [string]$snap.source.tenantId -ne [string]$t.TenantId) { throw "The backup file $([IO.Path]::GetFileName($f)) was taken from another customer ($($snap.source.tenantName)) - nothing was compared or restored." }
                     $rows = Compare-AsoBackupWithLive -Tenant $t -BackupFile $f -OnProgress { param($m) Send-AsoMessage $m }
                     [pscustomobject]@{ Tenant = $t; Snapshot = $snap; Rows = @($rows); Error = '' }
                 } catch { Write-AsoLog "Backup compare failed for $($t.DisplayName): $($_.Exception.Message)" 'ERROR'; [pscustomobject]@{ Tenant = $t; Snapshot = $null; Rows = @(); Error = (Get-AsoErrText $_) } }
@@ -2416,6 +2419,12 @@ function Api-Backup($Body) {
 }
 
 $script:BgCreds = @()
+function Resolve-AsoGoldenPath([string]$Id) {
+    # a golden snapshot by its file name, in the current location or one used earlier (each one path-guarded)
+    if (-not $Id) { return $null }
+    foreach ($d in @(Get-AsoGoldenDirs)) { $f = Resolve-AsoSafePath $d $Id; if ($f) { return $f } }
+    $null
+}
 function Api-BreakGlassGroups($Body) {
     # the customer's own break-glass group: security groups whose name contains the text, per customer (read only, in the background)
     $cs = @(Get-AsoTenantsFromBody $Body); if (-not $cs.Count) { return New-AsoErr 'Select customers first.' }
@@ -2952,7 +2961,7 @@ function Api-ApplyRows($Body, [string]$Kind) {
     }
     $payload = @($groups | ForEach-Object { $first = $_.Group[0]; $doc = if ($Kind -eq 'pkg') { $sets[$first.TenantId].Docs[$first.Family] } else { $sets[$first.TenantId].Snapshot }; @{ Tenant = (Get-AsoCustomer $first.TenantId); Rows = @($_.Group); Doc = $doc } })
     $stopFlag = [hashtable]::Synchronized(@{ stop = $false })   # this run's own flag: starting another apply never clears a Stop that was asked for
-    $jobId = (Add-AsoWebJob -Name $(if ($dry) { 'Dry run' } else { 'Apply configuration' }) -Arguments @{ Groups = $payload; Dry = $dry; Bg = $bg; BgMap = $bgMap; XName = $xName; SkipGrp = [bool]$Body.skipGroups; Ca = $caState; Drift = $incDrift; Stop = $stopFlag } -Script {
+    $jobId = (Add-AsoWebJob -Name $(if ($dry) { 'Dry run' } else { 'Apply configuration' }) -Arguments @{ Groups = $payload; Dry = $dry; Bg = $bg; BgMap = $bgMap; XName = $xName; Asg = ([bool]$Body.assign -and $Kind -ne 'pkg'); SkipGrp = [bool]$Body.skipGroups; Ca = $caState; Drift = $incDrift; Stop = $stopFlag } -Script {
             foreach ($g in @($AsoArgs.Groups)) {
                 $t = $g.Tenant; if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
                 # every exclusion counts: the break-glass group of this customer, a group id (single customer) and the group found by name
@@ -2970,7 +2979,7 @@ function Api-ApplyRows($Body, [string]$Kind) {
                 }
                 if ($AsoArgs.XName -and $hasCa) { $xg = Resolve-AsoExcludeGroup -Tenant $t -Name ([string]$AsoArgs.XName); if ($xg.Id) { $ex += $xg.Id } else { $xr += $xg.Row } }
                 $ex = @($ex | Where-Object { $_ } | Select-Object -Unique)
-                try { $r = $(if (-not @($g.Rows).Count) { @() } else { Invoke-AsoCloneApply -Tenant $t -Rows $g.Rows -Snapshot $g.Doc -ExcludeGroupIds $ex -PackageCaState $AsoArgs.Ca -IncludeDrifted:([bool]$AsoArgs.Drift) -WhatIf:([bool]$AsoArgs.Dry) -SkipExclusionGroups:([bool]$AsoArgs.SkipGrp) -StopFlag $AsoArgs.Stop -OnProgress { param($m) Send-AsoMessage $m } }) }
+                try { $r = $(if (-not @($g.Rows).Count) { @() } else { Invoke-AsoCloneApply -Tenant $t -Rows $g.Rows -Snapshot $g.Doc -ExcludeGroupIds $ex -PackageCaState $AsoArgs.Ca -IncludeDrifted:([bool]$AsoArgs.Drift) -WhatIf:([bool]$AsoArgs.Dry) -SkipExclusionGroups:([bool]$AsoArgs.SkipGrp) -RestoreAssignments:([bool]$AsoArgs.Asg) -StopFlag $AsoArgs.Stop -OnProgress { param($m) Send-AsoMessage $m } }) }
                 catch { $r = @([pscustomobject]@{ Type = 'Deployment'; Name = "All selected items for $($t.DisplayName)"; Action = ''; Outcome = 'Failed'; Detail = "Stopped for this customer: $(Get-AsoErrText $_)"; TenantId = $t.TenantId; Id = '' }) }
                 $r = @($xr) + @($r)
                 foreach ($x in $r) { $x | Add-Member -NotePropertyName Tenant -NotePropertyValue $t.DisplayName -Force; Write-AsoLog "Apply $($t.DisplayName): $($x.Type)/$($x.Name) -> $($x.Outcome) $($x.Detail)" }

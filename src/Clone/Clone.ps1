@@ -433,6 +433,59 @@ function Invoke-AsoCloneWrite {
     if ($null -ne $apps) { [void](Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri "$Path/targetApps" -Body @{ apps = @($apps) } -Write -Beta:$beta) }
 }
 
+# ---------- Intune assignments (backups only) ----------
+# Who a policy is assigned to is saved with a BACKUP (never with a golden snapshot: group ids mean nothing in another tenant) and can be restored into the same tenant.
+# Covered: compliance policies, settings catalog, device configuration profiles and administrative templates - their documented "assign" action takes { assignments: [ { target } ] }.
+$script:AsoAssignTypes = @('IntuneCompliancePolicy', 'IntuneSettingsCatalog', 'IntuneDeviceConfiguration', 'IntuneGroupPolicy')
+function Test-AsoAssignType($Def) { [string]$Def.Id -in $script:AsoAssignTypes }
+function Get-AsoAssignRoot($Def) { ([string]$Def.List -split '\?')[0] }
+function ConvertTo-AsoAssignList($Raw, [hashtable]$Names = @{}) {
+    # Graph assignments -> a small, sorted list: only what is needed to assign again (target kind, group, filter) plus the group name for reading
+    @(foreach ($a in @($Raw | Where-Object { $_ -and $_.target })) {
+            $t = $a.target; $gid = [string]$t.groupId; $fid = [string]$t.deviceAndAppManagementAssignmentFilterId; $ft = [string]$t.deviceAndAppManagementAssignmentFilterType
+            if (-not $fid -or $fid -eq '00000000-0000-0000-0000-000000000000') { $fid = ''; $ft = '' }; if ($ft -eq 'none') { $ft = '' }
+            [pscustomobject][ordered]@{ odataType = [string]$t.'@odata.type'; groupId = $gid; groupName = $(if ($gid -and $Names.ContainsKey($gid)) { [string]$Names[$gid] } else { '' }); filterId = $fid; filterType = $ft }
+        }) | Sort-Object odataType, groupId, filterId
+}
+function Get-AsoAssignKeys($List) { @(@($List | Where-Object { $_ }) | ForEach-Object { "$($_.odataType)|$($_.groupId)|$($_.filterId)|$($_.filterType)".ToLowerInvariant() } | Sort-Object -Unique) }
+function Format-AsoAssignText($List) {
+    $l = @($List | Where-Object { $_ }); if (-not $l.Count) { return '(not assigned)' }
+    (@($l | ForEach-Object { $k = [string]$_.odataType; $w = if ($k -match 'allLicensedUsers') { 'All users' } elseif ($k -match 'allDevices') { 'All devices' } elseif ($k -match 'exclusionGroup') { "Exclude group $(if ($_.groupName) { $_.groupName } else { $_.groupId })" } elseif ($k -match 'groupAssignment') { "Group $(if ($_.groupName) { $_.groupName } else { $_.groupId })" } else { $k -replace '^#microsoft\.graph\.', '' }; if ($_.filterId) { "$w (filter $($_.filterType) $($_.filterId))" } else { $w } }) -join '; ')
+}
+function Get-AsoLiveAssignments {
+    <# id -> assignment list of every given object of one type (one batch call per 20). An object whose assignments could not be read is NOT in the result (unknown is never treated as "not assigned"). #>
+    param($Tenant, $Def, [string[]]$Ids, [switch]$WithNames)
+    $out = @{}; $ids2 = @($Ids | Where-Object { $_ } | Select-Object -Unique); if (-not $ids2.Count) { return $out }
+    $root = Get-AsoAssignRoot $Def
+    $res = Invoke-AsoGraphBatch -Tenant $Tenant -Requests @($ids2 | ForEach-Object { @{ id = $_; url = "$root/$_/assignments" } }) -Beta
+    $raw = @{}; foreach ($i in $ids2) { if ($res -and $res.ContainsKey($i) -and $null -ne $res[$i]) { $raw[$i] = @($res[$i].value | Where-Object { $_ }) } }
+    $names = @{}
+    if ($WithNames) { $gids = @($raw.Values | ForEach-Object { $_ } | ForEach-Object { [string]$_.target.groupId } | Where-Object { $_ } | Select-Object -Unique); if ($gids.Count) { try { $nm = Get-AsoDirectoryObjectNames -Tenant $Tenant -Ids $gids; foreach ($k in @($nm.Keys)) { $names[[string]$k] = [string]$nm[$k].displayName } } catch { } } }
+    foreach ($i in @($raw.Keys)) { $out[$i] = @(ConvertTo-AsoAssignList $raw[$i] $names) }
+    $out
+}
+function Set-AsoAssignments {
+    <# Restores the saved assignments of ONE object. Groups and filters that no longer exist are left out and named. The assignments it replaces go into the restore point (Undo puts them back). Returns text for the result row. #>
+    param($Tenant, $Def, [string]$Id, $Wanted, $Rp, [string]$Name, [switch]$IsNew)
+    $root = Get-AsoAssignRoot $Def; $keep = @(); $gone = @()
+    foreach ($a in @($Wanted | Where-Object { $_ })) {
+        $ok = $true
+        if ($a.groupId) { try { [void](Invoke-AsoGraph -Tenant $Tenant -Uri "/groups/$($a.groupId)?`$select=id") } catch { if ((Get-AsoStatusCode $_) -eq 404) { $ok = $false; $gone += "group $(if ($a.groupName) { $a.groupName } else { $a.groupId })" } else { throw } } }
+        if ($ok -and $a.filterId) { try { [void](Invoke-AsoGraph -Tenant $Tenant -Uri "/deviceManagement/assignmentFilters/$($a.filterId)?`$select=id" -Beta) } catch { if ((Get-AsoStatusCode $_) -eq 404) { $ok = $false; $gone += "filter $($a.filterId)" } else { throw } } }
+        if ($ok) { $keep += $a }
+    }
+    $toBody = { param($l) @($l | ForEach-Object { $t = [ordered]@{ '@odata.type' = [string]$_.odataType }; if ($_.groupId) { $t['groupId'] = [string]$_.groupId }; if ($_.filterId) { $t['deviceAndAppManagementAssignmentFilterId'] = [string]$_.filterId; $t['deviceAndAppManagementAssignmentFilterType'] = [string]$_.filterType }; @{ target = $t } }) }
+    $goneTxt = $(if ($gone.Count) { " Left out because it no longer exists: $($gone -join ', ')." } else { '' })
+    if (-not $IsNew) {
+        $live = Get-AsoLiveAssignments -Tenant $Tenant -Def $Def -Ids @($Id)
+        if (-not $live.ContainsKey($Id)) { throw 'The current assignments could not be read, so they were not replaced.' }
+        if (((Get-AsoAssignKeys $live[$Id]) -join ',') -eq ((Get-AsoAssignKeys $keep) -join ',')) { return "Assignments are already as in the backup.$goneTxt" }
+        $Rp.updated += [ordered]@{ type = $Def.Id; name = "$Name (assignments)"; id = $Id; method = 'ASSIGN'; path = "$root/$Id/assign"; prior = @{ assignments = @(& $toBody $live[$Id]) }; beta = $true }
+    } elseif (-not $keep.Count) { return "No assignments to restore.$goneTxt" }
+    [void](Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri "$root/$Id/assign" -Body @{ assignments = @(& $toBody $keep) } -Write -Beta)
+    "Assignments restored: $(Format-AsoAssignText $keep).$goneTxt"
+}
+
 function Export-AsoTenantSnapshot {
     <#
       Mode 'Portable' = golden config for other tenants. Mode 'Backup' = exact same-tenant restore point (keeps references).
@@ -458,12 +511,20 @@ function Export-AsoTenantSnapshot {
             $errors.Add("$($d.Title): $em"); Write-AsoLog "Snapshot $($Tenant.DisplayName): $($d.Title) not readable$(if ($sc) { " (HTTP $sc)" }): $(Get-AsoAadstsShort $em)" 'WARN'; continue
         }
         if ($d.Id -eq 'NamedLocation') { foreach ($l in $items) { $locNames[[string]$l.id] = [string]$l.displayName } }
+        # a backup also keeps who each Intune policy is assigned to (a failed read is reported - the policy itself is still saved, without an assignment list)
+        $asg = $null
+        if ($Mode -eq 'Backup' -and (Test-AsoAssignType $d) -and @($items | Where-Object { $_ }).Count) {
+            if ($OnProgress) { & $OnProgress "Reading the assignments of $($d.Title)..." }
+            try { $asg = Get-AsoLiveAssignments -Tenant $Tenant -Def $d -Ids @($items | Where-Object { $_ } | ForEach-Object { [string]$_.$(Get-AsoTypeIdProp $d) }) -WithNames } catch { $asg = $null; Write-AsoLog "Snapshot $($Tenant.DisplayName): assignments of $($d.Title) not readable: $($_.Exception.Message)" 'WARN' }
+            $nAsg = $(if ($asg) { $asg.Count } else { 0 }); if ($nAsg -lt @($items | Where-Object { $_ }).Count) { $skipped.Add("$($d.Title): the assignments of $(@($items | Where-Object { $_ }).Count - $nAsg) polic$(if ((@($items | Where-Object { $_ }).Count - $nAsg) -eq 1) { 'y' } else { 'ies' }) could not be read (the policies themselves are saved)") }
+        }
         foreach ($it in $items) {
             if (-not $it) { continue }
             $sp = ConvertTo-AsoSnapshotProps -Def $d -Item $it -Mode $Mode -LocNames $locNames -Tenant $Tenant
             $key = if ($d.Kind -eq 'singleton') { $d.Id } else { [string]$it.$($d.Key) }
             $item = [ordered]@{ name = "$($d.Id)/$key"; type = "ALSO.Tenant/$($d.Id)"; key = $key; properties = $sp.Props; needsMapping = [bool]$sp.Needs; notes = @($sp.Notes) }
             if ($Mode -eq 'Backup') { $item.sourceId = [string]$it.$(Get-AsoTypeIdProp $d) }
+            if ($asg -and $item.sourceId -and $asg.ContainsKey([string]$item.sourceId)) { $item.assignments = @($asg[[string]$item.sourceId]) }
             $res.Add([pscustomobject]$item)
         }
     }
@@ -476,7 +537,25 @@ function Export-AsoTenantSnapshot {
 }
 
 # ---------- storage ----------
-function Get-AsoGoldenDir { Get-AsoSubDir 'golden' }
+# Golden snapshots follow the trusted backup location: NEW ones are saved in <location>\golden. Files saved earlier stay where they are and are still
+# listed, compared, exported and deletable - nothing is moved (every location that was ever used is remembered in the local setting 'backupDirsSeen').
+function Get-AsoBackupBasesSeen {
+    $all = @(@(Get-AsoBackupBase) + @(Get-AsoLocalSetting 'backupDirsSeen' @()) | Where-Object { $_ } | ForEach-Object { [string]$_ })
+    $seen = @{}; @($all | Where-Object { $k = $_.TrimEnd('\', '/').ToLowerInvariant(); if ($seen[$k]) { $false } else { $seen[$k] = $true; $true } })
+}
+function Add-AsoBackupBaseSeen([string]$Path) {
+    if (-not $Path) { return }
+    $cur = @(Get-AsoLocalSetting 'backupDirsSeen' @() | Where-Object { $_ } | ForEach-Object { [string]$_ })
+    if (@($cur | Where-Object { $_.TrimEnd('\', '/') -ieq $Path.TrimEnd('\', '/') }).Count) { return }
+    Set-AsoLocalSetting 'backupDirsSeen' @($cur + $Path | Select-Object -Last 20)
+}
+function Get-AsoGoldenDirs {
+    $dirs = @(); $b = Get-AsoBackupBase
+    if ($b) { $g = Join-Path $b 'golden'; try { if (-not (Test-Path -LiteralPath $g)) { New-Item -ItemType Directory -Path $g -Force -ErrorAction Stop | Out-Null }; $dirs += $g } catch { Write-AsoLog "Golden snapshots: $g cannot be used ($($_.Exception.Message)) - the data folder is used" 'WARN' } }
+    foreach ($o in @(Get-AsoBackupBasesSeen | Where-Object { $_ -ne $b })) { $g = Join-Path $o 'golden'; if (Test-Path -LiteralPath $g) { $dirs += $g } }
+    @($dirs) + @(Get-AsoSubDir 'golden') | Select-Object -Unique
+}
+function Get-AsoGoldenDir { @(Get-AsoGoldenDirs)[0] }   # where NEW golden snapshots are saved
 function Get-AsoBackupDir($Tenant) { $d = Join-Path (Get-AsoTenantDir $Tenant.TenantId) 'backups'; if (-not (Test-Path $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }; $d }
 
 # Backup FILES can live in a folder the operator chose (local setting 'backupDir', e.g. an encrypted drive / trusted location): <base>\<customer>-<tenantId>\.
@@ -490,7 +569,8 @@ function Get-AsoBackupFilesDir($Tenant) {
 function Get-AsoBackupFileList($Tenant) {
     $dirs = @(Get-AsoBackupDir $Tenant); $b = Get-AsoBackupBase
     # found by tenant id: backups made before the customer was renamed stay in the list
-    if ($b -and (Test-Path -LiteralPath $b)) { $dirs += @(Get-ChildItem -LiteralPath $b -Directory -Filter ("*-" + [string]$Tenant.TenantId) -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }) }
+    # every location that was ever used is read: backups made before the location was changed stay in the list
+    foreach ($bb in @(Get-AsoBackupBasesSeen)) { if (Test-Path -LiteralPath $bb) { $dirs += @(Get-ChildItem -LiteralPath $bb -Directory -Filter ("*-" + [string]$Tenant.TenantId) -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }) } }
     $dirs | Select-Object -Unique | ForEach-Object { Get-ChildItem -LiteralPath $_ -Filter 'backup-*.json' -ErrorAction SilentlyContinue } | Sort-Object LastWriteTime -Descending
 }
 function Test-AsoBackupLocation([string]$Path) {
@@ -508,16 +588,19 @@ function Get-AsoGoldenFile([string]$Name) {
     <# File for a golden snapshot name. The same name replaces its own file (taking the snapshot again updates it); a DIFFERENT name that happens to
        give the same file name (letters outside a-z are replaced: "Müller" / "Möller") gets its own file, and a very long name is shortened. #>
     $slug = ConvertTo-AsoSlug $Name; if ($slug.Length -gt 80) { $slug = $slug.Substring(0, 80).TrimEnd('_') }
-    $f = Join-Path (Get-AsoGoldenDir) ($slug + '.json')
-    if (Test-Path -LiteralPath $f) { $old = $null; try { $old = Read-AsoJson $f } catch { }; if ($old -and [string]$old.name -cne [string]$Name) { $sha = [Security.Cryptography.SHA1]::Create(); $h = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Name)) | Select-Object -First 4 | ForEach-Object { $_.ToString('x2') }); $f = Join-Path (Get-AsoGoldenDir) ("$slug-$h.json") } }
-    $f
+    $sha = [Security.Cryptography.SHA1]::Create(); $h = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Name)) | Select-Object -First 4 | ForEach-Object { $_.ToString('x2') })
+    $dirs = @(Get-AsoGoldenDirs); $taken = $false
+    # a snapshot with this name already exists (in any of the locations): that file is updated where it is
+    foreach ($d in $dirs) { foreach ($n in "$slug.json", "$slug-$h.json") { $f = Join-Path $d $n; if (Test-Path -LiteralPath $f) { $old = $null; try { $old = Read-AsoJson $f } catch { }; if ($old -and [string]$old.name -ceq [string]$Name) { return $f }; if ($n -eq "$slug.json") { $taken = $true } } } }
+    Join-Path $dirs[0] $(if ($taken) { "$slug-$h.json" } else { "$slug.json" })
 }
 function Save-AsoGoldenSnapshot($Doc) {
     $f = Get-AsoGoldenFile ([string]$Doc.name)
     Save-AsoJson -Object $Doc -Path $f -Depth 30; $f
 }
 function Get-AsoGoldenSnapshots {
-    Get-ChildItem (Get-AsoGoldenDir) -Filter *.json -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | ForEach-Object {
+    $seenName = @{}   # the same file name in two locations: the one in the current location is listed
+    @(Get-AsoGoldenDirs | ForEach-Object { Get-ChildItem -LiteralPath $_ -Filter *.json -ErrorAction SilentlyContinue } | Where-Object { if ($seenName[$_.Name]) { $false } else { $seenName[$_.Name] = $true; $true } }) | Sort-Object LastWriteTime -Descending | ForEach-Object {
         $d = Read-AsoJson $_.FullName
         if ($d -and $d.schema -eq $script:AsoCloneSchema) { [pscustomobject]@{ Name = $d.name; Source = $d.source.tenantName; Created = ([datetime]$d.createdUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm'); Resources = @($d.resources).Count; Mode = $d.mode; File = $_.FullName } }
     }
@@ -543,8 +626,8 @@ function Test-AsoDefaultEnrollmentPage($Name, $Body) {
 }
 function Test-AsoTenantAgainstSnapshot {
     <# DSC "Test": desired = snapshot document. Returns one row per resource: InDesiredState | Missing | Drifted | NeedsMapping | Unreadable #>
-    param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)]$Snapshot, [scriptblock]$OnProgress, [hashtable]$Cache)
-    $out = New-Object System.Collections.Generic.List[object]
+    param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)]$Snapshot, [scriptblock]$OnProgress, [hashtable]$Cache, [switch]$CompareAssignments)
+    $out = New-Object System.Collections.Generic.List[object]; $liveAsg = @{}   # -CompareAssignments (restore from a backup only): type id -> { object id -> assignments }
     $locNames = @{}; if ($null -eq $Cache) { $Cache = @{} }   # the caller can pass a hashtable to get the live objects that were read (drift watch: 'added' objects)
     $typeIds = @($Snapshot.resources | ForEach-Object { ([string]$_.type).Split('/')[-1] } | Select-Object -Unique)
     # Conditional Access without its named locations in the source: the location names of this tenant are still needed to compare policies
@@ -598,6 +681,12 @@ function Test-AsoTenantAgainstSnapshot {
             if ($d.Id -eq 'AdmxUpload' -and $k -match '(^|\.)content$') { continue }   # compared through its sha256 (the file itself is too long to show)
             $h = if ($have.ContainsKey($k)) { $have[$k] } else { '(not set)' }
             if ($h -ne $want[$k]) { $diff.Add([pscustomobject]@{ Property = $k; Desired = $want[$k]; Current = $h }) }
+        }
+        # restore from a backup: who the policy is assigned to is compared too (only when the backup holds the list and the live one can be read)
+        if ($CompareAssignments -and $Snapshot.mode -eq 'Backup' -and (Test-AsoAssignType $d) -and $r.PSObject.Properties['assignments']) {
+            if (-not $liveAsg.ContainsKey($d.Id)) { try { $liveAsg[$d.Id] = Get-AsoLiveAssignments -Tenant $Tenant -Def $d -Ids @($cache[$d.Id] | Where-Object { $_ } | ForEach-Object { [string]$_.$idp }) -WithNames } catch { $liveAsg[$d.Id] = @{} } }
+            $la = $liveAsg[$d.Id]
+            if ($la.ContainsKey($row.CurrentId) -and ((Get-AsoAssignKeys $r.assignments) -join ',') -ne ((Get-AsoAssignKeys $la[$row.CurrentId]) -join ',')) { $diff.Add([pscustomobject]@{ Property = 'assignments'; Desired = (Format-AsoAssignText $r.assignments); Current = (Format-AsoAssignText $la[$row.CurrentId]) }) }
         }
         if ($diff.Count) { $row.State = 'Drifted'; $row.Diff = $diff.ToArray(); $row.Detail = "$($diff.Count) difference(s): " + ((@($diff | Select-Object -First 3 | ForEach-Object { $_.Property }) -join ', ')) + $(if ($d.Kind -ne 'singleton' -and [string]$current.$($d.Key) -ne [string]$r.key) { " (renamed, now '$([string]$current.$($d.Key))')" } else { '' }) }
         else { $row.State = 'InDesiredState' }
@@ -672,7 +761,9 @@ function Invoke-AsoCloneApply {
       DSC "Set" for the selected Test rows (Missing / Drifted). Never deletes. Writes a restore point BEFORE finishing (also on error).
       -RestoreOriginalState : (backup restore) create CA policies in their original state instead of report-only.
     #>
-    param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)]$Rows, [Parameter(Mandatory)]$Snapshot, [string[]]$ExcludeGroupIds, [switch]$RestoreOriginalState, [string]$PackageCaState = 'disabled', [switch]$IncludeDrifted, [switch]$WhatIf, [scriptblock]$OnProgress, [hashtable]$StopFlag, [switch]$SkipExclusionGroups)
+    param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)]$Rows, [Parameter(Mandatory)]$Snapshot, [string[]]$ExcludeGroupIds, [switch]$RestoreOriginalState, [string]$PackageCaState = 'disabled', [switch]$IncludeDrifted, [switch]$WhatIf, [scriptblock]$OnProgress, [hashtable]$StopFlag, [switch]$SkipExclusionGroups, [switch]$RestoreAssignments)
+    # assignments are only ever restored from a BACKUP into the tenant it was taken from (the group ids belong to that tenant)
+    $doAsg = [bool]$RestoreAssignments -and [string]$Snapshot.mode -eq 'Backup' -and $Snapshot.source -and [string]$Snapshot.source.tenantId -eq [string]$Tenant.TenantId
     $ts = (Get-Date).ToString('yyyyMMdd-HHmmss'); if (-not $script:AsoRunCreated) { $script:AsoRunCreated = New-Object System.Collections.Generic.List[string] }; $createdIds = $script:AsoRunCreated; $idx = 0
     $rp = [ordered]@{ schema = 'alsecuro.restore-point/1'; tenantId = $Tenant.TenantId; tenantName = $Tenant.DisplayName; createdUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); snapshot = $Snapshot.name; whatIf = [bool]$WhatIf; created = @(); updated = @() }
     $results = New-Object System.Collections.Generic.List[object]
@@ -836,8 +927,18 @@ function Invoke-AsoCloneApply {
                         if ($d.Id -eq 'AuthStrength' -and $new -and $new.id -and $script:AsStrengthCache -and $script:AsStrengthFor -eq $Tenant.TenantId) { $script:AsStrengthCache[[string]$row.Name] = [string]$new.id }
                         if ($targetMap.ContainsKey($d.Id)) { $targetMap[$d.Id][[string]$row.Name] = [string]$new.id }
                         $r.Id = [string]$new.id; $r.Outcome = $(if ($after.Count) { 'Partial' } else { 'Created' }); $r.Detail = $(if ($after.Count) { 'Created, but ' + ($after -join '; ') } elseif ($d.Id -eq 'ConditionalAccessPolicy' -and $isPackage) { "Created, state: $PackageCaState (review, pilot, then enable)" } elseif ($d.Id -eq 'ConditionalAccessPolicy' -and -not $RestoreOriginalState) { 'Created in REPORT-ONLY mode' } elseif ($d.Id -like 'Intune*' -or $d.Id -like 'AppProtection*') { 'Created without assignments' } else { 'Created' })
+                        if ($doAsg -and (Test-AsoAssignType $d) -and $row.Resource.PSObject.Properties['assignments'] -and $newId) {
+                            try { $at = Set-AsoAssignments -Tenant $Tenant -Def $d -Id $newId -Wanted $row.Resource.assignments -Rp $rp -Name ([string]$row.Name) -IsNew; $r.Detail = ($r.Detail -replace 'Created without assignments', 'Created') + ". $at" }
+                            catch { $r.Outcome = 'Partial'; $r.Detail += ". The assignments could NOT be restored: $(Get-AsoErrText $_)" }
+                        }
                         if ($manual.Count) { $r.Detail += ' | ' + ($manual -join ' ') }
                     }
+                } elseif (@($row.Diff).Count -and -not @($row.Diff | Where-Object { [string]$_.Property -ne 'assignments' }).Count) {
+                    # only the assignments differ from the backup: the policy itself is not written
+                    $r.Action = 'POST assign'
+                    if (-not $doAsg) { $r.Outcome = 'Skipped'; $r.Detail = 'Only the assignments differ from the backup. Tick "Also restore assignments" to put them back.' }
+                    elseif ($WhatIf) { $r.Outcome = 'WhatIf'; $r.Detail = "Would restore the assignments: $(Format-AsoAssignText $row.Resource.assignments)" }
+                    else { $r.Detail = Set-AsoAssignments -Tenant $Tenant -Def $d -Id ([string]$row.CurrentId) -Wanted $row.Resource.assignments -Rp $rp -Name ([string]$row.Name); $r.Outcome = $(if ($r.Detail -like 'Assignments are already*') { 'Skipped' } else { 'Updated' }) }
                 } else {
                     $cur = if ($d.Id -eq 'PimRoleSettings') { $null } else { Get-AsoCloneItem -Tenant $Tenant -Type $d -Id ([string]$row.CurrentId) }
                     if ($d.Id -eq 'ConditionalAccessPolicy') { if ($Snapshot.mode -ne 'Backup') { $body.Remove('state') }; if ($Snapshot.mode -eq 'Portable') { Merge-AsoCaTenantRefs -Body $body -Current $cur } }
@@ -861,6 +962,10 @@ function Invoke-AsoCloneApply {
                         $rp.updated += [ordered]@{ type = $d.Id; name = $row.Name; id = $row.CurrentId; method = $d.Update; path = $path; prior = $prior; priorUnset = $unset; beta = [bool]$d.Beta; localized = $priorLoc }
                         Invoke-AsoCloneWrite -Tenant $Tenant -Type $d -Method $(if ($d.GroupPolicy) { 'PATCH' } else { $d.Update }) -Path $path -Body $body
                         $r.Outcome = 'Updated'; $r.Detail = "Updated $($row.Diff.Count) propert$(if ($row.Diff.Count -eq 1) { 'y' } else { 'ies' })"
+                        if (@($row.Diff | Where-Object { [string]$_.Property -eq 'assignments' }).Count) {
+                            if (-not $doAsg) { $r.Detail += '. The assignments also differ and were left as they are (tick "Also restore assignments" to put them back)' }
+                            else { try { $r.Detail += '. ' + (Set-AsoAssignments -Tenant $Tenant -Def $d -Id ([string]$row.CurrentId) -Wanted $row.Resource.assignments -Rp $rp -Name ([string]$row.Name)) } catch { $r.Outcome = 'Partial'; $r.Detail += ". The assignments could NOT be restored: $(Get-AsoErrText $_)" } }
+                        }
                         if ($d.Id -eq 'NotificationTemplate' -and $locMsgs.Count) { $locFail = @(Set-AsoLocalizedMessages -Tenant $Tenant -Path $path -Messages $locMsgs -Beta:([bool]$d.Beta)); if ($locFail.Count) { $r.Outcome = 'Partial'; $r.Detail += ", but $($locFail.Count) language text(s) failed: $($locFail -join ' | ')" } }
                         if ($manual.Count) { $r.Detail += ' | ' + ($manual -join ' ') }
                     }
@@ -987,6 +1092,8 @@ function Undo-AsoCloneApply {
             elseif ($WhatIf) { $o.Outcome = 'WhatIf' } else {
                 if ($u.PSObject.Properties['transport'] -and [string]$u.transport -in 'exo', 'mde', 'gx') { $script:AsoUndoNote = ''; $o.Outcome = Undo-AsoExtEntry -Tenant $Tenant -Entry $u -Kind updated; if ($script:AsoUndoNote) { $o.Detail = $script:AsoUndoNote }; & $markDone $u; $out.Add([pscustomobject]$o); continue }
                 $body = $u.prior | ConvertTo-Json -Depth 40 | ConvertFrom-Json -AsHashtable
+                # assignments a restore replaced: the earlier list is assigned again
+                if ([string]$u.method -eq 'ASSIGN') { [void](Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri ([string]$u.path) -Body @{ assignments = @($body['assignments'] | Where-Object { $_ }) } -Write -Beta); $o.Outcome = 'Reverted'; $o.Detail = 'The earlier assignments are back'; & $markDone $u; $out.Add([pscustomobject]$o); continue }
                 $ut = Get-AsoCloneType ([string]$u.type)
                 # notification template language texts: written one by one after the template (older restore points still carry them inside the prior value)
                 $loc = $null; if ($u.PSObject.Properties['localized'] -and $u.localized) { $loc = @($u.localized) }; if ([string]$u.type -eq 'NotificationTemplate' -and $body.ContainsKey('localizedNotificationMessages')) { if (-not $loc) { $loc = @($body['localizedNotificationMessages']) }; $body.Remove('localizedNotificationMessages') }
@@ -1135,7 +1242,7 @@ function Compare-AsoBackupWithLive {
     }
     if ($chk -eq 'unverified') { Write-AsoLog "Backup $([IO.Path]::GetFileName($BackupFile)) was saved by an older version without a checksum - used without verification" 'INFO' }
     $snap = Read-AsoJson $BackupFile
-    $rows = Test-AsoTenantAgainstSnapshot -Tenant $Tenant -Snapshot $snap -OnProgress $OnProgress
+    $rows = Test-AsoTenantAgainstSnapshot -Tenant $Tenant -Snapshot $snap -OnProgress $OnProgress -CompareAssignments
     [void](Save-AsoCloneStateResult -Tenant $Tenant -Rows $rows -Kind 'Backup' -Name 'last backup')
     ,@($rows)
 }

@@ -3311,6 +3311,11 @@ function openCompareWizard(mode) {
       else if (W.bgWait) { bgNote.textContent = 'Checking the customers...'; }
       else { bgNote.textContent = (W.bgMiss || []).length ? 'No break-glass group in: ' + W.bgMiss.join(', ') + ' - create it first under Deployment > Break-glass accounts, or the new policies there exclude nobody.' : ''; }
     }
+    if (restore && W.rows.some(function (r) { return ['IntuneCompliancePolicy', 'IntuneSettingsCatalog', 'IntuneDeviceConfiguration', 'IntuneGroupPolicy'].indexOf(r.type) >= 0; })) {
+      // the backup also holds who each Intune policy was assigned to - put back only when asked
+      var asc = check('Also restore assignments (who the Intune policies are assigned to, as saved in the backup)', !!W.assign); asc.input.onchange = function () { W.assign = asc.input.checked; W.preview = null; pvBox.textContent = ''; };
+      sh.body.appendChild(asc.el); sh.body.appendChild(el('div', { class: 'muted', text: 'Applies to compliance policies, settings catalog, device configuration profiles and administrative templates. Groups and filters that no longer exist are left out and named in the result. Undo puts the earlier assignments back.' }));
+    }
     function bgBusy() {
       if (!restore && W.bgOwnUse) { var miss = bgOwnMissing(W, caTen); if (miss.length && !W.bgOwnSkip) { toast('Choose the break-glass group for: ' + miss.join(', ') + ' - or tick that these customers get no exclusion.', true); return true; } return false; }
       if (!restore && W.bgUse && W.bgWait) { toast('Still checking the break-glass groups of the customers - a moment.', true); return true; } return false;
@@ -3320,14 +3325,14 @@ function openCompareWizard(mode) {
     sh.foot.insertBefore(btn('Preview (no changes)', '', function () {
       if (bgBusy()) { return; }
       W.sel = tb.selected().filter(function (i) { return canApply[i]; }); if (!W.sel.length) { toast('Tick at least one Missing or Drifted row.', true); return; }
-      wzRun(sh, 'Dry run', 'Preview', 'clone/apply', { rowIds: W.sel, run: W.run, dry: true, bg: '', bgMap: W.bgSend ? W.bgSend() : [], skipGroups: false }, function (job) { applyLog(job).then(function (a) { W.preview = a.rows || []; go('review'); sh.setStatus('Preview finished - nothing was changed: ' + wzCounts(W.preview) + '.', 'ok'); }); }, function () { go('review'); });
+      wzRun(sh, 'Dry run', 'Preview', 'clone/apply', { rowIds: W.sel, run: W.run, dry: true, bg: '', bgMap: W.bgSend ? W.bgSend() : [], skipGroups: false, assign: restore && !!W.assign }, function (job) { applyLog(job).then(function (a) { W.preview = a.rows || []; go('review'); sh.setStatus('Preview finished - nothing was changed: ' + wzCounts(W.preview) + '.', 'ok'); }); }, function () { go('review'); });
     }), nb);
     sh.body.appendChild(pvBox); if (W.preview) { pvBox.appendChild(el('h4', { text: 'Preview result' })); pvBox.appendChild(wzResultTable(W.preview).el); }
   }
   function dApply() {
     sh.body.appendChild(el('h4', { text: (restore ? 'Restoring' : 'Applying') + ' ' + W.sel.length + ' item(s)' })); sh.body.appendChild(el('p', { class: 'muted', text: 'Keep this window open. If Microsoft asks for a sign-in, approve it in the browser tab that opens. A restore point is saved so this can be undone.' }));
     sh.body.appendChild(el('div', { class: 'wzbar' }, [el('div', { class: 'wzfill', style: 'width:10%' })])); sh.nav(null, null);
-    wzRun(sh, 'Apply configuration', (restore ? 'Restoring' : 'Applying'), 'clone/apply', { rowIds: W.sel, run: W.run, dry: false, bg: '', bgMap: W.bgSend ? W.bgSend() : [], skipGroups: false }, function (job) { applyLog(job).then(function (a) { W.result = { job: job, rows: a.rows || [] }; go('result'); }); }, function () { go('review'); });
+    wzRun(sh, 'Apply configuration', (restore ? 'Restoring' : 'Applying'), 'clone/apply', { rowIds: W.sel, run: W.run, dry: false, bg: '', bgMap: W.bgSend ? W.bgSend() : [], skipGroups: false, assign: restore && !!W.assign }, function (job) { applyLog(job).then(function (a) { W.result = { job: job, rows: a.rows || [] }; go('result'); }); }, function () { go('review'); });
   }
   function dResult() {
     var r = W.result || { rows: [] }, failed = r.rows.filter(function (x) { return x.outcome === 'Failed'; }).length;

@@ -1943,7 +1943,7 @@ function global:Invoke-AsoGraph { param($Tenant, $Uri, [switch]$Beta, $Method, $
 $u1Gpo = @(Get-AsoGpoValues -Tenant ([pscustomobject]@{ TenantId = 't' }) -ConfigId 'g1')
 Set-Item function:global:Invoke-AsoGraph $u1Sv
 $u1GpoOk = $u1Gpo.Count -eq 1 -and [string]$u1Gpo[0].definitionId -eq 'd1' -and @($u1Gpo[0].presentationValues).Count -eq 1 -and [string]$u1Gpo[0].presentationValues[0].presentationId -eq 'p1' -and [string]$u1Gpo[0].presentationValues[0].value -eq 'abc' -and -not @($global:u1Uris | Where-Object { $_ -match 'presentationValues\(' }).Count
-$u1Save = @{}; foreach ($f in 'Get-AsoCustomer', 'Get-AsoToken', 'Grant-AsoMdeConsent') { $u1Save[$f] = Get-Item "function:$f" -ErrorAction SilentlyContinue }
+$u1Save = @{}; foreach ($f in 'Get-AsoCustomer', 'Get-AsoToken', 'Grant-AsoMdeConsent') { $u1Save[$f] = (Get-Item "function:$f" -ErrorAction SilentlyContinue).ScriptBlock }
 function global:Get-AsoCustomer { param($TenantId) [pscustomobject]@{ TenantId = $TenantId; DisplayName = 'U1'; Source = 'Direct'; SignedInAs = 'a@u1.test' } }
 $global:u1Grant = 0; $global:u1Mode = 'consent'
 function global:Get-AsoToken { param($Tenant, $Resource) switch ($global:u1Mode) { 'ok' { 'tok' } 'none' { throw 'MdeNotAvailable: Defender for Endpoint is not set up in this tenant (no licence).' } default { throw "MdeNotAvailable: Defender for Endpoint has not been approved for ALSecuro in this customer yet." } } }
@@ -1952,7 +1952,7 @@ $u1a = Connect-AsoMdeRead -TenantId 'u1' -InTab; $u1aG = $global:u1Grant; $u1aAr
 $global:u1Mode = 'ok'; $u1b = Connect-AsoMdeRead -TenantId 'u1'
 $global:u1Mode = 'none'; $u1c = Connect-AsoMdeRead -TenantId 'u1'
 $global:u1Mode = 'deny'; $u1d = { try { Connect-AsoMdeRead -TenantId 'u1' } catch { 'THREW' } }.Invoke()[0]
-foreach ($f in $u1Save.Keys) { if ($u1Save[$f]) { Set-Item "function:global:$f" $u1Save[$f].ScriptBlock } else { Remove-Item "function:global:$f" -ErrorAction SilentlyContinue } }
+foreach ($f in $u1Save.Keys) { if ($u1Save[$f]) { Set-Item "function:global:$f" $u1Save[$f] } else { Remove-Item "function:global:$f" -ErrorAction SilentlyContinue } }
 $u1MdeOk = $u1a.Ok -and $u1aG -eq 1 -and $u1aArgs -eq 'Read|True' -and $u1b.Ok -and $global:u1Grant -eq 2 -and $u1c.Ok -and $u1c.Why -match 'Not set up' -and $u1d -ne 'THREW' -and -not $u1d.Ok -and $u1d.Why -match 'Not approved'
 $u1Auth = Get-Content -Raw (Join-Path $PSScriptRoot '..\src\Core\Auth.ps1'); $u1Api = Get-Content -Raw (Join-Path $PSScriptRoot '..\src\Server\Api.ps1')
 $u1SrcOk = ($u1Auth -match "Connect-AsoMdeRead -TenantId \`$tid") -and ($u1Auth -match "Name = 'Defender for Endpoint \(read\)'") -and ($u1Api -match 'Write-AsoLog "Job started: \$Name"') -and ($u1Api -match 'Job finished: ')
@@ -1976,7 +1976,7 @@ if (-not $w1Ok2) { Write-Host '  1.1.36 delete icons check FAILED' -ForegroundCo
 # ---- 1.1.37: one consent screen at onboarding (Defender for Endpoint on the Microsoft 365 screen); no stale / duplicate / GDAP approval tabs ----
 $x1Auth = Get-Content -Raw (Join-Path $PSScriptRoot '..\src\Core\Auth.ps1'); $x1Api = Get-Content -Raw (Join-Path $PSScriptRoot '..\src\Server\Api.ps1')
 $x1Src = ($x1Auth -match '\$authScope = \(@\(\$scope\) \+ @\(\$ConsentScopes') -and ($x1Auth -match '&scope=\$\(\[uri\]::EscapeDataString\(\$authScope\)\)') -and ($x1Auth -match 'code_verifier = \$verifier; scope = \$scope \}') -and ($x1Auth -match '-Scopes \$scopes -ConsentScopes @\(\$script:AsoMdeConsentScope\)') -and ($x1Auth -match "AADSTS\(650057\|500011\|65002\|650052\|70011\)") -and ($x1Api -match "SignInWait\.step\] -match 'Defender for Endpoint'|SignInWait\.step -match 'Defender for Endpoint'") -and ($x1Api -match 'removed meanwhile')
-$x1Save = @{}; foreach ($f in 'Get-AsoToken', 'Get-AsoTenantsFromBody', 'Add-AsoWebJob') { $x1Save[$f] = Get-Item "function:$f" -ErrorAction SilentlyContinue }
+$x1Save = @{}; foreach ($f in 'Get-AsoToken', 'Get-AsoTenantsFromBody', 'Add-AsoWebJob') { $x1Save[$f] = (Get-Item "function:$f" -ErrorAction SilentlyContinue).ScriptBlock }
 function global:Get-AsoToken { param($Tenant, $Resource) throw 'MdeNotAvailable: Defender for Endpoint has not been approved for ALSecuro in this customer yet.' }
 $x1G = [pscustomobject]@{ TenantId = 'g1'; DisplayName = 'Gdap One'; Source = 'GDAP'; Via = 'p1' }; $x1D = [pscustomobject]@{ TenantId = 'd1'; DisplayName = 'Direct One'; Source = 'Direct' }
 $script:MdeAsked = @{}
@@ -1985,7 +1985,7 @@ $x1NOk = $x1N -and $x1N.needsMdeConsent -and @($x1N.tenantIds) -contains 'd1' -a
 function global:Get-AsoTenantsFromBody { param($Body) @($x1G) }; $global:x1Jobs = 0; function global:Add-AsoWebJob { $global:x1Jobs++; 1 }
 $x1C = Api-MdeConsent @{ tenantIds = @('g1'); mode = 'read' }
 $x1COk = $x1C.ok -eq $false -and [string]$x1C.error -match 'GDAP' -and $global:x1Jobs -eq 0
-foreach ($f in $x1Save.Keys) { if ($x1Save[$f]) { Set-Item "function:global:$f" $x1Save[$f].ScriptBlock } else { Remove-Item "function:global:$f" -ErrorAction SilentlyContinue } }
+foreach ($f in $x1Save.Keys) { if ($x1Save[$f]) { Set-Item "function:global:$f" $x1Save[$f] } else { Remove-Item "function:global:$f" -ErrorAction SilentlyContinue } }
 $script:MdeAsked = @{}
 Write-Host ("1.1.37: Defender for Endpoint on the first consent screen, retry without it, stale approval stopped={0}; GDAP never gets a consent tab={1}; GDAP approval explains Partner Center={2}" -f $x1Src, $x1NOk, $x1COk)
 if (-not ($x1Src -and $x1NOk -and $x1COk)) { Write-Host "  1.1.37 check FAILED: n=$($x1N | ConvertTo-Json -Compress) c=$($x1C | ConvertTo-Json -Compress) jobs=$global:x1Jobs" -ForegroundColor Red; $fail++ }
@@ -2013,7 +2013,7 @@ $z1Bad = @($z1Chk.Keys | Where-Object { -not $z1Chk[$_] })
 Write-Host ("1.1.39: wizard state + error handling + Purview texts: {0}" -f ($(if ($z1Bad.Count) { 'FAILED ' + ($z1Bad -join ', ') } else { 'all True' })))
 if ($z1Bad.Count) { Write-Host "  1.1.39 check FAILED: $($z1Bad -join ', ')" -ForegroundColor Red; $fail++ }
 # ---- 1.1.40: bug sweep - PIM never drops MFA for an OFF policy, delete guards, Conditional Access undo (OFF + mapped ids), compare run id, same-name rows, golden file names, empty backup ----
-$a2Save = @{}; foreach ($f in 'Invoke-AsoGraph', 'Get-AsoLicenseProfile', 'Get-AsoPimPolicyId', 'Export-AsoTenantSnapshot') { $a2Save[$f] = Get-Item "function:$f" -ErrorAction SilentlyContinue }
+$a2Save = @{}; foreach ($f in 'Invoke-AsoGraph', 'Get-AsoLicenseProfile', 'Get-AsoPimPolicyId', 'Export-AsoTenantSnapshot') { $a2Save[$f] = (Get-Item "function:$f" -ErrorAction SilentlyContinue).ScriptBlock }
 $a2T = [pscustomobject]@{ TenantId = 'a2000000-0000-0000-0000-000000000001'; DisplayName = 'Sweep Test'; Source = 'Direct' }
 function global:Get-AsoLicenseProfile { param($Tenant) [pscustomobject]@{ Capabilities = @('EntraP2') } }
 function global:Get-AsoPimPolicyId { param($Tenant, $RoleId) $null }
@@ -2065,13 +2065,13 @@ $a2Gold = ($a2F1 -ne $a2F2) -and ($a2F1 -eq $a2F1b) -and ($a2Long.Length -le 90)
 function global:Export-AsoTenantSnapshot { [pscustomobject]@{ resources = @(); errors = @('Conditional Access: HTTP 403'); notIncluded = @() } }
 $a2BkErr = ''; try { [void](New-AsoTenantBackup -Tenant $a2T) } catch { $a2BkErr = [string]$_.Exception.Message }
 $a2Bk = $a2BkErr -match 'no backup was saved'
-foreach ($f in $a2Save.Keys) { if ($a2Save[$f]) { Set-Item "function:global:$f" $a2Save[$f].ScriptBlock } else { Remove-Item "function:global:$f" -ErrorAction SilentlyContinue } }
+foreach ($f in $a2Save.Keys) { if ($a2Save[$f]) { Set-Item "function:global:$f" $a2Save[$f] } else { Remove-Item "function:global:$f" -ErrorAction SilentlyContinue } }
 $a2Js = Get-Content -Raw (Join-Path $PSScriptRoot '..\src\Web\app.js')
 $a2Src = ($a2Js -match "if \(!job \|\| !job\.id\) \{ return Promise\.resolve\(\{ ok: false, unknown: true") -and ($a2Js -match 'function wzProblem\(rows, job\)') -and ($a2Js -match "OUTCOME_TXT = \{ Partial: 'Partly done'") -and ($a2Js -match 'function confirmText\(\)') -and ($a2Js -match "if \(r\.highImpact\) \{ skipped\+\+; \}") -and ($a2Js -match "diff\.filter\(function \(r\) \{ return r\.risk !== 'High'; \}\)") -and ($a2Js -match "run: W\.run, dry: false") -and ((Get-Content -Raw (Join-Path $PSScriptRoot '..\src\Reports\Fixes.ps1')) -notmatch 'Guided deployment')
 Write-Host ("1.1.40: PIM keeps MFA while its policy is OFF={0}; delete guards (self, last Global Administrator)={1}; Conditional Access undo OFF + new ids, location first={2}; older comparison refused + same-name rows={3}; golden file names={4}; empty backup not saved={5}; client result / confirm / high-risk checks={6}" -f $a2Pim, $a2Guard, $a2Undo, $a2RunOk, $a2Gold, $a2Bk, $a2Src)
 if (-not ($a2Pim -and $a2Guard -and $a2Undo -and $a2RunOk -and $a2Gold -and $a2Bk -and $a2Src)) { Write-Host "  1.1.40 check FAILED: guard=$($a2G -join ' / ') posts=$(($global:a2Posts | ForEach-Object { $_.Uri + ' ' + $_.Json }) -join ' || ') undo=$(($a2U | ForEach-Object { "$($_.Type):$($_.Outcome):$($_.Detail)" }) -join ' | ') apply=$($a2Ap | ConvertTo-Json -Compress) gold=$a2F1 | $a2F2 | $a2Long bk=$a2BkErr" -ForegroundColor Red; $fail++ }
 # ---- 1.1.42: administrative units before accounts and groups (delete / undo), the customer's own break-glass group, counts, undo of what was empty before, Purview undo status ----
-$b2Save = @{}; foreach ($f in 'Invoke-AsoGraph', 'Set-AsoExoObject', 'Invoke-AsoComplianceCmd', 'Invoke-AsoExoCmd', 'Get-AsoCustomers') { $b2Save[$f] = Get-Item "function:$f" -ErrorAction SilentlyContinue }
+$b2Save = @{}; foreach ($f in 'Invoke-AsoGraph', 'Set-AsoExoObject', 'Invoke-AsoComplianceCmd', 'Invoke-AsoExoCmd', 'Get-AsoCustomers') { $b2Save[$f] = (Get-Item "function:$f" -ErrorAction SilentlyContinue).ScriptBlock }
 $b2T = [pscustomobject]@{ TenantId = 'b2000000-0000-0000-0000-000000000001'; DisplayName = 'Unit Test'; Source = 'Direct'; DefaultDomain = 'unit.onmicrosoft.com' }
 $global:b2Calls = New-Object System.Collections.Generic.List[object]
 # a group in a restricted management unit is taken out of it first; the unit is remembered for Undo
@@ -2151,9 +2151,63 @@ $b2S1 = [string]@((Api-PurviewDeployments).rows)[0].status; Add-AsoPurviewUndoRe
 $b2Kn = @(Get-Content -LiteralPath $b2Pd -Raw | ConvertFrom-Json) + [pscustomobject]@{ log = 'log-run-y.txt'; whenUtc = (Get-Date).ToUniversalTime().AddMinutes(5).ToString('o'); created = @('DLP policy'); objects = @('BP-ALSO-DLP') }; Save-AsoJson -Object $b2Kn -Path $b2Pd -Depth 4
 $b2S3 = [string]@((Api-PurviewDeployments).rows)[0].status
 $b2Pv = ($b2S1 -eq 'Active') -and ($b2S2 -eq 'Undone') -and ($b2S3 -eq 'Active') -and ($b2Js -match "kind: 'Purview', status: x\.status \|\| 'Active'")
-foreach ($f in $b2Save.Keys) { if ($b2Save[$f]) { Set-Item "function:global:$f" $b2Save[$f].ScriptBlock } else { Remove-Item "function:global:$f" -ErrorAction SilentlyContinue } }
+foreach ($f in $b2Save.Keys) { if ($b2Save[$f]) { Set-Item "function:global:$f" $b2Save[$f] } else { Remove-Item "function:global:$f" -ErrorAction SilentlyContinue } }
 # counts: the indicator summary row carries the real numbers; the question names what is counted; no PIM line where no PIM change is sent
 $b2Cnt = ($b2Api -match "N = \`$nums \}") -and ($b2Api -match 'n = \$\(if \(\$_\.PSObject\.Properties\[''N''\]\)') -and ($b2Js -match "if \(r\.n\) \{ \[\['would', 'would change'\]") -and ($b2Js -match "pimNow && pimNow\.choices\[id\]") -and ($b2Js -match "tk\.indexOf\(k\) >= 0") -and ($b2Js -match "modal\(ask, 'Customer: '") -and ($b2Js -notmatch "modal\('Deploy ' \+ total")
 Write-Host ("1.1.42: group taken out of a restricted unit first={0}; undo: unit first, members back={1}; delete order + administrative unit type + write scope={2}; break-glass restore point complete={3}; customer's own group checked + picker={4}; undo clears what was empty={5}; Exchange rule made by an update removed + ADMX + settings finally={6}; Purview undo status={7}; counts={8}" -f $b2Rmau, $b2Undo, $b2Order, $b2BgOk, $b2Own, $b2Clr, $b2ExoOk, $b2Pv, $b2Cnt)
 if (-not ($b2Rmau -and $b2Undo -and $b2Order -and $b2BgOk -and $b2Own -and $b2Clr -and $b2ExoOk -and $b2Pv -and $b2Cnt)) { Write-Host "  1.1.42 check FAILED: pre=$b2Pre | msg=$b2Msg | undoPosts=$(($b2P | ForEach-Object { $_.U }) -join ' , ') | undoRows=$(($b2U | ForEach-Object { "$($_.Type):$($_.Outcome):$($_.Detail)" }) -join ' | ') | bg=$(($b2Bg | ForEach-Object { "$($_.Type):$($_.Outcome)" }) -join ',') rpN=$($b2BgRp.Created_n) | g=$($b2G1.Error)/$($b2G2.Error)/$($b2G3.Error) found=$($b2Found.Count) search=$global:b2Search | clr=$(($b2R1 + $b2R2 | ForEach-Object { "$($_.Outcome):$($_.Detail)" }) -join ' | ') calls=$($global:b2Calls.Count) | exo=$b2X $(($global:b2Exo | ForEach-Object { $_.C }) -join ',') | pv=$b2S1/$b2S2/$b2S3" -ForegroundColor Red; $fail++ }
+# ---- 1.1.43: backups keep the Intune assignments (restored only into the same tenant, only when asked, undone by Undo); golden snapshots in the trusted location; earlier locations stay listed ----
+$b3Save = @{}; foreach ($f in 'Invoke-AsoGraph', 'Invoke-AsoGraphBatch', 'Get-AsoCloneResources', 'Get-AsoDirectoryObjectNames') { $b3Save[$f] = (Get-Item "function:$f" -ErrorAction SilentlyContinue).ScriptBlock }
+$b3T = [pscustomobject]@{ TenantId = 'b3000000-0000-0000-0000-000000000001'; DisplayName = 'Unit Three'; Source = 'Direct'; DefaultDomain = 'three.onmicrosoft.com' }
+$b3Def = Get-AsoCloneType 'IntuneCompliancePolicy'; $global:b3Calls = New-Object System.Collections.Generic.List[object]
+$global:b3Live = @(@{ id = 'a1'; target = @{ '@odata.type' = '#microsoft.graph.groupAssignmentTarget'; groupId = 'g-old'; deviceAndAppManagementAssignmentFilterId = '00000000-0000-0000-0000-000000000000'; deviceAndAppManagementAssignmentFilterType = 'none' } })
+function global:Invoke-AsoGraphBatch { param($Tenant, [object[]]$Requests, [switch]$Beta, [switch]$Eventual) $o = @{}; foreach ($r in $Requests) { $global:b3Calls.Add(@{ M = 'BATCH'; U = $r.url }); if ($r.id -eq 'unread') { $o[$r.id] = $null } else { $o[$r.id] = [pscustomobject]@{ value = @($global:b3Live | ForEach-Object { [pscustomobject]@{ id = $_.id; target = [pscustomobject]$_.target } }) } } }; $o }
+function global:Get-AsoDirectoryObjectNames { param($Tenant, $Ids) $h = @{}; foreach ($i in @($Ids)) { $h[[string]$i] = [pscustomobject]@{ displayName = "Name of $i" } }; $h }
+function global:Invoke-AsoGraph { param($Tenant, [string]$Uri, [string]$Method = 'GET', $Body, [switch]$Beta, [switch]$Write, [switch]$NoPaging, [switch]$Eventual, [int]$MaxItems)
+    $global:b3Calls.Add(@{ M = $Method; U = $Uri; B = $Body }); if ($Uri -like '/groups/g-gone*') { $e = [System.Exception]::new('Request_ResourceNotFound 404'); $e.Data['StatusCode'] = 404; throw $e }; @() }
+# helpers: only these four types; a "no filter" id is dropped; an unreadable object is not in the result
+$b3L = Get-AsoLiveAssignments -Tenant $b3T -Def $b3Def -Ids @('p1', 'unread') -WithNames
+$b3Help = (Test-AsoAssignType $b3Def) -and -not (Test-AsoAssignType (Get-AsoCloneType 'ConditionalAccessPolicy')) -and $b3L.ContainsKey('p1') -and -not $b3L.ContainsKey('unread') -and ($b3L['p1'][0].groupId -eq 'g-old') -and ($b3L['p1'][0].filterId -eq '') -and ($b3L['p1'][0].groupName -eq 'Name of g-old') -and
+    ((Format-AsoAssignText $b3L['p1']) -eq 'Group Name of g-old') -and ((Format-AsoAssignText @()) -eq '(not assigned)') -and (@($global:b3Calls | Where-Object { $_.U -eq '/deviceManagement/deviceCompliancePolicies/p1/assignments' }).Count -eq 1)
+# restore: only when asked, only into the tenant of the backup; a group that is gone is left out and named; the replaced list goes into the restore point
+$b3Want = @([pscustomobject]@{ odataType = '#microsoft.graph.groupAssignmentTarget'; groupId = 'g-keep'; groupName = 'Keep'; filterId = ''; filterType = '' }, [pscustomobject]@{ odataType = '#microsoft.graph.groupAssignmentTarget'; groupId = 'g-gone'; groupName = 'Gone'; filterId = ''; filterType = '' })
+$b3Row = [pscustomobject]@{ Tenant = 'Unit Three'; TenantId = $b3T.TenantId; Type = 'IntuneCompliancePolicy'; Name = 'Pol 1'; State = 'Drifted'; Detail = ''; Diff = @([pscustomobject]@{ Property = 'assignments'; Desired = 'x'; Current = 'y' }); Risk = 'Low'; CurrentId = 'p1'; Resource = [pscustomobject]@{ type = 'IntuneCompliancePolicy'; name = 'Pol 1'; sourceId = 'p1'; properties = [pscustomobject]@{ displayName = 'Pol 1' }; assignments = $b3Want } }
+$b3Snap = [pscustomobject]@{ name = 'backup'; mode = 'Backup'; source = [pscustomobject]@{ tenantId = $b3T.TenantId; tenantName = 'Unit Three' }; resources = @($b3Row.Resource) }
+$b3Other = [pscustomobject]@{ name = 'backup'; mode = 'Backup'; source = [pscustomobject]@{ tenantId = 'ffffffff-0000-0000-0000-000000000009'; tenantName = 'Other' }; resources = @($b3Row.Resource) }
+$b3Wr = { @($global:b3Calls | Where-Object { $_.M -ne 'GET' -and $_.M -ne 'BATCH' }) }
+$global:b3Calls.Clear(); $b3A1 = @(Invoke-AsoCloneApply -Tenant $b3T -Rows @($b3Row) -Snapshot $b3Snap); $b3W1 = @(& $b3Wr).Count
+$global:b3Calls.Clear(); $b3A2 = @(Invoke-AsoCloneApply -Tenant $b3T -Rows @($b3Row) -Snapshot $b3Other -RestoreAssignments); $b3W2 = @(& $b3Wr).Count
+$global:b3Calls.Clear(); $b3A3 = @(Invoke-AsoCloneApply -Tenant $b3T -Rows @($b3Row) -Snapshot $b3Snap -RestoreAssignments -WhatIf); $b3W3 = @(& $b3Wr).Count
+$global:b3Calls.Clear(); $b3A4 = @(Invoke-AsoCloneApply -Tenant $b3T -Rows @($b3Row) -Snapshot $b3Snap -RestoreAssignments); $b3W4 = @(& $b3Wr)
+$b3RpF = Get-ChildItem (Get-AsoBackupDir $b3T) -Filter 'restorepoint-*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$b3RpD = if ($b3RpF) { Get-Content -LiteralPath $b3RpF.FullName -Raw | ConvertFrom-Json } else { $null }; $b3RpU = @($b3RpD.updated | Where-Object { $_.method -eq 'ASSIGN' })
+$b3Rest = ($b3A1[0].Outcome -eq 'Skipped') -and ($b3A1[0].Detail -match 'Also restore assignments') -and ($b3W1 -eq 0) -and ($b3A2[0].Outcome -eq 'Skipped') -and ($b3W2 -eq 0) -and ($b3A3[0].Outcome -eq 'WhatIf') -and ($b3W3 -eq 0) -and
+    ($b3A4[0].Outcome -eq 'Updated') -and ($b3A4[0].Detail -match 'Assignments restored: Group Keep') -and ($b3A4[0].Detail -match 'no longer exists: group Gone') -and ($b3W4.Count -eq 1) -and ($b3W4[0].M -eq 'POST') -and ($b3W4[0].U -eq '/deviceManagement/deviceCompliancePolicies/p1/assign') -and
+    (@($b3W4[0].B.assignments).Count -eq 1) -and ($b3W4[0].B.assignments[0].target.groupId -eq 'g-keep') -and ($b3RpU.Count -eq 1) -and ($b3RpU[0].prior.assignments[0].target.groupId -eq 'g-old')
+# undo: the earlier list is assigned again
+$global:b3Calls.Clear(); $b3Un = @(Undo-AsoCloneApply -Tenant $b3T -RestorePointFile $b3RpF.FullName -WhatIf:$false); $b3W5 = @(& $b3Wr)
+$b3Undo = ($b3Un[0].Outcome -eq 'Reverted') -and ($b3W5.Count -eq 1) -and ($b3W5[0].U -eq '/deviceManagement/deviceCompliancePolicies/p1/assign') -and ($b3W5[0].B.assignments[0].target.groupId -eq 'g-old')
+# export: a backup holds the list, a golden snapshot never does
+function global:Get-AsoCloneResources { param($Tenant, $Type, [switch]$NoSettings) @([pscustomobject]@{ id = 'p1'; displayName = 'Pol 1'; '@odata.type' = '#microsoft.graph.windows10CompliancePolicy'; passwordRequired = $true }) }
+$b3B = Export-AsoTenantSnapshot -Tenant $b3T -Types @('IntuneCompliancePolicy') -Mode Backup -Name 'b'; $b3G = Export-AsoTenantSnapshot -Tenant $b3T -Types @('IntuneCompliancePolicy') -Mode Portable -Name 'g'
+$b3Exp = (@($b3B.resources).Count -eq 1) -and (@($b3B.resources[0].assignments).Count -eq 1) -and ($b3B.resources[0].assignments[0].groupId -eq 'g-old') -and (@($b3G.resources).Count -eq 1) -and -not ($b3G.resources[0].PSObject.Properties['assignments'] -or ($b3G.resources[0] -is [System.Collections.IDictionary] -and $b3G.resources[0].Contains('assignments')))
+foreach ($f in $b3Save.Keys) { if ($b3Save[$f]) { Set-Item "function:global:$f" $b3Save[$f] } else { Remove-Item "function:global:$f" -ErrorAction SilentlyContinue } }
+# golden snapshots: new ones go to <trusted location>\golden; the ones made before stay where they are and stay listed; nothing is moved
+$b3Old = Get-AsoBackupBase; $b3Seen = @(Get-AsoLocalSetting 'backupDirsSeen' @())
+$b3Doc = { param($n) [ordered]@{ schema = $script:AsoCloneSchema; name = $n; mode = 'Portable'; createdUtc = (Get-Date).ToUniversalTime().ToString('o'); source = @{ tenantId = 'x'; tenantName = 'Src' }; resources = @() } }
+Set-AsoLocalSetting 'backupDir' ''; $b3F1 = Save-AsoGoldenSnapshot (& $b3Doc 'B3 before')
+$b3Loc1 = Join-Path $DataDir 'b3-loc1'; $b3Loc2 = Join-Path $DataDir 'b3-loc2'; New-Item -ItemType Directory -Path $b3Loc1, $b3Loc2 -Force | Out-Null
+Set-AsoLocalSetting 'backupDir' $b3Loc1; Add-AsoBackupBaseSeen $b3Loc1; $b3F2 = Save-AsoGoldenSnapshot (& $b3Doc 'B3 after'); $b3F1b = Save-AsoGoldenSnapshot (& $b3Doc 'B3 before')
+$b3Bk = Get-AsoBackupFilesDir $b3T; '{}' | Set-Content -LiteralPath (Join-Path $b3Bk 'backup-20260101-000000.json')
+Set-AsoLocalSetting 'backupDir' $b3Loc2; Add-AsoBackupBaseSeen $b3Loc2
+if (-not (Get-Command Resolve-AsoSafePath -ErrorAction SilentlyContinue)) { $b3Ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'src/Server/Server.ps1'), [ref]$null, [ref]$null); . ([scriptblock]::Create(($b3Ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Resolve-AsoSafePath' }, $true)).Extent.Text)) }
+$b3Names = @(Get-AsoGoldenSnapshots | ForEach-Object { $_.Name }); $b3BkList = @(Get-AsoBackupFileList $b3T)
+$b3Gold = ($b3F1 -eq (Join-Path (Get-AsoSubDir 'golden') 'B3_before.json') -or (Split-Path $b3F1 -Parent) -eq (Get-AsoSubDir 'golden')) -and ((Split-Path $b3F2 -Parent) -eq (Join-Path $b3Loc1 'golden')) -and ($b3F1b -eq $b3F1) -and (Test-Path -LiteralPath $b3F1) -and (Test-Path -LiteralPath $b3F2) -and
+    ($b3Names -contains 'B3 before') -and ($b3Names -contains 'B3 after') -and ((Get-AsoGoldenDir) -eq (Join-Path $b3Loc2 'golden')) -and ((Resolve-AsoGoldenPath ([IO.Path]::GetFileName($b3F2))) -eq $b3F2) -and (-not (Resolve-AsoGoldenPath '..\x.json')) -and
+    ($b3BkList.Count -eq 1) -and ($b3BkList[0].FullName -like "$b3Loc1*")
+Remove-Item -LiteralPath $b3F1, $b3F2 -Force -ErrorAction SilentlyContinue; Set-AsoLocalSetting 'backupDir' $b3Old; Set-AsoLocalSetting 'backupDirsSeen' $b3Seen
+$b3Api = Get-Content (Join-Path $root 'src/Server/Api.ps1') -Raw; $b3Js = Get-Content (Join-Path $root 'src/Web/app.js') -Raw; $b3Cl = Get-Content (Join-Path $root 'src/Clone/Clone.ps1') -Raw
+$b3Src = ($b3Api -match 'was taken from another customer') -and ($b3Api -match "Asg = \(\[bool\]\`$Body\.assign -and \`$Kind -ne 'pkg'\)") -and ($b3Js -match "assign: restore && !!W\.assign") -and ($b3Js -match 'Also restore assignments') -and ($b3Cl -match 'Test-AsoTenantAgainstSnapshot -Tenant \$Tenant -Snapshot \$snap -OnProgress \$OnProgress -CompareAssignments') -and (@([regex]::Matches($b3Cl, 'Test-AsoTenantAgainstSnapshot [^\n]*-CompareAssignments')).Count -eq 1)
+Write-Host ("1.1.43: assignment helpers={0}; restored only when asked + same tenant, gone group left out, restore point={1}; undo puts the earlier list back={2}; in backups only={3}; golden in the trusted location, earlier files and locations stay listed={4}; wiring={5}" -f $b3Help, $b3Rest, $b3Undo, $b3Exp, $b3Gold, $b3Src)
+if (-not ($b3Help -and $b3Rest -and $b3Undo -and $b3Exp -and $b3Gold -and $b3Src)) { Write-Host "  1.1.43 check FAILED: live=$($b3L | ConvertTo-Json -Depth 5 -Compress) | a1=$($b3A1[0].Outcome):$($b3A1[0].Detail) | a2=$($b3A2[0].Outcome):$($b3A2[0].Detail) | a3=$($b3A3[0].Outcome):$($b3A3[0].Detail) | a4=$($b3A4[0].Outcome):$($b3A4[0].Detail) w=$(($b3W4 | ForEach-Object { "$($_.M) $($_.U)" }) -join ',') rp=$($b3RpU.Count) | undo=$($b3Un[0].Outcome):$($b3Un[0].Detail) | exp=$($b3B.resources | ConvertTo-Json -Depth 6 -Compress) err=$($b3B.errors -join ';') | gold f1=$b3F1 f2=$b3F2 f1b=$b3F1b names=$($b3Names -join ',') dir=$(Get-AsoGoldenDir) bk=$($b3BkList.Count)" -ForegroundColor Red; $fail++ }
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }
