@@ -124,6 +124,20 @@
   "SharePoint Administrator": "f28a1f50-f6e7-4571-818b-6a12f2af6b6c",
   "Teams Administrator": "69091246-20e8-4a56-aa4d-066075b2a7a8"
  },
+ "writeRoles": {
+    "_comment": "Which GDAP (Entra) role lets the partner account CHANGE or DELETE each kind of object. Pattern = regular expression on the object type; any ONE listed role is enough; Global Administrator covers everything. Used to warn in the preview and to explain a refusal - it never blocks.",
+    "coveredBy": ["Global Administrator"],
+    "rules": [
+      { "pattern": "^(ConditionalAccessPolicy|NamedLocation|AuthStrength|AuthenticationStrength|AuthenticationContext)$", "roles": ["Conditional Access Administrator", "Security Administrator"] },
+      { "pattern": "^RoleAssignableGroup$", "roles": ["Privileged Role Administrator"] },
+      { "pattern": "^Group$", "roles": ["Groups Administrator", "User Administrator"] },
+      { "pattern": "^User$", "roles": ["User Administrator"] },
+      { "pattern": "^AdministrativeUnit$", "roles": ["Privileged Role Administrator"] },
+      { "pattern": "^(Application|ServicePrincipal)$", "roles": ["Cloud Application Administrator", "Application Administrator"] },
+      { "pattern": "^Device$", "roles": ["Cloud Device Administrator", "Intune Administrator"] },
+      { "pattern": "^(ManagedDevice|Intune|AppProtection|AppConfig|Autopilot|Enrollment|PlatformScript|MacScript|HealthScript|DriverUpdate|FeatureUpdate|QualityUpdate|UpdateRing|AssignmentFilter|NotificationTemplate|AdminTemplate|AdmxUpload|BuiltInApp)", "roles": ["Intune Administrator"] }
+    ]
+  },
  "readBaseline": {
   "_comment": "Roles every assessment needs through GDAP. Global Administrator also covers them (not recommended).",
   "roles": [

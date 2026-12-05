@@ -2558,4 +2558,60 @@ Get-ChildItem (Get-AsoBackupDir $global:f9T) -Filter 'restorepoint-*.json' -Erro
 Write-Host ("1.1.49: beta-only policy listed, flags, read info={0}; unmark then delete, beta delete={1}; refused delete puts the mark back, one fitting hint={2}; role-assignable permission, refused change logged without token={3}" -f [bool]$f9List, $f9Two, $f9Back, $f9Deny)
 if (-not ($f9List -and $f9Two -and $f9Back -and $f9Deny)) { $fail++; Write-Host '1.1.49 check FAILED' }
 
+# ---- 1.1.50: GDAP customers - roles that do not cover a change are named in the preview and in a refusal (never guessed), one log line per changed item, Conditional Access list shared with the assessment, Windows app protection read through beta ----
+$g0Save = @{}; foreach ($f in 'Write-AsoLog', 'Add-AsoWebJob', 'Get-AsoRowsByIds', 'Get-AsoCustomer', 'New-AsoNeedWriteFor', 'Send-AsoMessage', 'Get-AsoToken', 'Reset-AsoDeleteGuard', 'Stop-AsoDemo', 'ConvertFrom-AsoJwt') { $g0Save[$f] = (Get-Item "function:$f" -ErrorAction SilentlyContinue).ScriptBlock }
+$global:g0Log = New-Object System.Collections.Generic.List[string]; $global:g0Job = $null
+function global:Write-AsoLog { param([string]$Message, [string]$Level = 'INFO') [void]$global:g0Log.Add("[$Level] $Message") }
+function global:Add-AsoWebJob { param([string]$Name, $Arguments, [scriptblock]$Script, [scriptblock]$OnDone, [switch]$Quiet, [switch]$Immediate) $global:g0Job = @{ Args = $Arguments; Script = $Script }; 1 }
+$g0Ca = 'b1be1c3e-b65d-4f19-8427-f6fa0d97feb9'; $g0Gr = 'f2ef992c-3afb-46b9-b7cf-a126ee74c451'; $g0Ga = '62e90394-69f5-4237-9190-012177145e10'
+$g0Mk = { param($ids, $own) $t = [pscustomobject]@{ TenantId = 'a0000000-0000-4000-8000-0000000000a1'; DisplayName = 'G0 Co'; Source = 'GDAP'; Via = 'b0000000-0000-4000-8000-0000000000b1'; GdapStatus = 'active'; GdapRoles = @($ids); GdapCheckedUtc = '2026-12-01T00:00:00Z' }; if ($own) { $t | Add-Member GdapUserRoleIds @($ids); $t | Add-Member GdapUserRolesUtc '2026-12-02T00:00:00Z' }; $t }
+$g0A = Get-AsoGdapWriteRoleGap -Tenant (& $g0Mk @($g0Ca, $g0Gr) $true) -Types @('ConditionalAccessPolicy', 'NamedLocation', 'Group', 'RoleAssignableGroup', 'ExoTransportRule', 'IntuneSettingsCatalog')
+$g0B = Get-AsoGdapWriteRoleGap -Tenant (& $g0Mk @($g0Ga) $false) -Types @('Group', 'User')
+$g0C = Get-AsoGdapWriteRoleGap -Tenant ([pscustomobject]@{ TenantId = 'x'; DisplayName = 'D'; Source = 'Direct'; Via = '' }) -Types @('Group')
+$g0D = Get-AsoGdapWriteRoleGap -Tenant ([pscustomobject]@{ TenantId = 'y'; DisplayName = 'U'; Source = 'GDAP'; Via = 'p'; GdapStatus = 'active'; GdapRoles = @() }) -Types @('Group')
+$g0Txt = Format-AsoGdapWriteGap $g0A 'Group'
+$g0Gap = ((@($g0A.Gaps | ForEach-Object { $_.Type }) -join ',') -eq 'Group,RoleAssignableGroup,IntuneSettingsCatalog') -and $g0A.Checked -and $g0A.Known -and (@($g0B.Gaps).Count -eq 0) -and $g0B.Known -and (-not $g0B.Checked) -and (-not $g0C.Known) -and (@($g0C.Gaps).Count -eq 0) -and (-not $g0D.Known) -and
+    ($g0Txt -match 'your partner account has no role in this customer that allows this change - it needs Groups Administrator or User Administrator \(or Global Administrator\)\. Roles you have: Conditional Access Administrator, Global Reader\.') -and ((Format-AsoGdapWriteGap $g0A 'ConditionalAccessPolicy') -eq '') -and ((Format-AsoGdapWriteGap $g0C 'Group') -eq '')
+# delete for a GDAP customer: the preview names the missing role, a refusal repeats it, every changed item gets a log line
+$global:g0T = & $g0Mk @($g0Ca, $g0Gr) $true
+function global:Get-AsoCustomer { param($id) $global:g0T }
+function global:New-AsoNeedWriteFor { param($Tenants, [string[]]$Types = @(), [switch]$SessionOnly) $null }
+function global:Send-AsoMessage { param($m) }
+function global:Reset-AsoDeleteGuard { }
+function global:Stop-AsoDemo { }
+function global:ConvertFrom-AsoJwt([string]$Jwt) { try { $p = $Jwt.Split('.')[1].Replace('-', '+').Replace('_', '/'); while ($p.Length % 4) { $p += '=' }; [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($p)) | ConvertFrom-Json } catch { $null } }
+$g0Claims = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('{"upn":"tech@partner.example","scp":"Group.ReadWrite.All","wids":["b1be1c3e-b65d-4f19-8427-f6fa0d97feb9"]}')).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+$global:g0Tok = "SECRETHEAD.$g0Claims.SECRETSIG"; function global:Get-AsoToken { param($Tenant, $Resource) $global:g0Tok }
+$g0Rows = @([pscustomobject]@{ Tenant = 'G0 Co'; TenantId = $global:g0T.TenantId; State = 'Present'; Type = 'Group'; TypeTitle = 'Entra groups'; Section = 'Groups'; Name = 'Grp A'; CurrentId = 'ga'; Detail = ''; Info = 'Security group'; Restore = 'group'; Flag = '' },
+    [pscustomobject]@{ Tenant = 'G0 Co'; TenantId = $global:g0T.TenantId; State = 'Present'; Type = 'NamedLocation'; TypeTitle = 'Named locations'; Section = 'Conditional Access'; Name = 'Loc A'; CurrentId = 'la'; Detail = ''; Info = ''; Restore = 'recreate'; Flag = '' })
+$global:g0Rows = $g0Rows; function global:Get-AsoRowsByIds { param($Ids) @($global:g0Rows) }
+$g0Prev = $script:AsoHttpHandler
+Set-AsoHttpHandler { param($m, $u, $b)
+    $p = ([string]$u) -replace '^https://graph\.microsoft\.com', ''
+    if ($m -eq 'GET' -and $p -match '/groups/ga/memberOf') { return ConvertTo-DemoObj @{ value = @() } }
+    if ($m -eq 'GET' -and $p -match '/groups/ga') { return ConvertTo-DemoObj @{ id = 'ga'; displayName = 'Grp A'; securityEnabled = $true; mailEnabled = $false; mailNickname = 'ga' } }
+    if ($m -eq 'GET' -and $p -match 'namedLocations/la') { return ConvertTo-DemoObj @{ id = 'la'; displayName = 'Loc A'; isTrusted = $false } }
+    if ($m -eq 'DELETE' -and $p -match '/groups/ga') { $e = New-Object System.Exception("HTTP 403 DELETE $u {`"error`":{`"code`":`"Authorization_RequestDenied`",`"message`":`"Insufficient privileges to complete the operation.`"}}"); $e.Data['StatusCode'] = 403; throw $e }
+    if ($m -eq 'DELETE') { return $null }
+    if ($m -eq 'GET' -and $p -match '^/v1\.0/identity/conditionalAccess/policies') { return ConvertTo-DemoObj @{ value = @(@{ id = 'p1'; displayName = 'One' }) } }
+    if ($m -eq 'GET' -and $p -match '^/beta/identity/conditionalAccess/policies') { return ConvertTo-DemoObj @{ value = @(@{ id = 'p1'; displayName = 'One' }, @{ id = 'p2'; displayName = 'Two' }) } }
+    throw "unexpected $m $p" }
+$g0Run = { $AsoArgs = $global:g0Job.Args; @(& $global:g0Job.Script) }
+[void](Api-TenantDelete ([pscustomobject]@{ rowIds = @('x'); dry = $true })); $g0Dry = & $g0Run; $g0DryLog = @($global:g0Log); $global:g0Log.Clear()
+[void](Api-TenantDelete ([pscustomobject]@{ rowIds = @('x'); dry = $false; confirmed = $true; typed = 'DELETE' })); $g0Del = & $g0Run; $g0DelLog = @($global:g0Log); $global:g0Log.Clear()
+$g0dG = @($g0Dry | Where-Object Name -eq 'Grp A')[0]; $g0dL = @($g0Dry | Where-Object Name -eq 'Loc A')[0]; $g0xG = @($g0Del | Where-Object Name -eq 'Grp A')[0]; $g0xL = @($g0Del | Where-Object Name -eq 'Loc A')[0]
+$g0Flow = ($g0dG.Detail -match '^Would delete\. GDAP: your partner account has no role .* needs Groups Administrator or User Administrator .* Microsoft will most likely refuse it\.$') -and ($g0dL.Detail -eq 'Would delete') -and
+    (@($g0DryLog | Where-Object { $_ -match '^\[WARN\] Delete preview for G0 Co: 2 item\(s\), GDAP through partner tenant b0000000-0000-4000-8000-0000000000b1; GDAP roles of your account: Conditional Access Administrator, Global Reader; NOT covered: Group \(needs Groups Administrator or User Administrator\)$' }).Count -eq 1) -and (@($g0DryLog | Where-Object { $_ -match "^\[(INFO|WARN)\] Delete G0 Co: " }).Count -eq 0) -and
+    ($g0xL.Outcome -eq 'Deleted') -and ($g0xG.Outcome -eq 'Failed') -and ($g0xG.Detail -match 'HTTP 403 on DELETE v1\.0/groups/ga') -and ($g0xG.Detail -match 'GDAP: your partner account has no role') -and
+    (@($g0DelLog | Where-Object { $_ -match "^\[INFO\] Delete G0 Co: NamedLocation 'Loc A' - Deleted: Deleted \(a copy is saved for Undo\)$" }).Count -eq 1) -and (@($g0DelLog | Where-Object { $_ -match "^\[WARN\] Delete G0 Co: Group 'Grp A' - Failed: HTTP 403" }).Count -eq 1) -and
+    (@($g0DelLog | Where-Object { $_ -match '^\[WARN\] Change refused by Microsoft \(403\) for G0 Co: .* Route: GDAP through partner tenant .* account tech@partner\.example; admin roles in it: Conditional Access Administrator; change permissions in it: Group\.ReadWrite\.All$' }).Count -eq 1) -and (($g0DelLog -join ' ') -notmatch 'SECRET')
+# shared Conditional Access list and the Intune list address
+$g0P = @(Get-AsoCaPolicyList -Tenant $global:g0T)
+$g0Read = ($g0P.Count -eq 2) -and (@($g0P | Where-Object { $_._betaOnly }).Count -eq 1) -and ([string]@($g0P | Where-Object { $_._betaOnly })[0].id -eq 'p2') -and ([bool](Get-AsoInventoryType 'AppProtectionWindows').beta) -and ((Get-Content -Raw (Join-Path $root 'src/Assessments/07-ConditionalAccess.ps1')) -match 'Get-AsoCaPolicyList -Tenant \$Tenant')
+Set-AsoHttpHandler $g0Prev
+foreach ($f in $g0Save.Keys) { if ($g0Save[$f]) { Set-Item "function:global:$f" $g0Save[$f] } else { Remove-Item "function:global:$f" -ErrorAction SilentlyContinue } }
+Get-ChildItem (Get-AsoBackupDir $global:g0T) -Filter 'restorepoint-*.json' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+Write-Host ("1.1.50: GDAP role gap (known roles only, own / relationship, direct = none)={0}; GDAP delete: preview warning, refusal text, one log line per item, no token={1}; shared Conditional Access list, Windows app protection through beta={2}" -f $g0Gap, $g0Flow, $g0Read)
+if (-not ($g0Gap -and $g0Flow -and $g0Read)) { $fail++; Write-Host '1.1.50 check FAILED' }
+
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

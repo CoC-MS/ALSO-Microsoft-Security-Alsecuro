@@ -26,7 +26,12 @@ function Invoke-AsoConditionalAccessAssessment {
     $ctx = @{ policies = @(); locations = @() }
     $now = (Get-Date).ToUniversalTime()
     $ctx.polOk = $false
-    Add-AsoSafe $res 'Policies' { $ctx.policies = @(Invoke-AsoGraph -Tenant $Tenant -Uri '/identity/conditionalAccess/policies'); $ctx.polOk = $true }
+    Add-AsoSafe $res 'Policies' {
+        $ctx.policies = @(Get-AsoCaPolicyList -Tenant $Tenant); $ctx.polOk = $true
+        $nb = @($ctx.policies | Where-Object { $_._betaOnly }).Count
+        if ($nb) { $res.Notes.Add("$nb Conditional Access policy(ies) use a preview feature and are only returned by Microsoft's beta address; they are included here.") }
+        elseif ($script:AsoCaBetaError) { Write-AsoLog "Conditional Access for $($Tenant.DisplayName): policies that use a preview feature could not be read ($($script:AsoCaBetaError)) - the list may be incomplete" 'WARN' }
+    }
     if (-not $ctx.polOk) {
         # without the policies every gap and every "removed" policy would be false (and the empty snapshot would turn the next run into "all added"): keep the last good result
         $res.Status = 'Failed'; return $res

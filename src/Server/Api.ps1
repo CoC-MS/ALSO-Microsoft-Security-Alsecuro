@@ -2551,13 +2551,8 @@ function Api-TenantInventory($Body) {
                         foreach ($i in $items) { [pscustomobject]@{ Tenant = $t.DisplayName; TenantId = $t.TenantId; State = 'Present'; Type = $d.id; TypeTitle = [string]$d.title; Section = $AsoArgs.Section; Name = "$($i.indicatorType): $($i.indicatorValue)"; CurrentId = [string]$i.id; Detail = [string]$i.creationTimeDateTimeUtc; Info = "$($i.action), $($i.severity) - $($i.title)$(if ($i.createdBy) { ' (by ' + $i.createdBy + ')' })"; Restore = 'recreate' } }
                         continue
                     }
-                    try { $items = @(Invoke-AsoGraph -Tenant $t -Uri $d.list -Beta:([bool]$d.beta) -MaxItems 1500) } catch { if ($t.Source -ne 'Demo') { [pscustomobject]@{ ReadError = "$($d.title) in $($t.DisplayName): $(Get-AsoErrText $_)" } }; continue }
-                    if ([string]$d.id -eq 'ConditionalAccessPolicy') {
-                        # v1.0 leaves out policies that use a preview condition: the beta list adds them (marked, and read / saved / deleted through beta)
-                        try { $seen = @{}; foreach ($x in $items) { if ($x -and $x.id) { $seen[[string]$x.id] = $true } }
-                            foreach ($x in @(Invoke-AsoGraph -Tenant $t -Uri $d.list -Beta -MaxItems 1500)) { if ($x -and $x.id -and -not $seen[[string]$x.id]) { $x | Add-Member -NotePropertyName _betaOnly -NotePropertyValue $true -Force; $items += $x } } }
-                        catch { if ($t.Source -ne 'Demo') { [pscustomobject]@{ ReadInfo = "$($t.DisplayName): $($d.title) - policies that use a preview feature could not be read ($(Get-AsoErrText $_)), so the list may be incomplete" } } }
-                    }
+                    try { $items = @(if ([string]$d.id -eq 'ConditionalAccessPolicy') { Get-AsoCaPolicyList -Tenant $t -MaxItems 1500 } else { Invoke-AsoGraph -Tenant $t -Uri $d.list -Beta:([bool]$d.beta) -MaxItems 1500 }) } catch { if ($t.Source -ne 'Demo') { [pscustomobject]@{ ReadError = "$($d.title) in $($t.DisplayName): $(Get-AsoErrText $_)" } }; continue }
+                    if ([string]$d.id -eq 'ConditionalAccessPolicy' -and $script:AsoCaBetaError -and $t.Source -ne 'Demo') { [pscustomobject]@{ ReadInfo = "$($t.DisplayName): $($d.title) - policies that use a preview feature could not be read ($($script:AsoCaBetaError)), so the list may be incomplete" } }
                     $nAll = @($items).Count
                     if ($items.Count -ge 1500) { [pscustomobject]@{ ReadError = "$($d.title) in $($t.DisplayName): 1500 or more exist - only the first 1500 are listed here. Delete in smaller steps or use the Microsoft portal for the rest." } }
                     if ($d.filter) { $flt = [scriptblock]::Create([string]$d.filter); $items = @($items | Where-Object $flt) }
@@ -2612,7 +2607,11 @@ function Api-TenantDelete($Body) {
     [void](Add-AsoWebJob -Name $(if ($dry) { 'Delete preview' } else { 'Delete policies' }) -Arguments @{ Groups = $payload; Dry = $dry } -Script {
             Reset-AsoDeleteGuard   # signed-in account and Global Administrators are read fresh for every run
             foreach ($g in @($AsoArgs.Groups)) {
-                $t = $g.Tenant; if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
+                $t = $g.Tenant
+                $gTypes = @($g.Rows | ForEach-Object { if ([string]$_.Type -eq 'Group' -and [string]$_.Flag -eq 'roleAssignable') { 'RoleAssignableGroup' } else { [string]$_.Type } } | Select-Object -Unique)
+                $gap = Get-AsoGdapWriteRoleGap -Tenant $t -Types $gTypes
+                Write-AsoLog "$(if ($AsoArgs.Dry) { 'Delete preview' } else { 'Delete' }) for $($t.DisplayName): $(@($g.Rows).Count) item(s), $(Get-AsoRouteText $t)$(if ($gap.Known) { "; GDAP roles $(if ($gap.Checked) { 'of your account' } else { 'of the relationship' }): $(if (@($gap.Has).Count) { @($gap.Has) -join ', ' } else { 'none' })" })$(if (@($gap.Gaps).Count) { "; NOT covered: $(@($gap.Gaps | ForEach-Object { "$($_.Type) (needs $($_.Needs -join ' or '))" }) -join '; ')" })" $(if (@($gap.Gaps).Count) { 'WARN' } else { 'INFO' })
+                if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
                 $rp = [ordered]@{ schema = 'alsecuro.restore-point/1'; tenantId = $t.TenantId; tenantName = $t.DisplayName; createdUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); snapshot = 'Deleted items'; whatIf = [bool]$AsoArgs.Dry; created = @(); updated = @(); deleted = @() }
                 $i = 0; $rpFile = ''; $mdeNow = $null
                 try {
@@ -2640,6 +2639,7 @@ function Api-TenantDelete($Body) {
                                     $o.Outcome = 'Deleted'; $o.Detail = 'Deleted (a copy is saved for Undo)'
                                 }
                             } catch { $o.Outcome = 'Failed'; $o.Detail = Get-AsoErrText $_ }
+                            Write-AsoChangeLog -Tenant $t -Verb 'Delete' -Row $o -Dry:([bool]$AsoArgs.Dry)
                             [pscustomobject]$o; continue
                         }
                         if ([string]$d.transport -eq 'mde') {
@@ -2656,6 +2656,7 @@ function Api-TenantDelete($Body) {
                                     $o.Outcome = 'Deleted'; $o.Detail = 'Deleted (a copy is saved for Undo)'
                                 }
                             } catch { $o.Outcome = 'Failed'; $o.Detail = Get-AsoErrText $_ }
+                            Write-AsoChangeLog -Tenant $t -Verb 'Delete' -Row $o -Dry:([bool]$AsoArgs.Dry)
                             [pscustomobject]$o; continue
                         }
                         try {
@@ -2663,6 +2664,7 @@ function Api-TenantDelete($Body) {
                             if ($AsoArgs.Dry) {
                                 $o.Outcome = 'WhatIf'; $o.Detail = 'Would delete'; $rk = Get-AsoRmauKind $base; if ($rk) { $rm = Remove-AsoFromRestrictedUnits -Tenant $t -Id ([string]$r.CurrentId) -Kind $rk -WhatIf; if ($rm) { $o.Detail = "Would delete. $rm" } }
                                 if ([string]$r.Flag -and $o.Detail -eq 'Would delete') { $o.Detail = 'Would delete.' }
+                                $gt = Format-AsoGdapWriteGap $gap $(if ([string]$r.Type -eq 'Group' -and [string]$r.Flag -eq 'roleAssignable') { 'RoleAssignableGroup' } else { [string]$r.Type }); if ($gt) { if ($o.Detail -eq 'Would delete') { $o.Detail = 'Would delete.' }; $o.Detail += $gt + ' Microsoft will most likely refuse it.' }
                                 switch ([string]$r.Flag) { 'published' { $o.Detail += ' It is published to apps: it is unpublished first, then deleted.' } 'trusted' { $o.Detail += ' It is marked as trusted: the mark is removed first, then it is deleted.' } 'roleAssignable' { $o.Detail += ' Role-assignable group: Microsoft asks one more permission (RoleManagement.ReadWrite.Directory) when you enable changes.' } 'beta' { $o.Detail += ' The policy uses a preview feature and is handled through the beta address of Microsoft Graph.' } }
                             }
                             else {
@@ -2690,7 +2692,7 @@ function Api-TenantDelete($Body) {
                                 }
                                 catch {
                                     $err = Get-AsoErrText $_
-                                    if ($err -match 'HTTP 403') { Write-AsoWriteDenied -Tenant $t -What "$($d.title) '$($r.Name)'"; if ([string]$d.id -eq 'ServicePrincipal') { $err += Get-AsoSpKindText -Tenant $t -Id ([string]$r.CurrentId) } }
+                                    if ($err -match 'HTTP 403') { Write-AsoWriteDenied -Tenant $t -What "$($d.title) '$($r.Name)'"; if ([string]$d.id -eq 'ServicePrincipal') { $err += Get-AsoSpKindText -Tenant $t -Id ([string]$r.CurrentId) }; $err += Format-AsoGdapWriteGap $gap $(if ([string]$r.Flag -eq 'roleAssignable') { 'RoleAssignableGroup' } else { [string]$r.Type }) }
                                     if ($unmarked) { try { [void](Invoke-AsoGraph -Tenant $t -Method PATCH -Uri "$base/$($r.CurrentId)" -Body $unmark.on -Write -Beta:$useBeta); $err += ' The mark was put back, nothing is changed.' } catch { $err += " IMPORTANT: it is now $($unmark.what) and that could not be put back ($(Get-AsoErrText $_)) - set it again in the Entra admin center." } }
                                     foreach ($au in @($item.units)) { try { [void](Invoke-AsoGraph -Tenant $t -Method POST -Uri "/directory/administrativeUnits/$($au.id)/members/`$ref" -Body @{ '@odata.id' = "https://graph.microsoft.com/v1.0/directoryObjects/$($r.CurrentId)" } -Write -Beta) } catch { $err += " It was taken out of the restricted administrative unit '$($au.name)' and could not be put back: add it again in Entra." } }
                                     $rp.deleted = @($rp.deleted | Where-Object { -not [object]::ReferenceEquals($_, $item) })
@@ -2700,6 +2702,7 @@ function Api-TenantDelete($Body) {
                                 $o.Outcome = 'Deleted'; $o.Detail = $(if ($pre) { "$pre " } else { '' }) + $(if ($unmarked) { "First $($unmark.what). " } else { '' }) + $(switch ($rest) { 'bin' { 'Deleted (restorable from the recycle bin for 30 days)' } 'none' { 'Deleted (cannot be restored by Undo)' } default { 'Deleted (a copy is saved for Undo)' } })
                             }
                         } catch { $o.Outcome = 'Failed'; $o.Detail = Get-AsoErrText $_ }
+                        Write-AsoChangeLog -Tenant $t -Verb 'Delete' -Row $o -Dry:([bool]$AsoArgs.Dry)
                         [pscustomobject]$o
                     }
                 } finally {

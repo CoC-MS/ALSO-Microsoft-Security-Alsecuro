@@ -158,6 +158,18 @@ function ConvertTo-AsoSnapshotProps {
     @{ Props = $props; Notes = $notes; Needs = $needs }
 }
 function Get-AsoInventoryTypes { @((Read-AsoJson (Join-Path (Get-AsoRoot) 'config/tenant-inventory.json')).types) }   # what the Delete window can list and delete
+function Get-AsoCaPolicyList {
+    <# Every Conditional Access policy: the v1.0 list plus the policies only the beta address returns (v1.0 leaves out policies that use a preview condition).
+       Those are marked with _betaOnly. A failing beta read never fails the call: the v1.0 list is returned and $script:AsoCaBetaError says why it may be incomplete. #>
+    param([Parameter(Mandatory)]$Tenant, [int]$MaxItems = 0)
+    $script:AsoCaBetaError = ''
+    $items = @(Invoke-AsoGraph -Tenant $Tenant -Uri '/identity/conditionalAccess/policies' -MaxItems $MaxItems)
+    try {
+        $seen = @{}; foreach ($x in $items) { if ($x -and $x.id) { $seen[[string]$x.id] = $true } }
+        foreach ($x in @(Invoke-AsoGraph -Tenant $Tenant -Uri '/identity/conditionalAccess/policies' -Beta -MaxItems $MaxItems)) { if ($x -and $x.id -and -not $seen[[string]$x.id]) { $x | Add-Member -NotePropertyName _betaOnly -NotePropertyValue $true -Force; $items += $x } }
+    } catch { $script:AsoCaBetaError = Get-AsoErrText $_ }
+    @($items)
+}
 function Get-AsoInventoryType([string]$Id) { Get-AsoInventoryTypes | Where-Object { $_.id -eq $Id } | Select-Object -First 1 }
 function Get-AsoOwnAppIds {
     # ALSecuro's own app registrations (Assessment / Enforce) and the clients it signs in with: never offered for deletion (deleting them locks ALSecuro out of the customer)
@@ -836,7 +848,7 @@ function Invoke-AsoCloneApply {
                     $x = Invoke-AsoExtApply -Tenant $Tenant -Def $d -Row $row -Props $xb -Mode ([string]$Snapshot.mode) -WhatIf:$WhatIf
                     $r.Action = $x.Action; $r.Outcome = $x.Outcome; $r.Detail = $x.Detail; if ($x.Id) { $r.Id = $x.Id }
                     if ($x.Created) { $rp.created += $x.Created }; if ($x.Updated) { $rp.updated += $x.Updated }
-                } catch { $r.Outcome = 'Failed'; $r.Detail = Get-AsoErrText $_; Write-AsoLog "Clone apply $($d.Id)/$($row.Name) failed: $($_.Exception.Message)" 'ERROR' }
+                } catch { $r.Outcome = 'Failed'; $r.Detail = Get-AsoErrText $_; if ($r.Detail -match 'HTTP 403') { Write-AsoWriteDenied -Tenant $Tenant -What "$($d.Id) '$($row.Name)'"; $r.Detail += Format-AsoGdapWriteGap (Get-AsoGdapWriteRoleGap -Tenant $Tenant -Types @([string]$d.Id)) ([string]$d.Id) }; Write-AsoLog "Clone apply $($d.Id)/$($row.Name) failed: $($_.Exception.Message)" 'ERROR' }
                 $results.Add([pscustomobject]$r); continue
             }
             try {
@@ -982,7 +994,7 @@ function Invoke-AsoCloneApply {
                 }
             } catch {
                 if ($d.Id -eq 'NamedLocation' -and [string]$row.Name -like '*Compliant Network*') { $r.Outcome = 'Skipped'; $r.Detail = 'The "All Compliant Network locations" location only exists when Global Secure Access is enabled in the tenant (Entra > Global Secure Access). Policies that use it are not created until then.'; Write-AsoLog "Compliant network location skipped for $($Tenant.DisplayName): $($_.Exception.Message)" 'WARN' }
-                else { $r.Outcome = 'Failed'; $r.Detail = Get-AsoErrText $_; Write-AsoLog "Clone apply $($d.Id)/$($row.Name) failed: $($_.Exception.Message)" 'ERROR' }
+                else { $r.Outcome = 'Failed'; $r.Detail = Get-AsoErrText $_; if ($r.Detail -match 'HTTP 403') { Write-AsoWriteDenied -Tenant $Tenant -What "$($d.Id) '$($row.Name)'"; $r.Detail += Format-AsoGdapWriteGap (Get-AsoGdapWriteRoleGap -Tenant $Tenant -Types @([string]$d.Id)) ([string]$d.Id) }; Write-AsoLog "Clone apply $($d.Id)/$($row.Name) failed: $($_.Exception.Message)" 'ERROR' }
             }
             $results.Add([pscustomobject]$r)
         }
@@ -1070,6 +1082,21 @@ function Add-AsoBackToUnits {
     }
     $txt
 }
+function Get-AsoRouteText($Tenant) {
+    # how ALSecuro reaches this customer, for the activity log: 'direct sign-in' or 'GDAP through partner <tenant id>' (no account names, no tokens)
+    if ($Tenant.Via -and [string]$Tenant.Source -ne 'Direct') { "GDAP through partner tenant $([string]$Tenant.Via)" } elseif ([string]$Tenant.Source -eq 'Demo') { 'demo data' } else { 'direct sign-in' }
+}
+function Write-AsoChangeLog {
+    <# One activity-log line per item a change run touched: customer, kind, name, outcome and Microsoft's answer (with its request-id when it failed).
+       Previews are not logged per item. Never contains tokens, passwords or policy content. #>
+    param([Parameter(Mandatory)]$Tenant, [string]$Verb = 'Change', $Row, [switch]$Dry)
+    if ($Dry -or -not $Row) { return }
+    try {
+        $oc = [string]$Row.Outcome; $lvl = $(if ($oc -eq 'Failed') { 'WARN' } else { 'INFO' })
+        $det = ([string]$Row.Detail) -replace '\s+', ' '; if ($det.Length -gt 600) { $det = $det.Substring(0, 600) + '...' }
+        Write-AsoLog "$Verb $($Tenant.DisplayName): $([string]$Row.Type) '$([string]$Row.Name)' - ${oc}$(if ($det) { ": $det" })" $lvl
+    } catch { }
+}
 function Write-AsoWriteDenied {
     <# Microsoft answered 403 to a change: one activity-log line with what the sign-in that was used really carries (permission NAMES and admin role names / ids from the token claims - never the token).
        Shows at once whether the permission was in use and whether the account's admin role was active in that sign-in. At most once a minute per customer. #>
@@ -1082,7 +1109,7 @@ function Write-AsoWriteDenied {
         $known = @{ '62e90394-69f5-4237-9190-012177145e10' = 'Global Administrator'; 'e8611ab8-c189-46e8-94e1-60213ab1f814' = 'Privileged Role Administrator'; '9b895d92-2cd3-44c7-9d02-a6ac2d5ea5c3' = 'Application Administrator'; '158c047a-c907-4556-b7ef-446551a6b5f7' = 'Cloud Application Administrator'; 'fdd7a751-b60b-444a-984c-02652fe8fa1c' = 'Groups Administrator'; 'fe930be7-5e62-47db-91af-98c3a49a38b1' = 'User Administrator'; 'b1be1c3e-b65d-4f19-8427-f6fa0d97feb9' = 'Conditional Access Administrator'; '194ae4cb-b126-40b2-bd5b-6091b380977d' = 'Security Administrator'; 'b79fbf4d-3ef9-4689-8143-76b194e85509' = 'Default user (no admin role)' }
         $roles = @(@($c.wids) | Where-Object { $_ } | ForEach-Object { if ($known[[string]$_]) { $known[[string]$_] } else { [string]$_ } })
         $w = @(([string]$c.scp) -split ' ' | Where-Object { $_ -match 'ReadWrite|\.Write' } | Sort-Object)
-        Write-AsoLog "Change refused by Microsoft (403) for $($Tenant.DisplayName)$(if ($What) { ": $What" }). The sign-in that was used: account $([string]$c.upn)$(if (-not $c.upn) { [string]$c.unique_name }); admin roles in it: $(if ($roles.Count) { $roles -join ', ' } else { 'none listed' }); change permissions in it: $(if ($w.Count) { $w -join ', ' } else { 'none' })" 'WARN'
+        Write-AsoLog "Change refused by Microsoft (403) for $($Tenant.DisplayName)$(if ($What) { ": $What" }). Route: $(Get-AsoRouteText $Tenant). The sign-in that was used: account $([string]$c.upn)$(if (-not $c.upn) { [string]$c.unique_name }); admin roles in it: $(if ($roles.Count) { $roles -join ', ' } else { 'none listed' }); change permissions in it: $(if ($w.Count) { $w -join ', ' } else { 'none' })" 'WARN'
     } catch { }
 }
 function Get-AsoSpKindText {

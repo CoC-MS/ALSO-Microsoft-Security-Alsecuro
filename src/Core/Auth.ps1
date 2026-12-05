@@ -927,6 +927,29 @@ function Get-AsoGdapRoleInfo($Tenant) {
     $missing = if ($covered) { @() } else { @($script:AsoGdapRoleCfg.readBaseline.roles | Where-Object { -not $byName[$_] -or $byName[$_] -notin $ids }) }
     [pscustomobject]@{ Granted = $names; Missing = @($missing); Checked = [bool]$own }   # Checked: these are the roles YOUR user has (group membership read), not just the relationship's
 }
+function Get-AsoGdapWriteRoleGap {
+    <# GDAP customers only: the kinds of objects ($Types) the partner account's GDAP roles in this customer do NOT allow to change, as @{ Type; Needs = role names (any one) }.
+       Empty when the customer is not GDAP, when the roles are not known (never guessed), or when everything is covered. Has = the roles known; Checked = they are the signed-in user's own roles. #>
+    param([Parameter(Mandatory)]$Tenant, [string[]]$Types = @())
+    $none = [pscustomobject]@{ Gaps = @(); Has = @(); Checked = $false; Known = $false }
+    if (-not $Tenant.Via -or [string]$Tenant.Source -eq 'Direct') { return $none }
+    $ri = $null; try { $ri = Get-AsoGdapRoleInfo $Tenant } catch { }; if (-not $ri) { return $none }
+    $cfg = $script:AsoGdapRoleCfg.writeRoles; if (-not $cfg) { return $none }
+    $has = @($ri.Granted | Where-Object { $_ })
+    $out = [pscustomobject]@{ Gaps = @(); Has = $has; Checked = [bool]$ri.Checked; Known = $true }
+    if (@($cfg.coveredBy | Where-Object { $_ -in $has }).Count) { return $out }
+    $gaps = @()
+    foreach ($t in @($Types | Where-Object { $_ } | Select-Object -Unique)) {
+        $rule = @($cfg.rules | Where-Object { [string]$t -match [string]$_.pattern })[0]; if (-not $rule) { continue }   # no rule (Exchange, Purview, Defender: other sign-ins): nothing is claimed
+        if (-not @($rule.roles | Where-Object { $_ -in $has }).Count) { $gaps += [pscustomobject]@{ Type = [string]$t; Needs = @($rule.roles) } }
+    }
+    $out.Gaps = @($gaps); $out
+}
+function Format-AsoGdapWriteGap($Gap, [string]$Type) {
+    # one sentence for a preview row or an error ('' when this kind is covered or nothing is known)
+    $g = @($Gap.Gaps | Where-Object { $_.Type -eq $Type })[0]; if (-not $g) { return '' }
+    " GDAP: $(if ($Gap.Checked) { 'your partner account' } else { 'the GDAP relationship' }) has no role in this customer that allows this change - it needs $($g.Needs -join ' or ') (or Global Administrator). Roles $(if ($Gap.Checked) { 'you have' } else { 'in the relationship' }): $(if (@($Gap.Has).Count) { @($Gap.Has) -join ', ' } else { 'none' })."
+}
 function Get-AsoPartnerImportSummary($Customers) {
     <# ': 38 with an active GDAP relationship, 2 awaiting approval, 1 expired or ended, 3 missing GDAP roles' for the Partner sign-in message ('' when nothing to say). Text only. #>
     $ok = 0; $wait = 0; $ended = 0; $roles = 0; $unknown = 0

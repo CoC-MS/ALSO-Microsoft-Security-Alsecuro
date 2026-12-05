@@ -101,7 +101,7 @@
       "title": "App protection - Windows",
       "list": "/deviceAppManagement/windowsManagedAppProtections",
       "key": "displayName",
-      "beta": false,
+      "beta": true,
       "restore": "recreate",
       "create": "/deviceAppManagement/windowsManagedAppProtections"
     },
