@@ -1831,6 +1831,16 @@ themeIcon(document.documentElement.getAttribute('data-theme'));
 $('#themebtn').onclick = function () { setTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'); };
 $('#selchip').onclick = openCustomerPicker;
 window.addEventListener('hashchange', function () { show(location.hash.replace('#', '')); });
+// The logo word is SVG text: its width depends on the font this computer has, so the box is fitted to the text
+// (otherwise "by ALSO Group" overlaps the word or leaves a gap).
+(function () {
+  try {
+    var t = document.getElementById('lt'), g = t && t.ownerSVGElement;
+    if (!g) { return; }
+    var w = Math.ceil(t.getBBox().width);
+    if (w > 40 && w < 400) { g.setAttribute('width', w); g.setAttribute('viewBox', '0 0 ' + w + ' 30'); }
+  } catch (e) { /* keeps the size from the page */ }
+}());
 setInterval(function () { if (S.page === 'dashboard' || S.page === 'alerts') { refreshPage(); } }, 30000);
 // Heartbeat: an open window keeps the local server running, and a server that is gone is said clearly (instead of pages that silently stay empty or show old data).
 (function () {

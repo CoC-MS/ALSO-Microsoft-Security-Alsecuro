@@ -186,14 +186,11 @@ pre.log{background:#1b1a19;border-radius:4px;color:#e1dfdd}
 .tile.dragging{opacity:.45;outline:2px dashed var(--accent)}.tile[draggable=true]{cursor:grab}.tile[draggable=true]:active{cursor:grabbing}
 /* alignment: same things have the same size everywhere */
 header.top .brand{align-items:center}header.top .pill{line-height:16px}
+/* the word is an SVG (30px high, text baseline at 23px); "by ALSO Group" is moved down so both sit on the same baseline */
 .brand .logo{display:inline-flex;align-items:center;gap:9px;white-space:nowrap}
 .brand .logo-word{display:block;flex:none;overflow:visible}
-.brand .lA{background-image:linear-gradient(100deg,#8be26b 15%,#5fd36f 55%,#007a80 100%)}
-.brand .lL{background-image:linear-gradient(160deg,#7a4dff 5%,#ff6a3d 60%,#ff7a1a 100%)}
-.brand .lS{background-image:linear-gradient(180deg,#eaf21c 0%,#ffb08a 38%,#8a4bff 62%,#1f7bff 100%)}
-.brand .lO{background-image:conic-gradient(from 0deg at 50% 52%,#3a3a3a,#6a6a6a 90deg,#a0a0a0 180deg,#f2f2f2 270deg,#9a9a9a 360deg)}
-.brand .logo-by{font:400 12px/1 "Segoe UI",system-ui,sans-serif;color:#a8a6a4;padding-left:9px;border-left:1px solid #605e5c}
-@media (max-width:700px){.brand .logo-by{display:none}.brand .logo-word{display:block;flex:none;overflow:visible}
+.brand .logo-by{font:400 12px/1 "Segoe UI",system-ui,sans-serif;color:#a8a6a4;padding-left:9px;border-left:1px solid #605e5c;position:relative;top:4px}
+@media (max-width:700px){.brand .logo-by{display:none}}
 #nav a.navlow{padding-top:8px}
 .tiles.eq{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px}.tiles.eq .tile{max-width:none;min-width:0;min-height:104px;margin:0}
 .tiles+.afbar{margin-top:18px}.afbar .facets:last-child,.card>.facets:last-child{margin-bottom:0}
