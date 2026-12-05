@@ -271,6 +271,9 @@ function Get-AsoErrText($Err) {
     # Turns 'HTTP 403 POST https://graph.microsoft.com/v1.0/groups {json}' into a readable one-liner and adds a hint for the usual causes.
     $m = [string]$Err.Exception.Message; $code = ''; $msg = ''
     $i = $m.IndexOf('{'); if ($i -ge 0) { try { $j = $m.Substring($i) | ConvertFrom-Json; $code = [string]$j.error.code; $msg = [string]$j.error.message } catch { } }
+    # Intune answers with a second JSON text inside the message: keep its sentence, drop the wrapper and the support ids
+    if ($msg -match '"Message"\s*:\s*"((?:[^"\\]|\\.)+)"') { $msg = $Matches[1] }
+    $msg = $msg -replace '\s+-\s+Operation ID \(for customer support\).*$', ''
     $http = [regex]::Match($m, '^HTTP (\d+) (\w+) (\S+)')
     $head = if ($http.Success) { "HTTP $($http.Groups[1].Value) on $($http.Groups[2].Value) $($http.Groups[3].Value -replace '^https://graph.microsoft.com/', '')" } else { '' }
     $txt = if ($msg) { "$head - ${code}: $msg" } else { $m }
@@ -278,7 +281,8 @@ function Get-AsoErrText($Err) {
     if ($m -match ' \| Hint: ') { return $(if ($m.Length -gt 1400) { $m.Substring(0, 1400) + '...' } else { $m }) }   # already a readable text with its hint (re-thrown by a step): never a second hint
     if ($http.Success -and $http.Groups[2].Value -eq 'GET' -and $m -match 'HTTP 40[13]') { $hint = $(if ($m -match 'must have one of the following scopes|does not contain valid permissions|Insufficient privileges') { ' | Hint: ALSecuro does not have this read permission for the customer yet. Use Update permissions on the Customers page (an admin of the customer approves it once).' } elseif ($m -match 'deviceAppManagement|deviceManagement') { ' | Hint: the signed-in account cannot read this in Intune. It needs an Intune role that can read it (Intune Administrator, or Global Reader - activate it first when it is a PIM role), and the customer needs an Intune licence. Then press Read again.' } else { ' | Hint: the signed-in account cannot read this. Give it Global Reader (or activate its PIM role) and try again.' }) }
     elseif ($m -match 'HTTP 40[13]|Authorization_RequestDenied|Forbidden|Insufficient privileges|Forbidden') {
-        $hint = if ($m -match '(?i)conditionalAccess') { ' | Hint: a permission is missing for this change. Deploy again and approve the permission request (an admin of the customer must consent); the signed-in account also needs the Conditional Access Administrator role for Conditional Access policies.' }
+        $hint = if ($m -match 'must have one of the following scopes:\s*([A-Za-z0-9\.\-, ]+?)(\s+-\s|"|$)') { " | Hint: the sign-in that was used does not carry the permission Microsoft names ($($Matches[1].Trim())). Start again: ALSecuro asks for the sign-in once more and uses that sign-in for the change." }
+        elseif ($m -match '(?i)conditionalAccess') { ' | Hint: a permission is missing for this change. Deploy again and approve the permission request (an admin of the customer must consent); the signed-in account also needs the Conditional Access Administrator role for Conditional Access policies.' }
         else { ' | Hint: Microsoft refused this change. Either the permission was not approved when changes were enabled, or the admin role of the signed-in account does not cover this object. The activity log (Settings) shows the permissions and admin roles of the sign-in that was used.' }
     }
     elseif ($m -match 'NotSignedIn|NeedsReauth') { $hint = $(if ($m -match 'Purview|Exchange|Security & Compliance') { ' | Hint: this needs the Exchange / Purview sign-in for this customer, which is missing or has expired. Run it again (Read again / Deploy again) - ALSecuro then opens the Microsoft sign-in for Exchange / Purview in a browser tab.' } else { ' | Hint: run it again and sign in when asked.' }) }

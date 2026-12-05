@@ -451,7 +451,7 @@ function Invoke-AsoBrowserSignIn {
     finally {
         if ($AsoCancelState.SignInWait -and $AsoCancelState.SignInWait.url -eq "$($listenPrefix)aso-start") { $AsoCancelState.SignInWait = $null }
         if ($keep) { $script:AsoTab = @{ Listener = $listener; Port = $port; Since = Get-Date } }
-        else { try { $listener.Stop(); $listener.Close() } catch { } }
+        else { try { if ($resp) { Start-Sleep -Milliseconds 250 }; $listener.Stop(); $listener.Close() } catch { } }   # the answer page is fully sent before the local listener closes
     }
 
     if ($exErr) {
@@ -990,6 +990,42 @@ function Get-AsoGdapText($Tenant) {
 }
 
 
+function Get-AsoTokenLack([string]$AccessToken, $Scopes) {
+    <# Change permissions the sign-in was granted ($Scopes, from the session) that this access token does not carry. Empty when all are there or when it cannot be told. Names only. #>
+    $c = $null; try { $c = ConvertFrom-AsoJwt $AccessToken } catch { }
+    if (-not $c -or -not $c.scp) { return @() }
+    $have = @(([string]$c.scp) -split ' ' | Where-Object { $_ } | ForEach-Object { $_.ToLowerInvariant() })
+    @(@($Scopes) | Where-Object { $_ -and [string]$_ -match 'ReadWrite|\.Write' -and ([string]$_).ToLowerInvariant() -notin $have } | Select-Object -Unique)
+}
+function Get-AsoWriteTokenGap {
+    <# Permissions these object types need, that were approved at "Enable changes", and that the token ALSecuro would use right now does not carry.
+       Read from the token itself (nothing remembered is added), so a change is never started with a sign-in that cannot make it. Empty = fine or cannot be told. #>
+    param([Parameter(Mandatory)]$Tenant, [string[]]$Types = @())
+    if ($script:AsoHttpHandler -and -not $script:AsoTokenGapTest) { return @() }
+    try {
+        $need = @(Get-AsoWriteScopesFor $Types); if (-not $need.Count) { return @() }
+        $sess = (Get-AsoAuthState).Sessions["GraphWrite|$(([string]$Tenant.TenantId).ToLowerInvariant())"]; if (-not $sess -or -not $sess.Scopes) { return @() }
+        $appr = @(@($sess.Scopes) | ForEach-Object { ([string]$_).ToLowerInvariant() })
+        $lack = @(Get-AsoTokenLack (Get-AsoToken -Tenant $Tenant -Resource graphwrite) @($need | Where-Object { $_.ToLowerInvariant() -in $appr }))
+        return $lack
+    } catch { return @() }
+}
+function Write-AsoWriteStart {
+    <# One activity-log line when changes are about to start: account, route and whether the sign-in carries what the change needs (names only, never the token). At most once per 20 seconds per customer and set of types. #>
+    param([Parameter(Mandatory)]$Tenant, [string[]]$Types = @())
+    try {
+        if ($script:AsoHttpHandler -and -not $script:AsoTokenGapTest) { return }
+        if (-not $script:AsoWriteStartAt) { $script:AsoWriteStartAt = @{} }; $k = "$($Tenant.TenantId)|$(@($Types | Sort-Object) -join ',')"
+        if ($script:AsoWriteStartAt[$k] -and ((Get-Date) - $script:AsoWriteStartAt[$k]).TotalSeconds -lt 20) { return }
+        $script:AsoWriteStartAt[$k] = Get-Date
+        $c = ConvertFrom-AsoJwt (Get-AsoToken -Tenant $Tenant -Resource graphwrite); if (-not $c) { return }
+        $have = @(([string]$c.scp) -split ' ' | Where-Object { $_ } | ForEach-Object { $_.ToLowerInvariant() })
+        $need = @(Get-AsoWriteScopesFor $Types | Where-Object { $_ -match 'ReadWrite|\.Write' }); $miss = @($need | Where-Object { $_.ToLowerInvariant() -notin $have })
+        $route = ''; try { $route = Get-AsoRouteText $Tenant } catch { }
+        Write-AsoLog "Changes for $($Tenant.DisplayName) ($(@($Types | Where-Object { $_ } | Select-Object -Unique) -join ', ')): account $([string]$c.upn)$(if (-not $c.upn) { [string]$c.unique_name })$(if ($route) { ", $route" }); permissions needed: $($need -join ', ') - $(if ($miss.Count) { 'NOT in the sign-in: ' + ($miss -join ', ') } else { 'all in the sign-in' })" $(if ($miss.Count) { 'WARN' } else { 'INFO' })
+    } catch { }
+}
+
 function Connect-AsoTenantWrite {
     <# Separate sign-in with write scopes for ONE tenant (needed to apply a golden config or restore a backup). #>
     param([Parameter(Mandatory)][string]$TenantId, [string[]]$Scopes = @(), [string]$LoginHint = '')
@@ -1014,7 +1050,10 @@ function Connect-AsoTenantWrite {
     $prevS = @(); try { $prevS = @($state.Sessions["GraphWrite|$tid"].Scopes) } catch { }
     $state.NeedsReauth.Remove("GraphWrite|$tid")
     $state.Sessions["GraphWrite|$tid"] = @{ RefreshToken = $tok.refresh_token; ClientId = [string]$tok.client_id; Account = [string]$id.preferred_username; HomeTenantId = [string]$id.tid; Scopes = @($prevS + $granted | Where-Object { $_ } | Select-Object -Unique) }
-    $state.Tokens.Remove("GraphWrite|$tid|graphwrite")   # the next token is redeemed with .default: it carries EVERY permission consented so far
+    # The token of THIS sign-in is the one that verifiably carries what was just approved (its permission list is the 'granted' line below): it is used for its
+    # lifetime. A token asked for again right after a new approval can still lack the new permission (seen on real tenants: every change refused with 403).
+    if ($tok.access_token -and [int]$tok.expires_in -gt 300) { $state.Tokens["GraphWrite|$tid|graphwrite"] = @{ AccessToken = [string]$tok.access_token; Expires = (Get-Date).AddSeconds([int]$tok.expires_in - 120) } }
+    else { $state.Tokens.Remove("GraphWrite|$tid|graphwrite") }
     $grantedL = @($granted | ForEach-Object { $_.ToLowerInvariant() }); $miss = @($want | Where-Object { $_.ToLowerInvariant() -notin $grantedL })
     Write-AsoLog "WRITE sign-in for tenant $tid as $($id.preferred_username); granted: $($granted -join ', ')$(if ($miss.Count) { '; NOT granted: ' + ($miss -join ', ') })" 'WARN'
     $id.preferred_username
@@ -1320,6 +1359,22 @@ function Get-AsoToken {
                 throw "NeedsReauth: the sign-in for '$($Tenant.DisplayName)' has expired or was revoked. Use Re-authenticate."
             }
             throw
+        }
+        if ($Resource -eq 'graphwrite' -and $sess.Scopes) {
+            # A renewed token must carry what was approved at "Enable changes". When it does not (Microsoft can take a moment after a new approval), ask again -
+            # first for the permissions by name (Microsoft's own client only; ALSecuro's own write app has a fixed list), then once more as before. A token request, never a change.
+            $lack = @(Get-AsoTokenLack $r.access_token $sess.Scopes)
+            for ($try = 1; $lack.Count -and $try -le 2; $try++) {
+                Start-Sleep -Seconds $(if ($null -ne $script:AsoTokenRetryWaitSec) { [int]$script:AsoTokenRetryWaitSec } else { 4 })
+                $named = ($try -eq 1 -and [string]$sess.ClientId -eq [string]$script:AsoClients.GraphWrite)
+                $sc2 = if ($named) { (@(@($sess.Scopes) | Where-Object { [string]$_ -like '*.*' -and [string]$_ -notmatch '^https?:|\.default$' } | ForEach-Object { "https://graph.microsoft.com/$_" }) + 'offline_access') -join ' ' } else { "$scope offline_access" }
+                try {
+                    $r2 = Invoke-AsoRefreshToken -Session $sess -Client $client -Authority $authority -Scope $sc2
+                    if ($r2.refresh_token) { $sess.RefreshToken = $r2.refresh_token }
+                    $l2 = @(Get-AsoTokenLack $r2.access_token $sess.Scopes); if ($r2.access_token -and $l2.Count -lt $lack.Count) { $r = $r2; $lack = $l2 }
+                } catch { }   # the first token stays in use: a refused extra request never drops the sign-in
+            }
+            if ($lack.Count) { Write-AsoLog "The sign-in for changes of '$($Tenant.DisplayName)' was renewed, but Microsoft left out permissions that were approved: $($lack -join ', '). Changes that need them are not started; press 'Enable changes' again." 'WARN' }
         }
         if ($r.refresh_token -and $r.refresh_token -ne $sess.RefreshToken) { $sess.RefreshToken = $r.refresh_token; if ($client -in 'Graph', 'Arm' -and -not $fromGraph) { Save-AsoTokenCache } }   # Microsoft rotates refresh tokens: the newest one is what is remembered
         if ($fromGraph -and $state.Sessions.ContainsKey("Graph|$tid")) { $state.Sessions["Arm|$tid"] = @{ RefreshToken = $(if ($r.refresh_token) { $r.refresh_token } else { $sess.RefreshToken }); Account = $sess.Account; HomeTenantId = $sess.HomeTenantId; ClientId = [string]$sess.ClientId }; Write-AsoLog "Azure read access for '$($Tenant.DisplayName)' taken from the customer sign-in (no extra Azure sign-in)" ; Save-AsoTokenCache }

@@ -94,7 +94,7 @@ function Get-AsoJobOutcome($St) {
 }
 function Format-AsoOutcomeSummary($Rows, [string]$Prefix) {
     $o = @($Rows | Where-Object { $_.PSObject.Properties['Outcome'] -and $_.Outcome }); $f = @($o | Where-Object Outcome -eq 'Failed')
-    "$Prefix " + ((($o | Group-Object Outcome | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', ')) + $(if ($f.Count) { ' | Failures: ' + (($f | Select-Object -First 4 | ForEach-Object { "$($_.Name): $($_.Detail)" }) -join ' || ') } else { '' })
+    "$Prefix " + ((($o | Group-Object Outcome | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', ')) + $(if ($f.Count) { ' | Failures: ' + ((@($f | Group-Object { [string]$_.Detail }) | Select-Object -First 4 | ForEach-Object { "$($_.Group[0].Name): $($_.Name)$(if ($_.Count -gt 1) { " (same reason for $($_.Count - 1) more)" })" }) -join ' || ') } else { '' })
 }
 
 function Invoke-AsoTick {
@@ -323,7 +323,20 @@ function Test-AsoNeedSignIn($Tenants) { @($Tenants | Where-Object { $_.Source -n
 function New-AsoNeedWrite($Tenants, [string[]]$Types = @(), [switch]$SessionOnly) {
     $sc = @(Get-AsoWriteScopesFor $Types)
     $n = @($Tenants | Where-Object { $_.Source -ne 'Demo' -and ((-not (Test-AsoSignedIn -Tenant $_ -Client GraphWrite)) -or (-not $SessionOnly -and @(Get-AsoMissingScopes -Tenant $_ -Needed $sc -Resource graphwrite).Count)) })
-    if ($n.Count) { $miss = @($n | ForEach-Object { Get-AsoMissingScopes -Tenant $_ -Needed $sc -Resource graphwrite } | Select-Object -Unique); @{ ok = $false; needsWrite = $true; tenantIds = @($n | ForEach-Object { $_.TenantId }); names = @($n | ForEach-Object { $_.DisplayName }); scopes = $sc; missing = $miss; error = "Sign in again to allow changes for: $(($n | ForEach-Object { $_.DisplayName }) -join ', ')" } } else { $null }
+    if ($n.Count) { $miss = @($n | ForEach-Object { Get-AsoMissingScopes -Tenant $_ -Needed $sc -Resource graphwrite } | Select-Object -Unique); @{ ok = $false; needsWrite = $true; tenantIds = @($n | ForEach-Object { $_.TenantId }); names = @($n | ForEach-Object { $_.DisplayName }); scopes = $sc; missing = $miss; error = "Sign in again to allow changes for: $(($n | ForEach-Object { $_.DisplayName }) -join ', ')" } }
+    else {
+        # signed in and approved - but does the token that will be used really carry it? (read from the token itself)
+        $gapT = @(); $gap = @()
+        foreach ($x in @($Tenants | Where-Object { $_.Source -ne 'Demo' })) { $g = @(Get-AsoWriteTokenGap -Tenant $x -Types $Types); if ($g.Count) { $gapT += $x; $gap += $g } }
+        if ($gapT.Count) {
+            $gap = @($gap | Select-Object -Unique); $nm = @($gapT | ForEach-Object { $_.DisplayName })
+            Write-AsoLog "Changes not started for $($nm -join ', '): the sign-in in use does not carry $($gap -join ', ') although it was approved. Nothing was changed." 'WARN'
+            # first time: one more sign-in (its token carries the permission). Directly after a sign-in: say so instead of asking again and again.
+            return @{ ok = $false; needsWrite = (-not $SessionOnly); tenantIds = @($gapT | ForEach-Object { $_.TenantId }); names = $nm; scopes = $sc; missing = $gap; error = "Nothing was changed for $($nm -join ', '): Microsoft approved $($gap -join ', ') but has not put $(if ($gap.Count -gt 1) { 'them' } else { 'it' }) in the sign-in yet. Wait a minute and start again (ALSecuro then asks for the sign-in once more)." }
+        }
+        foreach ($x in @($Tenants | Where-Object { $_.Source -ne 'Demo' })) { Write-AsoWriteStart -Tenant $x -Types $Types }
+        $null
+    }
 }
 function New-AsoNeedWriteFor($Tenants, [string[]]$Types = @(), [switch]$SessionOnly) {
     # Graph types need the write sign-in; Exchange / Defender for Office 365 and Purview types the Exchange (Purview) sign-in; Defender for Endpoint types the Defender API - never Graph write scopes for those
@@ -1787,7 +1800,8 @@ function Api-TSettingsApply($Body) {
                                 $o.Outcome = $(if ($sk.Count -and $sk.Count -ge $body.Count) { 'Skipped' } else { 'Updated' }); $o.Detail = $(if ($sk.Count) { "Not offered for this tenant: $($sk -join ', ')" } else { 'Changed' }); [pscustomobject]$o; continue
                             }
                             $spath = ([string]$s.path).Replace('{tenantId}', [string]$t.TenantId)
-                            if ($s.itemMatch) { $it = @(Invoke-AsoGraph -Tenant $t -Uri $s.path -Beta:([bool]$s.beta)) | Where-Object { [string]$_.displayName -like [string]$s.itemMatch } | Select-Object -First 1; if (-not $it) { throw 'This policy does not exist in the tenant (agent lifecycle policies are not available for this customer yet).' }; $spath = "$($s.path)/$($it.id)" }
+                            if ($s.beta -and $spath -eq '/policies/authorizationPolicy') { $spath = '/policies/authorizationPolicy/authorizationPolicy' }   # the beta address of the one policy (the short address is a list there and refuses PATCH with 405)
+                            if ($s.itemMatch) { $it = @(Invoke-AsoGraph -Tenant $t -Uri $s.path -Beta:([bool]$s.beta) -Write:(-not $AsoArgs.Dry)) | Where-Object { [string]$_.displayName -like [string]$s.itemMatch } | Select-Object -First 1; if (-not $it) { throw 'This policy does not exist in the tenant (agent lifecycle policies are not available for this customer yet).' }; $spath = "$($s.path)/$($it.id)" }
                             if (-not $cache.ContainsKey($spath)) { $cache[$spath] = Invoke-AsoGraph -Tenant $t -Uri $spath -Beta:([bool]$s.beta) }
                             $cur = $cache[$spath]
                             if ($s.dirSetting) {

@@ -2621,4 +2621,66 @@ $h1Ok = ($h1Depth -eq 0) -and (-not $h1Neg) -and ($h1Max -le 3) -and ($h1Css -ma
 Write-Host ("1.1.51: style sheet blocks all closed, nothing nested deeper than a media query, logo media query closed={0}" -f $h1Ok)
 if (-not $h1Ok) { $fail++; Write-Host '1.1.51 check FAILED' }
 
+# ---- 1.1.53: the token of the "Enable changes" sign-in is the one that is used (a token asked for again right after a new approval can lack the new permission); a renewed token is checked against what was approved; changes are not started with a token that lacks the permission; shorter failure lines; beta address of the authorization policy ----
+$k3Save = @{}; foreach ($f in 'Write-AsoLog', 'Invoke-AsoBrowserSignIn', 'Invoke-AsoRefreshToken', 'ConvertFrom-AsoJwt', 'Get-AsoCustomer', 'Get-AsoToken') { $k3Save[$f] = (Get-Item "function:$f" -ErrorAction SilentlyContinue).ScriptBlock }
+$global:k3Log = New-Object System.Collections.Generic.List[string]
+function global:Write-AsoLog { param([string]$Message, [string]$Level = 'INFO') [void]$global:k3Log.Add("[$Level] $Message") }
+function global:ConvertFrom-AsoJwt([string]$Jwt) { try { $p = $Jwt.Split('.')[1].Replace('-', '+').Replace('_', '/'); while ($p.Length % 4) { $p += '=' }; [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($p)) | ConvertFrom-Json } catch { $null } }
+function global:Get-AsoCustomer { param($id) $null }
+# the real token function (an earlier section leaves a stand-in behind in a full run)
+$k3Ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'src/Core/Auth.ps1'), [ref]$null, [ref]$null); Set-Item 'function:global:Get-AsoToken' ([scriptblock]::Create(($k3Ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-AsoToken' }, $true)).Body.GetScriptBlock().ToString()))
+$k3Jwt = { param($json) 'SECRETHEAD.' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json)).TrimEnd('=').Replace('+', '-').Replace('/', '_') + '.SECRETSIG' }
+$k3Tid = 'c0000000-0000-4000-8000-0000000000c3'; $k3T = [pscustomobject]@{ TenantId = $k3Tid; DisplayName = 'K3 Co'; Source = 'Direct'; Via = '' }
+$global:k3Full = & $k3Jwt '{"upn":"admin@k3.example","scp":"Group.ReadWrite.All AdministrativeUnit.ReadWrite.All User.Read.All"}'
+$global:k3Less = & $k3Jwt '{"upn":"admin@k3.example","scp":"Group.ReadWrite.All User.Read.All"}'
+$global:k3Sign = [pscustomobject]@{ access_token = $global:k3Full; refresh_token = 'SECRETREFRESH1'; id_token = (& $k3Jwt "{`"preferred_username`":`"admin@k3.example`",`"tid`":`"$k3Tid`"}"); scope = 'https://graph.microsoft.com/Group.ReadWrite.All https://graph.microsoft.com/AdministrativeUnit.ReadWrite.All https://graph.microsoft.com/User.Read.All openid profile'; expires_in = 3600; client_id = [string]$script:AsoClients.GraphWrite }
+function global:Invoke-AsoBrowserSignIn { $global:k3Sign }
+$global:k3Ref = New-Object System.Collections.Generic.List[string]; $global:k3RefFn = { param($sc) throw 'not expected' }
+function global:Invoke-AsoRefreshToken { param($Session, [string]$Client, [string]$Authority, [string]$Scope) [void]$global:k3Ref.Add($Scope); & $global:k3RefFn $Scope }
+$k3Prev = $script:AsoHttpHandler; $script:AsoHttpHandler = $null; $k3Wait = $script:AsoTokenRetryWaitSec; $script:AsoTokenRetryWaitSec = 0
+$k3St = Get-AsoAuthState; $k3Key = "GraphWrite|$k3Tid"; $k3St.Sessions.Remove($k3Key); $k3St.Tokens.Remove("$k3Key|graphwrite")
+try {
+    # a) after the sign-in its own token is used: no second token request, nothing missing
+    [void](Connect-AsoTenantWrite -TenantId $k3Tid -Scopes @('AdministrativeUnit.ReadWrite.All'))
+    $k3A = ((Get-AsoToken -Tenant $k3T -Resource graphwrite) -eq $global:k3Full) -and ($global:k3Ref.Count -eq 0) -and (@(Get-AsoWriteTokenGap -Tenant $k3T -Types @('Group')).Count -eq 0) -and ($null -eq (New-AsoNeedWrite @($k3T) @('Group'))) -and
+        (@($global:k3Log | Where-Object { $_ -match '^\[INFO\] Changes for K3 Co \(Group\): account admin@k3\.example, .*permissions needed: Group\.ReadWrite\.All, AdministrativeUnit\.ReadWrite\.All - all in the sign-in$' }).Count -eq 1)
+    # b) renewal: '.default' leaves the new permission out -> asked again by name, that token is used
+    $k3St.Tokens.Remove("$k3Key|graphwrite"); $global:k3Ref.Clear()
+    $global:k3RefFn = { param($sc) [pscustomobject]@{ access_token = $(if ($sc -match '\.default') { $global:k3Less } else { $global:k3Full }); refresh_token = 'SECRETREFRESH2'; expires_in = 3600 } }
+    $k3B = ((Get-AsoToken -Tenant $k3T -Resource graphwrite) -eq $global:k3Full) -and ($global:k3Ref.Count -eq 2) -and ($global:k3Ref[0] -match '^https://graph\.microsoft\.com/\.default offline_access$') -and
+        ($global:k3Ref[1] -match 'https://graph\.microsoft\.com/AdministrativeUnit\.ReadWrite\.All') -and ($global:k3Ref[1] -match ' offline_access$') -and ($global:k3Ref[1] -notmatch '\.default')
+    # c) Microsoft keeps leaving it out: three requests at most, one warning, and no change is started
+    $k3St.Tokens.Remove("$k3Key|graphwrite"); $global:k3Ref.Clear(); $global:k3Log.Clear()
+    $global:k3RefFn = { param($sc) [pscustomobject]@{ access_token = $global:k3Less; refresh_token = 'SECRETREFRESH3'; expires_in = 3600 } }
+    $k3Tok = Get-AsoToken -Tenant $k3T -Resource graphwrite; $k3Gap = @(Get-AsoWriteTokenGap -Tenant $k3T -Types @('Group'))
+    $k3N1 = New-AsoNeedWrite @($k3T) @('Group'); $k3N2 = New-AsoNeedWrite @($k3T) @('Group') -SessionOnly
+    $k3C = ($k3Tok -eq $global:k3Less) -and ($global:k3Ref.Count -eq 3) -and (($k3Gap -join ',') -eq 'AdministrativeUnit.ReadWrite.All') -and
+        ($k3N1.ok -eq $false) -and ($k3N1.needsWrite -eq $true) -and ((@($k3N1.missing) -join ',') -eq 'AdministrativeUnit.ReadWrite.All') -and ($k3N2.ok -eq $false) -and ($k3N2.needsWrite -eq $false) -and ([string]$k3N2.error -match 'Nothing was changed for K3 Co: Microsoft approved AdministrativeUnit\.ReadWrite\.All but has not put it in the sign-in yet') -and
+        (@($global:k3Log | Where-Object { $_ -match "^\[WARN\] The sign-in for changes of 'K3 Co' was renewed, but Microsoft left out permissions that were approved: AdministrativeUnit\.ReadWrite\.All\." }).Count -eq 1) -and
+        (@($global:k3Log | Where-Object { $_ -match '^\[WARN\] Changes not started for K3 Co: the sign-in in use does not carry AdministrativeUnit\.ReadWrite\.All' }).Count -eq 2) -and (($global:k3Log -join ' ') -notmatch 'SECRET')
+    # a type whose permission was never approved is left to the existing check (no new blocking)
+    $k3C = $k3C -and (@(Get-AsoWriteTokenGap -Tenant $k3T -Types @('ConditionalAccessPolicy')).Count -eq 0)
+    # d) ALSecuro's own write app (fixed permission list): asked with '.default' only
+    $k3St.Sessions[$k3Key].ClientId = 'own-write-app'; $k3St.Tokens.Remove("$k3Key|graphwrite"); $global:k3Ref.Clear()
+    [void](Get-AsoToken -Tenant $k3T -Resource graphwrite)
+    $k3D = ($global:k3Ref.Count -eq 3) -and (@($global:k3Ref | Where-Object { $_ -notmatch '\.default' }).Count -eq 0)
+} finally {
+    $k3St.Sessions.Remove($k3Key); $k3St.Tokens.Remove("$k3Key|graphwrite"); $script:AsoHttpHandler = $k3Prev; $script:AsoTokenRetryWaitSec = $k3Wait
+    foreach ($f in $k3Save.Keys) { if ($k3Save[$f]) { Set-Item "function:global:$f" $k3Save[$f] } else { Remove-Item "function:global:$f" -ErrorAction SilentlyContinue } }
+}
+# e) failure texts: Intune's wrapped answer is one sentence with a fitting hint; equal failures are counted, not repeated
+$k3Inner = "{`r`n  `"_version`": 3,`r`n  `"Message`": `"Application is not authorized to perform this operation. Application must have one of the following scopes: DeviceManagementConfiguration.ReadWrite.All, DeviceManagementEndpointSecurity.ReadWrite.All - Operation ID (for customer support): 00000000-0000-0000-0000-000000000000 - Activity ID: 22f233d4 - Url: https://proxy.example/deviceManagement/configurationPolicies?api-version=5026-09-11`",`r`n  `"CustomApiErrorPhrase`": `"`"`r`n}"
+$k3Raw = 'HTTP 403 POST https://graph.microsoft.com/beta/deviceManagement/configurationPolicies ' + (@{ error = @{ code = 'Forbidden'; message = $k3Inner } } | ConvertTo-Json -Compress)
+$k3Err = $null; try { throw $k3Raw } catch { $k3Err = $_ }
+$k3Txt = Get-AsoErrText $k3Err
+$k3Sum = Format-AsoOutcomeSummary @([pscustomobject]@{ Name = 'A'; Outcome = 'Failed'; Detail = 'boom' }, [pscustomobject]@{ Name = 'B'; Outcome = 'Failed'; Detail = 'boom' }, [pscustomobject]@{ Name = 'C'; Outcome = 'Failed'; Detail = 'boom' }, [pscustomobject]@{ Name = 'D'; Outcome = 'Failed'; Detail = 'other' }, [pscustomobject]@{ Name = 'E'; Outcome = 'Created'; Detail = '' }) 'Result:'
+$k3E = ($k3Txt -eq 'HTTP 403 on POST beta/deviceManagement/configurationPolicies - Forbidden: Application is not authorized to perform this operation. Application must have one of the following scopes: DeviceManagementConfiguration.ReadWrite.All, DeviceManagementEndpointSecurity.ReadWrite.All | Hint: the sign-in that was used does not carry the permission Microsoft names (DeviceManagementConfiguration.ReadWrite.All, DeviceManagementEndpointSecurity.ReadWrite.All). Start again: ALSecuro asks for the sign-in once more and uses that sign-in for the change.') -and
+    ($k3Sum -match '\| Failures: A: boom \(same reason for 2 more\) \|\| D: other$')
+# f) tenant settings: beta address of the authorization policy, the agent lifecycle list is read with the sign-in that changes it
+$k3Api = Get-Content -Raw (Join-Path $root 'src/Server/Api.ps1'); $k3CfgRaw = Get-Content -Raw (Join-Path $root 'config/tenant-settings-apply.json')
+$k3F = ($k3Api -match [regex]::Escape("if (`$s.beta -and `$spath -eq '/policies/authorizationPolicy') { `$spath = '/policies/authorizationPolicy/authorizationPolicy' }")) -and ($k3Api -match [regex]::Escape('-Uri $s.path -Beta:([bool]$s.beta) -Write:(-not $AsoArgs.Dry)')) -and
+    ([regex]::Matches($k3CfgRaw, '"path":\s*"/policies/authorizationPolicy",\s*"beta":\s*true').Count -ge 2)
+Write-Host ("1.1.53: sign-in token used, no second request={0}; renewal asks by name when a permission is left out={1}; still left out = 3 requests, warning, no change started, no token in the log={2}; own write app keeps .default={3}; failure texts={4}; settings addresses={5}" -f $k3A, $k3B, $k3C, $k3D, $k3E, $k3F)
+if (-not ($k3A -and $k3B -and $k3C -and $k3D -and $k3E -and $k3F)) { $fail++; Write-Host '1.1.53 check FAILED' }
+
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }
