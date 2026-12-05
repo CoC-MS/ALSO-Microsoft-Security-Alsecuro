@@ -2614,4 +2614,11 @@ Get-ChildItem (Get-AsoBackupDir $global:g0T) -Filter 'restorepoint-*.json' -Erro
 Write-Host ("1.1.50: GDAP role gap (known roles only, own / relationship, direct = none)={0}; GDAP delete: preview warning, refusal text, one log line per item, no token={1}; shared Conditional Access list, Windows app protection through beta={2}" -f $g0Gap, $g0Flow, $g0Read)
 if (-not ($g0Gap -and $g0Flow -and $g0Read)) { $fail++; Write-Host '1.1.50 check FAILED' }
 
+# ---- 1.1.51: the style sheet is well formed - an unclosed block (for example a media query) silently puts every rule after it inside that block and breaks the whole layout ----
+$h1Css = (Get-Content -Raw (Join-Path $root 'src/Web/app.css')) -replace '(?s)/\*.*?\*/', ''
+$h1Depth = 0; $h1Max = 0; $h1Neg = $false; foreach ($ch in $h1Css.ToCharArray()) { if ($ch -eq '{') { $h1Depth++; if ($h1Depth -gt $h1Max) { $h1Max = $h1Depth } } elseif ($ch -eq '}') { $h1Depth--; if ($h1Depth -lt 0) { $h1Neg = $true } } }
+$h1Ok = ($h1Depth -eq 0) -and (-not $h1Neg) -and ($h1Max -le 3) -and ($h1Css -match '@media \(max-width:700px\)\{\.brand \.logo-by\{display:none\}[^@]*\}\}\s*#nav a\.navlow')
+Write-Host ("1.1.51: style sheet blocks all closed, nothing nested deeper than a media query, logo media query closed={0}" -f $h1Ok)
+if (-not $h1Ok) { $fail++; Write-Host '1.1.51 check FAILED' }
+
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }
