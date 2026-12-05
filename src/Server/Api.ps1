@@ -615,7 +615,7 @@ function Invoke-AsoApi {
         'POST purview/undone' { return Api-PurviewUndone $Body }
         'GET purview/result' { return Api-PurviewResult $Query }
         'POST tenant/inventory' { return Api-TenantInventory $Body }
-        'GET tenant/policies' { $sec = [string]$Query['section']; return @{ ok = $true; rows = @($script:InvUi | Where-Object { -not $sec -or $_.section -eq $sec }); errors = @($script:InvErr[$sec]); info = @($script:InvInfo[$sec]) } }
+        'GET tenant/policies' { $sec = [string]$Query['section']; return @{ ok = $true; rows = @($script:InvUi | Where-Object { -not $sec -or $_.section -eq $sec }); errors = @($script:InvErr[$sec]); info = @($script:InvInfo[$sec]); kinds = @(Get-AsoInventoryTypes | Where-Object { $_.section -eq $sec } | ForEach-Object { [string]$_.title }) } }
         'POST tenant/delete' { return Api-TenantDelete $Body }
         'GET categories' { return @{ ok = $true; categories = @((Get-AsoCategoryConfig).categories) } }
         'GET breakglass' { return Api-BreakGlassState $Query }
@@ -2552,19 +2552,31 @@ function Api-TenantInventory($Body) {
                         continue
                     }
                     try { $items = @(Invoke-AsoGraph -Tenant $t -Uri $d.list -Beta:([bool]$d.beta) -MaxItems 1500) } catch { if ($t.Source -ne 'Demo') { [pscustomobject]@{ ReadError = "$($d.title) in $($t.DisplayName): $(Get-AsoErrText $_)" } }; continue }
+                    if ([string]$d.id -eq 'ConditionalAccessPolicy') {
+                        # v1.0 leaves out policies that use a preview condition: the beta list adds them (marked, and read / saved / deleted through beta)
+                        try { $seen = @{}; foreach ($x in $items) { if ($x -and $x.id) { $seen[[string]$x.id] = $true } }
+                            foreach ($x in @(Invoke-AsoGraph -Tenant $t -Uri $d.list -Beta -MaxItems 1500)) { if ($x -and $x.id -and -not $seen[[string]$x.id]) { $x | Add-Member -NotePropertyName _betaOnly -NotePropertyValue $true -Force; $items += $x } } }
+                        catch { if ($t.Source -ne 'Demo') { [pscustomobject]@{ ReadInfo = "$($t.DisplayName): $($d.title) - policies that use a preview feature could not be read ($(Get-AsoErrText $_)), so the list may be incomplete" } } }
+                    }
+                    $nAll = @($items).Count
                     if ($items.Count -ge 1500) { [pscustomobject]@{ ReadError = "$($d.title) in $($t.DisplayName): 1500 or more exist - only the first 1500 are listed here. Delete in smaller steps or use the Microsoft portal for the rest." } }
                     if ($d.filter) { $flt = [scriptblock]::Create([string]$d.filter); $items = @($items | Where-Object $flt) }
+                    if ($t.Source -ne 'Demo') { [pscustomobject]@{ ReadInfo = "$($t.DisplayName): $($d.title) - $(@($items).Count) listed$(if ($nAll -gt @($items).Count) { " ($($nAll - @($items).Count) built-in or protected, not listed)" })" } }   # what was read, to compare with the portal
                     foreach ($i in $items) {
                         $nm = [string]$i.($d.key); if (-not $nm) { $nm = [string]$i.displayName }; if (-not $nm) { $nm = [string]$i.name }; if (-not $nm) { $nm = [string]$i.id }
                         $mod = [string]$(if ($i.lastModifiedDateTime) { $i.lastModifiedDateTime } elseif ($i.modifiedDateTime) { $i.modifiedDateTime } elseif ($i.lastSyncDateTime) { $i.lastSyncDateTime } elseif ($i.approximateLastSignInDateTime) { $i.approximateLastSignInDateTime } else { $i.createdDateTime })
                         $info = switch ([string]$d.id) {
                             'User' { "$(if ($i.accountEnabled) { 'enabled' } else { 'disabled' }), $($i.userType)" }
                             'AdministrativeUnit' { "$(if ($i.isMemberManagementRestricted) { 'Restricted management' } else { 'Not restricted' })$(if ($i.membershipRule) { ', dynamic' })" }
-                            'Group' { if (@($i.groupTypes) -contains 'Unified') { 'Microsoft 365 group' } elseif ($i.securityEnabled) { 'Security group' + $(if ($i.membershipRule) { ' (dynamic)' } else { '' }) } else { 'Distribution / other' } }
+                            'Group' { $(if (@($i.groupTypes) -contains 'Unified') { 'Microsoft 365 group' } elseif ($i.securityEnabled) { 'Security group' + $(if ($i.membershipRule) { ' (dynamic)' } else { '' }) } else { 'Distribution / other' }) + $(if ($i.isAssignableToRole) { ', role-assignable' } else { '' }) }
+                            'ConditionalAccessPolicy' { "$([string]$i.state)$(if ($i._betaOnly) { ', uses a preview feature' })" }
+                            'AuthenticationContext' { if ($i.isAvailable) { 'Published to apps' } else { 'Not published' } }
+                            'NamedLocation' { if ($i.isTrusted) { 'Trusted location' } else { '' } }
                             'Device' { [string]$i.operatingSystem } 'ManagedDevice' { "$($i.operatingSystem) - $($i.userPrincipalName)" }
                             default { '' } }
                         $rest = [string]$d.restore; if ($d.id -eq 'Group' -and @($i.groupTypes) -notcontains 'Unified') { $rest = 'group' } elseif ($d.id -eq 'Group') { $rest = 'bin' }
-                        [pscustomobject]@{ Tenant = $t.DisplayName; TenantId = $t.TenantId; State = 'Present'; Type = $d.id; TypeTitle = [string]$d.title; Section = $AsoArgs.Section; Name = $nm; CurrentId = [string]$i.id; Detail = $mod; Info = $info; Restore = $rest; Risk = ''; Family = ''; Tier = '' }
+                        $flag = $(if ($d.id -eq 'ConditionalAccessPolicy' -and $i._betaOnly) { 'beta' } elseif ($d.id -eq 'Group' -and $i.isAssignableToRole) { 'roleAssignable' } elseif ($d.id -eq 'AuthenticationContext' -and $i.isAvailable) { 'published' } elseif ($d.id -eq 'NamedLocation' -and $i.isTrusted) { 'trusted' } else { '' })
+                        [pscustomobject]@{ Tenant = $t.DisplayName; TenantId = $t.TenantId; State = 'Present'; Type = $d.id; TypeTitle = [string]$d.title; Section = $AsoArgs.Section; Name = $nm; CurrentId = [string]$i.id; Detail = $mod; Info = $info; Restore = $rest; Risk = ''; Family = ''; Tier = ''; Flag = $flag }
                     }
                 }
             }
@@ -2589,7 +2601,8 @@ function Api-TenantDelete($Body) {
     $dry = [bool]$Body.dry; $tenants = @($rows | Group-Object TenantId | ForEach-Object { Get-AsoCustomer $_.Name })
     $nUsers = @($rows | Where-Object { $_.Type -in 'User', 'Group' }).Count; $bgRx = '^(ALSO-CA-BreakGlass|' + [regex]::Escape((Get-AsoBgPrefix)) + ')'; $nBg = @($rows | Where-Object { [string]$_.Name -match $bgRx }).Count
     if (-not $dry) {
-        $nw = New-AsoNeedWriteFor $tenants @($rows | ForEach-Object { [string]$_.Type } | Select-Object -Unique) -SessionOnly:([bool]$Body.writeChecked); if ($nw) { return $nw }
+        $wTypes = @($rows | ForEach-Object { [string]$_.Type } | Select-Object -Unique); if (@($rows | Where-Object { [string]$_.Type -eq 'Group' -and [string]$_.Flag -eq 'roleAssignable' }).Count) { $wTypes += 'RoleAssignableGroup' }   # Microsoft asks one more permission to delete a role-assignable group
+        $nw = New-AsoNeedWriteFor $tenants $wTypes -SessionOnly:([bool]$Body.writeChecked); if ($nw) { return $nw }
         if (-not (Test-AsoConfirmed $Body 'DELETE')) { return New-AsoNeedConfirm -Typed 'DELETE' ("DELETE $($rows.Count) item(s) from $($tenants.Count) customer tenant(s)? A copy is saved so Undo can restore them where Microsoft allows it (users and Microsoft 365 groups come back from the recycle bin; policies are recreated without assignments, Conditional Access policies switched OFF; devices and apps cannot be restored)." + $(if ($nUsers) { " This includes users / groups: members and access are lost for security groups." }) + $(if (@($rows | Where-Object { $_.Type -eq 'AdministrativeUnit' }).Count) { " Administrative units are deleted first; a restricted unit no longer protects its members, and role assignments scoped to it are lost." }) + $(if ($nBg) { " WARNING: this includes break-glass (emergency access) accounts or their group." })) }
     }
     # Conditional Access policies go first, then what they use (strengths, locations, contexts, groups): Microsoft refuses to delete an object a policy still references
@@ -2646,32 +2659,45 @@ function Api-TenantDelete($Body) {
                             [pscustomobject]$o; continue
                         }
                         try {
-                            if ($AsoArgs.Dry) { $o.Outcome = 'WhatIf'; $o.Detail = 'Would delete'; $rk = Get-AsoRmauKind $base; if ($rk) { $rm = Remove-AsoFromRestrictedUnits -Tenant $t -Id ([string]$r.CurrentId) -Kind $rk -WhatIf; if ($rm) { $o.Detail = "Would delete. $rm" } } }
+                            $useBeta = [bool]$d.beta -or ([string]$r.Flag -eq 'beta')
+                            if ($AsoArgs.Dry) {
+                                $o.Outcome = 'WhatIf'; $o.Detail = 'Would delete'; $rk = Get-AsoRmauKind $base; if ($rk) { $rm = Remove-AsoFromRestrictedUnits -Tenant $t -Id ([string]$r.CurrentId) -Kind $rk -WhatIf; if ($rm) { $o.Detail = "Would delete. $rm" } }
+                                if ([string]$r.Flag -and $o.Detail -eq 'Would delete') { $o.Detail = 'Would delete.' }
+                                switch ([string]$r.Flag) { 'published' { $o.Detail += ' It is published to apps: it is unpublished first, then deleted.' } 'trusted' { $o.Detail += ' It is marked as trusted: the mark is removed first, then it is deleted.' } 'roleAssignable' { $o.Detail += ' Role-assignable group: Microsoft asks one more permission (RoleManagement.ReadWrite.Directory) when you enable changes.' } 'beta' { $o.Detail += ' The policy uses a preview feature and is handled through the beta address of Microsoft Graph.' } }
+                            }
                             else {
-                                $rest = [string]$r.Restore; if (-not $rest) { $rest = [string]$d.restore }; $body = $null
+                                $rest = [string]$r.Restore; if (-not $rest) { $rest = [string]$d.restore }; $body = $null; $cur = $null
                                 if ($rest -in 'recreate', 'group') {
                                     # compliance policies need their actions (block / notify) in the saved copy, or Microsoft refuses to recreate them
-                                    $cur = Invoke-AsoGraph -Tenant $t -Uri ("$base/$($r.CurrentId)" + $(if ($d.expand) { '?$expand=' + [string]$d.expand } else { '' })) -Beta:([bool]$d.beta)
+                                    $cur = Invoke-AsoGraph -Tenant $t -Uri ("$base/$($r.CurrentId)" + $(if ($d.expand) { '?$expand=' + [string]$d.expand } else { '' })) -Beta:$useBeta
                                     if ($cur -is [array]) { $cur = @($cur | Where-Object { [string]$_.id -eq [string]$r.CurrentId })[0] }
                                     if (-not $cur) { throw 'The object could not be read before deleting (nothing was deleted).' }
                                     $body = ConvertTo-AsoCleanBody $cur
                                     if ($d.settings) { $body['settings'] = ConvertTo-AsoCleanBody @(Invoke-AsoGraph -Tenant $t -Uri "$base/$($r.CurrentId)/settings") $false }
                                     if ($rest -eq 'group') { $keep = 'displayName', 'description', 'mailEnabled', 'mailNickname', 'securityEnabled', 'groupTypes', 'membershipRule', 'membershipRuleProcessingState'; $b2 = [ordered]@{}; foreach ($k in $keep) { if ($body.Contains($k)) { $b2[$k] = $body[$k] } }; if (-not $b2.Contains('mailNickname')) { $b2['mailNickname'] = 'restored-' + [guid]::NewGuid().ToString('N').Substring(0, 10) }; $body = $b2 }
                                 }
-                                $item = [ordered]@{ type = $d.id; name = $r.Name; id = $r.CurrentId; create = [string]$d.create; beta = [bool]$d.beta; restore = $rest; body = $body; units = @() }
+                                $item = [ordered]@{ type = $d.id; name = $r.Name; id = $r.CurrentId; create = [string]$d.create; beta = $useBeta; restore = $rest; body = $body; units = @() }
+                                # Microsoft refuses to delete a published authentication context / a trusted named location: the mark is taken off first (the saved copy keeps it, so Undo brings it back as it was)
+                                $unmark = $null; if ($cur -and [string]$d.id -eq 'AuthenticationContext' -and $cur.isAvailable) { $unmark = @{ off = @{ isAvailable = $false }; on = @{ isAvailable = $true }; what = 'unpublished' } } elseif ($cur -and [string]$d.id -eq 'NamedLocation' -and $cur.isTrusted) { $unmark = @{ off = @{ '@odata.type' = '#microsoft.graph.ipNamedLocation'; isTrusted = $false }; on = @{ '@odata.type' = '#microsoft.graph.ipNamedLocation'; isTrusted = $true }; what = 'no longer marked as trusted' } }
                                 if ([string]$d.id -eq 'AdministrativeUnit') { $item.members = @(Invoke-AsoGraph -Tenant $t -Uri "$base/$($r.CurrentId)/members?`$select=id" | Where-Object { $_ -and $_.id } | ForEach-Object { [string]$_.id }) }   # a failed read stops here: the unit is not deleted without a copy of its member list
                                 $pre = ''; $rk = Get-AsoRmauKind $base; if ($rk) { $pre = Remove-AsoFromRestrictedUnits -Tenant $t -Id ([string]$r.CurrentId) -Kind $rk; $item.units = @($script:AsoRmauRemoved) }
                                 # the restore point is on disk BEFORE the object is deleted (a crash cannot lose the saved copy); a failed delete is taken out again
                                 $rp.deleted += $item; if (-not $rpFile) { $rpFile = New-AsoRestorePointPath $t }; Save-AsoJson -Object $rp -Path $rpFile -Depth 40
-                                try { [void](Invoke-AsoGraph -Tenant $t -Method DELETE -Uri "$base/$($r.CurrentId)" -Write -Beta:([bool]$d.beta)) }
+                                $unmarked = $false
+                                try {
+                                    if ($unmark) { [void](Invoke-AsoGraph -Tenant $t -Method PATCH -Uri "$base/$($r.CurrentId)" -Body $unmark.off -Write -Beta:$useBeta); $unmarked = $true }
+                                    [void](Invoke-AsoGraph -Tenant $t -Method DELETE -Uri "$base/$($r.CurrentId)" -Write -Beta:$useBeta)
+                                }
                                 catch {
                                     $err = Get-AsoErrText $_
+                                    if ($err -match 'HTTP 403') { Write-AsoWriteDenied -Tenant $t -What "$($d.title) '$($r.Name)'"; if ([string]$d.id -eq 'ServicePrincipal') { $err += Get-AsoSpKindText -Tenant $t -Id ([string]$r.CurrentId) } }
+                                    if ($unmarked) { try { [void](Invoke-AsoGraph -Tenant $t -Method PATCH -Uri "$base/$($r.CurrentId)" -Body $unmark.on -Write -Beta:$useBeta); $err += ' The mark was put back, nothing is changed.' } catch { $err += " IMPORTANT: it is now $($unmark.what) and that could not be put back ($(Get-AsoErrText $_)) - set it again in the Entra admin center." } }
                                     foreach ($au in @($item.units)) { try { [void](Invoke-AsoGraph -Tenant $t -Method POST -Uri "/directory/administrativeUnits/$($au.id)/members/`$ref" -Body @{ '@odata.id' = "https://graph.microsoft.com/v1.0/directoryObjects/$($r.CurrentId)" } -Write -Beta) } catch { $err += " It was taken out of the restricted administrative unit '$($au.name)' and could not be put back: add it again in Entra." } }
                                     $rp.deleted = @($rp.deleted | Where-Object { -not [object]::ReferenceEquals($_, $item) })
                                     if ($rp.deleted.Count) { Save-AsoJson -Object $rp -Path $rpFile -Depth 40 } else { Remove-Item -LiteralPath $rpFile -Force -ErrorAction SilentlyContinue; $rpFile = '' }
                                     throw $err
                                 }
-                                $o.Outcome = 'Deleted'; $o.Detail = $(if ($pre) { "$pre " } else { '' }) + $(switch ($rest) { 'bin' { 'Deleted (restorable from the recycle bin for 30 days)' } 'none' { 'Deleted (cannot be restored by Undo)' } default { 'Deleted (a copy is saved for Undo)' } })
+                                $o.Outcome = 'Deleted'; $o.Detail = $(if ($pre) { "$pre " } else { '' }) + $(if ($unmarked) { "First $($unmark.what). " } else { '' }) + $(switch ($rest) { 'bin' { 'Deleted (restorable from the recycle bin for 30 days)' } 'none' { 'Deleted (cannot be restored by Undo)' } default { 'Deleted (a copy is saved for Undo)' } })
                             }
                         } catch { $o.Outcome = 'Failed'; $o.Detail = Get-AsoErrText $_ }
                         [pscustomobject]$o

@@ -2489,4 +2489,73 @@ foreach ($f in $e8Save.Keys) { if ($e8Save[$f]) { Set-Item "function:global:$f" 
 Write-Host ("1.1.48: snapshot optional type refused = info, other status = warning={0}; refused batch item names request and administrator={1}; Azure audit end logged (finished / failed / old report)={2}" -f $e8Snap, $e8Batch, $e8Az)
 if (-not ($e8Snap -and $e8Batch -and $e8Az)) { $fail++; Write-Host '1.1.48 check FAILED' }
 
+# ---- 1.1.49: Delete window - policy only in beta is listed, published context / trusted location are unmarked first (and put back when the delete fails), role-assignable group asks one more permission, refused change logs what the sign-in carries, hints ----
+$f9Save = @{}; foreach ($f in 'Write-AsoLog', 'Add-AsoWebJob', 'Get-AsoTenantsFromBody', 'Test-AsoNeedSignIn', 'New-AsoNeedScopes', 'Get-AsoRowsByIds', 'Get-AsoCustomer', 'New-AsoNeedWriteFor', 'Send-AsoMessage', 'Get-AsoToken', 'Reset-AsoDeleteGuard', 'Stop-AsoDemo', 'ConvertFrom-AsoJwt') { $f9Save[$f] = (Get-Item "function:$f" -ErrorAction SilentlyContinue).ScriptBlock }
+$global:f9Log = New-Object System.Collections.Generic.List[string]; $global:f9Job = $null; $global:f9Types = @()
+function global:Write-AsoLog { param([string]$Message, [string]$Level = 'INFO') [void]$global:f9Log.Add("[$Level] $Message") }
+function global:Add-AsoWebJob { param([string]$Name, $Arguments, [scriptblock]$Script, [scriptblock]$OnDone, [switch]$Quiet, [switch]$Immediate) $global:f9Job = @{ Args = $Arguments; Script = $Script }; 1 }
+$global:f9T = [pscustomobject]@{ TenantId = 'f9000000-0000-4000-8000-000000000001'; DisplayName = 'F9 Co'; Source = 'Direct'; Via = '' }
+function global:Get-AsoTenantsFromBody { param($Body) @($global:f9T) }
+function global:Test-AsoNeedSignIn { param($t) @() }
+function global:New-AsoNeedScopes { $null }
+function global:Get-AsoCustomer { param($id) $global:f9T }
+function global:New-AsoNeedWriteFor { param($Tenants, [string[]]$Types = @(), [switch]$SessionOnly) $global:f9Types = @($Types); $null }
+function global:Send-AsoMessage { param($m) }
+function global:Reset-AsoDeleteGuard { }
+function global:Stop-AsoDemo { }   # the job would switch the HTTP stand-in off
+$f9Claims = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('{"upn":"admin@f9.example","scp":"Group.ReadWrite.All User.Read.All Policy.ReadWrite.ConditionalAccess","wids":["62e90394-69f5-4237-9190-012177145e10","11111111-2222-3333-4444-555555555555"]}')).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+$global:f9Tok = "SECRETHEAD.$f9Claims.SECRETSIG"
+function global:Get-AsoToken { param($Tenant, $Resource) $global:f9Tok }
+function global:ConvertFrom-AsoJwt([string]$Jwt) { try { $p = $Jwt.Split('.')[1].Replace('-', '+').Replace('_', '/'); while ($p.Length % 4) { $p += '=' }; [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($p)) | ConvertFrom-Json } catch { $null } }   # the real decoder: an earlier section leaves a stand-in behind
+$f9Run = { $AsoArgs = $global:f9Job.Args; @(& $global:f9Job.Script) }
+$f9Prev = $script:AsoHttpHandler; $global:f9Calls = New-Object System.Collections.Generic.List[string]; $global:f9BetaFail = $false; $global:f9DelFail = @{}
+Set-AsoHttpHandler { param($m, $u, $b)
+    $p = ([string]$u) -replace '^https://graph\.microsoft\.com', ''; [void]$global:f9Calls.Add("$m $p$(if ($b -and $m -eq 'PATCH') { ' ' + ($b | ConvertTo-Json -Compress) })")
+    $deny = { param($code, $msg) $e = New-Object System.Exception("HTTP $code $m $u {`"error`":{`"code`":`"X`",`"message`":`"$msg`"}}"); $e.Data['StatusCode'] = $code; throw $e }
+    if ($m -eq 'GET' -and $p -match '^/v1\.0/identity/conditionalAccess/policies') { return ConvertTo-DemoObj @{ value = @(@{ id = 'p1'; displayName = 'Normal policy'; state = 'enabled' }) } }
+    if ($m -eq 'GET' -and $p -match '^/beta/identity/conditionalAccess/policies$|^/beta/identity/conditionalAccess/policies\?') { if ($global:f9BetaFail) { & $deny 403 'beta refused' }; return ConvertTo-DemoObj @{ value = @(@{ id = 'p1'; displayName = 'Normal policy'; state = 'enabled' }, @{ id = 'p2'; displayName = 'Preview policy'; state = 'enabled' }) } }
+    if ($m -eq 'GET' -and $p -match 'namedLocations$') { return ConvertTo-DemoObj @{ value = @(@{ id = 'n1'; displayName = 'Office'; isTrusted = $true }, @{ id = 'n0'; displayName = 'All Compliant Network locations' }) } }
+    if ($m -eq 'GET' -and $p -match 'authenticationStrength/policies') { return ConvertTo-DemoObj @{ value = @() } }
+    if ($m -eq 'GET' -and $p -match 'authenticationContextClassReferences$') { return ConvertTo-DemoObj @{ value = @(@{ id = 'c1'; displayName = 'Tier0'; isAvailable = $true }) } }
+    if ($m -eq 'GET' -and $p -match 'authenticationContextClassReferences/c1') { return ConvertTo-DemoObj @{ id = 'c1'; displayName = 'Tier0'; isAvailable = $true } }
+    if ($m -eq 'GET' -and $p -match 'namedLocations/n1') { return ConvertTo-DemoObj @{ '@odata.type' = '#microsoft.graph.ipNamedLocation'; id = 'n1'; displayName = 'Office'; isTrusted = $true } }
+    if ($m -eq 'GET' -and $p -match '^/beta/identity/conditionalAccess/policies/p2') { return ConvertTo-DemoObj @{ id = 'p2'; displayName = 'Preview policy'; state = 'enabled' } }
+    if ($m -eq 'GET' -and $p -match '/groups/g1/memberOf') { return ConvertTo-DemoObj @{ value = @() } }
+    if ($m -eq 'GET' -and $p -match '/groups/g1') { return ConvertTo-DemoObj @{ id = 'g1'; displayName = 'RA group'; securityEnabled = $true; mailEnabled = $false; mailNickname = 'ra'; isAssignableToRole = $true } }
+    if ($m -eq 'PATCH') { return $null }
+    if ($m -eq 'DELETE') { foreach ($k in $global:f9DelFail.Keys) { if ($p -match [regex]::Escape($k)) { & $deny $global:f9DelFail[$k] 'refused' } }; return $null }
+    throw "unexpected $m $p" }
+# list read: the policy only beta returns is listed and marked; a failing beta read keeps the v1.0 list and says so
+[void](Api-TenantInventory ([pscustomobject]@{ section = 'Conditional Access' })); $f9L1 = & $f9Run
+$global:f9BetaFail = $true; [void](Api-TenantInventory ([pscustomobject]@{ section = 'Conditional Access' })); $f9L2 = & $f9Run; $global:f9BetaFail = $false
+$f9P2 = @($f9L1 | Where-Object { $_.PSObject.Properties['CurrentId'] -and $_.CurrentId -eq 'p2' })[0]; $f9C1 = @($f9L1 | Where-Object { $_.PSObject.Properties['CurrentId'] -and $_.CurrentId -eq 'c1' })[0]; $f9N1 = @($f9L1 | Where-Object { $_.PSObject.Properties['CurrentId'] -and $_.CurrentId -eq 'n1' })[0]
+$f9List = $f9P2 -and ($f9P2.Flag -eq 'beta') -and ($f9P2.Info -match 'uses a preview feature') -and ($f9C1.Flag -eq 'published') -and ($f9N1.Flag -eq 'trusted') -and
+    (@($f9L1 | Where-Object { $_.PSObject.Properties['ReadInfo'] -and $_.ReadInfo -match 'Named locations - 1 listed \(1 built-in or protected, not listed\)' }).Count -eq 1) -and
+    (@($f9L2 | Where-Object { $_.PSObject.Properties['CurrentId'] -and $_.Type -eq 'ConditionalAccessPolicy' }).Count -eq 1) -and (@($f9L2 | Where-Object { $_.PSObject.Properties['ReadInfo'] -and $_.ReadInfo -match 'list may be incomplete' }).Count -eq 1)
+# delete: unmark first, then delete; the beta-only policy goes through beta
+$global:f9Rows = @($f9C1, $f9N1, $f9P2)
+function global:Get-AsoRowsByIds { param($Ids) @($global:f9Rows) }
+$global:f9Calls.Clear(); [void](Api-TenantDelete ([pscustomobject]@{ rowIds = @('x'); dry = $true })); $f9Dry = & $f9Run; $f9DryCalls = @($global:f9Calls | Where-Object { $_ -match '^(PATCH|DELETE|POST)' }).Count
+$global:f9Calls.Clear(); [void](Api-TenantDelete ([pscustomobject]@{ rowIds = @('x'); dry = $false; confirmed = $true; typed = 'DELETE' })); $f9Del = & $f9Run; $f9W = @($global:f9Calls | Where-Object { $_ -match '^(PATCH|DELETE)' })
+$f9Two = ($f9DryCalls -eq 0) -and ((@($f9Dry | Where-Object { $_.Name -eq 'Tier0' })[0].Detail) -match 'unpublished first') -and ((@($f9Dry | Where-Object { $_.Name -eq 'Office' })[0].Detail) -match 'mark is removed first') -and
+    (@($f9Del | Where-Object { $_.Outcome -eq 'Deleted' }).Count -eq 3) -and (($f9W -join ' ; ') -match 'DELETE /beta/identity/conditionalAccess/policies/p2 ; PATCH /v1\.0/identity/conditionalAccess/authenticationContextClassReferences/c1 \{"isAvailable":false\} ; DELETE /v1\.0/identity/conditionalAccess/authenticationContextClassReferences/c1 ; PATCH /v1\.0/identity/conditionalAccess/namedLocations/n1 [^;]*"isTrusted":false[^;]* ; DELETE /v1\.0/identity/conditionalAccess/namedLocations/n1$') -and
+    ((@($f9Del | Where-Object { $_.Name -eq 'Tier0' })[0].Detail) -match '^First unpublished\.')
+# the delete is refused after the unmark: the mark is put back, the hint fits a delete, and it is there once
+$global:f9Rows = @($f9C1); $global:f9DelFail = @{ 'authenticationContextClassReferences/c1' = 400 }; $global:f9Calls.Clear()
+[void](Api-TenantDelete ([pscustomobject]@{ rowIds = @('x'); dry = $false; confirmed = $true; typed = 'DELETE' })); $f9Bad = @(& $f9Run)[0]; $f9BW = @($global:f9Calls | Where-Object { $_ -match '^(PATCH|DELETE)' })
+$f9Back = ($f9Bad.Outcome -eq 'Failed') -and ($f9BW.Count -eq 3) -and ($f9BW[2] -match 'PATCH .*c1 \{"isAvailable":true\}') -and ($f9Bad.Detail -match 'The mark was put back, nothing is changed') -and ($f9Bad.Detail -match 'does not delete this object in its current state') -and ($f9Bad.Detail -notmatch 'rejected the policy content') -and (([regex]::Matches($f9Bad.Detail, 'Hint: ')).Count -eq 1)
+# role-assignable group: one more permission is asked; a refused change logs permission names and roles, never the token
+$f9G = [pscustomobject]@{ Tenant = 'F9 Co'; TenantId = $global:f9T.TenantId; State = 'Present'; Type = 'Group'; TypeTitle = 'Entra groups'; Section = 'Groups'; Name = 'RA group'; CurrentId = 'g1'; Detail = ''; Info = 'Security group, role-assignable'; Restore = 'group'; Flag = 'roleAssignable' }
+$global:f9Rows = @($f9G); $global:f9DelFail = @{ '/groups/g1' = 403 }; $global:f9Log.Clear()
+[void](Api-TenantDelete ([pscustomobject]@{ rowIds = @('x'); dry = $false; confirmed = $true; typed = 'DELETE' })); $f9GTypes = @($global:f9Types); $f9GR = @(& $f9Run)[0]
+$f9Scopes = @(Get-AsoWriteScopesFor $f9GTypes); $f9Plain = @(Get-AsoWriteScopesFor @('Group'))
+$f9DenLine = @($global:f9Log | Where-Object { $_ -match '^\[WARN\] Change refused by Microsoft \(403\) for F9 Co' })
+$f9Deny = ($f9GTypes -contains 'RoleAssignableGroup') -and ($f9Scopes -contains 'RoleManagement.ReadWrite.Directory') -and ($f9Plain -notcontains 'RoleManagement.ReadWrite.Directory') -and ($f9GR.Outcome -eq 'Failed') -and ($f9GR.Detail -match 'Microsoft refused this change') -and ($f9GR.Detail -notmatch 'Conditional Access Administrator') -and
+    ($f9DenLine.Count -eq 1) -and ($f9DenLine[0] -match 'account admin@f9\.example; admin roles in it: Global Administrator, 11111111-2222-3333-4444-555555555555; change permissions in it: Group\.ReadWrite\.All, Policy\.ReadWrite\.ConditionalAccess$') -and (($global:f9Log -join ' ') -notmatch 'SECRET')
+Set-AsoHttpHandler $f9Prev
+foreach ($f in $f9Save.Keys) { if ($f9Save[$f]) { Set-Item "function:global:$f" $f9Save[$f] } else { Remove-Item "function:global:$f" -ErrorAction SilentlyContinue } }
+Get-ChildItem (Get-AsoBackupDir $global:f9T) -Filter 'restorepoint-*.json' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+Write-Host ("1.1.49: beta-only policy listed, flags, read info={0}; unmark then delete, beta delete={1}; refused delete puts the mark back, one fitting hint={2}; role-assignable permission, refused change logged without token={3}" -f [bool]$f9List, $f9Two, $f9Back, $f9Deny)
+if (-not ($f9List -and $f9Two -and $f9Back -and $f9Deny)) { $fail++; Write-Host '1.1.49 check FAILED' }
+
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

@@ -451,3 +451,4 @@ body.fpanel-open .shell>main{margin-right:460px;transition:margin-right .15s}
 .fp-docs{margin:4px 0;padding-left:18px;font-size:13px}
 .fp-docs li{margin:4px 0}
 @media(max-width:900px){body.fpanel-open .shell>main{margin-right:0}.fpanel{width:100vw;top:48px}}
+tr.grp td{background:var(--panel2);font-size:13px;padding:6px 12px}tr.grp td input{margin-right:10px;vertical-align:middle}tr.grp:hover{cursor:default}

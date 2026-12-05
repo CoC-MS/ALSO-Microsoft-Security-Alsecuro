@@ -327,14 +327,24 @@ function makeTable(o) {
     return r;
   }
   function draw() {
-    var rows = visible(); var sTop = tw.scrollTop, sLeft = tw.scrollLeft; tw.textContent = ''; setTimeout(function () { tw.scrollTop = sTop; tw.scrollLeft = sLeft; }, 0);
+    var rows = visible(); var gOrder = null;
+    if (o.groupBy) { gOrder = (o.groups || []).slice(); rows.forEach(function (r) { var g = String(r[o.groupBy] || ''); if (gOrder.indexOf(g) < 0) { gOrder.push(g); } }); rows = rows.map(function (r, i) { return [r, i]; }).sort(function (a, b) { return (gOrder.indexOf(String(a[0][o.groupBy] || '')) - gOrder.indexOf(String(b[0][o.groupBy] || ''))) || (a[1] - b[1]); }).map(function (x) { return x[0]; }); }
+    var sTop = tw.scrollTop, sLeft = tw.scrollLeft; tw.textContent = ''; setTimeout(function () { tw.scrollTop = sTop; tw.scrollLeft = sLeft; }, 0);
     count.textContent = rows.length + ' row(s)' + (o.select ? ' - ' + Object.keys(st.sel).length + ' selected' : '');
     if (!rows.length) { tw.appendChild(el('div', { class: 'empty', text: o.empty || 'Nothing to show yet.' })); return; }
+    var nCols = o.columns.length + (o.select ? 1 : 0), lastG = null;
+    function grpRow(g) {
+      var mine = rows.filter(function (r) { return String(r[o.groupBy] || '') === g; }); var td = el('td', { colspan: String(nCols) });
+      if (o.select === 'multi' && mine.length) { var ga = el('input', { type: 'checkbox', title: 'Tick or untick everything under this heading' }); ga.checked = mine.every(function (r) { return st.sel[r[o.key]]; }); ga.onclick = function (e) { e.stopPropagation(); }; ga.onchange = function () { mine.forEach(function (r) { if (ga.checked) { st.sel[r[o.key]] = true; } else { delete st.sel[r[o.key]]; } }); changed(); draw(); }; td.appendChild(ga); }
+      td.appendChild(el('b', { text: g || 'Other' })); td.appendChild(el('span', { class: 'muted', text: mine.length ? '  ' + mine.length : '  none found' }));
+      return el('tr', { class: 'grp' }, [td]);
+    }
     var t = el('table'); var hr = el('tr');
     if (o.select) { var hc = el('th', { class: 'cb' }); if (o.select === 'multi') { var all = el('input', { type: 'checkbox' }); all.onclick = function (e) { e.stopPropagation(); rows.forEach(function (r) { if (all.checked) { st.sel[r[o.key]] = true; } else { delete st.sel[r[o.key]]; } }); changed(); draw(); }; hc.appendChild(all); } hr.appendChild(hc); }
     o.columns.forEach(function (c) { var th = el('th', { class: c.num ? 'num' : '', text: c.l + (st.sort === c.k ? (st.dir > 0 ? ' ▲' : ' ▼') : '') }); if (c.grp) { th.appendChild(el('div', { class: 'thgrp', text: c.grp })); } th.onclick = function () { if (st.sort === c.k) { st.dir = -st.dir; } else { st.sort = c.k; st.dir = 1; } draw(); }; hr.appendChild(th); });
     t.appendChild(el('thead', {}, [hr])); var tb = el('tbody');
     rows.slice(0, 1500).forEach(function (r) {
+      if (o.groupBy) { var gNow = String(r[o.groupBy] || ''); if (gNow !== lastG) { if (!st.q) { gOrder.slice(lastG === null ? 0 : gOrder.indexOf(lastG) + 1, gOrder.indexOf(gNow)).forEach(function (g0) { tb.appendChild(grpRow(g0)); }); } lastG = gNow; tb.appendChild(grpRow(gNow)); } }
       var tr = el('tr', { class: st.sel[r[o.key]] ? 'sel' : '' });
       if (o.select) { var cb = el('input', { type: 'checkbox' }); cb.checked = !!st.sel[r[o.key]]; cb.onclick = function (e) { e.stopPropagation(); }; cb.onchange = function () { if (o.select === 'single') { st.sel = {}; } if (cb.checked) { st.sel[r[o.key]] = true; } else { delete st.sel[r[o.key]]; } changed(); draw(); }; tr.appendChild(el('td', { class: 'cb' }, [cb])); }
       o.columns.forEach(function (c) {
@@ -352,6 +362,7 @@ function makeTable(o) {
       tr.onclick = function () { if (!o.select) { return; } if (o.select === 'single') { st.sel = {}; st.sel[r[o.key]] = true; } else if (st.sel[r[o.key]]) { delete st.sel[r[o.key]]; } else { st.sel[r[o.key]] = true; } changed(); draw(); };
       tb.appendChild(tr);
     });
+    if (o.groupBy && !st.q && lastG !== null) { gOrder.slice(gOrder.indexOf(lastG) + 1).forEach(function (g0) { tb.appendChild(grpRow(g0)); }); }
     t.appendChild(tb); tw.appendChild(t);
   }
   function changed() { if (o.onChange) { o.onChange(Object.keys(st.sel)); } }
@@ -2772,7 +2783,7 @@ function openUndoWizard(opts) {
     }
     nb = sh.nav(null, function () {
       var o = split(pickedIds()); if (o.pv.length > 1) { toast('The Purview baseline is removed for one customer at a time (this cannot be undone). Tick the Purview row of one customer.', true); return; }
-      W.pick = pickedIds(); W.sel = o.dep; W.azSel = o.az; if (W.pvTen.join(',') !== o.pv.join(',')) { W.pvSel = []; W.pvRows = []; W.pvFoundFor = ''; } W.pvTen = o.pv; W.preview = null; go('preview');
+      W.pick = pickedIds(); W.sel = o.dep; W.azSel = o.az; if (W.pvTen.join(',') !== o.pv.join(',')) { W.pvSel = []; W.pvRows = []; W.pvFoundFor = ''; } W.pvTen = o.pv; W.preview = null; W.previewTried = false; go('preview');
     }, 'Next: preview', true);
     function done() {
       if (++loaded < 3) { return; }
@@ -2866,9 +2877,11 @@ function openUndoWizard(opts) {
   function dPreview() {
     sh.body.appendChild(el('h4', { text: 'Preview - nothing is changed yet' })); var pv = el('div', { class: 'wzpreview' }); sh.body.appendChild(pv);
     if (W.preview) { pv.appendChild(el('p', { class: 'muted', text: 'This is what would happen: ' + wzCounts(W.preview) + '.' })); pv.appendChild(wzResultTable(W.preview).el); }
-    else { pv.appendChild(el('p', { class: 'muted', text: 'Press Preview to see what would be removed or put back - nothing is changed.' })); }
+    else { pv.appendChild(el('p', { class: 'muted', text: 'The preview shows what would be removed or put back - nothing is changed.' })); }
     var nb = sh.nav(function () { go('pick'); }, function () { typedConfirm('UNDO', 'Undo ' + total() + ' item(s)?', 'What ALSecuro created is removed and changed settings go back to their old values.' + (wzDelN() ? ' ' + wzDelN() + ' deleted item(s) are restored where Microsoft allows it.' : '') + (W.pvSel.length ? ' Purview objects ALSecuro created are removed (a JSON copy is saved; deploy again to bring them back).' : '') + (W.azSel.length ? ' Azure resources of ' + W.azSel.length + ' customer(s) are put back to the values saved before the last Azure remediation.' : '')).then(function (v) { if (v) { go('undo'); } }); }, 'Undo now');
-    sh.foot.insertBefore(btn('Preview (no changes)', '', function () { run(true, function (job, rows) { W.preview = rows; draw(); sh.setStatus(job && job.state === 'failed' ? 'The preview failed: ' + job.error : 'Preview finished - nothing was changed.', job && job.state === 'failed' ? 'warn' : 'ok'); }); }), nb);
+    var startPv = function () { W.previewTried = true; run(true, function (job, rows) { W.preview = rows; draw(); sh.setStatus(job && job.state === 'failed' ? 'The preview failed: ' + job.error : 'Preview finished - nothing was changed.', job && job.state === 'failed' ? 'warn' : 'ok'); }); };
+    sh.foot.insertBefore(btn('Preview again', '', startPv), nb);
+    if (!W.preview && nb) { nb.disabled = true; nb.title = 'Available when the preview has finished'; if (!W.previewTried) { startPv(); } }   // the preview starts by itself once per choice
   }
   function dUndo() {
     sh.body.appendChild(el('h4', { text: 'Undoing' })); sh.body.appendChild(el('p', { class: 'muted', text: 'Keep this window open. If Microsoft asks for a sign-in, approve it in the browser tab that opens.' }));
@@ -3058,7 +3071,7 @@ function openDeleteWizard() {
           if (stale()) { return; }
           if (!r || r.ok === false) { fail((r && r.error) || 'Could not start.'); return; }
           if (r.message) { sh.setStatus(r.message, 'busy'); }
-          (function poll() { if (stale()) { return; } Promise.all([api('GET', 'purview/rows?tenants=' + encodeURIComponent(chosen().join(','))), api('GET', 'purview/log?kind=list&tenants=' + encodeURIComponent(chosen().join(',')))]).then(function (x) { var p = x[0] || {}, lg = ((x[1] && x[1].logs) || []); if (stale()) { return; } if (p.ok === false) { W.pvReading = false; fail('Purview could not be read: ' + (p.error || 'unknown error')); sh.setStatus(''); return; } var failedLog = lg.filter(function (l) { return l.done && l.failed; })[0]; if ((p.pending || []).length && failedLog) { W.pvReading = false; failSec(sec, 'Purview could not be read for ' + failedLog.name + ':\n' + failedLog.text.slice(-1200)); sh.setStatus(''); return; } if ((p.pending || []).length && Date.now() - t0 < 1500000) { var part = (p.rows || []); if (part.length !== (W.pvPartialN || 0) || W.loaded[sec] !== 'done') { W.pvPartialN = part.length; W.pvStatus = part.filter(function (r) { return r.readonly; }); W.rows[sec] = part.filter(function (r) { return !r.readonly; }); var wasLoaded = W.loaded[sec]; W.loaded[sec] = 'done'; drawTabs(); if (W.cur === sec) { drawArea(); } } sh.setStatus((p.progress && p.progress.length ? p.progress.join(' | ') : 'Reading Purview in the background') + ' - if a Microsoft sign-in tab opens, sign in there.', 'busy'); setTimeout(poll, 2500); } else { sh.setStatus(''); W.pvReading = false; var allRows = p.rows || []; W.pvStatus = allRows.filter(function (r) { return r.readonly; }); W.rows[sec] = allRows.filter(function (r) { return !r.readonly; }); W.errs = W.errs || {}; W.errs[sec] = p.errors || []; W.infos = W.infos || {}; W.infos[sec] = p.info || []; W.loaded[sec] = 'done'; drawTabs(); if (W.cur === sec) { drawArea(); } } }).catch(function () { if (stale()) { return; } if (Date.now() - t0 < 1500000) { setTimeout(poll, 5000); } else { sh.setStatus(''); fail('ALSecuro lost contact with the Purview read - press Try again.'); } }); })();
+          (function poll() { if (stale()) { return; } Promise.all([api('GET', 'purview/rows?tenants=' + encodeURIComponent(chosen().join(','))), api('GET', 'purview/log?kind=list&tenants=' + encodeURIComponent(chosen().join(',')))]).then(function (x) { var p = x[0] || {}, lg = ((x[1] && x[1].logs) || []); if (stale()) { return; } if (p.ok === false) { W.pvReading = false; fail('Purview could not be read: ' + (p.error || 'unknown error')); sh.setStatus(''); return; } var failedLog = lg.filter(function (l) { return l.done && l.failed; })[0]; if ((p.pending || []).length && failedLog) { W.pvReading = false; failSec(sec, 'Purview could not be read for ' + failedLog.name + ':\n' + failedLog.text.slice(-1200)); sh.setStatus(''); return; } if ((p.pending || []).length && Date.now() - t0 < 1500000) { var part = (p.rows || []); if (part.length !== (W.pvPartialN || 0) || W.loaded[sec] !== 'done') { W.pvPartialN = part.length; W.pvStatus = part.filter(function (r) { return r.readonly; }); W.rows[sec] = part.filter(function (r) { return !r.readonly; }); var wasLoaded = W.loaded[sec]; W.loaded[sec] = 'done'; drawTabs(); if (W.cur === sec) { drawArea(); } } sh.setStatus((p.progress && p.progress.length ? p.progress.join(' | ') : 'Reading Purview in the background') + ' - if a Microsoft sign-in tab opens, sign in there.', 'busy'); setTimeout(poll, 2500); } else { sh.setStatus(''); W.pvReading = false; var allRows = p.rows || []; W.pvStatus = allRows.filter(function (r) { return r.readonly; }); W.rows[sec] = allRows.filter(function (r) { return !r.readonly; }); W.errs = W.errs || {}; W.errs[sec] = p.errors || []; W.infos = W.infos || {}; W.infos[sec] = p.info || []; W.kinds = W.kinds || {}; W.kinds[sec] = p.kinds || []; W.loaded[sec] = 'done'; drawTabs(); if (W.cur === sec) { drawArea(); } } }).catch(function () { if (stale()) { return; } if (Date.now() - t0 < 1500000) { setTimeout(poll, 5000); } else { sh.setStatus(''); fail('ALSecuro lost contact with the Purview read - press Try again.'); } }); })();
         }).catch(function (e) { fail('Purview could not be read: ' + ((e && e.message) || 'no answer from ALSecuro') + ' - press Try again.'); });
         return;
       }
@@ -3070,7 +3083,7 @@ function openDeleteWizard() {
         return wzWaitJob('Read tenant: ' + sec, t0, function (run, pr, ms) { if (W.cur === sec) { sh.setStatus((pr.text || 'Reading...') + '  (' + Math.round(ms / 1000) + ' s)', 'busy'); } }).then(function (job) {
           if (stale()) { return; }
           sh.setStatus(''); if (job && job.state === 'failed') { fail('Reading failed: ' + (job.error || 'unknown error')); return; }
-          return api('GET', 'tenant/policies?section=' + encodeURIComponent(sec)).then(function (p) { if (stale()) { return; } if (!p || p.ok === false) { fail('Reading failed: ' + ((p && p.error) || 'no answer from ALSecuro')); return; } W.rows[sec] = p.rows || []; W.errs = W.errs || {}; W.errs[sec] = p.errors || []; W.infos = W.infos || {}; W.infos[sec] = p.info || []; W.loaded[sec] = 'done'; drawTabs(); if (W.cur === sec) { drawArea(); } });
+          return api('GET', 'tenant/policies?section=' + encodeURIComponent(sec)).then(function (p) { if (stale()) { return; } if (!p || p.ok === false) { fail('Reading failed: ' + ((p && p.error) || 'no answer from ALSecuro')); return; } W.rows[sec] = p.rows || []; W.errs = W.errs || {}; W.errs[sec] = p.errors || []; W.infos = W.infos || {}; W.infos[sec] = p.info || []; W.kinds = W.kinds || {}; W.kinds[sec] = p.kinds || []; W.loaded[sec] = 'done'; drawTabs(); if (W.cur === sec) { drawArea(); } });
         });
       }).catch(function (e) { sh.setStatus(''); fail('Reading failed: ' + ((e && e.message) || 'no answer from ALSecuro') + ' - press Try again.'); });
     }
@@ -3082,10 +3095,12 @@ function openDeleteWizard() {
       var infos = (W.infos || {})[sec] || [];
       if (!rows.length) { area.appendChild(note(errs.length ? 'Nothing else was found in this section.' : 'Nothing found in this section for the selected customers.')); if (infos.length) { area.appendChild(el('div', { class: 'muted' }, [el('div', { text: 'What was read:' })].concat(infos.map(function (x) { return el('div', { text: '- ' + x }); })))); } return; }
       var cnt = el('b', { text: String((W.selBy[sec] || []).length) });
-      var tb = makeTable({ key: 'id', select: 'multi', max: 400, columns: [{ k: 'tenant', l: 'Customer' }, { k: 'typeTitle', l: 'Type' }, { k: 'name', l: 'Name' }, { k: 'info', l: 'Details' }, { k: 'source', l: 'Source', t: 'badge' }].concat(sec === 'Purview' ? [{ k: 'state', l: 'Mode / state' }] : []).concat([{ k: 'modified', l: 'Last modified' }]).concat(chosen().length === 1 ? [{ k: 'portal', l: 'Portal', t: 'link' }] : []), empty: 'Nothing found.', onChange: function () { W.selBy[sec] = tb.selected(); cnt.textContent = String(W.selBy[sec].length); drawTabsKeep(); updNext(); } });
+      var kinds = ((W.kinds || {})[sec] || []).slice(); rows.forEach(function (r) { if (r.typeTitle && kinds.indexOf(r.typeTitle) < 0) { kinds.push(r.typeTitle); } });
+      var tb = makeTable({ key: 'id', select: 'multi', max: 400, groupBy: kinds.length > 1 ? 'typeTitle' : '', groups: kinds.length <= 6 ? kinds : kinds.filter(function (k) { return rows.some(function (r) { return r.typeTitle === k; }); }), columns: [{ k: 'tenant', l: 'Customer' }].concat(kinds.length > 1 ? [] : [{ k: 'typeTitle', l: 'Type' }]).concat([{ k: 'name', l: 'Name' }, { k: 'info', l: 'Details' }, { k: 'source', l: 'Source', t: 'badge' }]).concat(sec === 'Purview' ? [{ k: 'state', l: 'Mode / state' }] : []).concat([{ k: 'modified', l: 'Last modified' }]).concat(chosen().length === 1 ? [{ k: 'portal', l: 'Portal', t: 'link' }] : []), empty: 'Nothing found.', onChange: function () { W.selBy[sec] = tb.selected(); cnt.textContent = String(W.selBy[sec].length); drawTabsKeep(); updNext(); } });
       tb.set(rows); if (W.selBy[sec]) { tb.setSelected(W.selBy[sec]); }
       area.appendChild(el('div', { class: 'toolbar' }, [btn('Select all ALSO templates', 'sm', function () { tb.setSelected(rows.filter(function (r) { return r.source === 'ALSO template'; }).map(function (r) { return r.id; })); W.selBy[sec] = tb.selected(); cnt.textContent = String(W.selBy[sec].length); drawTabsKeep(); updNext(); }), btn('Select none', 'sm', function () { tb.setSelected([]); W.selBy[sec] = []; cnt.textContent = '0'; drawTabsKeep(); updNext(); }), el('span', {}, [cnt, document.createTextNode(' selected in this tab')])]));
       area.appendChild(el('div', { class: 'wzscroll' }, [tb.el]));
+      if (infos.length) { var rd = el('details', { class: 'muted' }, [el('summary', { text: 'What was read (compare with the admin center)' })]); infos.forEach(function (x) { rd.appendChild(el('div', { text: '- ' + x })); }); area.appendChild(rd); }
     }
     function drawTabsKeep() { var y = tabs.scrollLeft; drawTabs(); tabs.scrollLeft = y; }
     function drawSettings() {
@@ -3148,14 +3163,18 @@ function openDeleteWizard() {
     var msd = sp.tenant.concat(sp.purview).filter(function (r) { return r.source === 'Microsoft default'; });
     if (msd.length) { sh.body.appendChild(note(msd.length + ' selected item(s) are Microsoft default policies (' + msd.slice(0, 4).map(function (r) { return r.name; }).join(', ') + (msd.length > 4 ? ', ...' : '') + '). Deleting them can switch off built-in protection, and Undo cannot recreate them. Untick them unless you are sure.', 'warn')); }
     var pv = el('div', { class: 'wzpreview' }); sh.body.appendChild(pv);
+    var sig = sp.tenant.concat(sp.purview).map(function (r) { return r.id; }).sort().join(','); if (W.previewSig !== sig) { W.preview = null; }
     if (W.preview) { pv.appendChild(el('p', { class: 'muted', text: 'This would happen: ' + wzCounts(W.preview) + '.' })); pv.appendChild(wzResultTable(W.preview).el); }
     var nb = sh.nav(function () { go('choose'); }, function () { typedConfirm('DELETE', 'Delete ' + n + ' item(s)?', 'This deletes ' + n + ' item(s) from the customer tenant(s). A copy is saved so Undo can restore them where Microsoft allows it.' + (sp.purview.length ? ' The ' + sp.purview.length + ' Purview item(s) cannot be restored.' : '') + (bgx.length ? ' This includes the break-glass accounts or group.' : '') + (aux.length ? ' This includes ' + aux.length + ' administrative unit(s).' : '') + (sp.tenant.some(function (r) { return r.type === 'User' || r.type === 'Group'; }) ? ' This includes users and/or groups.' : '')).then(function (v) { if (v) { go('delete'); } }); }, 'Delete now');
-    nb.className = 'btn danger'; sh.foot.insertBefore(btn('Preview (no changes)', '', function () { sh.foot.querySelectorAll('button').forEach(function (b) { if (b.textContent !== 'Cancel') { b.disabled = true; } }); run(true, function (rows) { W.preview = rows; draw(); sh.setStatus('Preview finished - nothing was deleted.', 'ok'); }); }), nb);
+    nb.className = 'btn danger';
+    var startPv = function () { sh.foot.querySelectorAll('button').forEach(function (b) { if (b.textContent !== 'Cancel') { b.disabled = true; } }); W.previewSig = sig; run(true, function (rows) { W.preview = rows; draw(); sh.setStatus('Preview finished - nothing was deleted.', 'ok'); }); };
+    sh.foot.insertBefore(btn('Preview again', '', startPv), nb);
+    if (!W.preview) { nb.disabled = true; nb.title = 'Available when the preview has finished'; if (n) { startPv(); } }   // the preview starts by itself; deleting stays locked until it has finished
   }
   function dDelete() {
     sh.body.appendChild(el('h4', { text: 'Deleting' })); sh.body.appendChild(el('p', { class: 'muted', text: 'Keep this window open. If Microsoft asks for a sign-in, approve it in the browser tab that opens.' }));
     var bar = el('div', { class: 'wzbar' }, [el('div', { class: 'wzfill' })]); sh.body.appendChild(bar); bar.firstChild.style.width = '10%'; sh.nav(null, null);
-    var sp = splitSel(); var types = {}; sp.tenant.forEach(function (r) { types[r.type] = 1; });
+    var sp = splitSel(); var types = {}; sp.tenant.forEach(function (r) { types[r.type] = 1; if (r.type === 'Group' && /role-assignable/.test(r.info || '')) { types.RoleAssignableGroup = 1; } });
     var pre = Object.keys(types).length ? api('GET', 'writeneed?tenants=' + encodeURIComponent(Object.keys(sp.tenant.reduce(function (m, x) { if (x.tenantId) { m[x.tenantId] = 1; } return m; }, {})).join(',')) + '&types=' + encodeURIComponent(Object.keys(types).join(','))).then(function (r) {
       if (r && r.needsWrite) { sh.setStatus('Sign in once to allow the deletion...', 'busy'); sh.signingIn = true; return ensureWrite(r.tenantIds, r.scopes).then(function (ok) { sh.signingIn = false; W.writeChecked = ok && !sh.closed; return ok && !sh.closed; }); }
       W.writeChecked = true; return true; }) : Promise.resolve(true);

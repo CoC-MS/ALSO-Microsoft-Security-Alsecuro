@@ -263,10 +263,15 @@ function Get-AsoErrText($Err) {
     $head = if ($http.Success) { "HTTP $($http.Groups[1].Value) on $($http.Groups[2].Value) $($http.Groups[3].Value -replace '^https://graph.microsoft.com/', '')" } else { '' }
     $txt = if ($msg) { "$head - ${code}: $msg" } else { $m }
     $hint = ''
+    if ($m -match ' \| Hint: ') { return $(if ($m.Length -gt 1400) { $m.Substring(0, 1400) + '...' } else { $m }) }   # already a readable text with its hint (re-thrown by a step): never a second hint
     if ($http.Success -and $http.Groups[2].Value -eq 'GET' -and $m -match 'HTTP 40[13]') { $hint = $(if ($m -match 'must have one of the following scopes|does not contain valid permissions|Insufficient privileges') { ' | Hint: ALSecuro does not have this read permission for the customer yet. Use Update permissions on the Customers page (an admin of the customer approves it once).' } elseif ($m -match 'deviceAppManagement|deviceManagement') { ' | Hint: the signed-in account cannot read this in Intune. It needs an Intune role that can read it (Intune Administrator, or Global Reader - activate it first when it is a PIM role), and the customer needs an Intune licence. Then press Read again.' } else { ' | Hint: the signed-in account cannot read this. Give it Global Reader (or activate its PIM role) and try again.' }) }
-    elseif ($m -match 'HTTP 40[13]|Authorization_RequestDenied|Forbidden|Insufficient privileges|Forbidden') { $hint = ' | Hint: a permission is missing for this change. Deploy again and approve the permission request (an admin of the customer must consent); the signed-in account also needs the Conditional Access Administrator role for Conditional Access policies.' }
+    elseif ($m -match 'HTTP 40[13]|Authorization_RequestDenied|Forbidden|Insufficient privileges|Forbidden') {
+        $hint = if ($m -match '(?i)conditionalAccess') { ' | Hint: a permission is missing for this change. Deploy again and approve the permission request (an admin of the customer must consent); the signed-in account also needs the Conditional Access Administrator role for Conditional Access policies.' }
+        else { ' | Hint: Microsoft refused this change. Either the permission was not approved when changes were enabled, or the admin role of the signed-in account does not cover this object. The activity log (Settings) shows the permissions and admin roles of the sign-in that was used.' }
+    }
     elseif ($m -match 'NotSignedIn|NeedsReauth') { $hint = $(if ($m -match 'Purview|Exchange|Security & Compliance') { ' | Hint: this needs the Exchange / Purview sign-in for this customer, which is missing or has expired. Run it again (Read again / Deploy again) - ALSecuro then opens the Microsoft sign-in for Exchange / Purview in a browser tab.' } else { ' | Hint: run it again and sign in when asked.' }) }
     elseif ($m -match 'HTTP 400' -and $m -match '(?i)(application|service principal|appId).{0,80}(not found|does not exist|invalid)') { $hint = ' | Hint: the policy targets an app that does not exist in this tenant yet (for example an Intune or Windows 365 app that was never used). Open that service once in the tenant, or remove the app from the policy, then deploy again.' }
+    elseif ($m -match 'HTTP 400' -and $http.Success -and $http.Groups[2].Value -eq 'DELETE') { $hint = ' | Hint: Microsoft does not delete this object in its current state - the message says what has to change first.' }
     elseif ($m -match 'HTTP 400') { $hint = ' | Hint: Microsoft rejected the policy content. Open the Activity log in Settings for the full response.' }
     elseif ($m -match 'HTTP 409') { $hint = ' | Hint: an object with this name already exists.' }
     if ($txt.Length -gt 900) { $txt = $txt.Substring(0, 900) + '...' }
@@ -1048,7 +1053,7 @@ function Remove-AsoFromRestrictedUnits {
     foreach ($au in @($units | Where-Object { $_ -and $_.isMemberManagementRestricted })) {
         if ($WhatIf) { $names += [string]$au.displayName; continue }
         try { [void](Invoke-AsoGraph -Tenant $Tenant -Method DELETE -Uri "/directory/administrativeUnits/$($au.id)/members/$Id/`$ref" -Write -Beta); $names += [string]$au.displayName; $script:AsoRmauRemoved += [ordered]@{ id = [string]$au.id; name = [string]$au.displayName } }
-        catch { throw "The $what is a member of the restricted management administrative unit '$($au.displayName)' and could not be removed from it first: $(Get-AsoErrText $_). Remove it from that unit in Entra (needs Privileged Role Administrator or an administrator scoped to the unit), then run this again." }
+        catch { if ((Get-AsoErrText $_) -match 'HTTP 403') { Write-AsoWriteDenied -Tenant $Tenant -What "taking the $what out of the restricted unit '$($au.displayName)'" }; throw "The $what is a member of the restricted management administrative unit '$($au.displayName)' and could not be removed from it first: $(Get-AsoErrText $_). Remove it from that unit in Entra (needs Privileged Role Administrator or an administrator scoped to the unit), then run this again." }
     }
     if (-not $names.Count) { return '' }
     if ($WhatIf) { "Would be removed from restricted management administrative unit(s) first: $($names -join ', ')." } else { "Removed from restricted management administrative unit(s) first: $($names -join ', ')." }
@@ -1064,6 +1069,30 @@ function Add-AsoBackToUnits {
         catch { $txt += "; could NOT be added back to the restricted administrative unit '$($au.name)': $(Get-AsoErrText $_)" }
     }
     $txt
+}
+function Write-AsoWriteDenied {
+    <# Microsoft answered 403 to a change: one activity-log line with what the sign-in that was used really carries (permission NAMES and admin role names / ids from the token claims - never the token).
+       Shows at once whether the permission was in use and whether the account's admin role was active in that sign-in. At most once a minute per customer. #>
+    param([Parameter(Mandatory)]$Tenant, [string]$What = '')
+    try {
+        if (-not $script:AsoDeniedAt) { $script:AsoDeniedAt = @{} }; $k = [string]$Tenant.TenantId
+        if ($script:AsoDeniedAt[$k] -and ((Get-Date) - $script:AsoDeniedAt[$k]).TotalSeconds -lt 60) { return }
+        $script:AsoDeniedAt[$k] = Get-Date
+        $c = ConvertFrom-AsoJwt (Get-AsoToken -Tenant $Tenant -Resource graphwrite); if (-not $c) { return }
+        $known = @{ '62e90394-69f5-4237-9190-012177145e10' = 'Global Administrator'; 'e8611ab8-c189-46e8-94e1-60213ab1f814' = 'Privileged Role Administrator'; '9b895d92-2cd3-44c7-9d02-a6ac2d5ea5c3' = 'Application Administrator'; '158c047a-c907-4556-b7ef-446551a6b5f7' = 'Cloud Application Administrator'; 'fdd7a751-b60b-444a-984c-02652fe8fa1c' = 'Groups Administrator'; 'fe930be7-5e62-47db-91af-98c3a49a38b1' = 'User Administrator'; 'b1be1c3e-b65d-4f19-8427-f6fa0d97feb9' = 'Conditional Access Administrator'; '194ae4cb-b126-40b2-bd5b-6091b380977d' = 'Security Administrator'; 'b79fbf4d-3ef9-4689-8143-76b194e85509' = 'Default user (no admin role)' }
+        $roles = @(@($c.wids) | Where-Object { $_ } | ForEach-Object { if ($known[[string]$_]) { $known[[string]$_] } else { [string]$_ } })
+        $w = @(([string]$c.scp) -split ' ' | Where-Object { $_ -match 'ReadWrite|\.Write' } | Sort-Object)
+        Write-AsoLog "Change refused by Microsoft (403) for $($Tenant.DisplayName)$(if ($What) { ": $What" }). The sign-in that was used: account $([string]$c.upn)$(if (-not $c.upn) { [string]$c.unique_name }); admin roles in it: $(if ($roles.Count) { $roles -join ', ' } else { 'none listed' }); change permissions in it: $(if ($w.Count) { $w -join ', ' } else { 'none' })" 'WARN'
+    } catch { }
+}
+function Get-AsoSpKindText {
+    # what kind of enterprise application Microsoft refused to delete (read only): agent identities and managed identities are not ordinary apps
+    param([Parameter(Mandatory)]$Tenant, [string]$Id)
+    try {
+        $sp = Invoke-AsoGraph -Tenant $Tenant -Uri "/servicePrincipals/$Id" -Beta; if ($sp -is [array]) { $sp = $sp[0] }
+        $ot = ([string]$sp.'@odata.type') -replace '^#microsoft\.graph\.', ''
+        " This object is: type $([string]$sp.servicePrincipalType)$(if ($ot -and $ot -ne 'servicePrincipal') { " ($ot)" })$(if (@($sp.tags).Count) { ', tags ' + (@($sp.tags | Select-Object -First 4) -join ', ') })."
+    } catch { '' }
 }
 function Get-AsoRmauKind([string]$Uri) { if ($Uri -eq '/users') { 'users' } elseif ($Uri -eq '/groups') { 'groups' } else { '' } }
 

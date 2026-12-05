@@ -261,7 +261,7 @@
       "section": "Groups",
       "id": "Group",
       "title": "Entra groups",
-      "list": "/groups?$select=id,displayName,groupTypes,securityEnabled,mailEnabled,membershipRule,createdDateTime&$top=999",
+      "list": "/groups?$select=id,displayName,groupTypes,securityEnabled,mailEnabled,membershipRule,isAssignableToRole,createdDateTime&$top=999",
       "key": "displayName",
       "beta": false,
       "restore": "group",

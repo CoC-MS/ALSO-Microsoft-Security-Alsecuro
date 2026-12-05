@@ -150,6 +150,7 @@ $script:AsoWriteScopeByType = @{
     UpdateRing                = @('DeviceManagementConfiguration.ReadWrite.All')
     Group                     = @('Group.ReadWrite.All', 'AdministrativeUnit.ReadWrite.All')
     AdministrativeUnit        = @('AdministrativeUnit.ReadWrite.All')
+    RoleAssignableGroup       = @('Group.ReadWrite.All', 'AdministrativeUnit.ReadWrite.All', 'RoleManagement.ReadWrite.Directory')   # Delete window only: Microsoft documents RoleManagement.ReadWrite.Directory for deleting a role-assignable group
     User                      = @('User.ReadWrite.All', 'AdministrativeUnit.ReadWrite.All')
     Application               = @('Application.ReadWrite.All')
     ServicePrincipal          = @('Application.ReadWrite.All')
