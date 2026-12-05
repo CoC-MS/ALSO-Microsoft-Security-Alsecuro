@@ -2683,4 +2683,94 @@ $k3F = ($k3Api -match [regex]::Escape("if (`$s.beta -and `$spath -eq '/policies/
 Write-Host ("1.1.53: sign-in token used, no second request={0}; renewal asks by name when a permission is left out={1}; still left out = 3 requests, warning, no change started, no token in the log={2}; own write app keeps .default={3}; failure texts={4}; settings addresses={5}" -f $k3A, $k3B, $k3C, $k3D, $k3E, $k3F)
 if (-not ($k3A -and $k3B -and $k3C -and $k3D -and $k3E -and $k3F)) { $fail++; Write-Host '1.1.53 check FAILED' }
 
+# ---- 1.2.0: changes for many customers - ONE partner sign-in for approved GDAP customers (memory only, ends by itself), readiness per customer, ready-only runs, pilot first, stop after 3 failed customers, sign-ins one at a time ----
+$m2Save = @{}; foreach ($f in 'Write-AsoLog', 'Invoke-AsoBrowserSignIn', 'Invoke-AsoRefreshToken', 'ConvertFrom-AsoJwt', 'Get-AsoCustomer', 'Get-AsoToken', 'Test-AsoGdapWriteApp', 'Test-AsoGdapWriteApproved', 'Get-AsoEnforceAppId', 'Test-AsoGdapUsable', 'Add-AsoWebJob', 'Get-AsoRowsByIds', 'New-AsoNeedWriteFor', 'Connect-AsoTenantWrite', 'Send-AsoMessage', 'Reset-AsoDeleteGuard', 'Stop-AsoDemo') { $m2Save[$f] = (Get-Item "function:$f" -ErrorAction SilentlyContinue).ScriptBlock }
+$global:m2Log = New-Object System.Collections.Generic.List[string]; $global:m2Jobs = New-Object System.Collections.Generic.List[object]
+function global:Write-AsoLog { param([string]$Message, [string]$Level = 'INFO') [void]$global:m2Log.Add("[$Level] $Message") }
+function global:ConvertFrom-AsoJwt([string]$Jwt) { try { $p = $Jwt.Split('.')[1].Replace('-', '+').Replace('_', '/'); while ($p.Length % 4) { $p += '=' }; [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($p)) | ConvertFrom-Json } catch { $null } }
+$m2Ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'src/Core/Auth.ps1'), [ref]$null, [ref]$null); Set-Item 'function:global:Get-AsoToken' ([scriptblock]::Create(($m2Ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-AsoToken' }, $true)).Body.GetScriptBlock().ToString()))
+$m2Jwt = { param($json) 'SECRETHEAD.' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json)).TrimEnd('=').Replace('+', '-').Replace('/', '_') + '.SECRETSIG' }
+$m2P = 'b0000000-0000-4000-8000-0000000000b2'; $m2Ca = 'b1be1c3e-b65d-4f19-8427-f6fa0d97feb9'; $m2Ga = '62e90394-69f5-4237-9190-012177145e10'
+$m2Mk = { param($n, $src, $roles) $t = [pscustomobject]@{ TenantId = "a0000000-0000-4000-8000-00000000000$n"; DisplayName = "M2 $n"; Source = $src; Via = $(if ($src -eq 'GDAP') { $m2P } else { '' }); GdapStatus = $(if ($src -eq 'GDAP') { 'active' } else { '' }); GdapRoles = @($roles); GdapCheckedUtc = '2026-12-01T00:00:00Z'; SignedInAs = 'a@x.example' }; if ($src -eq 'GDAP') { $t | Add-Member GdapUserRoleIds @($roles); $t | Add-Member GdapUserRolesUtc '2026-12-02T00:00:00Z' }; $t }
+$global:m2G1 = & $m2Mk 1 'GDAP' @($m2Ga); $global:m2G2 = & $m2Mk 2 'GDAP' @($m2Ga); $global:m2G3 = & $m2Mk 3 'GDAP' @($m2Ca); $global:m2D1 = & $m2Mk 4 'Direct' @(); $global:m2D2 = & $m2Mk 5 'Direct' @(); $global:m2D3 = & $m2Mk 6 'Direct' @(); $global:m2Demo = [pscustomobject]@{ TenantId = 'a0000000-0000-4000-8000-000000000007'; DisplayName = 'M2 demo'; Source = 'Demo'; Via = '' }
+$global:m2All = @($global:m2G1, $global:m2G2, $global:m2G3, $global:m2D1, $global:m2D2, $global:m2D3, $global:m2Demo)
+function global:Get-AsoCustomer { param($id) @($global:m2All | Where-Object { [string]$_.TenantId -eq [string]$id })[0] }
+function global:Test-AsoGdapWriteApp { $true }
+function global:Test-AsoGdapWriteApproved($Tenant) { [string]$Tenant.TenantId -ne [string]$global:m2G2.TenantId }
+function global:Get-AsoEnforceAppId { 'own-write-app' }
+function global:Test-AsoGdapUsable($Tenant) { $true }
+function global:Send-AsoMessage { param($m) }
+function global:Invoke-AsoBrowserSignIn { [pscustomobject]@{ access_token = (& $m2Jwt '{"scp":"x"}'); refresh_token = 'SECRETPARTNERREFRESH'; id_token = (& $m2Jwt "{`"preferred_username`":`"tech@partner.example`",`"tid`":`"$m2P`"}"); scope = 'x'; expires_in = 3600; client_id = 'own-write-app' } }
+$global:m2Ref = New-Object System.Collections.Generic.List[string]
+function global:Invoke-AsoRefreshToken { param($Session, [string]$Client, [string]$Authority, [string]$Scope) [void]$global:m2Ref.Add("$Authority|$([string]$Session.ClientId)"); [pscustomobject]@{ access_token = "SECRETTOKEN-$Authority"; refresh_token = 'SECRETPARTNERREFRESH'; expires_in = 3600 } }
+$m2Prev = $script:AsoHttpHandler; $script:AsoHttpHandler = $null; $m2St = Get-AsoAuthState; $m2Pilot = $script:AsoPilot; $script:AsoPilot = @{}
+foreach ($k in @($m2St.Sessions.Keys | Where-Object { [string]$_ -match '^GraphWrite' })) { $m2St.Sessions.Remove($k) }; foreach ($k in @($m2St.Tokens.Keys | Where-Object { [string]$_ -match '^GraphWrite' })) { $m2St.Tokens.Remove($k) }
+try {
+    # a) readiness before any sign-in for changes
+    $m2R0 = @(Get-AsoChangeReadiness $global:m2All @('Group', 'ConditionalAccessPolicy')); $m2S0 = @{}; foreach ($r in $m2R0) { $m2S0[[string]$r.name] = $r }
+    $m2A = ($m2S0['M2 1'].state -eq 'partner') -and ($m2S0['M2 2'].state -eq 'approve') -and ($m2S0['M2 3'].state -eq 'partner') -and ((@($m2S0['M2 3'].skipTypes) -join ',') -eq 'Group') -and ($m2S0['M2 4'].state -eq 'signin') -and ($m2S0['M2 demo'].state -eq 'ready') -and
+        ((@(Get-AsoChangeReadiness @($global:m2G3) @('Group'))[0]).state -eq 'signin') -and ((@(Get-AsoChangeReadiness @($global:m2D1) @('ExoTransportRule'))[0]).state -eq 'ready') -and (-not (Test-AsoSignedIn -Tenant $global:m2G1 -Client GraphWrite))
+    # b) ONE partner sign-in: tokens for approved GDAP customers only, asked from the customer's tenant with the write app; never for unapproved or direct customers; not saved
+    [void](Connect-AsoPartnerWrite -PartnerTenantId $m2P -LoginHint 'tech@partner.example')
+    $m2T1 = Get-AsoToken -Tenant $global:m2G1 -Resource graphwrite; $m2E2 = ''; try { [void](Get-AsoToken -Tenant $global:m2G2 -Resource graphwrite) } catch { $m2E2 = [string]$_.Exception.Message }; $m2E4 = ''; try { [void](Get-AsoToken -Tenant $global:m2D1 -Resource graphwrite) } catch { $m2E4 = [string]$_.Exception.Message }
+    $m2R1 = @(Get-AsoChangeReadiness $global:m2All @('Group', 'ConditionalAccessPolicy')); $m2S1 = @{}; foreach ($r in $m2R1) { $m2S1[[string]$r.name] = $r }
+    $m2B = ($m2T1 -eq "SECRETTOKEN-$($global:m2G1.TenantId)") -and (($global:m2Ref -join ',') -eq "$($global:m2G1.TenantId)|own-write-app") -and ($m2E2 -match '^NotSignedIn') -and ($m2E4 -match '^NotSignedIn') -and
+        (Test-AsoSignedIn -Tenant $global:m2G1 -Client GraphWrite) -and (-not (Test-AsoSignedIn -Tenant $global:m2G2 -Client GraphWrite)) -and (-not (Test-AsoSignedIn -Tenant $global:m2D1 -Client GraphWrite)) -and
+        (-not @((Get-AsoTokenCacheSessions).Keys | Where-Object { [string]$_ -match 'GraphWrite' }).Count) -and ($m2S1['M2 1'].state -eq 'ready') -and ($m2S1['M2 3'].state -eq 'partly') -and ($m2S1['M2 2'].state -eq 'approve') -and ($m2S1['M2 4'].state -eq 'signin')
+    # c) ready-only split and pilot guard
+    $m2Sp = Get-AsoReadySplit $global:m2All @('Group', 'ConditionalAccessPolicy')
+    $m2G0 = Test-AsoPilotGuard ([pscustomobject]@{}) @($global:m2G1, $global:m2G3) 'delete'
+    Set-AsoPilotDone 'delete' @([pscustomobject]@{ Outcome = 'Failed'; TenantId = 'p1' }); $m2G0b = Test-AsoPilotGuard ([pscustomobject]@{}) @($global:m2G1, $global:m2G3) 'delete'
+    Set-AsoPilotDone 'delete' @([pscustomobject]@{ Outcome = 'Deleted'; TenantId = 'p1' }, [pscustomobject]@{ Outcome = 'Failed'; TenantId = 'p1' })
+    $m2C = ((@($m2Sp.Run | Sort-Object) -join ',') -eq (@($global:m2G1.TenantId, $global:m2G3.TenantId, $global:m2Demo.TenantId) -join ',')) -and (@($m2Sp.Skip).Count -eq 4) -and ((@($m2Sp.SkipTypes[[string]$global:m2G3.TenantId].Types) -join ',') -eq 'Group') -and
+        ($m2G0.needsPilot -eq $true) -and ($m2G0.error -match 'Run it for ONE customer first') -and ($m2G0b.needsPilot -eq $true) -and ($null -eq (Test-AsoPilotGuard ([pscustomobject]@{}) @($global:m2G1, $global:m2G3) 'delete')) -and ((Test-AsoPilotGuard ([pscustomobject]@{}) @($global:m2G1, $global:m2G3) 'undo').needsPilot -eq $true) -and
+        ((Test-AsoPilotGuard ([pscustomobject]@{}) @([pscustomobject]@{ TenantId = 'p1'; Source = 'Direct' }, $global:m2G1) 'delete').needsPilot -eq $true) -and ($null -eq (Test-AsoPilotGuard ([pscustomobject]@{}) @($global:m2G1, $global:m2Demo) 'undo')) -and ($null -eq (Test-AsoPilotGuard ([pscustomobject]@{}) @($global:m2G1) 'undo'))
+    # d) a delete that takes the ready customers only: the direct customer without a sign-in and the kind the GDAP roles do not cover are listed as not started, nothing is sent for them
+    function global:Add-AsoWebJob { param([string]$Name, $Arguments, [scriptblock]$Script, [scriptblock]$OnDone, [switch]$Quiet, [switch]$Immediate) [void]$global:m2Jobs.Add(@{ Name = $Name; Args = $Arguments; Script = $Script }); 1 }
+    function global:New-AsoNeedWriteFor { param($Tenants, [string[]]$Types = @(), [switch]$SessionOnly) $null }
+    $m2Row = { param($t, $type, $name) [pscustomobject]@{ Tenant = $t.DisplayName; TenantId = $t.TenantId; State = 'Present'; Type = $type; TypeTitle = $type; Section = 'x'; Name = $name; CurrentId = "id-$name"; Detail = ''; Info = ''; Restore = 'recreate'; Flag = '' } }
+    $global:m2Rows = @((& $m2Row $global:m2G3 'NamedLocation' 'Loc3'), (& $m2Row $global:m2G3 'Group' 'Grp3'), (& $m2Row $global:m2D1 'NamedLocation' 'Loc4'))
+    function global:Get-AsoRowsByIds { param($Ids) @($global:m2Rows) }
+    $m2Del = Api-TenantDelete ([pscustomobject]@{ rowIds = @('x'); dry = $false; readyOnly = $true; confirmed = $true; typed = 'DELETE' }); $m2J = $global:m2Jobs[$global:m2Jobs.Count - 1]
+    $m2NoPilot = Api-TenantDelete ([pscustomobject]@{ rowIds = @('x'); dry = $false; confirmed = $true; typed = 'DELETE' })   # both customers at once, another pilot customer: allowed only because 'delete' has a pilot record (p1)
+    $script:AsoPilot = @{}; $m2Refused = Api-TenantDelete ([pscustomobject]@{ rowIds = @('x'); dry = $false; confirmed = $true; typed = 'DELETE' })
+    $m2D = ($m2Del.ok -eq $true) -and ($m2J.Name -eq 'Delete policies') -and (@($m2J.Args.Groups).Count -eq 1) -and ([string]$m2J.Args.Groups[0].Tenant.TenantId -eq [string]$global:m2G3.TenantId) -and ((@($m2J.Args.Groups[0].Rows | ForEach-Object { $_.Name }) -join ',') -eq 'Loc3') -and
+        (@($m2J.Args.NotRun).Count -eq 2) -and (@($m2J.Args.NotRun | Where-Object { $_.Name -eq 'Loc4' -and $_.Outcome -eq 'Skipped' -and $_.Detail -match '^Not started: customer not ready - Sign in with an admin of the customer' }).Count -eq 1) -and (@($m2J.Args.NotRun | Where-Object { $_.Name -eq 'Grp3' -and $_.Detail -match 'Not covered by your GDAP roles: Group \(needs Groups Administrator or User Administrator\)' }).Count -eq 1) -and
+        ($m2NoPilot.ok -eq $true) -and ($m2Refused.needsPilot -eq $true)
+    # e) a run stops after 3 customers in a row failed completely; a success in between starts the count again
+    $m2H = New-AsoRunHalt; $m2F = @([pscustomobject]@{ Outcome = 'Failed' }); $m2Ok = @([pscustomobject]@{ Outcome = 'Failed' }, [pscustomobject]@{ Outcome = 'Created' })
+    Step-AsoRunHalt $m2H 't1' $m2F; Step-AsoRunHalt $m2H 't2' $m2F; Step-AsoRunHalt $m2H 't3' $m2Ok; Step-AsoRunHalt $m2H 't4' $m2F; Step-AsoRunHalt $m2H 't4' $m2F; Step-AsoRunHalt $m2H 't5' $m2F; $m2Mid = [bool]$m2H.Halt
+    Step-AsoRunHalt $m2H 't6' @([pscustomobject]@{ Outcome = 'Skipped' }); Step-AsoRunHalt $m2H 't6' $m2F
+    $m2E = (-not $m2Mid) -and $m2H.Halt -and (@($global:m2Log | Where-Object { $_ -match '^\[WARN\] The run was stopped: 3 customers in a row failed completely' }).Count -eq 1)
+    # f) sign-ins: GDAP customers share the partner sign-in (no new job while it is alive); several other customers are asked one at a time, a failure does not stop the queue, Cancel does
+    $global:m2Jobs.Clear(); $global:m2Asked = New-Object System.Collections.Generic.List[string]; $global:m2Mode = 'fail2'
+    function global:Connect-AsoTenantWrite { param([string]$TenantId, [string[]]$Scopes = @(), [string]$LoginHint = '') [void]$global:m2Asked.Add($TenantId); if ($global:m2Mode -eq 'fail2' -and $TenantId -eq $global:m2D2.TenantId) { throw 'AADSTS50105: boom' }; if ($global:m2Mode -eq 'cancel' -and $TenantId -eq $global:m2D1.TenantId) { throw 'Sign-in cancelled.' }; 'a@x.example' }
+    $m2W = Invoke-AsoApi -Method 'POST' -Path 'writesignin' -Body ([pscustomobject]@{ tenantIds = @($global:m2G1.TenantId, $global:m2G3.TenantId, $global:m2D1.TenantId, $global:m2D2.TenantId, $global:m2D3.TenantId); scopes = @('Group.ReadWrite.All'); confirmed = $true }) -Query @{}
+    $m2Q = @($global:m2Jobs | Where-Object { $_.Name -eq 'Enable changes: 3 customers' })[0]; $m2QErr = ''; $AsoArgs = $m2Q.Args; try { & $m2Q.Script } catch { $m2QErr = [string]$_.Exception.Message }
+    $m2Ask1 = @($global:m2Asked); $global:m2Asked.Clear(); $global:m2Mode = 'cancel'; $m2QErr2 = ''; try { & $m2Q.Script } catch { $m2QErr2 = [string]$_.Exception.Message }
+    Disconnect-AsoPartnerWrite $m2P 'test'; $global:m2Jobs.Clear()
+    [void](Invoke-AsoApi -Method 'POST' -Path 'writesignin' -Body ([pscustomobject]@{ tenantIds = @($global:m2G1.TenantId, $global:m2G3.TenantId); scopes = @('Group.ReadWrite.All'); confirmed = $true }) -Query @{})
+    $m2Fq1 = ($m2W.ok -eq $true) -and ($null -ne $m2Q)
+    $m2Fq2 = (($m2Ask1 -join ',') -eq (@($global:m2D1.TenantId, $global:m2D2.TenantId, $global:m2D3.TenantId) -join ','))
+    $m2Fq3 = ($m2QErr -match '^Not signed in for 1 of 3 customer\(s\) - M2 5: AADSTS50105: boom$')
+    $m2Fq4 = ((@($global:m2Asked.ToArray()) -join ',') -eq [string]$global:m2D1.TenantId) -and ($m2QErr2 -match '^Not signed in for 3 of 3') -and ($m2QErr2 -match 'M2 6: not asked \(cancelled before\)')
+    $m2JobN = @($global:m2Jobs.ToArray()); $m2Fq5 = ($m2JobN.Count -eq 1) -and ([string]$m2JobN[0].Name -eq 'Enable changes for GDAP customers') -and ([string]$m2JobN[0].Args.P -eq $m2P)
+    $m2Fq = $m2Fq1 -and $m2Fq2 -and $m2Fq3 -and $m2Fq4 -and $m2Fq5; if (-not $m2Fq) { Write-Host ("  f parts: {0} {1} {2} {3} {4} | asked1={5} | err={6} | err2={7} | jobs={8}" -f $m2Fq1, $m2Fq2, $m2Fq3, $m2Fq4, $m2Fq5, ($m2Ask1 -join ','), $m2QErr, $m2QErr2, (@($m2JobN | ForEach-Object { $_.Name }) -join ';')) }
+    # g) the partner sign-in ends by itself and its customer tokens go with it; "end the sign-ins for changes" removes everything for changes and nothing else
+    [void](Connect-AsoPartnerWrite -PartnerTenantId $m2P); [void](Get-AsoToken -Tenant $global:m2G1 -Resource graphwrite)
+    $m2St.Sessions["GraphWritePartner|$m2P"].LastUsed = (Get-Date).AddMinutes(-61); $m2Ex = ''; try { [void](Get-AsoToken -Tenant $global:m2G1 -Resource graphwrite) } catch { $m2Ex = [string]$_.Exception.Message }
+    $m2Gone = (-not $m2St.Sessions.ContainsKey("GraphWritePartner|$m2P")) -and (-not $m2St.Tokens.ContainsKey("GraphWrite|$($global:m2G1.TenantId)|graphwrite"))
+    [void](Connect-AsoPartnerWrite -PartnerTenantId $m2P); $m2St.Sessions['Graph|keepme'] = @{ RefreshToken = 'r' }; $m2N = Disconnect-AsoWrite
+    $m2Gx = ($m2Ex -match '^NotSignedIn') -and $m2Gone -and ($m2N -eq 1) -and $m2St.Sessions.ContainsKey('Graph|keepme') -and (@($global:m2Log | Where-Object { $_ -match 'has ended: no change used it for 60 minutes' }).Count -eq 1) -and (($global:m2Log -join ' ') -notmatch 'SECRET')
+} finally {
+    $m2St.Sessions.Remove('Graph|keepme'); foreach ($k in @($m2St.Sessions.Keys | Where-Object { [string]$_ -match '^GraphWrite' })) { $m2St.Sessions.Remove($k) }; foreach ($k in @($m2St.Tokens.Keys | Where-Object { [string]$_ -match '^GraphWrite' })) { $m2St.Tokens.Remove($k) }
+    $script:AsoHttpHandler = $m2Prev; $script:AsoPilot = $m2Pilot
+    foreach ($f in $m2Save.Keys) { if ($m2Save[$f]) { Set-Item "function:global:$f" $m2Save[$f] } else { Remove-Item "function:global:$f" -ErrorAction SilentlyContinue } }
+}
+# h) GUI wiring and the setting
+$m2Js = Get-Content -Raw (Join-Path $root 'src/Web/app.js')
+$m2Hh = ($m2Js -match 'function manyGate\(ids, types, verb\)') -and ([regex]::Matches($m2Js, 'manyGate\(manyIds, ').Count -eq 4) -and ([regex]::Matches($m2Js, 'manyRun\(g, ').Count -eq 5) -and ($m2Js -match "With more than one customer the preview runs first") -and ($m2Js -match '300000 \* Math\.max\(1, \(ids \|\| \[\]\)\.length\)') -and ([int](Get-AsoConfig).changes.partnerSignInMinutes -eq 60)
+Write-Host ("1.2.0: readiness before sign-in={0}; one partner sign-in (approved GDAP only, not saved)={1}; ready-only split + pilot guard={2}; ready-only delete lists what was not started={3}; stop after 3 failed customers={4}; sign-ins one at a time, GDAP shared={5}; partner sign-in ends by itself, end all, no token in the log={6}; GUI wiring + setting={7}" -f $m2A, $m2B, $m2C, $m2D, $m2E, $m2Fq, $m2Gx, $m2Hh)
+if (-not ($m2A -and $m2B -and $m2C -and $m2D -and $m2E -and $m2Fq -and $m2Gx -and $m2Hh)) { $fail++; Write-Host '1.2.0 check FAILED' }
+
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

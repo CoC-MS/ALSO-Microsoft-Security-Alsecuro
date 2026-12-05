@@ -1026,6 +1026,52 @@ function Write-AsoWriteStart {
     } catch { }
 }
 
+# ---------- one partner sign-in for changes in GDAP customers (ALSecuro write app) ----------
+# NOT verified against real tenants by the developer: built on the documented GDAP behaviour reads already use (a partner sign-in redeemed for the customer tenant).
+function Get-AsoPartnerWriteMinutes { $m = 60; try { $v = [int](Get-AsoConfig).changes.partnerSignInMinutes; if ($v -ge 5 -and $v -le 480) { $m = $v } } catch { }; $m }
+function Test-AsoPartnerWriteRoute($Tenant) {
+    # changes for this customer can go through the partner's one write sign-in: GDAP customer, the Settings switch is on, the write app is approved in the customer
+    try { [bool]($Tenant.Via -and [string]$Tenant.Source -eq 'GDAP' -and (Test-AsoGdapWriteApp) -and (Test-AsoGdapWriteApproved $Tenant)) } catch { $false }
+}
+function Disconnect-AsoPartnerWrite([string]$PartnerTenantId, [string]$Why = '') {
+    <# Ends the partner sign-in for changes and drops every customer token that was made from it. Customers' own write sign-ins are not touched. #>
+    $st = Get-AsoAuthState; $k = "GraphWritePartner|$($PartnerTenantId.ToLowerInvariant())"
+    if (-not $st.Sessions.ContainsKey($k)) { return }
+    $st.Sessions.Remove($k)
+    foreach ($tk in @($st.Tokens.Keys)) { $c = $st.Tokens[$tk]; if ($c -and $c.Partner -and [string]$c.Partner -eq $PartnerTenantId.ToLowerInvariant()) { $st.Tokens.Remove($tk) } }
+    Write-AsoLog "The partner sign-in for changes (GDAP customers, partner tenant $PartnerTenantId) has ended$(if ($Why) { ": $Why" })." 'INFO'
+}
+function Get-AsoPartnerWriteSession([string]$PartnerTenantId) {
+    <# The partner's sign-in for changes while it is alive, else $null. It lives in memory only and ends by itself when no change used it for Get-AsoPartnerWriteMinutes. #>
+    if (-not $PartnerTenantId) { return $null }
+    $s = (Get-AsoAuthState).Sessions["GraphWritePartner|$($PartnerTenantId.ToLowerInvariant())"]; if (-not $s) { return $null }
+    $mins = Get-AsoPartnerWriteMinutes
+    if ($s.LastUsed -and ((Get-Date) - [datetime]$s.LastUsed).TotalMinutes -gt $mins) { Disconnect-AsoPartnerWrite $PartnerTenantId "no change used it for $mins minutes"; return $null }
+    $s
+}
+function Connect-AsoPartnerWrite {
+    <# ONE sign-in to the ALSecuro write app in the partner tenant. It then allows changes in every GDAP customer where the write app is approved and the
+       signed-in account's GDAP roles allow the change (Microsoft enforces the roles). Never written to disk. #>
+    param([Parameter(Mandatory)][string]$PartnerTenantId, [string]$LoginHint = '')
+    $cid = Get-AsoEnforceAppId; if (-not $cid) { throw 'The ALSecuro write app is not registered on this PC (Settings > ALSecuro apps for GDAP customers).' }
+    $ptid = $PartnerTenantId.ToLowerInvariant()
+    Write-AsoLog "WRITE sign-in for GDAP customers: one sign-in to the ALSecuro write app in partner tenant $ptid" 'INFO'
+    $tok = Invoke-AsoBrowserSignIn -ClientId $cid -Scopes @('https://graph.microsoft.com/.default') -Authority $ptid -LoginHint $LoginHint -Prompt 'select_account' -StepTitle 'Permission to make changes approved' -StepText 'You can close this tab and go back to ALSecuro. This sign-in covers your GDAP customers where the ALSecuro write app is approved.'
+    $id = ConvertFrom-AsoJwt $tok.id_token
+    if ([string]$id.tid -and ([string]$id.tid).ToLowerInvariant() -ne $ptid) { throw "The sign-in was made in another tenant ($([string]$id.tid)) than the partner tenant. Sign in with your partner account." }
+    (Get-AsoAuthState).Sessions["GraphWritePartner|$ptid"] = @{ RefreshToken = $tok.refresh_token; ClientId = [string]$tok.client_id; Account = [string]$id.preferred_username; HomeTenantId = [string]$id.tid; PartnerWrite = $true; LastUsed = (Get-Date); Since = (Get-Date) }
+    Write-AsoLog "WRITE sign-in for GDAP customers as $($id.preferred_username) (partner tenant $ptid): kept in memory only, ends after $(Get-AsoPartnerWriteMinutes) minutes without a change" 'WARN'
+    [string]$id.preferred_username
+}
+function Disconnect-AsoWrite {
+    <# "End the sign-ins for changes": every write sign-in (customers' own, the partner one, Azure) and every token made from them. Read sign-ins stay. Returns how many ended. #>
+    $st = Get-AsoAuthState; $n = 0
+    foreach ($k in @($st.Sessions.Keys)) { if ([string]$k -match '^(GraphWrite|GraphWritePartner|ArmWrite)\|') { $st.Sessions.Remove($k); $n++ } }
+    foreach ($k in @($st.Tokens.Keys)) { if ([string]$k -match '^(GraphWrite|ArmWrite)\|') { $st.Tokens.Remove($k) } }
+    Write-AsoLog "Sign-ins for changes ended by the operator ($n)" 'INFO'
+    $n
+}
+
 function Connect-AsoTenantWrite {
     <# Separate sign-in with write scopes for ONE tenant (needed to apply a golden config or restore a backup). #>
     param([Parameter(Mandatory)][string]$TenantId, [string[]]$Scopes = @(), [string]$LoginHint = '')
@@ -1261,6 +1307,7 @@ function Test-AsoSignedIn {
     $s = Get-AsoAuthState
     $tid = ([string]$Tenant.TenantId).ToLowerInvariant()
     if ($s.Sessions.ContainsKey("$Client|$tid")) { return $true }
+    if ($Client -eq 'GraphWrite' -and (Test-AsoPartnerWriteRoute $Tenant) -and (Get-AsoPartnerWriteSession ([string]$Tenant.Via))) { return $true }   # GDAP: the partner's one sign-in for changes
     if ($Client -in 'Arm', 'ArmWrite' -and $Tenant.Via -and $s.Sessions.ContainsKey("$Client|$(([string]$Tenant.Via).ToLowerInvariant())")) { return $true }   # GDAP: one partner Azure sign-in reaches every customer (CSP / AOBO)
     if ($Client -eq 'Arm' -and (Get-AsoArmFallbackSession $Tenant)) { return $true }
     $false
@@ -1275,7 +1322,11 @@ function Get-AsoToken {
     $authority = $tid
     $cacheKey = "$client|$tid|$Resource$(if ($authority -ne $tid) { '|lh' })"
     $c = $state.Tokens[$cacheKey]
-    if ($c -and $c.Expires -gt (Get-Date)) { return $c.AccessToken }
+    if ($c -and $c.Expires -gt (Get-Date)) {
+        if (-not $c.Partner) { return $c.AccessToken }
+        # a token made from the partner sign-in for changes is only used while that sign-in is alive
+        $ps0 = Get-AsoPartnerWriteSession ([string]$c.Partner); if ($ps0) { $ps0.LastUsed = (Get-Date); return $c.AccessToken }
+    }
 
     $sess = $state.Sessions["$client|$tid"]
     $sessKey = "$client|$tid"
@@ -1284,6 +1335,9 @@ function Get-AsoToken {
         $state.Sessions.Remove($sessKey); $state.NeedsReauth.Remove($sessKey); $sess = $null; Save-AsoTokenCache
     }
     if (-not $sess -and $Tenant.Via -and $client -in 'Graph', 'Arm', 'ArmWrite') { $k2 = "$client|$(([string]$Tenant.Via).ToLowerInvariant())"; if ($state.Sessions[$k2]) { $sessKey = $k2; $sess = $state.Sessions[$k2] } }
+    # changes in a GDAP customer: the partner's ONE write sign-in (ALSecuro write app), when the customer has no write sign-in of its own
+    $pw = $false
+    if (-not $sess -and $client -eq 'GraphWrite' -and (Test-AsoPartnerWriteRoute $Tenant)) { $ps = Get-AsoPartnerWriteSession ([string]$Tenant.Via); if ($ps) { $sess = $ps; $sessKey = "GraphWritePartner|$(([string]$Tenant.Via).ToLowerInvariant())"; $pw = $true; $ps.LastUsed = (Get-Date) } }
     $fromGraph = $false
     if (-not $sess -and $client -eq 'Arm') { $gs = Get-AsoArmFallbackSession $Tenant; if ($gs) { $sess = @{ RefreshToken = $gs.RefreshToken; Account = $gs.Account; HomeTenantId = $gs.HomeTenantId; ClientId = [string]$gs.ClientId }; $fromGraph = $true } }
     $viaRoute = ($sessKey -ne "$client|$tid") -or ($fromGraph -and -not $state.Sessions.ContainsKey("Graph|$tid"))
@@ -1319,6 +1373,12 @@ function Get-AsoToken {
                 elseif ($detail -match 'invalid_grant|interaction_required|AADSTS(50076|50079|50173|700082)') { 'the sign-in has to be renewed (Re-authenticate).' }
                 else { "Microsoft refused the Defender for Endpoint sign-in ($(if ($detail.Length -gt 160) { $detail.Substring(0, 160) } else { $detail }))." }
                 throw "MdeNotAvailable: $why"
+            }
+            if ($pw) {
+                # the partner sign-in for changes: a refusal never marks the customer's READ sign-in, consent or 'blocked' state
+                if ($detail -match 'AADSTS(50173|700082|700084|70043)') { Disconnect-AsoPartnerWrite ([string]$Tenant.Via) 'Microsoft no longer accepts it'; throw "NotSignedIn: the partner sign-in for changes has expired. Sign in again for the GDAP customers." }
+                if ($detail -notmatch 'AADSTS|invalid_grant|interaction_required|consent_required|invalid_scope|unauthorized_client') { throw }
+                throw "WriteRefused: Microsoft refused the partner sign-in for changes in '$($Tenant.DisplayName)' ($(Get-AsoAadstsShort $detail)). Check that the ALSecuro write app is approved in this customer and that the GDAP relationship is active - or sign in with an admin of the customer for this one."
             }
             # only a real refusal by Microsoft is remembered (6 hours); a timeout or server error is tried again at the next read
             if ($fromGraph -and $detail -notmatch 'AADSTS|invalid_grant|interaction_required|consent_required|invalid_scope|unauthorized_client') { throw }
@@ -1360,7 +1420,7 @@ function Get-AsoToken {
             }
             throw
         }
-        if ($Resource -eq 'graphwrite' -and $sess.Scopes) {
+        if ($Resource -eq 'graphwrite' -and $sess.Scopes -and -not $pw) {
             # A renewed token must carry what was approved at "Enable changes". When it does not (Microsoft can take a moment after a new approval), ask again -
             # first for the permissions by name (Microsoft's own client only; ALSecuro's own write app has a fixed list), then once more as before. A token request, never a change.
             $lack = @(Get-AsoTokenLack $r.access_token $sess.Scopes)
@@ -1378,6 +1438,7 @@ function Get-AsoToken {
         }
         if ($r.refresh_token -and $r.refresh_token -ne $sess.RefreshToken) { $sess.RefreshToken = $r.refresh_token; if ($client -in 'Graph', 'Arm' -and -not $fromGraph) { Save-AsoTokenCache } }   # Microsoft rotates refresh tokens: the newest one is what is remembered
         if ($fromGraph -and $state.Sessions.ContainsKey("Graph|$tid")) { $state.Sessions["Arm|$tid"] = @{ RefreshToken = $(if ($r.refresh_token) { $r.refresh_token } else { $sess.RefreshToken }); Account = $sess.Account; HomeTenantId = $sess.HomeTenantId; ClientId = [string]$sess.ClientId }; Write-AsoLog "Azure read access for '$($Tenant.DisplayName)' taken from the customer sign-in (no extra Azure sign-in)" ; Save-AsoTokenCache }
+        if ($pw) { $state.Tokens[$cacheKey] = @{ AccessToken = $r.access_token; Expires = (Get-Date).AddSeconds([int]$r.expires_in - 120); Partner = ([string]$Tenant.Via).ToLowerInvariant() }; return $r.access_token }
         if (-not $fromGraph) { $sess.LastRenewed = (Get-Date).ToUniversalTime().ToString('o') }; $state.NeedsReauth.Remove($sessKey); $state.NeedsConsent.Remove($tid); (Get-AsoBlocked).Remove($tid)
         $state.Tokens[$cacheKey] = @{ AccessToken = $r.access_token; Expires = (Get-Date).AddSeconds([int]$r.expires_in - 120) }
         $r.access_token

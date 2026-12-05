@@ -104,6 +104,9 @@
   "server": {
     "idleShutdownMinutes": 480
   },
+  "changes": {
+    "partnerSignInMinutes": 60
+  },
   "autoSync": {
     "enabled": true,
     "checkOnStart": true,

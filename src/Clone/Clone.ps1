@@ -1101,6 +1101,16 @@ function Write-AsoChangeLog {
         Write-AsoLog "$Verb $($Tenant.DisplayName): $([string]$Row.Type) '$([string]$Row.Name)' - ${oc}$(if ($det) { ": $det" })" $lvl
     } catch { }
 }
+function New-AsoRunHalt {
+    # per job: stops a run over many customers when 3 customers in a row fail completely (something is wrong with the change itself, not with one customer)
+    @{ Row = @(); Halt = $false }
+}
+function Step-AsoRunHalt($Halt, [string]$TenantId, $Rows) {
+    $o = @($Rows | Where-Object { $_ -and $_.PSObject.Properties['Outcome'] -and $_.Outcome -ne 'Skipped' }); if (-not $o.Count) { return }
+    if (@($o | Where-Object { $_.Outcome -ne 'Failed' }).Count) { $Halt.Row = @(); return }
+    if ($TenantId -notin $Halt.Row) { $Halt.Row = @($Halt.Row) + $TenantId }
+    if (@($Halt.Row).Count -ge 3 -and -not $Halt.Halt) { $Halt.Halt = $true; Write-AsoLog 'The run was stopped: 3 customers in a row failed completely. The remaining customers were not started.' 'WARN' }
+}
 function Write-AsoWriteDenied {
     <# Microsoft answered 403 to a change: one activity-log line with what the sign-in that was used really carries (permission NAMES and admin role names / ids from the token claims - never the token).
        Shows at once whether the permission was in use and whether the account's admin role was active in that sign-in. At most once a minute per customer. #>
