@@ -2872,4 +2872,34 @@ $b1F = ($b1Js -match 'function baselineCard\(\)') -and ($b1Js -match "m\.appendC
 Write-Host ("1.3.1: baseline items={0}; new since last check + accepted={1}; unreadable keeps last result={2}; job reads only, notice={3}; schedule rules={4}; GUI + read-only source={5}" -f $b1A, $b1B, $b1C, $b1Dd, $b1Ee, $b1F)
 if (-not ($b1A -and $b1B -and $b1C -and $b1Dd -and $b1Ee -and $b1F)) { $fail++; Write-Host '1.3.1 check FAILED' }
 
+# ---- 1.3.2: change report (HTML + CSV from the restore points on this PC, nothing read from Microsoft), playbook in Documentation ----
+$c2Save = @{}; foreach ($f in 'Write-AsoLog', 'Api-History') { $c2Save[$f] = (Get-Item "function:$f" -ErrorAction SilentlyContinue).ScriptBlock }
+function global:Write-AsoLog { param([string]$Message, [string]$Level = 'INFO') }
+$c2Dir = Join-Path (Get-AsoSubDir 'reports') 'changes'; $c2Tmp = Join-Path (Get-AsoDataDir) 'c2-test'; New-Item -ItemType Directory -Path $c2Tmp -Force | Out-Null; $c2Hist = $script:HistIndex
+try {
+    $c2F1 = Join-Path $c2Tmp 'restorepoint-1.json'; $c2F2 = Join-Path $c2Tmp 'restorepoint-2.json'; $c2F3 = Join-Path $c2Tmp 'other.json'
+    Save-AsoJson -Path $c2F1 -Depth 6 -Object ([ordered]@{ schema = 'alsecuro.restore-point/1'; tenantId = 't1'; tenantName = 'C2 <One>'; createdUtc = '2026-12-01T10:00:00Z'; snapshot = 'ALSO Conditional Access BP'; created = @([ordered]@{ type = 'ConditionalAccessPolicy'; name = '=HYPERLINK("x")' }, [ordered]@{ type = 'Indicator'; name = 'Batch'; ids = @('a', 'b', 'c') }); updated = @([ordered]@{ type = 'Setting'; name = 'Guest <b>invite</b>'; undoneUtc = '2026-12-02T08:00:00Z' }); deleted = @() })
+    Save-AsoJson -Path $c2F2 -Depth 6 -Object ([ordered]@{ schema = 'alsecuro.restore-point/1'; tenantId = 't2'; tenantName = 'C2 Two'; createdUtc = '2026-12-01T10:05:00Z'; snapshot = ''; created = @(); updated = @(); deleted = @([ordered]@{ type = 'Group'; name = 'Old group' }) })
+    Save-AsoJson -Path $c2F3 -Depth 4 -Object ([ordered]@{ schema = 'something-else'; created = @([ordered]@{ type = 'x'; name = 'y' }) })
+    $c2En = @([pscustomobject]@{ Tenant = [pscustomobject]@{ DisplayName = 'C2 <One>' }; File = $c2F1 }, [pscustomobject]@{ Tenant = $null; File = $c2F2 }, [pscustomobject]@{ Tenant = $null; File = $c2F3 }, [pscustomobject]@{ Tenant = $null; File = (Join-Path $c2Tmp 'missing.json') })
+    $c2Rows = [object[]](Get-AsoChangeReportRows $c2En)
+    $c2A = ($c2Rows.Count -eq 4) -and (@($c2Rows | Where-Object { $_.Item -eq 'Batch (3 items)' }).Count -eq 1) -and (@($c2Rows | Where-Object { $_.Action -eq 'Changed' -and $_.Undone })).Count -eq 1 -and (@($c2Rows | Where-Object { $_.Customer -eq 'C2 Two' -and $_.Action -eq 'Deleted' -and $_.Run -eq 'Deployment' }).Count -eq 1)
+    $c2R = New-AsoChangeReport -Entries $c2En; $c2Html = Get-Content -Raw (Join-Path $c2Dir $c2R.Html); $c2Csv = Get-Content -Raw (Join-Path $c2Dir $c2R.Csv)
+    $c2B = ($c2R.Items -eq 4) -and ($c2R.Customers -eq 2) -and ($c2Html -match 'C2 &lt;One&gt;') -and ($c2Html -notmatch '<b>invite</b>') -and ($c2Html -match 'Guest &lt;b&gt;invite&lt;/b&gt;') -and ($c2Html -notmatch '<script') -and ($c2Csv -match "'=HYPERLINK") -and ($c2Csv -match '"Customer","When","Run","Action","Type","Item","Undone"')
+    $c2Empty = ''; try { [void](New-AsoChangeReport -Entries @([pscustomobject]@{ Tenant = $null; File = $c2F3 })) } catch { $c2Empty = [string]$_.Exception.Message }
+    # route: only ids from the history list are used; unknown or malformed ids give no file
+    $c2Id = 'a' * 40; $script:HistIndex = @{ $c2Id = @{ Tenant = [pscustomobject]@{ DisplayName = 'C2 <One>' }; File = $c2F1 } }; function global:Api-History { @{ ok = $true; rows = @() } }
+    $c2Ok = Invoke-AsoApi -Method 'POST' -Path 'changereport' -Body ([pscustomobject]@{ ids = @($c2Id) }) -Query @{}
+    $c2Bad = Invoke-AsoApi -Method 'POST' -Path 'changereport' -Body ([pscustomobject]@{ ids = @('../../etc/passwd', ('b' * 40)) }) -Query @{}; $c2None = Invoke-AsoApi -Method 'POST' -Path 'changereport' -Body ([pscustomobject]@{ ids = @('nope') }) -Query @{}
+    $c2List = Invoke-AsoApi -Method 'GET' -Path 'changereports' -Body $null -Query @{}
+    $c2C = ($c2Empty -match 'no changes') -and ($c2Ok.ok -eq $true) -and ($c2Ok.url -match '^/reports/changes/change-report-\d{8}-\d{6}\.html$') -and ($c2Ok.csv -match '\.csv$') -and ($c2Bad.ok -eq $false) -and ($c2Bad.error -match 'no longer in the history') -and ($c2None.ok -eq $false) -and (@($c2List.rows).Count -ge 1)
+} finally {
+    Remove-Item -LiteralPath $c2Tmp -Recurse -Force -ErrorAction SilentlyContinue; Get-ChildItem $c2Dir -Filter 'change-report-*' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue; $script:HistIndex = $c2Hist
+    foreach ($f in $c2Save.Keys) { if ($c2Save[$f]) { Set-Item "function:global:$f" $c2Save[$f] } else { Remove-Item "function:global:$f" -ErrorAction SilentlyContinue } }
+}
+$c2Js = Get-Content -Raw (Join-Path $root 'src/Web/app.js'); $c2Src = Get-Content -Raw (Join-Path $root 'src/Reports/ChangeReport.ps1')
+$c2D = ($c2Js -match "act\('changereport', \{ ids: ids \}\)") -and ($c2Js -match 'Playbook: roll out the baseline to all customers') -and ($c2Js -match 'A customer is not ready - what to do') -and ($c2Src -notmatch 'Invoke-AsoGraph|Get-AsoToken|Invoke-RestMethod|Invoke-WebRequest')
+Write-Host ("1.3.2: change report rows={0}; HTML encoded + CSV safe={1}; route takes history ids only={2}; GUI + local only={3}" -f $c2A, $c2B, $c2C, $c2D)
+if (-not ($c2A -and $c2B -and $c2C -and $c2D)) { $fail++; Write-Host '1.3.2 check FAILED' }
+
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

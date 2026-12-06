@@ -731,6 +731,18 @@ function Invoke-AsoApi {
         'GET applylog' { $src = $script:LastApply; $jid = [string]$Query['job']; if ($jid -and $script:ApplyById.Contains($jid)) { $src = $script:ApplyById[$jid] }; return @{ ok = $true; rows = @($src | ForEach-Object { [pscustomobject]@{ tenant = $_.Tenant; type = $_.Type; name = $_.Name; outcome = $_.Outcome; detail = $_.Detail; n = $(if ($_.PSObject.Properties['N']) { $_.N } else { $null }); portal = $(if ($_.Outcome -in 'Created', 'Updated') { Get-AsoPortalUrl $_.TenantId $_.Type $_.Id } else { '' }) } }) } }
         'POST docs/build' { return Api-DocsBuild $Body }
         'GET docs' { return Api-DocsList }
+        'POST changereport' {
+            $ids = @(@($Body.ids) | ForEach-Object { [string]$_ } | Where-Object { $_ -match '^[0-9a-f]{40}$' }); if (-not $ids.Count) { return New-AsoErr 'Tick at least one run.' }
+            if (@($ids | Where-Object { -not $script:HistIndex.ContainsKey($_) }).Count) { [void](Api-History) }   # ids come from the history list; refresh the index when the app was restarted since
+            $en = @($ids | Where-Object { $script:HistIndex.ContainsKey($_) } | ForEach-Object { $h = $script:HistIndex[$_]; [pscustomobject]@{ Tenant = $h.Tenant; File = $h.File } }); if (-not $en.Count) { return New-AsoErr 'These runs are no longer in the history.' }
+            try { $r = New-AsoChangeReport -Entries $en } catch { return New-AsoErr ([string]$_.Exception.Message) }
+            Write-AsoLog "Change report created: $($r.Html) ($($r.Customers) customer(s), $($r.Items) item(s))."
+            return @{ ok = $true; url = "/reports/changes/$($r.Html)"; csv = "/reports/changes/$($r.Csv)"; message = "Change report created: $($r.Customers) customer(s), $($r.Items) item(s)." }
+        }
+        'GET changereports' {
+            $dir = Join-Path (Get-AsoSubDir 'reports') 'changes'
+            return @{ ok = $true; rows = @(Get-ChildItem $dir -File -Filter 'change-report-*.html' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 200 | ForEach-Object { [pscustomobject]@{ name = $_.Name; created = $_.LastWriteTime.ToString('yyyy-MM-dd HH:mm'); sizeKB = [int][math]::Ceiling($_.Length / 1KB); url = "/reports/changes/$($_.Name)"; csv = "/reports/changes/$($_.BaseName).csv" } }) }
+        }
         'GET apps' { return @{ ok = $true; status = (Get-AsoAppStatus) } }
         'POST apps/register' {
             if (-not $Body.confirmed) { return New-AsoNeedConfirm 'Register the two ALSecuro apps in YOUR Microsoft Entra tenant? A browser window asks you to sign in with an Application Administrator or Global Administrator of your own tenant. Only sign-ins of earlier ALSecuro apps are cleared; GDAP customers then approve the ALSecuro app automatically through Partner Center (read permissions).' }
