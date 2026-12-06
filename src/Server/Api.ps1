@@ -22,7 +22,7 @@ function Initialize-AsoApp {
     $script:AlertsTick = (Get-Date).AddMinutes(-9999); $script:AssessTick = (Get-Date).AddMinutes(-9999)
     $script:BaselineTick = Get-Date; $script:BaselineNotice = @{ seq = 0; text = '' }; $script:BackupTick = (Get-Date).AddMinutes(10); $script:BackupNotice = @{ seq = 0; text = '' }   # the first scheduled baseline check comes 15 minutes after the start, never during it
     $script:SyncTick = (Get-Date).AddMinutes(-9999)
-    $script:FixRuleTick = Get-Date; $script:LastChangeRequest = $null
+    $script:FixRuleTick = Get-Date; $script:LastChangeRequest = $null; $script:TeamTick = (Get-Date).AddMinutes(-13); $script:TeamLast = $null; $script:ProtectUnlock = @{}   # the team file is first written 2 minutes after the start
     $script:ChangeLogWatchTick = (Get-Date).AddHours(-24).AddMinutes(5); $script:NotifyReauthSeen = 0   # the change log is checked 5 minutes after the start, then once a day
     if ((Get-AsoConfig).autoSync.checkOnStart -ne $false) { [void](Start-AsoSyncJob $false) }
 }
@@ -303,6 +303,78 @@ function Api-BackgroundSet($Body) {
     @{ ok = $true; message = $(if ($Body.enabled) { 'ALSecuro now starts with Windows, without a window, and keeps running. Open it any time with Start.cmd.' } else { 'ALSecuro no longer starts with Windows.' }); background = (Get-AsoBackgroundView) }
 }
 
+# ---------- protected customers (a soft guard on this PC) ----------
+# A protected customer cannot be changed until its name has been typed; that opens it for 15 minutes on this PC. It guards against the wrong tick in a long list.
+# It is not an access control: what a technician may do is decided by the GDAP roles in Partner Center.
+function Get-AsoProtectedIds { @(@(Get-AsoLocalSetting 'protectedCustomers' @()) | ForEach-Object { ([string]$_).ToLowerInvariant() } | Where-Object { $_ -match '^[0-9a-f\-]{36}$' } | Select-Object -Unique) }
+function Test-AsoProtected($Tenant) { [bool]($Tenant -and ([string]$Tenant.TenantId).ToLowerInvariant() -in (Get-AsoProtectedIds)) }
+function Test-AsoProtectedGuard($Tenants) {
+    <# $null when every customer may be changed now, else the refusal that names the first protected customer that is not unlocked. #>
+    $ids = @(Get-AsoProtectedIds); if (-not $ids.Count) { return $null }
+    foreach ($t in @($Tenants | Where-Object { $_ })) {
+        $tid = ([string]$t.TenantId).ToLowerInvariant(); if ($tid -notin $ids) { continue }
+        $u = $script:ProtectUnlock[$tid]; if ($u -and ((Get-Date) - [datetime]$u).TotalMinutes -lt 15) { continue }
+        return @{ ok = $false; needsUnlock = $true; tenantId = [string]$t.TenantId; name = [string]$t.DisplayName; error = "'$($t.DisplayName)' is a protected customer. Type its name to allow changes for 15 minutes (Security info > Team and protected customers > Unlock). Nothing was changed." }
+    }
+    $null
+}
+function Api-ProtectSet($Body) {
+    $c = Get-AsoCustomer ([string]$Body.tenantId); if (-not $c) { return New-AsoErr 'Unknown customer.' }
+    $tid = ([string]$c.TenantId).ToLowerInvariant(); $ids = @(Get-AsoProtectedIds)
+    if ([bool]$Body.on) { if ($tid -notin $ids) { Set-AsoLocalSetting 'protectedCustomers' @($ids + $tid); Write-AsoLog "Protected customer: '$($c.DisplayName)' is now protected (its name must be typed before a change)" }; return @{ ok = $true; message = "'$($c.DisplayName)' is protected: its name must be typed before a change." } }
+    if ($tid -notin $ids) { return @{ ok = $true; message = 'This customer was not protected.' } }
+    if (([string]$Body.typed).Trim() -cne ([string]$c.DisplayName).Trim()) { return New-AsoErr 'The name does not match exactly. The customer stays protected.' }
+    Set-AsoLocalSetting 'protectedCustomers' @($ids | Where-Object { $_ -ne $tid }); $script:ProtectUnlock.Remove($tid); Write-AsoLog "Protected customer: protection removed from '$($c.DisplayName)'"
+    @{ ok = $true; message = "'$($c.DisplayName)' is no longer protected." }
+}
+function Api-ProtectUnlock($Body) {
+    $c = Get-AsoCustomer ([string]$Body.tenantId); if (-not $c -or -not (Test-AsoProtected $c)) { return New-AsoErr 'This customer is not protected.' }
+    if (([string]$Body.typed).Trim() -cne ([string]$c.DisplayName).Trim()) { return New-AsoErr 'The name does not match exactly. Nothing was unlocked.' }
+    $script:ProtectUnlock[([string]$c.TenantId).ToLowerInvariant()] = Get-Date; Write-AsoLog "Protected customer: '$($c.DisplayName)' unlocked for changes for 15 minutes"
+    @{ ok = $true; message = "'$($c.DisplayName)' can be changed for 15 minutes." }
+}
+
+# ---------- team folder ----------
+function Get-AsoTeamPublishDoc {
+    <# What this PC shares: status numbers and its change log. Read from local files only. #>
+    $base = foreach ($c in @(Get-AsoCustomers)) { $d = Get-AsoBaselineCheck $c; if (-not $d) { continue }
+        [pscustomobject]@{ tenantId = [string]$c.TenantId; name = [string]$c.DisplayName; checkedUtc = (ConvertTo-AsoIsoUtc $d.checkedUtc); open = $(if ($d.counts) { [int]$d.counts.missing + [int]$d.counts.different } else { 0 }); new = $(if ($d.counts) { [int]$d.counts.new } else { 0 }); accepted = $(if ($d.counts) { [int]$d.counts.accepted } else { 0 }); notRead = [bool][string]$d.error } }
+    $bk = @((Api-BackupStatus).rows | Where-Object { $_.last -or $_.error } | ForEach-Object { [pscustomobject]@{ tenantId = $_.tenantId; name = $_.name; last = $_.last; kind = $_.kind; failed = [bool]$_.error; outside = $_.outside } })
+    $q = @((Api-BaselineQueue).rows | ForEach-Object { [pscustomobject]@{ tenantId = $_.tenantId; name = $_.name; policies = $_.policies; settings = $_.settings; azure = $_.azure; purview = $_.purview } })
+    $prot = @(Get-AsoProtectedIds | ForEach-Object { $c = Get-AsoCustomer $_; if ($c) { [string]$c.DisplayName } })
+    New-AsoTeamDoc -Version (Get-AsoLocalVersion) -Baseline @($base) -Backups $bk -Queue $q -ChangeLines ([string[]](Read-AsoChangeLogLines)) -ChangeHead (Read-AsoJson (Get-AsoChangeLogHeadFile)) -Protected $prot
+}
+function Start-AsoTeamPublish {
+    <# Writes this PC's file into the team folder (in a quiet job: a slow share never holds up the window). $false when no folder is set. #>
+    $folder = Get-AsoTeamFolder; if (-not $folder) { return $false }
+    if (Test-AsoJobRunning 'Team folder') { return $true }
+    $doc = Get-AsoTeamPublishDoc
+    [void](Add-AsoWebJob -Quiet -Immediate -Name 'Team folder' -Arguments @{ Folder = $folder; Id = (Get-AsoTeamId); Doc = $doc } -Script {
+            try { [void](Write-AsoTeamFile -Folder $AsoArgs.Folder -Id $AsoArgs.Id -Doc $AsoArgs.Doc); [pscustomobject]@{ TeamPublish = $true; ok = $true; error = '' } }
+            catch { [pscustomobject]@{ TeamPublish = $true; ok = $false; error = [string]$_.Exception.Message } }
+        } -OnDone { param($s) $x = @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['TeamPublish'] })[0]; $ok = [bool]($x -and $x.ok); $err = if ($x) { [string]$x.error } else { [string]$s.Error }
+            if (-not $ok -and (-not $script:TeamLast -or $script:TeamLast.ok)) { Write-AsoLog "Team folder: this PC's status could not be written - $err" 'WARN' }   # once, not every 15 minutes
+            $script:TeamLast = @{ utc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); ok = $ok; error = $err }; '' })
+    $true
+}
+function Get-AsoTeamView {
+    $prot = @(Get-AsoProtectedIds | ForEach-Object { $c = Get-AsoCustomer $_; if ($c) { $u = $script:ProtectUnlock[$_]; [pscustomobject]@{ tenantId = [string]$c.TenantId; name = [string]$c.DisplayName; unlocked = [bool]($u -and ((Get-Date) - [datetime]$u).TotalMinutes -lt 15) } } })
+    [pscustomobject]@{ folder = (Get-AsoTeamFolder); id = (Get-AsoTeamId); last = $script:TeamLast; protected = $prot }
+}
+function Api-TeamSet($Body) {
+    $f = ([string]$Body.folder).Trim()
+    if (-not $f) { Set-AsoLocalSetting 'teamFolder' ''; $script:TeamLast = $null; Write-AsoLog 'Team folder: switched off (the file this PC wrote stays in the folder until you delete it)'; return @{ ok = $true; message = 'The team folder is off. This PC no longer writes its status there.'; team = (Get-AsoTeamView) } }
+    $why = Test-AsoTeamFolder $f; if ($why) { return New-AsoErr $why }
+    Set-AsoLocalSetting 'teamFolder' ([IO.Path]::GetFullPath($f).TrimEnd('\', '/')); $script:TeamLast = $null; $script:TeamTick = Get-Date
+    Write-AsoLog 'Team folder: set (this PC writes its status and change log there every 15 minutes)'; [void](Start-AsoTeamPublish)
+    @{ ok = $true; message = 'Team folder set. This PC writes its status there now and then every 15 minutes.'; team = (Get-AsoTeamView) }
+}
+function Api-TeamPublish { if (-not (Start-AsoTeamPublish)) { return New-AsoErr 'Set a team folder first.' }; $script:TeamTick = Get-Date; @{ ok = $true; message = 'This PC''s status is being written to the team folder.' } }
+function Api-TeamRead {
+    $folder = Get-AsoTeamFolder; if (-not $folder) { return New-AsoErr 'Set a team folder first.' }
+    Start-AsoAsync 'Team view' { foreach ($x in @(Read-AsoTeamFolder -Folder $AsoArgs.Folder)) { $x } } @{ Folder = $folder }
+}
+
 # ---------- approved fix rule ----------
 function Get-AsoFixRuleView {
     $r = Get-AsoFixRule; $g = @(Get-AsoManualGroups | ForEach-Object { [pscustomobject]@{ id = [string]$_.id; name = [string]$_.name; members = @($_.members).Count } })
@@ -352,7 +424,7 @@ function Invoke-AsoFixRuleSchedule($Now) {
     if (-not $work.Count) { return }
     $pilot = -not $rule.pilotUtc; $go = @(); $dirty = $false
     foreach ($w in @($work | Select-Object -First $(if ($pilot) { 1 } else { 10 }))) {
-        $t = $live[([string]$w.tenantId).ToLowerInvariant()]; if (Test-AsoTenantBlocked $t) { continue }
+        $t = $live[([string]$w.tenantId).ToLowerInvariant()]; if ((Test-AsoTenantBlocked $t) -or (Test-AsoProtected $t)) { continue }   # a protected customer is never changed by the rule, unlocked or not
         # the same check a manual deployment makes. Not ready (the sign-in does not carry the permission): left alone until the next baseline check - never a prompt, never a retry loop
         if ($t.Source -ne 'Demo' -and (New-AsoNeedWrite @($t) @($w.types) -SessionOnly)) { $rule.attempted[([string]$w.tenantId).ToLowerInvariant()] = [string]$w.checkedUtc; $dirty = $true; continue }
         $go += @{ Tenant = $t; Work = $w }
@@ -558,6 +630,7 @@ function Invoke-AsoScheduler {
     }
     try { Invoke-AsoBaselineSchedule $now } catch { Write-AsoLog "Baseline check schedule: $($_.Exception.Message)" 'WARN' }
     try { Invoke-AsoBackupSchedule $now } catch { Write-AsoLog "Backup schedule: $($_.Exception.Message)" 'WARN' }
+    try { if (($now - $script:TeamTick).TotalMinutes -ge 15) { $script:TeamTick = $now; [void](Start-AsoTeamPublish) } } catch { Write-AsoLog "Team folder: $($_.Exception.Message)" 'WARN' }
     try { Invoke-AsoFixRuleSchedule $now } catch { Write-AsoLog "Approved fix rule: $($_.Exception.Message)" 'WARN' }
     try { Invoke-AsoChangeLogWatch $now; Clear-AsoWindowsNotifications } catch { Write-AsoLog "Change log check: $($_.Exception.Message)" 'WARN' }
     # 3) Assessments: refresh tenants whose last assessment is older than N hours (default 6), one tenant batch at a time, never while you are working.
@@ -658,6 +731,7 @@ function Get-AsoTenantsFromBody($Body, [switch]$AllIfEmpty) {
 }
 function Test-AsoNeedSignIn($Tenants) { @($Tenants | Where-Object { $_.Source -ne 'Demo' -and -not (Test-AsoSignedIn -Tenant $_) } | ForEach-Object { $_.DisplayName }) }
 function New-AsoNeedWrite($Tenants, [string[]]$Types = @(), [switch]$SessionOnly) {
+    $pg = Test-AsoProtectedGuard $Tenants; if ($pg) { return $pg }
     $sc = @(Get-AsoWriteScopesFor $Types)
     $n = @($Tenants | Where-Object { $_.Source -ne 'Demo' -and ((-not (Test-AsoSignedIn -Tenant $_ -Client GraphWrite)) -or (-not $SessionOnly -and @(Get-AsoMissingScopes -Tenant $_ -Needed $sc -Resource graphwrite).Count)) })
     if ($n.Count) { $miss = @($n | ForEach-Object { Get-AsoMissingScopes -Tenant $_ -Needed $sc -Resource graphwrite } | Select-Object -Unique); @{ ok = $false; needsWrite = $true; tenantIds = @($n | ForEach-Object { $_.TenantId }); names = @($n | ForEach-Object { $_.DisplayName }); scopes = $sc; missing = $miss; error = "Sign in again to allow changes for: $(($n | ForEach-Object { $_.DisplayName }) -join ', ')" } }
@@ -813,6 +887,7 @@ function Set-AsoPilotDone([string]$Kind, $Rows) {
 }
 function New-AsoNeedWriteFor($Tenants, [string[]]$Types = @(), [switch]$SessionOnly) {
     # Graph types need the write sign-in; Exchange / Defender for Office 365 and Purview types the Exchange (Purview) sign-in; Defender for Endpoint types the Defender API - never Graph write scopes for those
+    $pg = Test-AsoProtectedGuard $Tenants; if ($pg) { return $pg }
     $all = @($Types | Where-Object { $_ }); $g = @($all | Where-Object { $_ -notmatch '^(Exo|Mde|Pv)' })
     if ($g.Count -or -not $all.Count) { $nw = New-AsoNeedWrite $Tenants $g -SessionOnly:$SessionOnly; if ($nw) { return $nw } }
     if (@($all | Where-Object { $_ -match '^(Exo|Pv)' }).Count) { $np = New-AsoNeedPurviewSignIn $Tenants; if ($np) { $np.error = "Sign in to Exchange Online / Purview for: $(($np.tenantIds | ForEach-Object { (Get-AsoCustomer $_).DisplayName }) -join ', ')"; return $np } }
@@ -997,6 +1072,12 @@ function Invoke-AsoApi {
         'GET diagnostics/api' { return @{ ok = $true; metrics = (Get-AsoApiMetrics) } }   # read-only: counters kept in memory since the app started
         'GET settings' { return @{ ok = $true; apps = (Get-AsoAppStatus); gdapApps = (Get-AsoGdapAppsView); dataDir = (Get-AsoDataDir); version = (Get-AsoLocalVersion); pwsh = $PSVersionTable.PSVersion.ToString(); config = (Get-AsoConfig).thresholds; notify = (Get-AsoNotifyView); background = (Get-AsoBackgroundView); fixRule = (Get-AsoFixRuleView) } }
         'POST notify/set' { return Api-NotifySet $Body }
+        'GET team' { return @{ ok = $true; team = (Get-AsoTeamView) } }
+        'POST team/set' { return Api-TeamSet $Body }
+        'POST team/publish' { return Api-TeamPublish }
+        'POST team/view' { return Api-TeamRead }
+        'POST protect/set' { return Api-ProtectSet $Body }
+        'POST protect/unlock' { return Api-ProtectUnlock $Body }
         'GET fixrule' { return @{ ok = $true; rule = (Get-AsoFixRuleView) } }
         'POST fixrule/set' { return Api-FixRuleSet $Body }
         'POST fixrule/resume' { return Api-FixRuleResume }
@@ -2798,6 +2879,7 @@ function Api-Azure($Body) {
     $t = @(Get-AsoTenantsFromBody $Body); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
     $what = [string]$Body.what; $whatIf = [bool]$Body.whatIf
     $subs = @(([string]$Body.subs -split '[,;\s]+') | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' })
+    if ($what -in 'Remediate', 'Rollback' -and -not $whatIf) { $pg = Test-AsoProtectedGuard $t; if ($pg) { return $pg } }
     if ($what -eq 'Rollback' -and -not $whatIf -and -not (Test-AsoConfirmed $Body 'UNDO')) { return New-AsoNeedConfirm -Typed 'UNDO' "Roll back the last Azure remediation of: $(($t | ForEach-Object { $_.DisplayName }) -join ', ')? The resources are put back to their saved values (changes since then are overwritten)." }
     $ctlSel = @($Body.controls | Where-Object { $_ -match '^[A-Z]{2,4}-\d{2}$' }); $risky = @()
     if ($what -eq 'Remediate') {
@@ -3198,6 +3280,7 @@ function Api-TenantInventory($Body) {
 function Api-TenantDelete($Body) {
     $rows = @(Get-AsoRowsByIds $Body.rowIds | Where-Object { $_.State -eq 'Present' }); if (-not $rows.Count) { return New-AsoErr 'Select items to delete first.' }
     $dry = [bool]$Body.dry; $tenants = @($rows | Group-Object TenantId | ForEach-Object { Get-AsoCustomer $_.Name })
+    if (-not $dry) { $pg = Test-AsoProtectedGuard $tenants; if ($pg) { return $pg } }
     $nUsers = @($rows | Where-Object { $_.Type -in 'User', 'Group' }).Count; $bgRx = '^(ALSO-CA-BreakGlass|' + [regex]::Escape((Get-AsoBgPrefix)) + ')'; $nBg = @($rows | Where-Object { [string]$_.Name -match $bgRx }).Count
     $notRun = @()
     if (-not $dry -and $Body.readyOnly) {
@@ -3485,6 +3568,7 @@ function Get-AsoPurviewLicence($Tenant) {
 function Api-PurviewRun($Body) {
     $t = @(Get-AsoPurviewTenants $Body); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
     $np = New-AsoNeedPurviewSignIn $t; if ($np) { return $np }
+    if (-not [bool]$Body.whatIf) { $pg = Test-AsoProtectedGuard $t; if ($pg) { return $pg } }
     if (-not [bool]$Body.whatIf -and -not $Body.confirmed) { return New-AsoNeedConfirm "Deploy the Purview baseline to $(($t | ForEach-Object { $_.DisplayName }) -join ', ')? Objects that already exist are left alone. Start with the preview if you have not run it yet." }
     $opt = @{}; $ob = $Body.options; if ($ob -is [System.Collections.IDictionary]) { foreach ($k in @($ob.Keys)) { if ($ob[$k] -eq $true) { $opt[[string]$k] = $true } } } elseif ($ob) { foreach ($p in $ob.PSObject.Properties) { if ($p.Value -eq $true) { $opt[$p.Name] = $true } } }
     $what = [bool]$Body.whatIf; $reports = @(); $queued = 0; $notes = @()
@@ -3580,6 +3664,7 @@ function Api-PurviewRows($Query) {
 function Api-PurviewRemove($Body) {
     $sel = @($Body.rowIds | ForEach-Object { $script:PurviewIndex[[string]$_] } | Where-Object { $_ -and -not $_.readonly }); if (-not $sel.Count) { return New-AsoErr 'Select Purview items first.' }
     $what = [bool]$Body.whatIf
+    if (-not $what) { $pg = Test-AsoProtectedGuard @($sel | ForEach-Object { [string]$_.tenantId } | Select-Object -Unique | ForEach-Object { Get-AsoCustomer $_ }); if ($pg) { return $pg } }
     $word = if ($Body.undo) { 'UNDO' } else { 'DELETE' }
     if (-not $what -and -not (Test-AsoConfirmed $Body $word)) { return New-AsoNeedConfirm -Typed $word "Remove $($sel.Count) Purview object(s) (DLP policies, label policies, labels, retention policies) from the customer tenant? A JSON copy is saved, but Undo cannot recreate Purview objects. Labels that are still in use cannot be removed." }
     $groups = @($sel | Group-Object { $_.tenantId })

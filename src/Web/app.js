@@ -391,9 +391,64 @@ function act(path, body) {
       if (body._wr > 1) { delete body._wr; toast('Microsoft did not grant the permission' + (r.missing && r.missing.length ? 's ' + r.missing.join(', ') : '') + '. An admin of the customer has to approve it (Global Administrator or the matching admin role). Nothing was changed.', true); return null; }
       return ensureWrite(r.tenantIds, r.scopes).then(function (ok) { if (!ok) { delete body._wr; toast(writeFailText(), true); return null; } return act(path, body); });
     }
+    if (r && r.needsUnlock) { return unlockCustomer(r.tenantId, r.name).then(function (ok) { return ok ? act(path, body) : null; }); }
     if (r && r.needsConfirm) { var ask = r.typed ? typedConfirm(r.typed, 'Please confirm', r.message).then(function (v) { if (v) { body.typed = v; } return !!v; }) : modal('Please confirm', r.message); return ask.then(function (ok) { if (!ok) { return null; } body.confirmed = true; body._cf = (body._cf || 0) + 1; if (body._cf > 3) { return null; } return act(path, body); }); }
     return handle(r);
   });
+}
+// a protected customer: its name has to be typed, which opens it for changes for 15 minutes on this PC
+function unlockCustomer(tenantId, name) {
+  return modal('Protected customer', '"' + name + '" is a protected customer. Type its name exactly to allow changes for 15 minutes.', { ok: 'Unlock', input: true, value: '' }).then(function (v) {
+    if (v === null || v === undefined || v === false) { return false; }
+    return api('POST', 'protect/unlock', { tenantId: tenantId, typed: String(v) }).then(function (x) { handle(x); return !!(x && x.ok !== false); });
+  });
+}
+function teamCard() {
+  // team folder (status of every PC in one view) and protected customers
+  var box = card([el('h2', { text: 'Team and protected customers' }), el('p', { class: 'muted', text: 'Loading...' })]); var shown = null;
+  function load() {
+    return api('GET', 'team').then(function (r) {
+      var t = (r && r.team) || {}; box.textContent = ''; box.appendChild(el('h2', { text: 'Team and protected customers' }));
+      box.appendChild(el('p', { class: 'muted', text: 'Team folder: every technician runs ALSecuro on an own PC. With a shared folder (for example a network share) each PC writes one file there every 15 minutes: baseline status, backup status and the fix queue as numbers, and its change log. The view below combines the files of all PCs. Never written there: sign-ins, tokens, backups, policy contents, passwords, webhook addresses. Limits: whoever can write to the folder can replace a file; the change log of each PC is verified on its own. What a technician may do in a customer is decided by the GDAP roles in Partner Center, not here.' }));
+      var set = function () { modal('Team folder', 'Full path of a folder that every technician can read and write (it must exist). Leave empty and press Save to switch the team folder off.', { ok: 'Save', input: true, value: t.folder || '' }).then(function (v) { if (v === null || v === undefined || v === false) { return; } act('team/set', { folder: String(v).trim() }).then(function () { shown = null; setTimeout(load, 1500); }); }); };
+      var lp = t.last ? (t.last.ok ? 'last written ' + new Date(t.last.utc).toLocaleString() : 'NOT written: ' + (t.last.error || 'unknown reason')) : 'not written yet';
+      box.appendChild(el('div', { class: 'kv' }, [el('b', { text: 'Folder' }), el('span', { text: t.folder || 'not set' }), el('b', { text: 'This PC' }), el('span', { text: (t.id || '') + (t.folder ? ' - ' + lp : '') })]));
+      box.appendChild(el('div', { class: 'toolbar' }, [btn(t.folder ? 'Change folder...' : 'Set team folder...', t.folder ? '' : 'primary', set), btn('Write this PC now', '', function () { act('team/publish', {}).then(function () { setTimeout(load, 2500); }); }, { disabled: !t.folder }), btn('Show team view', 'primary', function () { view(); }, { disabled: !t.folder })]));
+      var tv = el('div', {}); box.appendChild(tv); if (shown) { draw(tv, shown); }
+      box.appendChild(el('h3', { text: 'Protected customers' }));
+      box.appendChild(el('p', { class: 'muted', text: 'Before anything is changed in a protected customer its name has to be typed; that opens it for 15 minutes on this PC. The approved fix rule never changes a protected customer. This guards against a wrong tick in a long list - it is not an access control.' }));
+      var pl = el('div', { class: 'kv' });
+      (t.protected || []).forEach(function (c) {
+        pl.appendChild(el('b', { text: c.name })); pl.appendChild(el('span', {}, [document.createTextNode(c.unlocked ? 'open for changes (15 minutes)  ' : 'protected  '), btn('Unlock', 'sm', function () { unlockCustomer(c.tenantId, c.name).then(load); }, { disabled: !!c.unlocked }), document.createTextNode(' '),
+          btn('Remove protection', 'sm', function () { modal('Remove protection', 'Type the name of the customer exactly to remove its protection: ' + c.name, { ok: 'Remove protection', input: true, value: '' }).then(function (v) { if (v === null || v === undefined || v === false) { return; } act('protect/set', { tenantId: c.tenantId, on: false, typed: String(v) }).then(load); }); })]));
+      });
+      if ((t.protected || []).length) { box.appendChild(pl); }
+      var psel = el('select', {}, [el('option', { value: '', text: 'Choose a customer...' })].concat(customerRows().filter(function (c) { return !(t.protected || []).some(function (p) { return p.tenantId === c.tenantId; }); }).map(function (c) { return el('option', { value: c.tenantId, text: c.name }); })));
+      box.appendChild(el('div', { class: 'toolbar' }, [psel, btn('Protect this customer', '', function () { if (!psel.value) { toast('Choose a customer first.', true); return; } act('protect/set', { tenantId: psel.value, on: true }).then(load); })]));
+      function view() { tv.textContent = ''; tv.appendChild(el('p', { class: 'muted', text: 'Reading the team folder...' })); api('POST', 'team/view', {}).then(awaitAsync).then(function (x) { if (!x || x.ok === false) { tv.textContent = ''; tv.appendChild(note((x && x.error) || 'The team folder could not be read.', 'warn')); return; } shown = x.rows || []; draw(tv, shown); }); }
+    });
+  }
+  function draw(tv, pcs) {
+    tv.textContent = '';
+    if (!pcs.length) { tv.appendChild(note('No PC has written to this folder yet.')); return; }
+    var fmt = function (u) { return u ? new Date(u).toLocaleString() : ''; };
+    var t1 = makeTable({ key: 'id', max: 240, columns: [{ k: 'pcn', l: 'PC' }, { k: 'user', l: 'Technician' }, { k: 'when', l: 'Written' }, { k: 'version', l: 'Version' }, { k: 'deviations', l: 'Customers with deviations', num: true }, { k: 'queueItems', l: 'Fix queue items', num: true }, { k: 'backupProblems', l: 'Failed backups', num: true }, { k: 'outside', l: 'Changed outside', num: true }, { k: 'entries', l: 'Change log entries', num: true }, { k: 'chain', l: 'Change log check' }], empty: 'No PC.' });
+    t1.set(pcs.map(function (p) { return { id: p.id, pcn: (p.pc || p.id) + (p.mine ? ' (this PC)' : ''), user: p.user, when: fmt(p.publishedUtc), version: p.version, deviations: p.deviations, queueItems: p.queueItems, backupProblems: p.backupProblems, outside: p.outside, entries: p.entries, chain: p.error ? 'File not read: ' + p.error : p.chainOk ? 'intact' + (p.chainNote ? ' - ' + p.chainNote : '') : 'NOT intact - ' + p.chainNote }; }));
+    tv.appendChild(el('h3', { text: 'PCs in the team folder' })); tv.appendChild(t1.el);
+    var bad = pcs.filter(function (p) { return p.error || (!p.chainOk && p.entries); }); if (bad.length) { tv.appendChild(note('Check ' + bad.map(function (p) { return p.pc || p.id; }).join(', ') + ': the file could not be read or its change log does not match its hash chain.', 'warn')); }
+    var cust = {}; pcs.forEach(function (p) {
+      (p.baseline || []).forEach(function (b) { var c = cust[b.tenantId] = cust[b.tenantId] || { id: b.tenantId, name: b.name, pcs: [], open: 0, newest: '', queue: 0 }; c.pcs.push(p.pc || p.id); if (!c.newest || b.checkedUtc > c.newest) { c.newest = b.checkedUtc; c.open = b.open; c.by = p.pc || p.id; } });
+      (p.queue || []).forEach(function (q) { var c = cust[q.tenantId] = cust[q.tenantId] || { id: q.tenantId, name: q.name, pcs: [p.pc || p.id], open: 0, newest: '', queue: 0 }; c.queue = Math.max(c.queue, q.policies + q.settings + q.azure + q.purview); });
+    });
+    var crow = Object.keys(cust).map(function (k) { var c = cust[k]; return { id: c.id, name: c.name, open: c.open, checked: fmt(c.newest), by: c.by || '', queue: c.queue, pcs: c.pcs.filter(function (x, i, a) { return a.indexOf(x) === i; }).join(', ') }; });
+    var t2 = makeTable({ key: 'id', search: crow.length > 12, max: 300, columns: [{ k: 'name', l: 'Customer' }, { k: 'open', l: 'Open deviations (newest check)', num: true }, { k: 'checked', l: 'Checked' }, { k: 'by', l: 'Checked on' }, { k: 'queue', l: 'Fix queue items', num: true }, { k: 'pcs', l: 'Seen by' }], empty: 'No baseline check was published yet.' });
+    t2.set(crow); tv.appendChild(el('h3', { text: 'Customers across the team' })); tv.appendChild(t2.el);
+    var ch = []; pcs.forEach(function (p) { (p.changes || []).forEach(function (e) { var c = e.counts || {}; ch.push({ id: p.id + '#' + e.seq, utc: e.utc, when: fmt(e.utc), pc: p.pc || p.id, kind: e.kind, customer: e.customer, account: e.account || 'not recorded', route: e.route, result: Object.keys(c).map(function (k) { return k + ' ' + c[k]; }).join(', ') }); }); });
+    ch.sort(function (a, b) { return a.utc < b.utc ? 1 : a.utc > b.utc ? -1 : 0; }); ch = ch.slice(0, 500);
+    var t3 = makeTable({ key: 'id', search: ch.length > 12, max: 360, columns: [{ k: 'when', l: 'When' }, { k: 'pc', l: 'PC' }, { k: 'kind', l: 'Kind' }, { k: 'customer', l: 'Customer' }, { k: 'account', l: 'Done by' }, { k: 'route', l: 'Route' }, { k: 'result', l: 'Result' }], empty: 'No change was published yet.' });
+    t3.set(ch); tv.appendChild(el('h3', { text: 'Changes across the team (newest first)' })); tv.appendChild(t3.el);
+  }
+  load(); return box;
 }
 function handle(r) { if (r && r.ok === false) { toast(r.error || 'The action failed.', true); } else if (r && r.message) { toast(r.message); } poll(); return r; }
 function persistSelected() { saveUi({ selected: selIds() }); }
@@ -1969,6 +2024,7 @@ var pageBuilders = {
       note('Not yet verified against Microsoft: the GDAP route (partner sign-in to the write app, changes in a customer through it, approval through Partner Center) is built on Microsoft\'s documented methods and tested with stand-ins only. Test it with one test customer before you rely on it. The sign-in per customer is the route that was tested on real tenants.', 'warn')]);
     m.appendChild(many);
     m.appendChild(changeLogCard());
+    m.appendChild(teamCard());
     api('GET', 'permissions').then(function (r) {
       if (!r || r.ok === false) { return; } perm.textContent = '';
       perm.appendChild(el('h2', { text: 'Permissions and GDAP roles' }));

@@ -3339,4 +3339,67 @@ try {
 Write-Host ("1.5.2: fixed limits={0}; selection={1}; approval={2}; schedule gates + pilot={3}; run, stop, change log, alerts={4}; re-read and apply={5}; routes + GUI={6}" -f $j2A, $j2B, $j2C, $j2D, $j2E, $j2F, $j2G)
 if (-not ($j2A -and $j2B -and $j2C -and $j2D -and $j2E -and $j2F -and $j2G)) { $fail++; Write-Host '1.5.2 check FAILED' }
 
+# ---- 1.5.3: team folder (status and change log of every PC, never anything that gives access; other PCs' files are untrusted) and protected customers (name typed before a change) ----
+$k3Save = @{}; foreach ($f in 'Write-AsoLog', 'Add-AsoWebJob', 'Get-AsoWriteActor') { $k3Save[$f] = (Get-Item "function:$f" -ErrorAction SilentlyContinue).ScriptBlock }
+function global:Write-AsoLog { param([string]$Message, [string]$Level = 'INFO') $script:k3Log += "$Level $Message" }; $script:k3Log = @()
+$k3Cl = Get-AsoSubDir 'changelog'; Remove-Item (Join-Path $k3Cl '*') -Force -ErrorAction SilentlyContinue
+$k3Dir = Join-Path ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath((Get-AsoDataDir)).TrimEnd('\', '/'))) ("aso-team-" + [guid]::NewGuid().ToString('N')); New-Item -ItemType Directory -Path $k3Dir -Force | Out-Null
+$k3Team = $script:TeamLast; $k3Unlock = $script:ProtectUnlock; $k3OldFolder = Get-AsoTeamFolder; $k3OldProt = @(Get-AsoLocalSetting 'protectedCustomers' @())
+try {
+    # the folder: a full path that exists, never ALSecuro's own data folder, a folder inside it or a folder that contains it
+    $k3Data = [IO.Path]::GetFullPath((Get-AsoDataDir)).TrimEnd('\', '/'); $k3Sub = Join-Path $k3Data 'tokens'; New-Item -ItemType Directory -Path $k3Sub -Force | Out-Null
+    $k3A = (-not (Test-AsoTeamFolder $k3Dir)) -and [bool](Test-AsoTeamFolder '') -and [bool](Test-AsoTeamFolder 'relative/folder') -and [bool](Test-AsoTeamFolder (Join-Path $k3Dir 'missing')) -and ((Test-AsoTeamFolder $k3Data) -match 'sign-ins') -and ((Test-AsoTeamFolder $k3Sub) -match 'sign-ins') -and ((Test-AsoTeamFolder ([IO.Path]::GetDirectoryName($k3Data))) -match 'sign-ins') -and [bool](Test-AsoTeamFolder ($k3Dir + '|x'))
+    # what is published: named fields only, numbers as numbers, text without control characters
+    [void](Add-AsoChangeLogEntry -Kind 'Deploy' -TenantId 't1' -Customer 'One' -Account 'a@x.example' -Route 'Customer sign-in' -Counts @{ Created = 2 }); [void](Add-AsoChangeLogEntry -Kind 'Undo' -TenantId 't1' -Customer 'One' -Account 'a@x.example' -Route 'Customer sign-in' -Counts @{ Deleted = 2 }); [void](Add-AsoChangeLogEntry -Kind 'Deploy' -TenantId 't2' -Customer 'Two' -Account 'b@x.example' -Route 'GDAP partner sign-in' -Counts @{ Failed = 1 })
+    $k3Lines = [string[]](Read-AsoChangeLogLines); $k3Head = Read-AsoJson (Get-AsoChangeLogHeadFile)
+    $k3Doc = New-AsoTeamDoc -Version '1.5.3' -Baseline @([pscustomobject]@{ tenantId = 't1'; name = "One`r`nX"; checkedUtc = '2026-12-01T00:00:00Z'; open = '7'; new = 'abc'; accepted = -4; notRead = $false; RefreshToken = 'SECRET-TOKEN'; items = @('policy content') }) -Backups @([pscustomobject]@{ tenantId = 't1'; name = 'One'; last = '2026-12-01 10:00'; kind = 'Scheduled'; failed = $true; outside = 3; path = 'C:\backups\SECRET-PATH' }) -Queue @([pscustomobject]@{ tenantId = 't1'; name = 'One'; policies = 5; settings = 1; azure = 2; purview = 0; items = @('SECRET-ITEM') }) -ChangeLines $k3Lines -ChangeHead $k3Head -Protected @('One')
+    $k3Json = $k3Doc | ConvertTo-Json -Depth 6 -Compress
+    $k3B = ($k3Json -notmatch 'SECRET|RefreshToken|policy content') -and ($k3Doc.baseline[0].open -eq 7) -and ($k3Doc.baseline[0].new -eq 0) -and ($k3Doc.baseline[0].accepted -eq 0) -and ($k3Doc.baseline[0].name -notmatch '[\r\n]') -and ($k3Doc.backups[0].failed -eq $true) -and ($k3Doc.changeLog.lines.Count -eq 3) -and ($k3Doc.changeLog.head.count -eq 3) -and (-not $k3Doc.changeLog.partial) -and ((@($k3Doc.Keys) -join ',') -eq 'schema,pc,user,version,publishedUtc,baseline,backups,queue,protected,changeLog')
+    # writing: only this PC's own file; reading: every PC file, verified on its own; damaged, edited, foreign and oversized files never break the view
+    $k3Me = Get-AsoTeamId; $k3File = Write-AsoTeamFile -Folder $k3Dir -Id $k3Me -Doc $k3Doc; $k3BadId = $false; try { [void](Write-AsoTeamFile -Folder $k3Dir -Id '..\evil' -Doc $k3Doc) } catch { $k3BadId = $true }
+    $k3Other = { param($id, $mut) $d = $k3Json | ConvertFrom-Json -AsHashtable; $d.pc = $id; & $mut $d; [IO.File]::WriteAllText((Join-Path $k3Dir "$id.alsecuro-team.json"), ($d | ConvertTo-Json -Depth 6 -Compress)) }
+    & $k3Other 'PC-EDITED' { param($d) $d.changeLog.lines[1] = $d.changeLog.lines[1].Replace('"customer":"One"', '"customer":"Other"') }
+    & $k3Other 'PC-CUT' { param($d) $d.changeLog.lines = @($d.changeLog.lines[0], $d.changeLog.lines[1]) }
+    & $k3Other 'PC-PARTIAL' { param($d) $d.changeLog.lines = @($d.changeLog.lines[1], $d.changeLog.lines[2]); $d.changeLog.partial = $true }
+    & $k3Other 'PC-HOSTILE' { param($d) $d.user = '<script>alert(1)</script>' + ('x' * 5000); $d.baseline[0].open = 'DROP TABLE'; $d.baseline[0].name = @{ nested = 'object' }; $d.queue[0].policies = 999999999999; $d.extra = 'ignored'; $d.changeLog.lines = @('not a line', 12, @{ a = 1 }) }
+    & $k3Other 'PC-SCHEMA' { param($d) $d.schema = 'something/else' }
+    [IO.File]::WriteAllText((Join-Path $k3Dir 'PC-GARBAGE.alsecuro-team.json'), '{ this is not json'); [IO.File]::WriteAllText((Join-Path $k3Dir 'notes.json'), '{}')
+    $k3Big = [IO.File]::Create((Join-Path $k3Dir 'PC-BIG.alsecuro-team.json')); $k3Big.SetLength(9MB); $k3Big.Dispose()
+    $k3Rows = @(Read-AsoTeamFolder -Folder $k3Dir); $k3By = @{}; foreach ($r in $k3Rows) { $k3By[[string]$r.id] = $r }
+    $k3Mine = $k3By[$k3Me]; $k3H = $k3By['PC-HOSTILE']
+    $k3C = (Test-Path -LiteralPath $k3File) -and $k3BadId -and (@(Get-ChildItem -LiteralPath $k3Dir -Filter '*.tmp').Count -eq 0) -and ($k3Rows.Count -eq 8) -and $k3Mine.mine -and $k3Mine.chainOk -and ($k3Mine.entries -eq 3) -and ($k3Mine.changes.Count -eq 3) -and ($k3Mine.changes[0].kind -eq 'Deploy') -and ($k3Mine.changes[0].customer -eq 'Two') -and ($k3Mine.changes[0].counts.Failed -eq 1) -and ($k3Mine.deviations -eq 1) -and ($k3Mine.openItems -eq 7) -and ($k3Mine.queueItems -eq 8) -and ($k3Mine.backupProblems -eq 1) -and ($k3Mine.outside -eq 1) -and ($k3Mine.protected[0] -eq 'One') -and
+        (-not $k3By['PC-EDITED'].chainOk) -and ($k3By['PC-EDITED'].chainNote -match '^Entry 2: This entry was edited') -and (-not $k3By['PC-CUT'].chainOk) -and ($k3By['PC-CUT'].chainNote -match 'newest entries were removed') -and $k3By['PC-PARTIAL'].chainOk -and ($k3By['PC-PARTIAL'].entries -eq 2) -and
+        (-not $k3H.error) -and ($k3H.user.Length -le 60) -and ($k3H.baseline[0].open -eq 0) -and ($k3H.baseline[0].name.Length -le 200) -and ($k3H.queue[0].policies -eq 0) -and (-not $k3H.chainOk) -and ($k3H.changes.Count -eq 0) -and (-not $k3H.PSObject.Properties['extra']) -and
+        ($k3By['PC-SCHEMA'].error -match 'not an ALSecuro team file') -and [bool]$k3By['PC-GARBAGE'].error -and ($k3By['PC-BIG'].error -match '8 MB') -and (-not $k3By.ContainsKey('notes'))
+    # protected customers: a change is refused until the name was typed; open for 15 minutes; removing the protection needs the name too
+    $k3Cust = @(Get-AsoCustomers | Select-Object -First 2); $k3P = $k3Cust[0]; $k3Q = $k3Cust[1]; Set-AsoLocalSetting 'protectedCustomers' @(); $script:ProtectUnlock = @{}
+    $k3G0 = Test-AsoProtectedGuard @($k3P, $k3Q); $k3S1 = Api-ProtectSet @{ tenantId = [string]$k3P.TenantId; on = $true }
+    $k3G1 = Test-AsoProtectedGuard @($k3Q, $k3P); $k3G2 = Test-AsoProtectedGuard @($k3Q); $k3Nw = New-AsoNeedWrite @($k3P) @('IntuneSettingsCatalog') -SessionOnly; $k3Nwf = New-AsoNeedWriteFor @($k3P) @('PvLabel')
+    $k3U1 = Api-ProtectUnlock @{ tenantId = [string]$k3P.TenantId; typed = ([string]$k3P.DisplayName).ToUpperInvariant() + 'x' }; $k3G3 = Test-AsoProtectedGuard @($k3P)
+    $k3U2 = Api-ProtectUnlock @{ tenantId = [string]$k3P.TenantId; typed = " $([string]$k3P.DisplayName) " }; $k3G4 = Test-AsoProtectedGuard @($k3P); $k3V = Get-AsoTeamView
+    $script:ProtectUnlock[([string]$k3P.TenantId).ToLowerInvariant()] = (Get-Date).AddMinutes(-16); $k3G5 = Test-AsoProtectedGuard @($k3P)
+    $k3U3 = Api-ProtectUnlock @{ tenantId = [string]$k3Q.TenantId; typed = [string]$k3Q.DisplayName }
+    $k3R1 = Api-ProtectSet @{ tenantId = [string]$k3P.TenantId; on = $false; typed = 'wrong' }; $k3StillP = Test-AsoProtected $k3P; $k3R2 = Api-ProtectSet @{ tenantId = [string]$k3P.TenantId; on = $false; typed = [string]$k3P.DisplayName }; $k3G6 = Test-AsoProtectedGuard @($k3P)
+    $k3Api = Get-Content -Raw (Join-Path $root 'src/Server/Api.ps1')
+    $k3D = ($null -eq $k3G0) -and $k3S1.ok -and $k3G1.needsUnlock -and ($k3G1.tenantId -eq [string]$k3P.TenantId) -and ($k3G1.error -match 'Nothing was changed') -and ($null -eq $k3G2) -and $k3Nw.needsUnlock -and $k3Nwf.needsUnlock -and ($k3U1.ok -eq $false) -and $k3G3.needsUnlock -and $k3U2.ok -and ($null -eq $k3G4) -and $k3V.protected[0].unlocked -and $k3G5.needsUnlock -and ($k3U3.ok -eq $false) -and
+        ($k3R1.ok -eq $false) -and $k3StillP -and $k3R2.ok -and ($null -eq $k3G6) -and ([regex]::Matches($k3Api, 'Test-AsoProtectedGuard ').Count -ge 6) -and ($k3Api -match '\(Test-AsoTenantBlocked \$t\) -or \(Test-AsoProtected \$t\)') -and (($script:k3Log -join "`n") -match 'unlocked for changes for 15 minutes')
+    # the routes: a bad folder is refused and not stored; the file is written in a quiet job from local data; switching off stops it
+    $script:k3Jobs = @(); function global:Add-AsoWebJob { param([string]$Name, [scriptblock]$Script, [hashtable]$Arguments = @{}, [scriptblock]$OnDone, [switch]$Quiet, [switch]$Immediate) $script:k3Jobs += [pscustomobject]@{ Name = $Name; Script = $Script; Arguments = $Arguments; OnDone = $OnDone; Quiet = [bool]$Quiet }; 1 }
+    Set-AsoLocalSetting 'teamFolder' ''; $k3T0 = Api-TeamPublish; $k3T0b = Api-TeamRead; $k3T1 = Api-TeamSet @{ folder = $k3Data }; $k3F1 = Get-AsoTeamFolder
+    Remove-Item (Join-Path $k3Dir '*') -Force; $k3T2 = Api-TeamSet @{ folder = $k3Dir + [IO.Path]::DirectorySeparatorChar }; $k3F2 = Get-AsoTeamFolder; $k3J = $script:k3Jobs[0]
+    $AsoArgs = $k3J.Arguments; $k3Out = @(& $k3J.Script); [void](& $k3J.OnDone ([pscustomobject]@{ Output = $k3Out; Error = '' })); $k3LastOk = [bool]$script:TeamLast.ok; $k3Written = @(Get-ChildItem -LiteralPath $k3Dir -File | ForEach-Object { $_.Name }); $k3Txt = [string](Get-Content -Raw (Join-Path $k3Dir $k3Written[0]))
+    $k3Rd = Api-TeamRead; $k3Rj = $script:k3Jobs[-1]; $AsoArgs = $k3Rj.Arguments; $k3Read = @(& $k3Rj.Script)
+    $k3T3 = Api-TeamSet @{ folder = '' }; $k3F3 = Get-AsoTeamFolder; $script:k3Jobs = @(); $k3No = Start-AsoTeamPublish
+    $k3E = ($k3T0.ok -eq $false) -and ($k3T0b.ok -eq $false) -and ($k3T1.ok -eq $false) -and (-not $k3F1) -and $k3T2.ok -and ($k3F2 -eq $k3Dir) -and ($k3J.Name -eq 'Team folder') -and $k3J.Quiet -and ($k3Written.Count -eq 1) -and ($k3Written[0] -eq "$k3Me.alsecuro-team.json") -and ($k3Txt -match '"schema":"alsecuro.team/1"') -and ($k3Txt -notmatch 'RefreshToken|access_token|password') -and $k3LastOk -and
+        $k3Rd.pending -and ($k3Read.Count -eq 1) -and $k3Read[0].mine -and $k3Read[0].chainOk -and ($k3Read[0].entries -eq 3) -and $k3T3.ok -and (-not $k3F3) -and ($k3No -eq $false) -and ($script:k3Jobs.Count -eq 0) -and (-not (($script:k3Log -join "`n") -match [regex]::Escape($k3Dir)))
+    $k3Js = Get-Content -Raw (Join-Path $root 'src/Web/app.js')
+    $k3G = ($k3Api -match "'POST team/set'") -and ($k3Api -match "'POST team/view'") -and ($k3Api -match "'POST protect/unlock'") -and ($k3Js -match 'function teamCard') -and ($k3Js -match 'm\.appendChild\(teamCard\(\)\)') -and ($k3Js -match 'r\.needsUnlock') -and ($k3Js -match 'it is not an access control') -and ($k3Js -match 'Never written there: sign-ins')
+} finally {
+    foreach ($f in $k3Save.Keys) { if ($k3Save[$f]) { Set-Item "function:global:$f" $k3Save[$f] } else { Remove-Item "function:$f" -ErrorAction SilentlyContinue } }
+    $script:TeamLast = $k3Team; $script:ProtectUnlock = $k3Unlock; Set-AsoLocalSetting 'teamFolder' $k3OldFolder; Set-AsoLocalSetting 'protectedCustomers' $k3OldProt
+    Remove-Item -LiteralPath $k3Dir -Recurse -Force -ErrorAction SilentlyContinue; Remove-Item (Join-Path $k3Cl '*') -Force -ErrorAction SilentlyContinue
+}
+Write-Host ("1.5.3: folder rules={0}; published fields only={1}; write own file, read all as untrusted, chain per PC={2}; protected customers={3}; routes + job={4}; GUI={5}" -f $k3A, $k3B, $k3C, $k3D, $k3E, $k3G)
+if (-not ($k3A -and $k3B -and $k3C -and $k3D -and $k3E -and $k3G)) { $fail++; Write-Host '1.5.3 check FAILED' }
+
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

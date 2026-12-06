@@ -61,13 +61,17 @@ function Get-AsoChangeLog {
     , $out.ToArray()
 }
 
-function Test-AsoChangeLog {
-    <# Re-computes the chain from the raw lines. Returns ok, the number of entries and, when not ok, the first line that does not fit and why. #>
-    $lines = Read-AsoChangeLogLines; $prev = ''; $n = 0
+function Test-AsoChangeLogLines {
+    <# Re-computes the chain from raw lines. Returns ok, the number of entries and, when not ok, the first entry that does not fit and why.
+       -Partial: the lines are the newest part of a longer log; the chain is then checked from the first line given (its number and the hash before it are taken from that line). #>
+    param([string[]]$Lines, $Head, [switch]$Partial)
+    $lines = @($Lines | Where-Object { $_ }); $prev = ''; $n = 0; $first = $true
     $bad = { param($at, $why) [pscustomobject]@{ ok = $false; count = $lines.Count; firstBad = $at; reason = $why; checkedUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } }
     foreach ($l in $lines) {
         $n++; $p = ([string]$l) -split ' ', 2
         if ($p.Count -ne 2 -or $p[0] -notmatch '^[0-9a-f]{64}$') { return (& $bad $n 'This line is not a change-log entry.') }
+        if ($first -and $Partial) { $o = $null; try { $o = $p[1] | ConvertFrom-Json } catch { }; if (-not $o -or [int]$o.seq -lt 1) { return (& $bad $n 'This line is not a change-log entry.') }; $n = [int]$o.seq; $prev = [string]$o.prev }
+        $first = $false
         if ((Get-AsoChangeLogHash $prev $p[1]) -ne $p[0]) {
             $o = $null; try { $o = $p[1] | ConvertFrom-Json } catch { }
             if ($o -and [string]$o.prev -ne $prev) { return (& $bad $n 'The entry before this one was removed, or entries were re-ordered.') }
@@ -77,11 +81,11 @@ function Test-AsoChangeLog {
         if (-not $o -or [int]$o.seq -ne $n -or [string]$o.prev -ne $prev) { return (& $bad $n 'The entry before this one was removed, or entries were re-ordered.') }
         $prev = $p[0]
     }
-    $head = Read-AsoJson (Get-AsoChangeLogHeadFile)
-    if ($head -and ([int]$head.count -ne $lines.Count -or ($lines.Count -and [string]$head.hash -ne $prev))) { return (& $bad ($lines.Count + 1) "The newest entries were removed: $([int]$head.count) entries were written, $($lines.Count) are in the file.") }
-    if (-not $head -and $lines.Count) { return (& $bad ($lines.Count + 1) 'The record of the newest entry (head.json) is missing, so removed entries at the end cannot be ruled out.') }
+    if ($Head -and ([int]$Head.count -ne $n -or ($lines.Count -and [string]$Head.hash -ne $prev))) { return (& $bad ($n + 1) "The newest entries were removed: $([int]$Head.count) entries were written, $n are in the file.") }
+    if (-not $Head -and $lines.Count) { return (& $bad ($n + 1) 'The record of the newest entry (head.json) is missing, so removed entries at the end cannot be ruled out.') }
     [pscustomobject]@{ ok = $true; count = $lines.Count; firstBad = 0; reason = ''; checkedUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') }
 }
+function Test-AsoChangeLog { Test-AsoChangeLogLines -Lines (Read-AsoChangeLogLines) -Head (Read-AsoJson (Get-AsoChangeLogHeadFile)) }
 
 function Find-AsoChangeLogActor {
     <# The entry that covers a restore point: same customer and the restore point file listed, else created inside the run's time window. $Log: entries from Get-AsoChangeLog. #>
