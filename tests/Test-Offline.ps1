@@ -2902,4 +2902,80 @@ $c2D = ($c2Js -match "act\('changereport', \{ ids: ids \}\)") -and ($c2Js -match
 Write-Host ("1.3.2: change report rows={0}; HTML encoded + CSV safe={1}; route takes history ids only={2}; GUI + local only={3}" -f $c2A, $c2B, $c2C, $c2D)
 if (-not ($c2A -and $c2B -and $c2C -and $c2D)) { $fail++; Write-Host '1.3.2 check FAILED' }
 
+# ---- 1.4.0: change log (append-only, hash chain, who and which route, never secrets) and fix queue (open fixable deviations from the stored baseline results) ----
+$d0Save = @{}; foreach ($f in 'Write-AsoLog', 'Get-AsoCustomer', 'Get-AsoCustomers', 'Get-AsoWriteActor', 'Get-AsoBackupDir', 'Get-AsoBaselineCheck') { $d0Save[$f] = (Get-Item "function:$f" -ErrorAction SilentlyContinue).ScriptBlock }
+$d0Real = @{}; foreach ($f in 'Get-AsoWriteActor') { $d0Real[$f] = $d0Save[$f] }
+function global:Write-AsoLog { param([string]$Message, [string]$Level = 'INFO') }
+$d0Dir = Get-AsoSubDir 'changelog'; Remove-Item (Join-Path $d0Dir '*') -Force -ErrorAction SilentlyContinue; $d0File = Get-AsoChangeLogFile; $d0Tmp = Join-Path (Get-AsoDataDir) 'd0-test'; New-Item -ItemType Directory -Path $d0Tmp -Force | Out-Null
+$d0T1 = '11111111-1111-1111-1111-111111111111'; $d0T2 = '22222222-2222-2222-2222-222222222222'; $d0T3 = '33333333-3333-3333-3333-333333333333'
+try {
+    # log: three entries, newest first, chain intact, names cannot break the line format
+    $d0S1 = Add-AsoChangeLogEntry -Kind 'Deploy' -TenantId $d0T1 -Customer "Evil`nName`t<b>" -Account 'admin@partner.example' -Route 'GDAP partner sign-in' -Counts @{ Created = 3; Failed = 1; Skipped = 0; 'Bad Key' = 4 } -RestorePoints @('C:\x\restorepoint-1.json') -StartedUtc '2026-12-01T09:59:00Z' -Job 'Apply configuration'
+    $d0S2 = Add-AsoChangeLogEntry -Kind 'Delete' -TenantId $d0T2 -Customer 'Two' -Account 'admin@two.example' -Route 'Customer sign-in' -Counts @{ Deleted = 2 }
+    $d0S3 = Add-AsoChangeLogEntry -Kind 'Undo' -TenantId $d0T1 -Customer 'One' -Account 'admin@partner.example' -Route 'GDAP partner sign-in' -Counts @{ Reverted = 3 } -RestorePoints @('restorepoint-1.json') -StartedUtc '2026-12-02T08:00:00Z'
+    $d0All = [object[]](Get-AsoChangeLog); $d0One = [object[]](Get-AsoChangeLog -TenantId $d0T1); $d0V = Test-AsoChangeLog; $d0Raw = [IO.File]::ReadAllLines($d0File)
+    $d0A1 = ($d0S1 -eq 1) -and ($d0S3 -eq 3) -and ($d0All.Count -eq 3) -and ($d0All[0].seq -eq 3) -and ($d0One.Count -eq 2) -and ($d0V.ok -eq $true) -and ($d0V.count -eq 3) -and ($d0Raw.Count -eq 3)
+    $d0E = $d0All[2]; $d0A2 = ($d0E.customer -eq 'Evil Name <b>') -and ($d0E.counts.Created -eq 3) -and ($d0E.counts.Failed -eq 1) -and (-not $d0E.counts.PSObject.Properties['Skipped']) -and (@($d0E.counts.PSObject.Properties).Count -eq 2) -and ($d0E.restorePoints[0] -eq 'restorepoint-1.json') -and ($d0E.utc -match '^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$') -and ($d0E.startedUtc -eq '2026-12-01T09:59:00Z')
+    $d0A = $d0A1 -and $d0A2
+    # tampering: an edited entry, a removed entry, re-ordered entries and removed newest entries are all found
+    $d0Keep = [IO.File]::ReadAllText($d0File); $d0Enc = New-Object Text.UTF8Encoding($false)
+    [IO.File]::WriteAllText($d0File, $d0Keep.Replace('admin@two.example', 'other@two.example'), $d0Enc); $d0Edit = Test-AsoChangeLog
+    [IO.File]::WriteAllText($d0File, (($d0Raw[0], $d0Raw[2]) -join "`n") + "`n", $d0Enc); $d0Gone = Test-AsoChangeLog
+    [IO.File]::WriteAllText($d0File, (($d0Raw[1], $d0Raw[0], $d0Raw[2]) -join "`n") + "`n", $d0Enc); $d0Swap = Test-AsoChangeLog
+    [IO.File]::WriteAllText($d0File, (($d0Raw[0], $d0Raw[1]) -join "`n") + "`n", $d0Enc); $d0Cut = Test-AsoChangeLog
+    [IO.File]::WriteAllText($d0File, $d0Keep + "not a line`n", $d0Enc); $d0Junk = Test-AsoChangeLog
+    [IO.File]::WriteAllText($d0File, $d0Keep, $d0Enc); $d0Head = Get-AsoChangeLogHeadFile; $d0HeadKeep = [IO.File]::ReadAllText($d0Head); Remove-Item -LiteralPath $d0Head -Force; $d0NoHead = Test-AsoChangeLog; [IO.File]::WriteAllText($d0Head, $d0HeadKeep, $d0Enc); $d0Back = Test-AsoChangeLog
+    $d0B = (-not $d0Edit.ok) -and ($d0Edit.firstBad -eq 2) -and ($d0Edit.reason -match 'edited') -and (-not $d0Gone.ok) -and ($d0Gone.firstBad -eq 2) -and ($d0Gone.reason -match 'removed') -and (-not $d0Swap.ok) -and ($d0Swap.firstBad -eq 1) -and (-not $d0Cut.ok) -and ($d0Cut.firstBad -eq 3) -and ($d0Cut.reason -match 'newest entries were removed') -and (-not $d0Junk.ok) -and ($d0Junk.firstBad -eq 4) -and (-not $d0NoHead.ok) -and ($d0Back.ok -eq $true)
+    # who: the customer's own sign-in first, then the partner's; demo is named as demo; nobody signed in gives an empty name (never a guess)
+    $d0St = Get-AsoAuthState; $d0P = '99999999-9999-9999-9999-999999999999'
+    $d0St.Sessions["GraphWritePartner|$d0P"] = @{ RefreshToken = 'SECRET-REFRESH-PARTNER'; Account = 'tech@partner.example' }; $d0St.Sessions["GraphWrite|$d0T2"] = @{ RefreshToken = 'SECRET-REFRESH-CUSTOMER'; Account = 'admin@two.example' }
+    $d0W1 = Get-AsoWriteActor ([pscustomobject]@{ TenantId = $d0T1; Via = $d0P; Source = 'GDAP' }); $d0W2 = Get-AsoWriteActor ([pscustomobject]@{ TenantId = $d0T2; Via = $d0P; Source = 'GDAP' }); $d0W3 = Get-AsoWriteActor ([pscustomobject]@{ TenantId = $d0T3; Via = ''; Source = 'Direct' }); $d0W4 = Get-AsoWriteActor ([pscustomobject]@{ TenantId = $d0T3; Source = 'Demo' })
+    $d0C1 = ($d0W1.Account -eq 'tech@partner.example') -and ($d0W1.Route -eq 'GDAP partner sign-in') -and ($d0W2.Account -eq 'admin@two.example') -and ($d0W2.Route -eq 'Customer sign-in') -and ($d0W3.Account -eq '') -and ($d0W4.Route -eq 'Demo')
+    # a finished change job writes one entry per customer it tried to change: not for previews, not for customers where nothing was to do, never a token
+    function global:Get-AsoCustomer([string]$TenantId) { [pscustomobject]@{ TenantId = $TenantId; DisplayName = "Cust $($TenantId.Substring(0, 1))"; Via = '99999999-9999-9999-9999-999999999999'; Source = 'GDAP' } }
+    function global:Get-AsoBackupDir($Tenant) { $script:d0TmpDir }
+    $script:d0TmpDir = $d0Tmp; Set-Content -LiteralPath (Join-Path $d0Tmp 'restorepoint-20261206-100000.json') -Value '{}'; Set-Content -LiteralPath (Join-Path $d0Tmp 'backup-1.json') -Value '{}'
+    $d0Job = [pscustomobject]@{ Name = 'Apply configuration'; Arguments = @{ Dry = $false }; Info = [pscustomobject]@{ started = (Get-Date).ToUniversalTime().AddMinutes(-1).ToString('o') } }
+    $d0Rows = @([pscustomobject]@{ Outcome = 'Created'; TenantId = $d0T1; Tenant = 'x' }, [pscustomobject]@{ Outcome = 'Created'; TenantId = $d0T1.ToUpper(); Tenant = 'x' }, [pscustomobject]@{ Outcome = 'Failed'; TenantId = $d0T1; Tenant = 'x'; Detail = 'Bearer SECRET-IN-DETAIL' }, [pscustomobject]@{ Outcome = 'Skipped'; TenantId = $d0T2 }, [pscustomobject]@{ Outcome = 'AlreadyPresent'; TenantId = $d0T2 }, [pscustomobject]@{ Outcome = 'WhatIf'; TenantId = $d0T3 }, 'a text line', $null)
+    Add-AsoChangeLogRun 'Deploy' $d0Rows $d0Job; $d0N1 = ([object[]](Get-AsoChangeLog)).Count
+    Add-AsoChangeLogRun 'Deploy' $d0Rows ([pscustomobject]@{ Name = 'Dry run'; Arguments = @{ Dry = $true }; Info = $d0Job.Info }); $d0N2 = ([object[]](Get-AsoChangeLog)).Count
+    Add-AsoChangeLogRun 'Drift revert' @([pscustomobject]@{ Outcome = 'Updated' }) $d0Job ([pscustomobject]@{ TenantId = $d0T3; DisplayName = 'Three'; Source = 'Direct' }); $d0L = [object[]](Get-AsoChangeLog)
+    $d0Txt = [IO.File]::ReadAllText($d0File)
+    $d0C2 = ($d0N1 -eq 4) -and ($d0N2 -eq 4) -and ($d0L.Count -eq 5) -and ($d0L[1].kind -eq 'Deploy') -and ($d0L[1].tenantId -eq $d0T1) -and ($d0L[1].counts.Created -eq 2) -and ($d0L[1].counts.Failed -eq 1) -and ($d0L[1].account -eq 'tech@partner.example') -and ($d0L[1].route -eq 'GDAP partner sign-in') -and (@($d0L[1].restorePoints).Count -eq 1) -and ($d0L[1].restorePoints[0] -eq 'restorepoint-20261206-100000.json') -and ($d0L[0].kind -eq 'Drift revert') -and ($d0L[0].tenantId -eq $d0T3) -and ($d0L[0].counts.Updated -eq 1)
+    $d0C3 = ($d0Txt -notmatch 'SECRET|Bearer|RefreshToken') -and ((Test-AsoChangeLog).ok -eq $true)
+    # the job that created a restore point is found by its time window (an Undo of the same restore point lists the file too and must not win)
+    $d0Act = Find-AsoChangeLogActor -Log ([object[]](Get-AsoChangeLog)) -TenantId $d0T1 -RestorePointFile 'C:\y\restorepoint-1.json' -CreatedUtc '2026-12-01T10:00:00Z'; $d0Act2 = Find-AsoChangeLogActor -Log ([object[]](Get-AsoChangeLog)) -TenantId $d0T2 -RestorePointFile 'none.json' -CreatedUtc '2020-01-01T00:00:00Z'
+    $d0RpF = Join-Path $d0Tmp 'rp-report.json'; Save-AsoJson -Path $d0RpF -Depth 6 -Object ([ordered]@{ schema = 'alsecuro.restore-point/1'; tenantId = $d0T1; tenantName = 'One'; createdUtc = '2026-12-01T10:00:00Z'; snapshot = 'x'; created = @([ordered]@{ type = 'Group'; name = 'G' }); updated = @(); deleted = @() })
+    $d0Rep = [object[]](Get-AsoChangeReportRows @([pscustomobject]@{ Tenant = $null; File = $d0RpF }))
+    $d0C4 = ($d0Act.seq -eq 1) -and ($null -eq $d0Act2) -and ($d0Rep.Count -eq 1) -and ($d0Rep[0].DoneBy -eq 'admin@partner.example') -and ($d0Rep[0].Route -eq 'GDAP partner sign-in')
+    $d0C = $d0C1 -and $d0C2 -and $d0C3 -and $d0C4
+    # routes
+    $d0R1 = Invoke-AsoApi -Method 'GET' -Path 'changelog' -Body $null -Query @{}; $d0R2 = Invoke-AsoApi -Method 'GET' -Path 'changelog' -Body $null -Query @{ tenant = $d0T2 }; $d0R3 = Invoke-AsoApi -Method 'GET' -Path 'changelog' -Body $null -Query @{ tenant = '..\x' }
+    $d0R4 = Invoke-AsoApi -Method 'POST' -Path 'changelog/verify' -Body ([pscustomobject]@{}) -Query @{}; $d0R5 = Invoke-AsoApi -Method 'POST' -Path 'changelog/export' -Body ([pscustomobject]@{}) -Query @{}
+    $d0Csv = ''; if ($d0R5.url) { $d0Csv = Get-Content -Raw (Join-Path (Join-Path (Get-AsoSubDir 'reports') 'changes') ([IO.Path]::GetFileName([string]$d0R5.url))) }
+    $d0D = ($d0R1.total -eq 5) -and (@($d0R1.rows).Count -eq 5) -and ($d0R2.total -eq 1) -and ($d0R3.ok -eq $false) -and ($d0R4.result.ok -eq $true) -and ($d0R4.result.count -eq 5) -and ($d0R5.url -match '^/reports/changes/change-log-\d{8}-\d{6}\.csv$') -and ($d0Csv -match 'Done by') -and ($d0Csv -match 'tech@partner.example') -and ($d0Csv -notmatch 'SECRET')
+    # fix queue: missing policies and differing settings that are open; accepted, unreadable, failed and unchecked customers stay out
+    $d0Mk = { param($k, $type, $state, $acc, $new) [pscustomobject]@{ key = $k; type = $type; name = "N $k"; family = 'Windows'; tier = 'BP'; state = $state; detail = ''; new = [bool]$new; accepted = [bool]$acc; note = '' } }
+    $d0Docs = @(
+        [pscustomobject]@{ Tenant = [pscustomobject]@{ TenantId = $d0T1; DisplayName = 'One' }; LastChangeUtc = '2026-12-05T10:00:00Z'; Check = [pscustomobject]@{ checkedUtc = '2026-12-04T10:00:00Z'; error = ''; items = @((& $d0Mk 'a' 'Policy' 'Missing' $false $true), (& $d0Mk 'b' 'Policy' 'Missing' $true $false), (& $d0Mk 'c' 'Policy' 'Unreadable' $false $false), (& $d0Mk 'd' 'Tenant-wide setting' 'Different' $false $false), (& $d0Mk 'e' 'Policy' 'Different' $false $false)) } },
+        [pscustomobject]@{ Tenant = [pscustomobject]@{ TenantId = $d0T2; DisplayName = 'Two' }; LastChangeUtc = '2026-12-01T10:00:00Z'; Check = [pscustomobject]@{ checkedUtc = '2026-12-04T10:00:00Z'; error = 'no sign-in'; items = @((& $d0Mk 'a' 'Policy' 'Missing' $false $false)) } },
+        [pscustomobject]@{ Tenant = [pscustomobject]@{ TenantId = $d0T3; DisplayName = 'Three' }; LastChangeUtc = $null; Check = $null },
+        [pscustomobject]@{ Tenant = [pscustomobject]@{ TenantId = '44444444-4444-4444-4444-444444444444'; DisplayName = 'Four' }; LastChangeUtc = '2026-12-01T10:00:00Z'; Check = [pscustomobject]@{ checkedUtc = '2026-12-04T10:00:00Z'; error = ''; items = @((& $d0Mk 'a' 'Policy' 'Missing' $false $false)) } },
+        [pscustomobject]@{ Tenant = [pscustomobject]@{ TenantId = '55555555-5555-5555-5555-555555555555'; DisplayName = 'Five' }; LastChangeUtc = $null; Check = [pscustomobject]@{ checkedUtc = '2026-12-04T10:00:00Z'; error = ''; items = @((& $d0Mk 'a' 'Policy' 'Missing' $true $false)) } })
+    $d0Q = Get-AsoBaselineQueue $d0Docs; $d0Q1 = @($d0Q.rows | Where-Object { $_.name -eq 'One' })[0]; $d0Q4 = @($d0Q.rows | Where-Object { $_.name -eq 'Four' })[0]
+    $d0F1 = ($d0Q.customers -eq 2) -and ($d0Q.items -eq 3) -and ($d0Q.policies -eq 2) -and ($d0Q.settings -eq 1) -and ($d0Q.notRead -eq 1) -and ($d0Q.notChecked -eq 1) -and ($d0Q1.policies -eq 1) -and ($d0Q1.settings -eq 1) -and ($d0Q1.new -eq 1) -and ($d0Q1.stale -eq $true) -and ($d0Q4.stale -eq $false) -and (@($d0Q1.items).Count -eq 2) -and (@($d0Q1.families) -contains 'Windows')
+    $script:d0Docs = $d0Docs; function global:Get-AsoCustomers { @($script:d0Docs | ForEach-Object { $_.Tenant }) }; function global:Get-AsoBaselineCheck($Tenant) { @($script:d0Docs | Where-Object { $_.Tenant.TenantId -eq $Tenant.TenantId })[0].Check }
+    $script:FixQueueSummary = $null; $d0QR = Invoke-AsoApi -Method 'GET' -Path 'baseline/queue' -Body $null -Query @{}
+    $d0F2 = ($d0QR.ok -eq $true) -and ($d0QR.customers -eq 2) -and ($d0QR.items -eq 3) -and ($script:FixQueueSummary.customers -eq 2) -and ($script:FixQueueSummary.items -eq 3) -and (@($d0QR.rows | Where-Object { $_.name -eq 'One' })[0].stale -eq $true)
+    $d0F = $d0F1 -and $d0F2
+} finally {
+    try { $d0St2 = Get-AsoAuthState; foreach ($k in @($d0St2.Sessions.Keys)) { if ([string]$k -match '99999999-9999|22222222-2222') { $d0St2.Sessions.Remove($k) } } } catch { }
+    Remove-Item -LiteralPath $d0Tmp -Recurse -Force -ErrorAction SilentlyContinue; Remove-Item (Join-Path $d0Dir '*') -Force -ErrorAction SilentlyContinue; Get-ChildItem (Join-Path (Get-AsoSubDir 'reports') 'changes') -Filter 'change-log-*' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue; $script:FixQueueSummary = $null
+    foreach ($f in $d0Save.Keys) { if ($d0Save[$f]) { Set-Item "function:global:$f" $d0Save[$f] } else { Remove-Item "function:global:$f" -ErrorAction SilentlyContinue } }
+}
+$d0Js = Get-Content -Raw (Join-Path $root 'src/Web/app.js'); $d0Src = Get-Content -Raw (Join-Path $root 'src/Core/ChangeLog.ps1'); $d0Api = Get-Content -Raw (Join-Path $root 'src/Server/Api.ps1')
+$d0G = ($d0Js -match 'function openFixQueue\(onClose\)') -and ($d0Js -match "btn\('Review and fix', 'primary'") -and ($d0Js -match 'function changeLogCard\(\)') -and ($d0Js -match "act\('changelog/verify'\)") -and ($d0Js -match 'someone with full control of this PC can replace the whole log') -and ($d0Src -notmatch 'Invoke-AsoGraph|Get-AsoToken|Invoke-RestMethod|Invoke-WebRequest') -and (([regex]::Matches($d0Api, 'Add-AsoChangeLogRun ')).Count -ge 8) -and ($d0Api -notmatch "(?i)openFixQueue|baseline/fix'")
+Write-Host ("1.4.0: change log entries + chain={0}; tampering found={1}; who / per customer / no secrets / report={2}; routes={3}; fix queue={4}; GUI + local only={5}" -f $d0A, $d0B, $d0C, $d0D, $d0F, $d0G)
+if (-not ($d0A -and $d0B -and $d0C -and $d0D -and $d0F -and $d0G)) { $fail++; Write-Host '1.4.0 check FAILED' }
+
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

@@ -5,17 +5,20 @@ function Get-AsoChangeReportRows {
     <# $Entries: objects with Tenant (customer record) and File (restore point). Returns one row per item. Pure apart from reading the files. #>
     param($Entries)
     $rows = New-Object System.Collections.Generic.List[object]
+    $log = @(); try { $log = [object[]](Get-AsoChangeLog) } catch { }
     foreach ($en in @($Entries)) {
         if (-not $en -or -not $en.File) { continue }
         $d = $null; try { $d = Read-AsoJson $en.File } catch { }
         if (-not $d -or [string]$d.schema -ne 'alsecuro.restore-point/1') { continue }
         $when = ''; try { $when = ([datetime]$d.createdUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm') } catch { }
         $run = $(if ($d.snapshot) { [string]$d.snapshot } else { 'Deployment' }); $cust = $(if ($en.Tenant -and $en.Tenant.DisplayName) { [string]$en.Tenant.DisplayName } else { [string]$d.tenantName })
+        $who = $null; try { $who = Find-AsoChangeLogActor -Log $log -TenantId ([string]$d.tenantId) -RestorePointFile ([string]$en.File) -CreatedUtc $d.createdUtc } catch { }
+        $by = $(if ($who -and $who.account) { [string]$who.account } else { 'not recorded' }); $route = $(if ($who) { [string]$who.route } else { '' })
         foreach ($pair in @(@('Created', 'created'), @('Changed', 'updated'), @('Deleted', 'deleted'))) {
             foreach ($i in @($d.($pair[1]) | Where-Object { $_ })) {
                 $n = 1; if ($i.PSObject.Properties['ids'] -and @($i.ids).Count) { $n = @($i.ids).Count }
                 $un = ''; if ($i.PSObject.Properties['undoneUtc'] -and $i.undoneUtc) { try { $un = ([datetime]$i.undoneUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm') } catch { $un = 'yes' } }
-                $rows.Add([pscustomobject]@{ Customer = $cust; When = $when; Run = $run; Action = $pair[0]; Type = [string]$i.type; Item = $(if ($n -gt 1) { "$([string]$i.name) ($n items)" } else { [string]$i.name }); Undone = $un })
+                $rows.Add([pscustomobject]@{ Customer = $cust; When = $when; Run = $run; Action = $pair[0]; Type = [string]$i.type; Item = $(if ($n -gt 1) { "$([string]$i.name) ($n items)" } else { [string]$i.name }); Undone = $un; DoneBy = $by; Route = $route })
             }
         }
     }
@@ -37,11 +40,11 @@ function New-AsoChangeReport {
     foreach ($c in $custs) { $mine = @($rows | Where-Object { $_.Customer -eq $c }); [void]$sb.Append('<tr><td>' + (& $e $c) + '</td><td class="n">' + @($mine | Where-Object Action -eq 'Created').Count + '</td><td class="n">' + @($mine | Where-Object Action -eq 'Changed').Count + '</td><td class="n">' + @($mine | Where-Object Action -eq 'Deleted').Count + '</td><td class="n">' + @($mine | Where-Object { $_.Undone }).Count + '</td></tr>') }
     [void]$sb.Append('</table>')
     foreach ($c in $custs) {
-        [void]$sb.Append('<h2>' + (& $e $c) + '</h2><table><tr><th>When</th><th>Run</th><th>Action</th><th>Type</th><th>Item</th><th>Undone</th></tr>')
-        foreach ($r in @($rows | Where-Object { $_.Customer -eq $c } | Sort-Object When, Run, Action, Type, Item)) { [void]$sb.Append('<tr><td>' + (& $e $r.When) + '</td><td>' + (& $e $r.Run) + '</td><td>' + (& $e $r.Action) + '</td><td>' + (& $e $r.Type) + '</td><td>' + (& $e $r.Item) + '</td><td class="u">' + (& $e $r.Undone) + '</td></tr>') }
+        [void]$sb.Append('<h2>' + (& $e $c) + '</h2><table><tr><th>When</th><th>Run</th><th>Action</th><th>Type</th><th>Item</th><th>Undone</th><th>Done by</th><th>Route</th></tr>')
+        foreach ($r in @($rows | Where-Object { $_.Customer -eq $c } | Sort-Object When, Run, Action, Type, Item)) { [void]$sb.Append('<tr><td>' + (& $e $r.When) + '</td><td>' + (& $e $r.Run) + '</td><td>' + (& $e $r.Action) + '</td><td>' + (& $e $r.Type) + '</td><td>' + (& $e $r.Item) + '</td><td class="u">' + (& $e $r.Undone) + '</td><td>' + (& $e $r.DoneBy) + '</td><td>' + (& $e $r.Route) + '</td></tr>') }
         [void]$sb.Append('</table>')
     }
-    [void]$sb.Append('<p class="m">Conditional Access policies deployed by ALSecuro are created switched off or report-only and Intune policies unassigned, unless stated otherwise in the run. Items marked "Undone" were taken back with Undo at the time shown.</p></body></html>')
+    [void]$sb.Append('<p class="m">Conditional Access policies deployed by ALSecuro are created switched off or report-only and Intune policies unassigned, unless stated otherwise in the run. Items marked "Undone" were taken back with Undo at the time shown. "Done by" is the account that was signed in for the change, from the change log on this computer; runs made before version 1.4.0 show "not recorded".</p></body></html>')
     [IO.File]::WriteAllText((Join-Path $dir "$base.html"), $sb.ToString(), (New-Object Text.UTF8Encoding($false)))
     # CSV: values that a spreadsheet could read as a formula are prefixed, so the file is safe to open
     $csv = @($rows | ForEach-Object { $o = [ordered]@{}; foreach ($p in $_.PSObject.Properties) { $v = [string]$p.Value; if ($v -match '^[=+\-@\t\r]') { $v = "'" + $v }; $o[$p.Name] = $v }; [pscustomobject]$o } | ConvertTo-Csv -NoTypeInformation)

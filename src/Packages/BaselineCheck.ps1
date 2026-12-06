@@ -67,6 +67,30 @@ function Save-AsoBaselineCheck {
     [pscustomobject]$doc
 }
 
+function Get-AsoBaselineQueue {
+    <# The fix queue: per customer the open deviations ALSecuro can fix through the normal deployment - missing policies (created) and tenant-wide settings that differ (changed).
+       Left out: accepted deviations, items that could not be read, and customers whose last check failed (their stored items may be out of date).
+       $Docs: objects with Tenant (customer record), Check (stored baseline result or $null) and optionally LastChangeUtc (newest change-log entry). Pure function - nothing is read or changed here. #>
+    param($Docs)
+    $rows = New-Object System.Collections.Generic.List[object]; $notRead = 0; $notChecked = 0
+    foreach ($d in @($Docs)) {
+        if (-not $d -or -not $d.Tenant) { continue }
+        $c = $d.Check
+        if (-not $c -or -not $c.checkedUtc) { $notChecked++; continue }
+        if ([string]$c.error) { $notRead++; continue }
+        $open = @($c.items | Where-Object { $_ -and -not $_.accepted -and (([string]$_.state -eq 'Missing' -and [string]$_.type -ne 'Tenant-wide setting') -or ([string]$_.state -eq 'Different' -and [string]$_.type -eq 'Tenant-wide setting')) })
+        if (-not $open.Count) { continue }
+        $pol = @($open | Where-Object { [string]$_.type -ne 'Tenant-wide setting' }); $set = @($open | Where-Object { [string]$_.type -eq 'Tenant-wide setting' })
+        $checked = ConvertTo-AsoIsoUtc $c.checkedUtc; $stale = $false
+        if ($d.PSObject.Properties['LastChangeUtc'] -and $d.LastChangeUtc) { try { $stale = ([datetime]$d.LastChangeUtc).ToUniversalTime() -gt ([datetime]$checked).ToUniversalTime() } catch { } }
+        $rows.Add([pscustomobject]@{ tenantId = [string]$d.Tenant.TenantId; name = [string]$d.Tenant.DisplayName; checkedUtc = $checked; policies = $pol.Count; settings = $set.Count; new = @($open | Where-Object { $_.new }).Count; stale = $stale
+                families = @($pol | ForEach-Object { [string]$_.family } | Where-Object { $_ } | Select-Object -Unique)
+                items = @($open | ForEach-Object { [pscustomobject]@{ key = [string]$_.key; type = [string]$_.type; name = [string]$_.name; family = [string]$_.family; state = [string]$_.state; detail = [string]$_.detail; new = [bool]$_.new } }) })
+    }
+    $arr = $rows.ToArray()
+    [pscustomobject]@{ rows = $arr; customers = $arr.Count; items = [int](($arr | ForEach-Object { $_.policies + $_.settings } | Measure-Object -Sum).Sum); policies = [int](($arr | Measure-Object -Property policies -Sum).Sum); settings = [int](($arr | Measure-Object -Property settings -Sum).Sum); notRead = $notRead; notChecked = $notChecked }
+}
+
 function Set-AsoBaselineAccepted {
     <# Marks deviations as accepted (not reported again) or takes that back. Only keys that are in the stored result are accepted. Returns the number changed. #>
     param([Parameter(Mandatory)]$Tenant, [string[]]$Keys, [bool]$On, [string]$Note = '')

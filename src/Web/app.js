@@ -651,6 +651,64 @@ function openGroupEditor(g) {
   });
 }
 // ----- Baseline status: the read-only check of every customer against the ALSO baseline for its licence -----
+function openFixQueue(onClose) {
+  // the fix queue: open deviations from the stored baseline results that the normal deployment can fix. This screen only chooses customers; every change still goes through preview, readiness check, pilot customer and undo.
+  var ov = el('div', { class: 'modal' }); var box = el('div', { class: 'modalbox wide' }); ov.appendChild(box); document.body.appendChild(ov); var grp = '';
+  function close() { ov.remove(); if (onClose) { onClose(); } }
+  function load() {
+    box.textContent = ''; box.appendChild(el('h3', { text: 'Review and fix' })); box.appendChild(el('p', { class: 'muted', text: 'Loading...' }));
+    return api('GET', 'baseline/queue').then(function (q) {
+      box.textContent = ''; box.appendChild(el('h3', { text: 'Review and fix' }));
+      if (!q || q.ok === false) { box.appendChild(note('The fix queue could not be loaded.', 'warn')); box.appendChild(el('div', { class: 'mactions' }, [btn('Close', 'primary', close)])); return; }
+      box.appendChild(el('p', { class: 'muted', text: 'These are the open deviations from the last baseline check that ALSecuro can fix: missing policies are created, tenant-wide settings are set to the baseline value. Accepted deviations are not listed. Choose the customers, then start the fix - you get the normal deployment with a preview, the readiness check, a pilot customer and undo. Nothing is changed on this screen.' }));
+      if (q.notRead || q.notChecked) { box.appendChild(note((q.notRead ? q.notRead + ' customer(s) could not be read at the last check and ' : '') + (q.notChecked ? q.notChecked + ' customer(s) were not checked yet and ' : '') + 'are not in the queue. Run "Check now" on the Baseline status card for them.', 'warn')); }
+      var g = groupRows().filter(function (x) { return x.id === grp; })[0], rows = (q.rows || []).filter(function (x) { return !g || g.members.indexOf(x.tenantId) >= 0; });
+      if (!(q.rows || []).length) { box.appendChild(note('The fix queue is empty: no open deviations that ALSecuro can fix.', 'ok')); box.appendChild(el('div', { class: 'mactions' }, [btn('Close', 'primary', close)])); return; }
+      var stale = rows.filter(function (x) { return x.stale; });
+      if (stale.length) { box.appendChild(note(stale.length + ' customer(s) were changed with ALSecuro after their last check (' + stale.slice(0, 4).map(function (x) { return x.name; }).join(', ') + (stale.length > 4 ? ' ...' : '') + '). Their list can be out of date - the deployment preview always reads the customer again, or use "Check again" first.', 'warn')); }
+      var tb = makeTable({ key: 'tenantId', select: 'multi', search: rows.length > 12, max: 300, columns: [{ k: 'name', l: 'Customer' }, { k: 'policies', l: 'Policies to create', num: true }, { k: 'settings', l: 'Settings to change', num: true }, { k: 'new', l: 'New', num: true }, { k: 'fam', l: 'Packages' }, { k: 'st', l: 'Note' }], empty: 'No customers of this group are in the queue.' });
+      tb.set(rows.map(function (x) { x.fam = (x.families || []).join(', '); x.st = x.stale ? 'Changed after the check' : ''; return x; }).sort(function (a, b) { return (b.new || 0) - (a.new || 0) || (b.policies + b.settings) - (a.policies + a.settings) || a.name.localeCompare(b.name); }));
+      tb.setSelected(rows.map(function (x) { return x.tenantId; }));
+      var gsel = el('select', { class: 'custfilter' }, [el('option', { value: '', text: 'All customers' })].concat(groupRows().map(function (x) { var o = el('option', { value: x.id, text: x.name + ' (' + x.members.length + ')' }); if (x.id === grp) { o.selected = true; } return o; }))); gsel.onchange = function () { grp = gsel.value; load(); };
+      function picked(kind) { var s = tb.selected(); return rows.filter(function (x) { return s.indexOf(x.tenantId) >= 0 && x[kind] > 0; }); }
+      function items() {
+        var s = tb.selected(), list = []; rows.filter(function (x) { return s.indexOf(x.tenantId) >= 0; }).forEach(function (c) { (c.items || []).forEach(function (i) { list.push({ id: c.tenantId + '|' + i.key, tenant: c.name, type: i.type, name: i.name, pack: i.family || '', what: i.state === 'Missing' ? 'Will be created' : 'Will be set to the baseline value', isNew: i.new ? 'New' : '', detail: i.detail || '' }); }); });
+        var o2 = el('div', { class: 'modal' }), b2 = el('div', { class: 'modalbox wide' }); o2.appendChild(b2); document.body.appendChild(o2);
+        b2.appendChild(el('h3', { text: 'Items in the fix queue - ' + list.length }));
+        var t2 = makeTable({ key: 'id', search: true, max: 420, columns: [{ k: 'tenant', l: 'Customer' }, { k: 'type', l: 'Type' }, { k: 'name', l: 'Item' }, { k: 'pack', l: 'Package' }, { k: 'what', l: 'Fix' }, { k: 'isNew', l: 'New', t: 'badge' }, { k: 'detail', l: 'Detail', pre: true }], empty: 'Tick customers first.' }); t2.set(list); b2.appendChild(t2.el);
+        b2.appendChild(el('div', { class: 'mactions' }, [btn('Close', 'primary', function () { o2.remove(); })]));
+      }
+      box.appendChild(el('div', { class: 'toolbar' }, [gsel, btn('Show the items', '', items), btn('Check again', '', function () { var s = tb.selected(); if (!s.length) { toast('Tick customers first.', true); return; } act('baseline/check', { tenantIds: s }).then(function (x) { if (x && x.ok !== false) { toast('Baseline check started for ' + s.length + ' customer(s). Nothing is changed. Open Review and fix again when it has finished.'); close(); } }); })]));
+      box.appendChild(tb.el);
+      box.appendChild(el('div', { class: 'mactions' }, [btn('Close', 'ghost', close),
+        btn('Fix tenant-wide settings...', '', function () { var p = picked('settings'); if (!p.length) { toast('No tenant-wide settings to change for the ticked customers.', true); return; } ov.remove(); openDeployWizard({ mode: 'settings', lock: true, tenantIds: p.map(function (x) { return x.tenantId; }), title: 'Fix queue - tenant-wide settings (' + p.length + ' customer(s))' }); }),
+        btn('Fix missing policies...', 'primary', function () { var p = picked('policies'); if (!p.length) { toast('No missing policies for the ticked customers.', true); return; } ov.remove(); openDeployWizard({ mode: 'auto', fixedMode: true, tenantIds: p.map(function (x) { return x.tenantId; }), title: 'Fix queue - missing policies (' + p.length + ' customer(s))' }); })]));
+      box.appendChild(el('p', { class: 'muted', text: 'Policies and tenant-wide settings are fixed in two runs, each with its own preview. After a run, the queue is updated by the next baseline check.' }));
+    });
+  }
+  load();
+}
+function changeLogCard() {
+  // the change log on this PC: who changed which customer, with a hash chain that shows edits
+  var box = card([el('h2', { text: 'Change log' }), el('p', { class: 'muted', text: 'Loading...' })]);
+  function load(verdict) {
+    return api('GET', 'changelog').then(function (r) {
+      box.textContent = ''; box.appendChild(el('h2', { text: 'Change log' }));
+      box.appendChild(el('p', { class: 'muted', text: 'Every run that changes a customer (deploy, clone or restore, delete, undo, tenant-wide settings, break-glass accounts, drift revert, Defender indicators) is written here when it has finished: time, kind, customer, the account that was signed in for the change, the route, the number of items per result and the restore points. It never holds tokens, passwords or the contents of policies. Previews are not logged. Purview and Azure runs are not in this log yet.' }));
+      box.appendChild(el('p', { class: 'muted', text: 'Each entry carries the SHA-256 of the entry before it. "Verify log" re-computes this chain and names the first entry that was edited, removed or moved. Limit: someone with full control of this PC can replace the whole log. Export the log regularly and keep the copy somewhere else if you need proof.' }));
+      if (verdict) { box.appendChild(note(verdict.ok ? 'The change log is intact: ' + verdict.count + ' entries, the chain matches.' : 'The change log is NOT intact at entry ' + verdict.firstBad + ': ' + verdict.reason, verdict.ok ? 'ok' : 'warn')); }
+      if (!r || r.ok === false) { box.appendChild(note('The change log could not be loaded.', 'warn')); return; }
+      var rows = (r.rows || []).map(function (x) { var c = x.counts || {}; return { seq: x.seq, when: x.utc ? new Date(x.utc).toLocaleString() : '', kind: x.kind, customer: x.customer, account: x.account || 'not recorded', route: x.route || '', result: Object.keys(c).map(function (k) { return k + ' ' + c[k]; }).join(', '), rp: (x.restorePoints || []).length }; });
+      var tb = makeTable({ key: 'seq', search: rows.length > 12, max: 360, columns: [{ k: 'seq', l: 'No.', num: true }, { k: 'when', l: 'When' }, { k: 'kind', l: 'Kind' }, { k: 'customer', l: 'Customer' }, { k: 'account', l: 'Done by' }, { k: 'route', l: 'Route' }, { k: 'result', l: 'Result' }, { k: 'rp', l: 'Restore points', num: true }], empty: 'No changes were made with this version yet.' });
+      tb.set(rows);
+      box.appendChild(el('div', { class: 'toolbar' }, [btn('Verify log', 'primary', function () { act('changelog/verify').then(function (v) { if (v && v.ok !== false && v.result) { load(v.result); } }); }, { disabled: !rows.length }),
+        btn('Export as CSV', '', function () { act('changelog/export').then(function (x) { if (x && x.ok !== false && x.url) { window.open(x.url, '_blank', 'noopener'); } }); }, { disabled: !rows.length })]));
+      box.appendChild(tb.el);
+      if (r.total > rows.length) { box.appendChild(el('p', { class: 'muted', text: 'The newest ' + rows.length + ' of ' + r.total + ' entries are shown. The export holds all of them.' })); }
+    });
+  }
+  load(); return box;
+}
 function baselineItems(rows, onClose) {
   // all deviations of the given customers in one list: accept (do not report again) or report again. Nothing is changed in a tenant.
   var ov = el('div', { class: 'modal' }); var box = el('div', { class: 'modalbox wide' }); ov.appendChild(box); document.body.appendChild(ov);
@@ -685,6 +743,8 @@ function baselineCard() {
       box.appendChild(el('p', { class: 'muted', text: 'ALSecuro compares every customer with the ALSO baseline for its licence (policies by name, tenant-wide settings from the last assessment). It only reads - nothing is changed. ' + (r.hours > 0 ? 'It runs by itself every ' + r.hours + ' hours while ALSecuro is open and the customer is signed in.' : 'The schedule is switched off (config\\app.json, baselineCheck.hours).') }));
       var chk = rows.filter(function (x) { return x.checkedUtc; }), open = chk.filter(function (x) { return x.missing + x.different > 0; }), nw = chk.filter(function (x) { return x.new > 0; }), bad = rows.filter(function (x) { return x.error; });
       box.appendChild(note(!rows.length ? 'No customers yet.' : !chk.length ? 'No customer was checked yet. Press "Check now".' : (chk.length - open.length) + ' of ' + chk.length + ' checked customer(s) have the whole baseline in place, ' + open.length + ' have deviations' + (nw.length ? ', ' + nw.length + ' have NEW deviations since the last check' : '') + (bad.length ? ', ' + bad.length + ' could not be read' : '') + (rows.length - chk.length ? ', ' + (rows.length - chk.length) + ' not checked yet' : '') + '.', nw.length || bad.length ? 'warn' : open.length ? '' : chk.length ? 'ok' : ''));
+      var fq = el('div', {}); box.appendChild(fq);
+      api('GET', 'baseline/queue').then(function (q) { if (!q || q.ok === false || !q.customers) { return; } fq.appendChild(el('div', { class: 'retrybar' }, [el('span', { text: 'Fix queue: ' + q.customers + ' customer(s), ' + q.items + ' item(s) that ALSecuro can fix (' + q.policies + ' missing policies, ' + q.settings + ' tenant-wide settings). Nothing is changed until you approve.' }), btn('Review and fix', 'primary', function () { openFixQueue(load); })])); });
       var tb = makeTable({ key: 'tenantId', select: 'multi', search: rows.length > 12, max: 360, columns: [{ k: 'name', l: 'Customer' }, { k: 'st', l: 'Status', t: 'badge' }, { k: 'missing', l: 'Missing', num: true }, { k: 'different', l: 'Different', num: true }, { k: 'new', l: 'New', num: true }, { k: 'accepted', l: 'Accepted', num: true }, { k: 'inPlace', l: 'In place', num: true }, { k: 'when', l: 'Checked' }, { k: 'error', l: 'Note', pre: true }], empty: 'No customers.' });
       tb.set(rows.map(function (x) { x.st = x.error ? 'Could not be read' : !x.checkedUtc ? 'Not checked' : x.new > 0 ? 'New deviations' : x.missing + x.different > 0 ? 'Deviations' : 'In place'; x.when = age(x.checkedUtc); return x; }).sort(function (a, b) { return (b.new || 0) - (a.new || 0) || ((b.missing || 0) + (b.different || 0)) - ((a.missing || 0) + (a.different || 0)) || a.name.localeCompare(b.name); }));
       function picked() { var s = tb.selected(); return s.length ? rows.filter(function (x) { return s.indexOf(x.tenantId) >= 0; }) : rows; }
@@ -1862,6 +1922,7 @@ var pageBuilders = {
       el('p', { class: 'muted', text: 'In the customer\'s Microsoft Entra admin center: Enterprise applications, open the ALSecuro write app (the Write app ID is shown in Settings) and delete it. ALSecuro then asks for approval again before the next change for that customer.' }),
       note('Not yet verified against Microsoft: the GDAP route (partner sign-in to the write app, changes in a customer through it, approval through Partner Center) is built on Microsoft\'s documented methods and tested with stand-ins only. Test it with one test customer before you rely on it. The sign-in per customer is the route that was tested on real tenants.', 'warn')]);
     m.appendChild(many);
+    m.appendChild(changeLogCard());
     api('GET', 'permissions').then(function (r) {
       if (!r || r.ok === false) { return; } perm.textContent = '';
       perm.appendChild(el('h2', { text: 'Permissions and GDAP roles' }));
@@ -1907,7 +1968,7 @@ var pageRefresh = {
   home: function () {
     var rows = customerRows(); var t = $('#homestatus'); if (!t) { return; }
     var assessed = rows.filter(function (r) { return r.score !== null && r.score !== undefined; }); var crit = rows.reduce(function (a, r) { return a + (r.critical || 0); }, 0);
-    t.textContent = rows.length ? rows.length + ' customer' + (rows.length === 1 ? '' : 's') + ' - ' + assessed.length + ' assessed - ' + crit + ' critical finding' + (crit === 1 ? '' : 's') : 'No customers yet - onboard your first customer above.';
+    t.textContent = rows.length ? rows.length + ' customer' + (rows.length === 1 ? '' : 's') + ' - ' + assessed.length + ' assessed - ' + crit + ' critical finding' + (crit === 1 ? '' : 's') + (S.state && S.state.fixQueue && S.state.fixQueue.customers ? ' - fix queue: ' + S.state.fixQueue.customers + ' customer(s), ' + S.state.fixQueue.items + ' item(s) (Remediation / Deployment, Baseline status)' : '') : 'No customers yet - onboard your first customer above.';
   },
   reports: function () { if (view.rep && S.cache.repSig !== JSON.stringify(customerRows())) { S.cache.repSig = JSON.stringify(customerRows()); applyRepFilter(); drawRepFilter(); } },
   customers: function () { var rows = customerRows(), sig = JSON.stringify(rows) + '|' + selIds().join(','); var wsig = JSON.stringify(rows.map(function (c) { return [c.name, !!c.action, c.missingPerms || null]; })); if (view.custwarn && view.custwarnSig !== wsig) { view.custwarnSig = wsig; var ra = rows.filter(function (c) { return c.action; }); view.custwarn.textContent = ''; if (ra.length) { view.custwarn.appendChild(note(ra.length + ' customer(s) need a sign-in before their data can refresh: ' + ra.map(function (c) { return c.name; }).join(', ') + '. Use the Re-authenticate button in the table.', 'warn')); } var rp = rows.filter(function (c) { return c.missingPerms; }); if (rp.length) { var pn = note(rp.length + ' customer(s) miss permissions that this ALSecuro version uses (' + rp.map(function (c) { return c.name; }).join(', ') + '). Until they are approved these reports are not refreshed: ' + Object.keys(rp.reduce(function (m, c) { (c.missingPerms.sections || []).forEach(function (x) { m[x] = 1; }); return m; }, {})).join(', ') + '. ', 'warn'); pn.appendChild(btn('Update permissions (' + rp.length + ')', 'sm primary', function () { act('perms/update', { tenantIds: rp.map(function (c) { return c.tenantId; }) }); })); view.custwarn.appendChild(pn); } } var cf = S.ui.custFilter || ''; sig += '|' + cf + '|' + ((S.state && S.state.refreshHours) || ''); if (view.tbl && S.cache.custSig !== sig) { S.cache.custSig = sig; S.cache.custInit = true; var all = withStatus(rows); drawCustChips(all, cf); drawGdapPanel(all, cf); var vis = all.filter(custFilterFn(cf)); view.custVisible = vis; view.tbl.set(vis); view.tbl.setSelected(selIds().filter(function (i) { return vis.some(function (c) { return c.tenantId === i; }); })); } },

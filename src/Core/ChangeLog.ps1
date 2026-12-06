@@ -1,0 +1,96 @@
+# Change log: who changed what in which customer, on this PC only.
+# One line per customer and run, append-only. Every line carries the SHA-256 of the line before it (hash chain), so an edited, removed or
+# re-ordered line is found by Test-AsoChangeLog. The log never holds tokens, passwords or the contents of policies - only names of people, customers and counts.
+# Honest limit: someone with full control of this PC can replace the whole file and the head file together. The chain shows edits inside the file;
+# the CSV export is the copy to keep somewhere else.
+
+function Get-AsoChangeLogFile { Join-Path (Get-AsoSubDir 'changelog') 'changes.log' }
+function Get-AsoChangeLogHeadFile { Join-Path (Get-AsoSubDir 'changelog') 'head.json' }
+function Get-AsoChangeLogHash([string]$Prev, [string]$Payload) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("$Prev`n$Payload")) | ForEach-Object { $_.ToString('x2') }) } finally { $sha.Dispose() }
+}
+function ConvertTo-AsoChangeLogText([string]$Text, [int]$Max = 200) {
+    # one line, no control characters, bounded length: names come from tenants and sign-ins and must not be able to break the line format
+    $t = ($Text -replace '[\x00-\x1f\x7f  ]', ' ').Trim(); if ($t.Length -gt $Max) { $t = $t.Substring(0, $Max) }; $t
+}
+function Read-AsoChangeLogLines {
+    $f = Get-AsoChangeLogFile; if (-not (Test-Path -LiteralPath $f)) { return , @() }
+    , @([IO.File]::ReadAllLines($f, [Text.Encoding]::UTF8) | Where-Object { $_ -ne '' })
+}
+
+function Add-AsoChangeLogEntry {
+    <# Appends one entry. $Counts: outcome name -> number. Returns the entry's sequence number. #>
+    param([string]$Kind, [string]$TenantId, [string]$Customer, [string]$Account, [string]$Route, [hashtable]$Counts = @{}, [string[]]$RestorePoints = @(), [string]$StartedUtc = '', [string]$Job = '')
+    $clKind = ConvertTo-AsoChangeLogText $Kind 60; $clTid = ConvertTo-AsoChangeLogText $TenantId 60; $clCust = ConvertTo-AsoChangeLogText $Customer; $clAcc = ConvertTo-AsoChangeLogText $Account; $clRoute = ConvertTo-AsoChangeLogText $Route 60
+    $clCounts = [ordered]@{}; foreach ($k in @($Counts.Keys | Sort-Object)) { if ("$k" -match '^[A-Za-z]{1,30}$' -and [int]$Counts[$k] -gt 0) { $clCounts["$k"] = [int]$Counts[$k] } }
+    $clRps = @($RestorePoints | Where-Object { $_ } | ForEach-Object { ConvertTo-AsoChangeLogText (([string]$_ -split '[\\/]')[-1]) 120 } | Select-Object -First 20)
+    $clStart = ConvertTo-AsoChangeLogText $StartedUtc 40; $clJob = ConvertTo-AsoChangeLogText $Job 80
+    $clRes = @{ seq = 0 }
+    Invoke-AsoNamedLock 'changelog' {
+        $f = Get-AsoChangeLogFile; $lines = Read-AsoChangeLogLines
+        $prev = ''; $seq = 1
+        if ($lines.Count) { $last = [string]$lines[$lines.Count - 1]; $prev = ($last -split ' ', 2)[0]; $seq = $lines.Count + 1 }
+        $payload = [ordered]@{ seq = $seq; utc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); startedUtc = $clStart; kind = $clKind; tenantId = $clTid; customer = $clCust; account = $clAcc; route = $clRoute; counts = $clCounts; restorePoints = $clRps; job = $clJob; prev = $prev } | ConvertTo-Json -Compress -Depth 4
+        $hash = Get-AsoChangeLogHash $prev $payload
+        [IO.File]::AppendAllText($f, "$hash $payload`n", (New-Object Text.UTF8Encoding($false)))
+        Save-AsoJson -Object ([ordered]@{ count = $seq; hash = $hash }) -Path (Get-AsoChangeLogHeadFile) -Depth 2
+        $clRes.seq = $seq
+    }
+    $clRes.seq
+}
+
+function ConvertFrom-AsoChangeLogLine([string]$Line) {
+    $p = $Line -split ' ', 2; if ($p.Count -ne 2) { return $null }
+    $o = $null; try { $o = $p[1] | ConvertFrom-Json } catch { return $null }
+    $iso = { param($v) if ($v -is [datetime]) { $v.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } else { [string]$v } }
+    $c = [ordered]@{}; if ($o.counts) { foreach ($x in $o.counts.PSObject.Properties) { $c[$x.Name] = [int]$x.Value } }
+    [pscustomobject]@{ seq = [int]$o.seq; utc = (& $iso $o.utc); startedUtc = (& $iso $o.startedUtc); kind = [string]$o.kind; tenantId = [string]$o.tenantId; customer = [string]$o.customer; account = [string]$o.account; route = [string]$o.route
+        counts = [pscustomobject]$c; restorePoints = @($o.restorePoints | Where-Object { $_ } | ForEach-Object { [string]$_ }); job = [string]$o.job; hash = [string]$p[0] }
+}
+function Get-AsoChangeLog {
+    <# Newest first. -TenantId narrows to one customer, -Max limits the number of entries returned. Lines that cannot be read are left out here; Test-AsoChangeLog reports them. #>
+    param([string]$TenantId = '', [int]$Max = 0)
+    $out = New-Object System.Collections.Generic.List[object]
+    $lines = Read-AsoChangeLogLines
+    for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+        $e = ConvertFrom-AsoChangeLogLine ([string]$lines[$i]); if (-not $e) { continue }
+        if ($TenantId -and $e.tenantId -ne $TenantId) { continue }
+        $out.Add($e); if ($Max -gt 0 -and $out.Count -ge $Max) { break }
+    }
+    , $out.ToArray()
+}
+
+function Test-AsoChangeLog {
+    <# Re-computes the chain from the raw lines. Returns ok, the number of entries and, when not ok, the first line that does not fit and why. #>
+    $lines = Read-AsoChangeLogLines; $prev = ''; $n = 0
+    $bad = { param($at, $why) [pscustomobject]@{ ok = $false; count = $lines.Count; firstBad = $at; reason = $why; checkedUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } }
+    foreach ($l in $lines) {
+        $n++; $p = ([string]$l) -split ' ', 2
+        if ($p.Count -ne 2 -or $p[0] -notmatch '^[0-9a-f]{64}$') { return (& $bad $n 'This line is not a change-log entry.') }
+        if ((Get-AsoChangeLogHash $prev $p[1]) -ne $p[0]) {
+            $o = $null; try { $o = $p[1] | ConvertFrom-Json } catch { }
+            if ($o -and [string]$o.prev -ne $prev) { return (& $bad $n 'The entry before this one was removed, or entries were re-ordered.') }
+            return (& $bad $n 'This entry was edited after it was written.')
+        }
+        $o = $null; try { $o = $p[1] | ConvertFrom-Json } catch { }
+        if (-not $o -or [int]$o.seq -ne $n -or [string]$o.prev -ne $prev) { return (& $bad $n 'The entry before this one was removed, or entries were re-ordered.') }
+        $prev = $p[0]
+    }
+    $head = Read-AsoJson (Get-AsoChangeLogHeadFile)
+    if ($head -and ([int]$head.count -ne $lines.Count -or ($lines.Count -and [string]$head.hash -ne $prev))) { return (& $bad ($lines.Count + 1) "The newest entries were removed: $([int]$head.count) entries were written, $($lines.Count) are in the file.") }
+    if (-not $head -and $lines.Count) { return (& $bad ($lines.Count + 1) 'The record of the newest entry (head.json) is missing, so removed entries at the end cannot be ruled out.') }
+    [pscustomobject]@{ ok = $true; count = $lines.Count; firstBad = 0; reason = ''; checkedUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') }
+}
+
+function Find-AsoChangeLogActor {
+    <# The entry that covers a restore point: same customer and the restore point file listed, else created inside the run's time window. $Log: entries from Get-AsoChangeLog. #>
+    param($Log, [string]$TenantId, [string]$RestorePointFile, $CreatedUtc)
+    $name = if ($RestorePointFile) { ($RestorePointFile -split '[\\/]')[-1] } else { '' }
+    $mine = @($Log | Where-Object { $_.tenantId -ieq $TenantId })
+    # the run that CREATED the restore point (its time window) comes first: an Undo of the same restore point lists the file too
+    $c = $null; try { $c = ([datetime]$CreatedUtc).ToUniversalTime() } catch { }
+    if ($c) { foreach ($e in $mine) { try { $a = ([datetime]$e.startedUtc).ToUniversalTime().AddSeconds(-5); $b = ([datetime]$e.utc).ToUniversalTime().AddSeconds(5); if ($c -ge $a -and $c -le $b) { return $e } } catch { } } }
+    if ($name) { $hit = @($mine | Where-Object { @($_.restorePoints) -contains $name }) | Select-Object -Last 1; if ($hit) { return $hit } }
+    $null
+}

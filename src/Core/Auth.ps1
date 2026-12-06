@@ -1041,6 +1041,16 @@ function Disconnect-AsoPartnerWrite([string]$PartnerTenantId, [string]$Why = '')
     foreach ($tk in @($st.Tokens.Keys)) { $c = $st.Tokens[$tk]; if ($c -and $c.Partner -and [string]$c.Partner -eq $PartnerTenantId.ToLowerInvariant()) { $st.Tokens.Remove($tk) } }
     Write-AsoLog "The partner sign-in for changes (GDAP customers, partner tenant $PartnerTenantId) has ended$(if ($Why) { ": $Why" })." 'INFO'
 }
+function Get-AsoWriteActor($Tenant) {
+    <# Who is signed in for changes in this customer right now, and through which route - for the change log. Reads only; never a token. Same order as Get-AsoToken: the customer's own sign-in first, then the partner's. #>
+    if (-not $Tenant) { return @{ Account = ''; Route = '' } }
+    if ([string]$Tenant.Source -eq 'Demo') { return @{ Account = '(demo data)'; Route = 'Demo' } }
+    $st = Get-AsoAuthState; $tid = ([string]$Tenant.TenantId).ToLowerInvariant()
+    $s = $st.Sessions["GraphWrite|$tid"]; if ($s -and $s.Account) { return @{ Account = [string]$s.Account; Route = 'Customer sign-in' } }
+    if ($Tenant.Via) { $ps = $st.Sessions["GraphWritePartner|$(([string]$Tenant.Via).ToLowerInvariant())"]; if ($ps -and $ps.Account) { return @{ Account = [string]$ps.Account; Route = 'GDAP partner sign-in' } } }
+    foreach ($k in 'ArmWrite', 'Ipps', 'Graph') { $o = $st.Sessions["$k|$tid"]; if ($o -and $o.Account) { return @{ Account = [string]$o.Account; Route = 'Customer sign-in' } } }
+    @{ Account = ''; Route = '' }
+}
 function Get-AsoPartnerWriteSession([string]$PartnerTenantId) {
     <# The partner's sign-in for changes while it is alive, else $null. It lives in memory only and ends by itself when no change used it for Get-AsoPartnerWriteMinutes. #>
     if (-not $PartnerTenantId) { return $null }

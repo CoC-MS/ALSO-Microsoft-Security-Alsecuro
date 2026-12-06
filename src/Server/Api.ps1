@@ -167,10 +167,10 @@ function Start-AsoBaselineJob {
             catch { $e = Get-AsoErrText $_; [void](Save-AsoBaselineCheck -Tenant $t -ErrorText $e); [pscustomobject]@{ Tenant = $t.DisplayName; TenantId = $t.TenantId; New = 0; Open = 0; Error = $e } }   # one customer failing never stops the others
         }
         Stop-AsoDemo
-    } -OnDone { param($s)
+    } -OnDone { param($s) $script:FixQueueSummary = $null;
         $rows = @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['TenantId'] }); $new = @($rows | Where-Object { $_.New -gt 0 }); $bad = @($rows | Where-Object { $_.Error })
         foreach ($b in $bad) { Write-AsoLog "Baseline check: $($b.Tenant) could not be read - $($b.Error)" 'WARN' }
-        if ($new.Count) { $script:BaselineNotice = @{ seq = [int]$script:BaselineNotice.seq + 1; text = "$($new.Count) customer(s) have new deviations from the baseline: $((@($new | Select-Object -First 5 | ForEach-Object { $_.Tenant }) -join ', '))$(if ($new.Count -gt 5) { " and $($new.Count - 5) more" }). See Remediation / Deployment > Baseline status." } }
+        if ($new.Count) { $script:BaselineNotice = @{ seq = [int]$script:BaselineNotice.seq + 1; text = "$($new.Count) customer(s) have new deviations from the baseline: $((@($new | Select-Object -First 5 | ForEach-Object { $_.Tenant }) -join ', '))$(if ($new.Count -gt 5) { " and $($new.Count - 5) more" }). Open Remediation / Deployment > Baseline status and press Review and fix." } }
         "Baseline check: $($rows.Count) customer(s) checked, $(@($rows | Where-Object { $_.Open -gt 0 }).Count) with deviations, $($new.Count) with new ones$(if ($bad.Count) { ", $($bad.Count) could not be read" }). Nothing was changed."
     }
 }
@@ -183,6 +183,13 @@ function Api-Baseline {
     }
     @{ ok = $true; rows = @($rows); hours = (Get-AsoBaselineHours); running = (Test-AsoJobRunning 'Baseline check') }
 }
+function Api-BaselineQueue {
+    $last = @{}; try { foreach ($e in ([object[]](Get-AsoChangeLog))) { $k = ([string]$e.tenantId).ToLowerInvariant(); if (-not $last.ContainsKey($k)) { $last[$k] = $e.utc } } } catch { }   # newest first: the first hit per customer is its newest change
+    $docs = foreach ($c in @(Get-AsoCustomers)) { [pscustomobject]@{ Tenant = $c; Check = (Get-AsoBaselineCheck $c); LastChangeUtc = $last[([string]$c.TenantId).ToLowerInvariant()] } }
+    $q = Get-AsoBaselineQueue @($docs)
+    $script:FixQueueSummary = @{ customers = [int]$q.customers; items = [int]$q.items }
+    @{ ok = $true; rows = @($q.rows); customers = $q.customers; items = $q.items; policies = $q.policies; settings = $q.settings; notRead = $q.notRead; notChecked = $q.notChecked }
+}
 function Api-BaselineCheck($Body) {
     $t = @(Get-AsoTenantsFromBody $Body); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
     if (Test-AsoJobRunning 'Baseline check') { return New-AsoErr 'A baseline check is already running.' }
@@ -193,6 +200,7 @@ function Api-BaselineCheck($Body) {
 function Api-BaselineAccept($Body) {
     $c = Get-AsoCustomer ([string]$Body.tenantId); if (-not $c) { return New-AsoErr 'Unknown customer.' }
     $n = Set-AsoBaselineAccepted -Tenant $c -Keys @(@($Body.keys) | ForEach-Object { [string]$_ }) -On ([bool]$Body.on) -Note ([string]$Body.note)
+    if ($n) { $script:FixQueueSummary = $null }
     if ($n) { Write-AsoLog "Baseline check: $n deviation(s) $(if ([bool]$Body.on) { 'accepted' } else { 'reported again' }) for $($c.DisplayName)." }
     @{ ok = $true; changed = $n; message = "$n item(s) $(if ([bool]$Body.on) { 'accepted - not reported again' } else { 'will be reported again' })." }
 }
@@ -445,6 +453,26 @@ function Test-AsoPilotGuard($Body, $Tenants, [string]$Kind) {
     $p = $script:AsoPilot[$Kind]
     if ($p -and ((Get-Date) - [datetime]$p.At).TotalMinutes -le 60 -and [string]$p.TenantId -notin @($real | ForEach-Object { [string]$_.TenantId })) { return $null }
     @{ ok = $false; needsPilot = $true; error = "This change is for $($real.Count) customers. Run it for ONE customer first (the pilot), check the result, then continue with the others. Nothing was changed." }
+}
+function Add-AsoChangeLogRun([string]$Kind, $Rows, $Job, $Tenant = $null) {
+    <# Called when a change job has finished: one change-log entry per customer that the run tried to change. Previews and runs that found nothing to do are not logged.
+       Never throws - a log problem must not hide the result of the run (it is written to the activity log instead). #>
+    try {
+        if ($Job -and $Job.Arguments -and $Job.Arguments.Dry) { return }
+        $o = @($Rows | Where-Object { $_ -and $_.PSObject.Properties['Outcome'] -and $_.Outcome -and [string]$_.Outcome -ne 'WhatIf' })
+        if ($Tenant) { foreach ($x in $o) { if (-not $x.PSObject.Properties['TenantId'] -or -not $x.TenantId) { $x | Add-Member -NotePropertyName TenantId -NotePropertyValue ([string]$Tenant.TenantId) -Force } } }
+        $o = @($o | Where-Object { $_.PSObject.Properties['TenantId'] -and $_.TenantId })
+        $started = ''; try { $started = ([datetime]$Job.Info.started).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } catch { }
+        foreach ($g in @($o | Group-Object { ([string]$_.TenantId).ToLowerInvariant() })) {
+            if (-not @($g.Group | Where-Object { [string]$_.Outcome -notin 'Skipped', 'AlreadyPresent', 'Unchanged', 'Exists', 'AlreadyGone', 'NotStarted' }).Count) { continue }
+            $counts = @{}; foreach ($x in $g.Group) { $k = ([string]$x.Outcome) -replace '[^A-Za-z]', ''; if ($k) { $counts[$k] = 1 + [int]$counts[$k] } }
+            $c = Get-AsoCustomer $g.Name; if (-not $c -and $Tenant -and ([string]$Tenant.TenantId) -ieq $g.Name) { $c = $Tenant }
+            $who = Get-AsoWriteActor $c
+            $rps = @(); if ($c -and $started) { try { $from = ([datetime]$started).ToUniversalTime().AddSeconds(-2); $rps = @(Get-ChildItem -LiteralPath (Get-AsoBackupDir $c) -Filter 'restorepoint-*.json' -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTimeUtc -ge $from } | Sort-Object LastWriteTimeUtc | ForEach-Object { $_.Name }) } catch { } }
+            $name = if ($c) { [string]$c.DisplayName } else { [string](@($g.Group | Where-Object { $_.PSObject.Properties['Tenant'] -and $_.Tenant } | Select-Object -First 1).Tenant) }
+            [void](Add-AsoChangeLogEntry -Kind $Kind -TenantId $g.Name -Customer $name -Account ([string]$who.Account) -Route ([string]$who.Route) -Counts $counts -RestorePoints $rps -StartedUtc $started -Job ([string]$Job.Name))
+        }
+    } catch { Write-AsoLog "Change log: the entry for '$Kind' could not be written: $($_.Exception.Message)" 'ERROR' }
 }
 function Set-AsoPilotDone([string]$Kind, $Rows) {
     # called when a change job has finished: a run that touched exactly one real customer and did not fail completely counts as the pilot
@@ -739,6 +767,21 @@ function Invoke-AsoApi {
             Write-AsoLog "Change report created: $($r.Html) ($($r.Customers) customer(s), $($r.Items) item(s))."
             return @{ ok = $true; url = "/reports/changes/$($r.Html)"; csv = "/reports/changes/$($r.Csv)"; message = "Change report created: $($r.Customers) customer(s), $($r.Items) item(s)." }
         }
+        'GET changelog' {
+            $tid = [string]$Query['tenant']; if ($tid -and $tid -notmatch '^[0-9a-fA-F\-]{36}$') { return New-AsoErr 'Unknown customer.' }
+            $all = [object[]](Get-AsoChangeLog -TenantId $tid); $rows = @($all | Select-Object -First 500)
+            return @{ ok = $true; total = $all.Count; rows = $rows }
+        }
+        'POST changelog/verify' { $v = Test-AsoChangeLog; Write-AsoLog "Change log verified: $(if ($v.ok) { "intact, $($v.count) entries" } else { "NOT intact at entry $($v.firstBad): $($v.reason)" })" $(if ($v.ok) { 'INFO' } else { 'WARN' }); return @{ ok = $true; result = $v } }
+        'POST changelog/export' {
+            $all = [object[]](Get-AsoChangeLog); if (-not $all.Count) { return New-AsoErr 'The change log is empty.' }
+            $dir = Join-Path (Get-AsoSubDir 'reports') 'changes'; if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+            $name = "change-log-$((Get-Date).ToString('yyyyMMdd-HHmmss')).csv"
+            $csv = @($all | Sort-Object seq | ForEach-Object { $x = $_; $o = [ordered]@{ Number = $x.seq; 'Time (UTC)' = $x.utc; Kind = $x.kind; Customer = $x.customer; 'Tenant ID' = $x.tenantId; 'Done by' = $x.account; Route = $x.route; Result = ((@($x.counts.PSObject.Properties) | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ', '); 'Restore points' = (@($x.restorePoints) -join ' '); Hash = $x.hash }
+                    foreach ($k in @($o.Keys)) { $v = [string]$o[$k]; if ($v -match '^[=+\-@\t\r]') { $o[$k] = "'" + $v } }; [pscustomobject]$o } | ConvertTo-Csv -NoTypeInformation)
+            [IO.File]::WriteAllLines((Join-Path $dir $name), $csv, (New-Object Text.UTF8Encoding($true)))
+            return @{ ok = $true; url = "/reports/changes/$name"; message = "Change log exported: $($all.Count) entries." }
+        }
         'GET changereports' {
             $dir = Join-Path (Get-AsoSubDir 'reports') 'changes'
             return @{ ok = $true; rows = @(Get-ChildItem $dir -File -Filter 'change-report-*.html' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 200 | ForEach-Object { [pscustomobject]@{ name = $_.Name; created = $_.LastWriteTime.ToString('yyyy-MM-dd HH:mm'); sizeKB = [int][math]::Ceiling($_.Length / 1KB); url = "/reports/changes/$($_.Name)"; csv = "/reports/changes/$($_.BaseName).csv" } }) }
@@ -852,6 +895,7 @@ function Invoke-AsoApi {
             $out = @(Get-ChildItem -LiteralPath $full -Directory -ErrorAction SilentlyContinue | Where-Object { -not $_.Name.StartsWith('.') } | Sort-Object Name | Select-Object -First 400 | ForEach-Object { [pscustomobject]@{ name = $_.Name; path = $_.FullName } })
             $par = [IO.Path]::GetDirectoryName($full); return @{ ok = $true; path = $full; parent = [string]$par; dirs = $out } }
         'GET baseline' { return (Api-Baseline) }
+        'GET baseline/queue' { return Api-BaselineQueue }
         'POST baseline/check' { return (Api-BaselineCheck $Body) }
         'POST baseline/accept' { return (Api-BaselineAccept $Body) }
         'GET backups/status' {
@@ -941,7 +985,7 @@ function Get-AsoApiState {
         assessments = @(Get-AsoAssessmentCatalog | ForEach-Object { [pscustomobject]@{ id = $_.Id; title = $_.Title } })
         busy = (@($script:ActiveJobs | Where-Object { -not ($_.Info -and $_.Info.quiet) }).Count -gt 0)
         version = (Get-AsoLocalVersion)
-        baselineNotice = $script:BaselineNotice; policyUpdates = @($script:PolicyUpdates); alertSeq = $script:AlertSeq; newAlerts = @($script:NewAlerts.ToArray() | Select-Object -Last 5); alertsText = $script:AlertsText
+        baselineNotice = $script:BaselineNotice; fixQueue = $(if (-not $script:FixQueueSummary) { try { [void](Api-BaselineQueue) } catch { $script:FixQueueSummary = @{ customers = 0; items = 0 } } }; $script:FixQueueSummary); policyUpdates = @($script:PolicyUpdates); alertSeq = $script:AlertSeq; newAlerts = @($script:NewAlerts.ToArray() | Select-Object -Last 5); alertsText = $script:AlertsText
     }
 }
 
@@ -2047,7 +2091,7 @@ function Api-TSettingsApply($Body) {
                 }
                 } finally { if (-not $AsoArgs.Dry -and ($rp.updated.Count -or $rp.created.Count)) { $f = New-AsoRestorePointPath $t; Save-AsoJson -Object $rp -Path $f -Depth 20 } }   # Safe Links / Safe Attachments that were only created need a restore point too
             }
-            Stop-AsoDemo } -OnDone { param($s) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); Format-AsoOutcomeSummary @($s.Output) 'Settings:' })
+            Stop-AsoDemo } -OnDone { param($s, $j) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); Add-AsoChangeLogRun 'Tenant-wide settings' @($s.Output) $j; Format-AsoOutcomeSummary @($s.Output) 'Settings:' })
     @{ ok = $true }
 }
 
@@ -2083,7 +2127,7 @@ function Api-DriftRevert($Body) {
             $rows = @(Invoke-AsoDriftRevert -Tenant $t -Ids $AsoArgs.Ids -WhatIf:([bool]$AsoArgs.Dry) -OnProgress { param($m) Send-AsoMessage $m })
             foreach ($r in $rows) { if (-not $r.PSObject.Properties['Tenant']) { $r | Add-Member -NotePropertyName Tenant -NotePropertyValue $t.DisplayName -Force }; $r }
             if (-not $AsoArgs.Dry) { try { Save-AsoResult (Invoke-AsoDriftWatchAssessment -Tenant $t) } catch { } }   # the drift list shows the result right away
-            Stop-AsoDemo } -OnDone { param($s) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); Format-AsoOutcomeSummary @($s.Output) 'Drift revert:' })
+            Stop-AsoDemo } -OnDone { param($s, $j) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); Add-AsoChangeLogRun 'Drift revert' @($s.Output) $j $j.Arguments.T; Format-AsoOutcomeSummary @($s.Output) 'Drift revert:' })
     @{ ok = $true }
 }
 function Api-DriftApprove($Body) {
@@ -2181,7 +2225,7 @@ function Api-MdeImport($Body) {
                     [pscustomobject]@{ Type = 'MdeIndicators'; Name = "$(@($AsoArgs.Ind).Count) indicator(s)"; Action = ''; Outcome = $(if ($em -match '^MdeNotAvailable') { 'Skipped' } else { 'Failed' }); Detail = $(if ($em -match '^MdeNotAvailable') { $em -replace '^MdeNotAvailable:\s*', '' } else { Get-AsoErrText $_ }); Tenant = $t.DisplayName; TenantId = $t.TenantId; Id = '' }
                 }
             }
-            Stop-AsoDemo } -OnDone { param($s) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); Format-AsoOutcomeSummary @($s.Output) 'Indicators:' })
+            Stop-AsoDemo } -OnDone { param($s, $j) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); Add-AsoChangeLogRun 'Defender indicators' @($s.Output) $j; Format-AsoOutcomeSummary @($s.Output) 'Indicators:' })
     @{ ok = $true }
 }
 
@@ -2228,7 +2272,7 @@ function Api-HistoryUndo($Body) {
                 if (-not $AsoArgs.Dry) { Step-AsoRunHalt $halt ([string]$t.TenantId) $ur }
                 $ur
             }
-            Stop-AsoDemo } -OnDone { param($s, $j) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); if (-not $j.Arguments.Dry) { Set-AsoPilotDone 'undo' @($s.Output) }; Format-AsoOutcomeSummary @($s.Output) 'Undo:' })
+            Stop-AsoDemo } -OnDone { param($s, $j) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); if (-not $j.Arguments.Dry) { Set-AsoPilotDone 'undo' @($s.Output) }; Add-AsoChangeLogRun 'Undo' @($s.Output) $j; Format-AsoOutcomeSummary @($s.Output) 'Undo:' })
     @{ ok = $true }
 }
 
@@ -2730,10 +2774,11 @@ function Api-BreakGlassSetup($Body) {
                 if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
                 Invoke-AsoBreakGlassSetup -Tenant $t -Accounts $AsoArgs.N -CreateAccounts $AsoArgs.Create -WhatIf:([bool]$AsoArgs.Dry) -OnProgress { param($m) Send-AsoMessage $m }
             }
-            Stop-AsoDemo } -OnDone { param($s)
+            Stop-AsoDemo } -OnDone { param($s, $j)
             $all = @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['Outcome'] })
             foreach ($x in @($all | Where-Object { $_.PSObject.Properties['Secret'] })) { $script:BgCreds += [pscustomobject]@{ tenant = $x.Tenant; upn = $x.Upn; password = $x.Secret } }
             $script:LastApply = @($all | ForEach-Object { $_ | Select-Object * -ExcludeProperty Secret })
+            Add-AsoChangeLogRun 'Break-glass accounts' $script:LastApply $j
             Format-AsoOutcomeSummary $script:LastApply 'Break-glass:' })
     @{ ok = $true }
 }
@@ -2949,7 +2994,7 @@ function Api-TenantDelete($Body) {
                 }
                 if (-not $AsoArgs.Dry) { Step-AsoRunHalt $halt ([string]$t.TenantId) @($tOut.ToArray()) }
             }
-            Stop-AsoDemo } -OnDone { param($s, $j) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); if (-not $j.Arguments.Dry) { Set-AsoPilotDone 'delete' @($s.Output) }; Format-AsoOutcomeSummary @($s.Output) 'Delete:' })
+            Stop-AsoDemo } -OnDone { param($s, $j) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); if (-not $j.Arguments.Dry) { Set-AsoPilotDone 'delete' @($s.Output) }; Add-AsoChangeLogRun 'Delete' @($s.Output) $j; Format-AsoOutcomeSummary @($s.Output) 'Delete:' })
     @{ ok = $true }
 }
 
@@ -3327,7 +3372,7 @@ function Api-ApplyRows($Body, [string]$Kind) {
                 if (-not $AsoArgs.Dry) { Step-AsoRunHalt $halt ([string]$t.TenantId) $r }
                 $r
             }
-            Stop-AsoDemo } -OnDone { param($s, $j) $script:ApplyStops.Remove([string]$j.Info.id); $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); if (-not $j.Arguments.Dry) { Set-AsoPilotDone ([string]$j.Arguments.PilotKind) @($s.Output) }; Format-AsoOutcomeSummary @($s.Output) 'Result:' })
+            Stop-AsoDemo } -OnDone { param($s, $j) $script:ApplyStops.Remove([string]$j.Info.id); $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); if (-not $j.Arguments.Dry) { Set-AsoPilotDone ([string]$j.Arguments.PilotKind) @($s.Output) }; Add-AsoChangeLogRun $(if ([string]$j.Arguments.PilotKind -eq 'apply-pkg') { 'Deploy' } else { 'Clone or restore' }) @($s.Output) $j; Format-AsoOutcomeSummary @($s.Output) 'Result:' })
     $script:ApplyStops[[string]$jobId] = $stopFlag
     @{ ok = $true; jobId = $jobId }
 }
@@ -3501,7 +3546,7 @@ function Api-FixApply($Body) {
                     catch { $rr = @([pscustomobject]@{ Type = 'Fix'; Name = "All selected fixes for $($t.DisplayName)"; Action = ''; Outcome = 'Failed'; Detail = "Stopped for this customer: $(Get-AsoErrText $_)"; TenantId = $t.TenantId; Id = '' }) }
                     foreach ($x in $rr) { if ($x.PSObject.Properties['Outcome']) { $x | Add-Member -NotePropertyName Tenant -NotePropertyValue $t.DisplayName -Force }; $x }
                 }
-                Stop-AsoDemo } -OnDone { param($s) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); Format-AsoOutcomeSummary @($s.Output) 'Package fixes:' })
+                Stop-AsoDemo } -OnDone { param($s, $j) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); Add-AsoChangeLogRun 'Deploy' @($s.Output) $j; Format-AsoOutcomeSummary @($s.Output) 'Package fixes:' })
     }
     @{ ok = $true; message = $(if ($pkg.Count) { "$($pkg.Count) package fix(es) $(if ($dry) { 'previewed' } else { 'started' })." } else { '' }) + $(if ($manual.Count) { " $($manual.Count) manual item(s): follow the steps in the table (or export the plan)." } else { '' }) }
 }
