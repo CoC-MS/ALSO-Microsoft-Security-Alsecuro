@@ -1285,6 +1285,7 @@ function Get-AsoIppsSessionKey($Tenant) {
 function Get-AsoIppsToken($Tenant, [ValidateSet('ipps', 'exo')][string]$Resource = 'ipps') {
     $state = Get-AsoAuthState; $tid = ([string]$Tenant.TenantId).ToLowerInvariant()
     $c = $state.Tokens["Ipps|$tid|$Resource"]; if ($c -and $c.Expires -gt (Get-Date).AddMinutes(20)) { return @{ AccessToken = $c.AccessToken; Expires = $c.Expires } }
+    $script:AsoIppsLastError = ''   # the reason belongs to THIS customer: never show the refusal of another customer
     $key = Get-AsoIppsSessionKey $Tenant; if (-not $key) { return $null }
     # one renewal per Purview sign-in at a time: Microsoft rotates the refresh token, and two renewals with the same old one
     # (parallel jobs, or many GDAP customers on ONE partner sign-in) can make the sign-in invalid

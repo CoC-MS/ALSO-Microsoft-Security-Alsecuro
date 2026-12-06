@@ -520,12 +520,12 @@ function Export-AsoTenantSnapshot {
     # Conditional Access without "Named locations" ticked: the policies still store their locations by NAME (an id means nothing in another tenant)
     if (@($defs | Where-Object { $_.Id -eq 'ConditionalAccessPolicy' }).Count -and -not @($defs | Where-Object { $_.Id -eq 'NamedLocation' }).Count) { try { foreach ($l in @(Invoke-AsoGraph -Tenant $Tenant -Uri '/identity/conditionalAccess/namedLocations')) { $locNames[[string]$l.id] = [string]$l.displayName } } catch { } }
     foreach ($d in $defs) {
-        if ($OnProgress) { & $OnProgress "Reading $($d.Title)..." }
+        if ($OnProgress) { & $OnProgress "$($Tenant.DisplayName): reading $($d.Title)..." }
         try { $items = @(Get-AsoCloneResources -Tenant $Tenant -Type $d) }
         catch {
             $em = [string]$_.Exception.Message
             if ((Test-AsoExtType $d) -and (Get-AsoExoNotAvailable $em)) { $skipped.Add("$($d.Title): not part of this tenant's licence"); continue }
-            if ((Test-AsoExtType $d) -and $em -match 'NotSignedIn|no Purview sign-in|partner Purview sign-in') { if (-not $exoNote) { $exoNote = $true; $errors.Add('Exchange Online, Defender for Office 365 and Purview: not signed in to Exchange / Purview for this customer, so these policies are not in the snapshot. Sign in once (Remediation > Purview or Settings) - for GDAP customers one partner sign-in covers all.') }; continue }
+            if ((Test-AsoExtType $d) -and $em -match 'NotSignedIn|no Purview sign-in|partner Purview sign-in') { if (-not $exoNote) { $exoNote = $true; $errors.Add($(if ($em -match 'partner Purview sign-in cannot reach') { 'Exchange Online, Defender for Office 365 and Purview: your partner sign-in could not reach this customer, so these policies are not in the snapshot. Usual cause: the GDAP relationship lacks the role Exchange Administrator or Compliance Administrator.' } else { 'Exchange Online, Defender for Office 365 and Purview: not signed in to Exchange / Purview for this customer, so these policies are not in the snapshot. Sign in once (Remediation > Purview or Settings) - for GDAP customers one partner sign-in covers all.' })) }; continue }
             if ((Test-AsoExtType $d) -and $em -match '^(MdeNotAvailable|ApiNotAvailable):') { $skipped.Add("$($d.Title): $($em -replace '^(MdeNotAvailable|ApiNotAvailable):\s*', '')"); continue }
             $sc = Get-AsoStatusCode $_
             if ($d.Optional) {
@@ -540,7 +540,7 @@ function Export-AsoTenantSnapshot {
         # a backup also keeps who each Intune policy is assigned to (a failed read is reported - the policy itself is still saved, without an assignment list)
         $asg = $null
         if ($Mode -eq 'Backup' -and (Test-AsoAssignType $d) -and @($items | Where-Object { $_ }).Count) {
-            if ($OnProgress) { & $OnProgress "Reading the assignments of $($d.Title)..." }
+            if ($OnProgress) { & $OnProgress "$($Tenant.DisplayName): reading the assignments of $($d.Title)..." }
             try { $asg = Get-AsoLiveAssignments -Tenant $Tenant -Def $d -Ids @($items | Where-Object { $_ } | ForEach-Object { [string]$_.$(Get-AsoTypeIdProp $d) }) -WithNames } catch { $asg = $null; Write-AsoLog "Snapshot $($Tenant.DisplayName): assignments of $($d.Title) not readable: $($_.Exception.Message)" 'WARN' }
             $nAsg = $(if ($asg) { $asg.Count } else { 0 }); if ($nAsg -lt @($items | Where-Object { $_ }).Count) { $skipped.Add("$($d.Title): the assignments of $(@($items | Where-Object { $_ }).Count - $nAsg) polic$(if ((@($items | Where-Object { $_ }).Count - $nAsg) -eq 1) { 'y' } else { 'ies' }) could not be read (the policies themselves are saved)") }
         }
@@ -665,7 +665,7 @@ function Test-AsoTenantAgainstSnapshot {
             $em = [string]$_.Exception.Message
             $st0 = 'Unreadable'; $det = $null
             if ((Test-AsoExtType $d) -and (Get-AsoExoNotAvailable $em)) { $st0 = 'Unsupported'; $det = 'Not available in this tenant: its licence does not include this area (for example Defender for Office 365 Plan 1 for Safe Links / Safe Attachments).' }
-            elseif ((Test-AsoExtType $d) -and $em -match 'NotSignedIn|no Purview sign-in|partner Purview sign-in') { $det = 'Not signed in to Exchange / Purview for this customer. Sign in once (for GDAP customers one partner sign-in covers all), then compare again.' }
+            elseif ((Test-AsoExtType $d) -and $em -match 'NotSignedIn|no Purview sign-in|partner Purview sign-in') { $det = $(if ($em -match 'partner Purview sign-in cannot reach') { 'Your partner sign-in could not reach Exchange / Purview of this customer. Usual cause: the GDAP relationship lacks the role Exchange Administrator or Compliance Administrator. Add the role, then compare again.' } else { 'Not signed in to Exchange / Purview for this customer. Sign in once (for GDAP customers one partner sign-in covers all), then compare again.' }) }
             elseif ((Test-AsoExtType $d) -and $em -match '^(MdeNotAvailable|ApiNotAvailable):') { $st0 = 'Unsupported'; $det = ($em -replace '^(MdeNotAvailable|ApiNotAvailable):\s*', '') }
             if (-not $det) { $det = Get-AsoReadableReadError $_ }
             foreach ($r in @($Snapshot.resources | Where-Object { $_.type -eq "ALSO.Tenant/$($d.Id)" })) { $out.Add([pscustomobject]@{ Tenant = $Tenant.DisplayName; TenantId = $Tenant.TenantId; Type = $d.Id; Name = $r.key; State = $st0; Detail = $det; Diff = @(); Risk = $d.Risk; Resource = $r; CurrentId = '' }) }; continue
@@ -843,7 +843,7 @@ function Invoke-AsoCloneApply {
             if ($StopFlag -and $StopFlag.stop) {
                 $results.Add([pscustomobject]([ordered]@{ Type = $d.Id; Name = $row.Name; Action = ''; Outcome = 'Skipped'; Detail = 'Stopped by you before this item'; Id = ''; TenantId = $Tenant.TenantId })); continue
             }
-            if ($OnProgress) { & $OnProgress ("PROGRESS|{0}|{1} {2}/{3}: {4} {5}" -f [int](100 * ($idx - 1) / [math]::Max(1, @($todo).Count)), $(if ($WhatIf) { 'Planning' } else { 'Applying' }), $idx, @($todo).Count, $d.Id, $row.Name) }
+            if ($OnProgress) { & $OnProgress ("PROGRESS|{0}|{1}: {2} item {3} of {4} - {5}: {6}" -f [int](100 * ($idx - 1) / [math]::Max(1, @($todo).Count)), [string]$Tenant.DisplayName, $(if ($WhatIf) { 'preview of' } else { 'deploying' }), $idx, @($todo).Count, $(if ($d.Title) { [string]$d.Title } else { [string]$d.Id }), $row.Name) }
             $r = [ordered]@{ Type = $d.Id; Name = $row.Name; Action = ''; Outcome = ''; Detail = ''; Id = [string]$row.CurrentId; TenantId = $Tenant.TenantId }
             if (Test-AsoExtType $d) {
                 # Exchange Online / Defender for Office 365 / Defender for Endpoint: its own API, same restore point

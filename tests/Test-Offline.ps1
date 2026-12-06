@@ -2675,7 +2675,7 @@ $k3Err = $null; try { throw $k3Raw } catch { $k3Err = $_ }
 $k3Txt = Get-AsoErrText $k3Err
 $k3Sum = Format-AsoOutcomeSummary @([pscustomobject]@{ Name = 'A'; Outcome = 'Failed'; Detail = 'boom' }, [pscustomobject]@{ Name = 'B'; Outcome = 'Failed'; Detail = 'boom' }, [pscustomobject]@{ Name = 'C'; Outcome = 'Failed'; Detail = 'boom' }, [pscustomobject]@{ Name = 'D'; Outcome = 'Failed'; Detail = 'other' }, [pscustomobject]@{ Name = 'E'; Outcome = 'Created'; Detail = '' }) 'Result:'
 $k3E = ($k3Txt -eq 'HTTP 403 on POST beta/deviceManagement/configurationPolicies - Forbidden: Application is not authorized to perform this operation. Application must have one of the following scopes: DeviceManagementConfiguration.ReadWrite.All, DeviceManagementEndpointSecurity.ReadWrite.All | Hint: the sign-in that was used does not carry the permission Microsoft names (DeviceManagementConfiguration.ReadWrite.All, DeviceManagementEndpointSecurity.ReadWrite.All). Start again: ALSecuro asks for the sign-in once more and uses that sign-in for the change.') -and
-    ($k3Sum -match '\| Failures: A: boom \(same reason for 2 more\) \|\| D: other$')
+    ($k3Sum -eq '1 created, 4 failed. Why it failed: A: boom (same reason for 2 more); D: other')
 # f) tenant settings: beta address of the authorization policy, the agent lifecycle list is read with the sign-in that changes it
 $k3Api = Get-Content -Raw (Join-Path $root 'src/Server/Api.ps1'); $k3CfgRaw = Get-Content -Raw (Join-Path $root 'config/tenant-settings-apply.json')
 $k3F = ($k3Api -match [regex]::Escape("if (`$s.beta -and `$spath -eq '/policies/authorizationPolicy') { `$spath = '/policies/authorizationPolicy/authorizationPolicy' }")) -and ($k3Api -match [regex]::Escape('-Uri $s.path -Beta:([bool]$s.beta) -Write:(-not $AsoArgs.Dry)')) -and
@@ -3401,5 +3401,25 @@ try {
 }
 Write-Host ("1.5.3: folder rules={0}; published fields only={1}; write own file, read all as untrusted, chain per PC={2}; protected customers={3}; routes + job={4}; GUI={5}" -f $k3A, $k3B, $k3C, $k3D, $k3E, $k3G)
 if (-not ($k3A -and $k3B -and $k3C -and $k3D -and $k3E -and $k3G)) { $fail++; Write-Host '1.5.3 check FAILED' }
+
+# ---- 1.5.4: results, progress and status in plain words (same wording for deploy, undo, backup and delete) ----
+$k4R = { param($o, $n = 'x', $d = '') [pscustomobject]@{ Outcome = $o; Name = $n; Detail = $d; Tenant = 'T'; Type = 'ConditionalAccessPolicy' } }
+$k4Dep = Format-AsoOutcomeSummary @((& $k4R 'WhatIf'), (& $k4R 'WhatIf')) 'Result:'
+$k4Und = Format-AsoOutcomeSummary @((& $k4R 'WhatIf')) 'Undo:'
+$k4Del = Format-AsoOutcomeSummary @((& $k4R 'WhatIf')) 'Delete:'
+$k4Mix = Format-AsoOutcomeSummary @((& $k4R 'Created'), (& $k4R 'AlreadyPresent'), (& $k4R 'Failed' 'Pol A' 'no licence'), (& $k4R 'Failed' 'Pol B' 'no licence')) 'Result:'
+$k4Non = Format-AsoOutcomeSummary @() 'Result:'
+$k4A = $k4Dep -eq '2 would be created or changed. This was a preview - nothing was changed.' -and $k4Und -eq '1 would be taken back. This was a preview - nothing was changed.' -and
+    $k4Del -eq '1 would be deleted or changed. This was a preview - nothing was changed.' -and $k4Mix -eq '1 created, 1 already there, 2 failed. Why it failed: Pol A: no licence (same reason for 1 more)' -and
+    $k4Non -eq 'Nothing to do.' -and ($k4Dep + $k4Und + $k4Del + $k4Mix) -notmatch 'Result:|Undo:|Delete:|WhatIf'
+$k4Api = Get-Content (Join-Path $root 'src/Server/Api.ps1') -Raw; $k4Cl = Get-Content (Join-Path $root 'src/Clone/Clone.ps1') -Raw; $k4Js = Get-Content (Join-Path $root 'src/Web/app.js') -Raw
+# progress lines name the customer and the step; the result rows carry the readable type name; policy states are shown in words
+$k4B = $k4Cl.Contains("'preview of' } else { 'deploying' }") -and $k4Api.Contains("'checking' } else { 'deleting' }") -and $k4Api.Contains('taking back') -and $k4Api.Contains('typeTitle = ') -and $k4Api.Contains("'enabledForReportingButNotEnforced' { 'Report-only' }") -and
+    $k4Api.Contains('item(s) found.') -and $k4Api.Contains('backup(s) saved') -and -not $k4Api.Contains("'Backup finished.'") -and -not $k4Api.Contains('objects."')
+$k4C = $k4Js.Contains('function wzDoneTitle(') -and $k4Js.Contains("'Finished - not everything worked'") -and $k4Js.Contains('var JOB_LABELS') -and $k4Js.Contains("x.typeTitle || x.type") -and
+    $k4Js.Contains("'Would change' : 'No change needed'") -and $k4Js.Contains("' selected run(s)'") -and $k4Js.Contains('Waiting for you: choose the customer to start with.') -and
+    -not $k4Js.Contains('through Microsoft Graph' + "' + (sp.purview") -and -not $k4Js.Contains("'Preview / other'")
+Write-Host ("1.5.4: summaries in plain words per kind of run={0}; progress and rows={1}; GUI wording={2}" -f $k4A, $k4B, $k4C)
+if (-not ($k4A -and $k4B -and $k4C)) { $fail++; Write-Host '1.5.4 check FAILED'; Write-Host "$k4Dep | $k4Und | $k4Del | $k4Mix | $k4Non" }
 
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

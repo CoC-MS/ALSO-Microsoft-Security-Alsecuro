@@ -97,8 +97,19 @@ function Get-AsoJobOutcome($St) {
     @{ outcome = 'success'; note = '' }
 }
 function Format-AsoOutcomeSummary($Rows, [string]$Prefix) {
+    <# The one-line result of a run in plain words ("Result: 12 created, 3 already there, 1 failed. Why it failed: ..."). A preview always says that nothing was changed. #>
     $o = @($Rows | Where-Object { $_.PSObject.Properties['Outcome'] -and $_.Outcome }); $f = @($o | Where-Object Outcome -eq 'Failed')
-    "$Prefix " + ((($o | Group-Object Outcome | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', ')) + $(if ($f.Count) { ' | Failures: ' + ((@($f | Group-Object { [string]$_.Detail }) | Select-Object -First 4 | ForEach-Object { "$($_.Group[0].Name): $($_.Name)$(if ($_.Count -gt 1) { " (same reason for $($_.Count - 1) more)" })" }) -join ' || ') } else { '' })
+    $words = [ordered]@{ Created = 'created'; Updated = 'changed'; Deleted = 'deleted'; Reverted = 'put back'; WhatIf = 'would be created or changed'; Deleting = 'being deleted'; Partial = 'partly done'; AlreadyPresent = 'already there'; AlreadyGone = 'already gone'; Unchanged = 'unchanged'; Skipped = 'skipped'; Failed = 'failed' }
+    # a preview of an undo or a delete does not create anything - say what it would really do
+    if ($Prefix -match '^(Undo|Drift revert)') { $words.WhatIf = 'would be taken back' } elseif ($Prefix -match '^Delete') { $words.WhatIf = 'would be deleted or changed' }
+    $n = @{}; foreach ($x in $o) { $n[[string]$x.Outcome] = 1 + [int]$n[[string]$x.Outcome] }
+    $parts = @(); foreach ($k in $words.Keys) { if ($n[$k]) { $parts += "$($n[$k]) $($words[$k])" } }
+    foreach ($k in @($n.Keys | Where-Object { -not $words.Contains($_) } | Sort-Object)) { $parts += "$($n[$k]) $(([string]$k).ToLowerInvariant())" }
+    if (-not $parts.Count) { $parts = @('nothing to do') }
+    $preview = $n['WhatIf'] -and -not ($n['Created'] -or $n['Updated'] -or $n['Deleted'] -or $n['Reverted'])
+    # the window shows the name of the run in front of this line, so the old prefix ("Result:", "Undo:") is no longer repeated
+    $line = ($parts -join ', '); $line = $line.Substring(0, 1).ToUpperInvariant() + $line.Substring(1)
+    $line + '.' + $(if ($preview) { ' This was a preview - nothing was changed.' } else { '' }) + $(if ($f.Count) { ' Why it failed: ' + ((@($f | Group-Object { [string]$_.Detail }) | Select-Object -First 4 | ForEach-Object { "$($_.Group[0].Name): $($_.Name)$(if ($_.Count -gt 1) { " (same reason for $($_.Count - 1) more)" })" }) -join '; ') } else { '' })
 }
 
 function Invoke-AsoTick {
@@ -763,18 +774,18 @@ function Get-AsoChangeReadiness {
         $tid = ([string]$t.TenantId).ToLowerInvariant(); $isGdap = [bool]($t.Via -and [string]$t.Source -eq 'GDAP')
         $o = [ordered]@{ tenantId = [string]$t.TenantId; name = [string]$t.DisplayName; route = $(if ([string]$t.Source -eq 'Demo') { 'Demo' } elseif ($isGdap) { 'GDAP' } else { 'Direct' }); state = 'ready'; reason = ''; skipTypes = @(); partner = $(if ($isGdap) { [string]$t.Via } else { '' }) }
         if ([string]$t.Source -eq 'Demo') { $o.reason = 'Demo data'; [pscustomobject]$o; continue }
-        if (-not $needGraph) { $o.reason = 'Uses the Exchange / Purview / Defender sign-in of the customer'; [pscustomobject]$o; continue }
+        if (-not $needGraph) { $o.reason = $(if ($isGdap) { 'Uses your partner sign-in for Exchange / Purview / Defender. You are asked to sign in when the run starts, if needed.' } else { 'Uses the Exchange / Purview / Defender sign-in of the customer. You are asked to sign in when the run starts, if needed.' }); [pscustomobject]$o; continue }
         $own = $st.Sessions.ContainsKey("GraphWrite|$tid"); $miss = @()
         if ($own) { $miss = @(@(Get-AsoMissingScopes -Tenant $t -Needed $sc -Resource graphwrite) + @(Get-AsoWriteTokenGap -Tenant $t -Types $Types) | Where-Object { $_ } | Select-Object -Unique) }
         if ($own -and -not $miss.Count) { $o.reason = 'Signed in for changes (this customer)'; [pscustomobject]$o; continue }
         if ($own) { $o.state = 'signin'; $o.reason = "The sign-in for this customer lacks: $($miss -join ', '). Sign in again."; [pscustomobject]$o; continue }
         if (-not $isGdap) { $o.state = 'signin'; $o.reason = 'Sign in with an admin of the customer.'; [pscustomobject]$o; continue }
-        if (-not (Test-AsoGdapUsable $t)) { $o.state = 'signin'; $o.reason = "GDAP cannot be used: $(Get-AsoGdapText $t) Until then: sign in with an admin of the customer."; [pscustomobject]$o; continue }
+        if (-not (Test-AsoGdapUsable $t)) { $o.state = 'signin'; $o.reason = "GDAP cannot be used: $(Get-AsoGdapText $t) This customer is left out until the relationship is active again."; [pscustomobject]$o; continue }
         if (-not $appOn) { $o.state = 'signin'; $o.reason = 'Sign in for this customer with your partner account. With the ALSecuro write app (Settings) one sign-in covers all GDAP customers.'; [pscustomobject]$o; continue }
         if (-not (Test-AsoGdapWriteApproved $t)) { $o.state = 'approve'; $o.reason = 'The ALSecuro write app is not approved in this customer yet.'; [pscustomobject]$o; continue }
         $gap = Get-AsoGdapWriteRoleGap -Tenant $t -Types $gTypes; $gt = @($gap.Gaps | ForEach-Object { [string]$_.Type })
         $gapTxt = $(if ($gt.Count) { 'Not covered by ' + $(if ($gap.Checked) { 'your GDAP roles' } else { 'the roles of the GDAP relationship' }) + ': ' + (@($gap.Gaps | ForEach-Object { "$($_.Type) (needs $($_.Needs -join ' or '))" }) -join '; ') + '.' } else { '' })
-        if ($gt.Count -and $gTypes.Count -and -not @($gTypes | Where-Object { $_ -notin $gt }).Count) { $o.state = 'signin'; $o.reason = "$gapTxt Sign in with an admin of the customer for this change."; [pscustomobject]$o; continue }
+        if ($gt.Count -and $gTypes.Count -and -not @($gTypes | Where-Object { $_ -notin $gt }).Count) { $o.state = 'signin'; $o.reason = "$gapTxt This customer is left out: add the missing role to the GDAP relationship in Partner Center, then check again."; [pscustomobject]$o; continue }
         $o.skipTypes = @($gt)
         if (-not (Get-AsoPartnerWriteSession ([string]$t.Via))) { $o.state = 'partner'; $o.reason = ("Covered by the one sign-in for your GDAP customers. $gapTxt").Trim() }
         elseif ($gt.Count) { $o.state = 'partly'; $o.reason = "$gapTxt These kinds are skipped for this customer." }
@@ -1174,7 +1185,7 @@ function Invoke-AsoApi {
         'POST pkg/import' { return Api-PkgImport $Body }
         'GET history' { return Api-History }
         'POST history/undo' { return Api-HistoryUndo $Body }
-        'GET applylog' { $src = $script:LastApply; $jid = [string]$Query['job']; if ($jid -and $script:ApplyById.Contains($jid)) { $src = $script:ApplyById[$jid] }; return @{ ok = $true; rows = @($src | ForEach-Object { [pscustomobject]@{ tenant = $_.Tenant; type = $_.Type; name = $_.Name; outcome = $_.Outcome; detail = $_.Detail; n = $(if ($_.PSObject.Properties['N']) { $_.N } else { $null }); portal = $(if ($_.Outcome -in 'Created', 'Updated') { Get-AsoPortalUrl $_.TenantId $_.Type $_.Id } else { '' }) } }) } }
+        'GET applylog' { $src = $script:LastApply; $jid = [string]$Query['job']; if ($jid -and $script:ApplyById.Contains($jid)) { $src = $script:ApplyById[$jid] }; $tt = @{}; foreach ($x in @(Get-AsoAllCloneTypes)) { $tt[[string]$x.Id] = [string]$x.Title }; return @{ ok = $true; rows = @($src | ForEach-Object { [pscustomobject]@{ tenant = $_.Tenant; type = $_.Type; typeTitle = $(if ($tt[[string]$_.Type]) { $tt[[string]$_.Type] } else { [string]$_.Type }); name = $_.Name; outcome = $_.Outcome; detail = $_.Detail; n = $(if ($_.PSObject.Properties['N']) { $_.N } else { $null }); portal = $(if ($_.Outcome -in 'Created', 'Updated') { Get-AsoPortalUrl $_.TenantId $_.Type $_.Id } else { '' }) } }) } }
         'POST docs/build' { return Api-DocsBuild $Body }
         'GET docs' { return Api-DocsList }
         'POST changereport' {
@@ -1252,7 +1263,7 @@ function Invoke-AsoApi {
             # GDAP customers: ONE Purview sign-in with the partner account (in the partner tenant) reaches all of them
             foreach ($v in @($sel | Where-Object { $_.Via } | ForEach-Object { ([string]$_.Via).ToLowerInvariant() } | Select-Object -Unique)) {
                 $script:IppsTried["via|$v"] = $true; $pa = (Get-AsoAuthState).Sessions["Graph|$v"]
-                [void](Add-AsoWebJob -Name 'Purview sign-in (partner, all GDAP customers)' -Arguments @{ T = $v; U = $(if ($pa) { [string]$pa.Account } else { '' }) } -Script { [void](Connect-AsoIpps -TenantId $AsoArgs.T -LoginHint $AsoArgs.U) } -OnDone ([scriptblock]::Create("param(`$s) if (`$s.Failed) { 'The partner Purview sign-in did not work - the Microsoft sign-in is used instead.' } else { Invoke-AsoAfterSignIn @(Get-AsoCustomers | Where-Object { ([string]`$_.Via).ToLowerInvariant() -eq '$v' } | ForEach-Object { `$_.TenantId }); 'Signed in to Exchange / Purview for your GDAP customers.' }")))
+                [void](Add-AsoWebJob -Name 'Purview sign-in (partner, all GDAP customers)' -Arguments @{ T = $v; U = $(if ($pa) { [string]$pa.Account } else { '' }) } -Script { [void](Connect-AsoIpps -TenantId $AsoArgs.T -LoginHint $AsoArgs.U) } -OnDone ([scriptblock]::Create("param(`$s) if (`$s.Failed) { 'The partner Purview sign-in did not work. GDAP customers are reached only through it - press Partner sign-in and try again.' } else { Invoke-AsoAfterSignIn @(Get-AsoCustomers | Where-Object { ([string]`$_.Via).ToLowerInvariant() -eq '$v' } | ForEach-Object { `$_.TenantId }); 'Signed in to Exchange / Purview for your GDAP customers.' }")))
             }
             foreach ($c in @($sel | Where-Object { -not $_.Via })) { $script:IppsTried[[string]$c.TenantId] = $true; [void](Add-AsoWebJob -Name "Purview sign-in $($c.DisplayName)" -Arguments @{ T = $c.TenantId; U = [string]$c.SignedInAs } -Script { [void](Connect-AsoIpps -TenantId $AsoArgs.T -LoginHint $AsoArgs.U) } -OnDone ([scriptblock]::Create("param(`$s) if (`$s.Failed) { 'The ALSecuro Purview sign-in did not work - the Microsoft sign-in is used instead.' } else { Invoke-AsoAfterSignIn @('$($c.TenantId)'); 'Signed in to Exchange / Purview.' }"))) }
             return @{ ok = $true } }
@@ -2667,6 +2678,10 @@ function Api-HistoryUndo($Body) {
         $sp = Get-AsoReadySplit $tenants @($sel | ForEach-Object { $_.Rp.Types } | Select-Object -Unique)
         $why = @{}; foreach ($x in $sp.Skip) { $why[[string]$x.TenantId] = [string]$x.Reason }
         $notRun = @($sel | Where-Object { $why.ContainsKey([string]$_.Tenant.TenantId) } | ForEach-Object { [pscustomobject]@{ Type = 'Undo'; Name = [IO.Path]::GetFileName([string]$_.File); Outcome = 'Skipped'; Detail = "Not started: customer not ready - $($why[[string]$_.Tenant.TenantId])"; Tenant = [string]$_.Tenant.DisplayName; TenantId = [string]$_.Tenant.TenantId } })
+        # a run that contains kinds the GDAP roles do not cover is left out as a whole (an undo cannot be done half), with the reason
+        $part = @($sel | Where-Object { $k = [string]$_.Tenant.TenantId; $sp.SkipTypes.ContainsKey($k) -and @($_.Rp.Types | Where-Object { [string]$_ -in $sp.SkipTypes[$k].Types }).Count })
+        $notRun += @($part | ForEach-Object { [pscustomobject]@{ Type = 'Undo'; Name = [IO.Path]::GetFileName([string]$_.File); Outcome = 'Skipped'; Detail = "Not started: $($sp.SkipTypes[[string]$_.Tenant.TenantId].Reason)"; Tenant = [string]$_.Tenant.DisplayName; TenantId = [string]$_.Tenant.TenantId } })
+        $sel = @($sel | Where-Object { $_ -notin $part })
         $sel = @($sel | Where-Object { [string]$_.Tenant.TenantId -in $sp.Run }); if (-not $sel.Count) { return New-AsoErr "None of the selected customers is ready for this change. $(@($sp.Skip | Select-Object -First 3 | ForEach-Object { "$($_.Name): $($_.Reason)" }) -join ' | ') Nothing was changed." }
         $tenants = @($sel | ForEach-Object { $_.Tenant } | Group-Object TenantId | ForEach-Object { $_.Group[0] })
     }
@@ -2678,9 +2693,10 @@ function Api-HistoryUndo($Body) {
     }
     [void](Add-AsoWebJob -Name $(if ($dry) { 'Undo preview' } else { 'Undo deployments' }) -Arguments @{ Sel = @($sel | ForEach-Object { @{ T = $_.Tenant; F = $_.File } }); Dry = $dry; NotRun = $notRun } -Script {
             foreach ($x in @($AsoArgs.NotRun)) { $x }
-            $halt = New-AsoRunHalt
+            $halt = New-AsoRunHalt; $uI = 0; $uN = @($AsoArgs.Sel).Count
             foreach ($x in @($AsoArgs.Sel)) {
-                $t = $x.T
+                $t = $x.T; $uI++
+                Send-AsoMessage ("PROGRESS|{0}|{1}: {2} run {3} of {4}" -f [int](100 * ($uI - 1) / [math]::Max(1, $uN)), [string]$t.DisplayName, $(if ($AsoArgs.Dry) { 'checking what an undo would do -' } else { 'taking back' }), $uI, $uN)
                 if ($halt.Halt) { [pscustomobject]@{ Type = 'Undo'; Name = [IO.Path]::GetFileName($x.F); Outcome = 'Skipped'; Detail = 'Not started: the run was stopped because 3 customers in a row failed completely.'; Tenant = $t.DisplayName; TenantId = $t.TenantId }; continue }
                 if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
                 $ur = @()
@@ -3135,12 +3151,12 @@ function Api-Backup($Body) {
                 if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
                 Send-AsoMessage "Backing up $($t.DisplayName)"
                 try { $b = New-AsoTenantBackup -Tenant $t -OnProgress { param($m) Send-AsoMessage $m }; [void](Save-AsoCloneStateResult -Tenant $t -Rows @() -Kind Backup -Name 'backup')
-                    [pscustomobject]@{ Tenant = [string]$t.DisplayName; Type = 'Backup'; Name = [IO.Path]::GetFileName($b.File); Outcome = $(if (@($b.Errors).Count) { 'Partial' } else { 'Created' }); Detail = "$($b.Resources) resources saved to $([IO.Path]::GetDirectoryName($b.File))$(if (@($b.Errors).Count) { '. Not readable (not in this backup): ' + (@($b.Errors) -join ' | ') })" }
+                    [pscustomobject]@{ Tenant = [string]$t.DisplayName; Type = 'Backup'; Name = [IO.Path]::GetFileName($b.File); Outcome = $(if (@($b.Errors).Count) { 'Partial' } else { 'Created' }); Detail = "$($b.Resources) items saved in $([IO.Path]::GetDirectoryName($b.File))$(if (@($b.Errors).Count) { '. Not readable (not in this backup): ' + (@($b.Errors) -join ' | ') })" }
                     # areas left out on purpose (not licensed, Defender for Endpoint not set up, preview API not in this tenant): one row each, so nobody assumes they were saved
                     foreach ($ni in @($b.NotIncluded | Where-Object { $_ })) { $pr = ([string]$ni) -split ':\s*', 2; [pscustomobject]@{ Tenant = [string]$t.DisplayName; Type = 'Backup'; Name = $pr[0]; Outcome = 'Skipped'; Detail = "Not in this backup: $(if ($pr.Count -gt 1) { $pr[1] } else { [string]$ni })" } }
                 } catch { Write-AsoLog "Backup failed for $($t.DisplayName): $($_.Exception.Message)" 'ERROR'; [pscustomobject]@{ Tenant = [string]$t.DisplayName; Type = 'Backup'; Name = ''; Outcome = 'Failed'; Detail = $_.Exception.Message } }
             }
-            Stop-AsoDemo } -OnDone { param($s) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); 'Backup finished.' })
+            Stop-AsoDemo } -OnDone { param($s) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); $bkN = @($script:LastApply | Where-Object { $_.Type -eq 'Backup' -and $_.Outcome -in 'Created', 'Partial' }).Count; $bkF = @($script:LastApply | Where-Object Outcome -eq 'Failed').Count; "$bkN backup(s) saved$(if ($bkF) { ", $bkF failed" })." })
     @{ ok = $true }
 }
 
@@ -3250,7 +3266,7 @@ function Api-TenantInventory($Body) {
                             'User' { "$(if ($i.accountEnabled) { 'enabled' } else { 'disabled' }), $($i.userType)" }
                             'AdministrativeUnit' { "$(if ($i.isMemberManagementRestricted) { 'Restricted management' } else { 'Not restricted' })$(if ($i.membershipRule) { ', dynamic' })" }
                             'Group' { $(if (@($i.groupTypes) -contains 'Unified') { 'Microsoft 365 group' } elseif ($i.securityEnabled) { 'Security group' + $(if ($i.membershipRule) { ' (dynamic)' } else { '' }) } else { 'Distribution / other' }) + $(if ($i.isAssignableToRole) { ', role-assignable' } else { '' }) }
-                            'ConditionalAccessPolicy' { "$([string]$i.state)$(if ($i._betaOnly) { ', uses a preview feature' })" }
+                            'ConditionalAccessPolicy' { "$(switch ([string]$i.state) { 'enabled' { 'On' } 'disabled' { 'Off' } 'enabledForReportingButNotEnforced' { 'Report-only' } default { [string]$i.state } })$(if ($i._betaOnly) { ', uses a preview feature' })" }
                             'AuthenticationContext' { if ($i.isAvailable) { 'Published to apps' } else { 'Not published' } }
                             'NamedLocation' { if ($i.isTrusted) { 'Trusted location' } else { '' } }
                             'Device' { [string]$i.operatingSystem } 'ManagedDevice' { "$($i.operatingSystem) - $($i.userPrincipalName)" }
@@ -3274,7 +3290,7 @@ function Api-TenantInventory($Body) {
                 $u | Add-Member -NotePropertyName modified -NotePropertyValue $(if ($r.Detail -match '^\d{4}-\d\d-\d\d') { $r.Detail.Substring(0, 10) } else { '' }) -Force; $ui.Add($u)
             }
             $script:InvUi = @(@($script:InvUi) + @($ui.ToArray() | Sort-Object tenant, typeTitle, name))
-            "Found $($ui.Count) objects." })
+            "$($ui.Count) item(s) found." })
     @{ ok = $true }
 }
 function Api-TenantDelete($Body) {
@@ -3322,7 +3338,7 @@ function Api-TenantDelete($Body) {
                     foreach ($r in @($g.Rows)) {
                         $i++; $d = Get-AsoInventoryType $r.Type; $base = Get-AsoInventoryBase $d
                         $o = [ordered]@{ Type = $r.Type; Name = $r.Name; Action = "DELETE $base/$($r.CurrentId)"; Outcome = ''; Detail = ''; Tenant = $t.DisplayName; TenantId = $t.TenantId; Id = $r.CurrentId }
-                        Send-AsoMessage ("PROGRESS|{0}|{1} {2}/{3}: {4}" -f [int](100 * ($i - 1) / [math]::Max(1, @($g.Rows).Count)), $(if ($AsoArgs.Dry) { 'Checking' } else { 'Deleting' }), $i, @($g.Rows).Count, $r.Name)
+                        Send-AsoMessage ("PROGRESS|{0}|{1}: {2} item {3} of {4} - {5}" -f [int](100 * ($i - 1) / [math]::Max(1, @($g.Rows).Count)), [string]$t.DisplayName, $(if ($AsoArgs.Dry) { 'checking' } else { 'deleting' }), $i, @($g.Rows).Count, $r.Name)
                         $blk = Get-AsoInventoryDeleteBlock -Tenant $t -T $d -Row $r; if ($blk) { $o.Outcome = 'Skipped'; $o.Detail = $blk; [pscustomobject]$o; continue }   # built-in defaults / ALSecuro's own apps: refused here too, whatever the list showed
                         if ([string]$d.transport -eq 'exo') {
                             $xd = Get-AsoCloneType ([string]$d.id); $o.Action = "Remove-$($xd.Noun) '$($r.Name)'$(if ($xd.RuleNoun) { ' (and its rule)' })"
@@ -3670,6 +3686,7 @@ function Api-PurviewRemove($Body) {
     $groups = @($sel | Group-Object { $_.tenantId })
     if ($groups.Count -gt 1) { return New-AsoErr 'Purview objects are removed for ONE customer at a time (removal cannot be undone). Select the items of one customer.' }
     $rc = Get-AsoCustomer $groups[0].Name
+    if ($rc -and $rc.Source -ne 'Demo') { $np = New-AsoNeedPurviewSignIn @($rc); if ($np) { return $np } }   # same sign-in check as a Purview deployment, for both routes
     if ($rc -and $rc.Source -ne 'Demo') { $li = Get-AsoPurviewLogInfo 'remove' $rc.TenantId; $st0 = $script:PurviewStart[$rc.TenantId + '|res']; if ($li.exists -and -not $li.done -and $st0 -and ((Get-Date) - $st0).TotalMinutes -lt 30) { return New-AsoErr "A Purview removal for $($rc.DisplayName) is still running - wait until it has finished." } }
     $queued = 0; $names = @(); $copies = @()
     foreach ($g in $groups) {
