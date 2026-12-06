@@ -826,6 +826,64 @@ function baselineItems(rows, onClose) {
   }
   draw();
 }
+// before an onboarding sign-in starts: what is needed and what happens, in a few lines (the full guide is on the Security info page)
+var ONBOARD_TEXT = {
+  partner: ['Onboard with GDAP (partner sign-in)',
+    'What you need:\n- A GDAP relationship with each customer in Partner Center, approved by a Global Administrator of the customer.\n- The roles Global Reader and Security Reader in that relationship (more roles only for changes later).\n- Your partner account in the security group that holds those roles.\n\n' +
+    'What happens:\n1. A Microsoft sign-in window opens - sign in with your PARTNER account.\n2. Microsoft asks once, in your tenant, to approve the read permissions.\n3. Your customers appear on the Customers page and the first assessment starts by itself.\n\n' +
+    'Nothing is changed in any customer. Options such as Exchange / Purview, Azure and one sign-in for changes can be added later - see Security info > Onboarding guide.'],
+  signin: ['Sign in directly to a customer',
+    'What you need:\n- An administrator account of the customer. Use a Global Administrator for the first sign-in, because Microsoft asks to approve the read permissions.\n- Nothing has to be installed or registered in the customer.\n\n' +
+    'What happens:\n1. A Microsoft sign-in window opens - sign in with the administrator of the CUSTOMER.\n2. Approve the read permissions. A short second step for Azure follows by itself.\n3. The customer appears on the Customers page and the first assessment starts by itself.\n\n' +
+    'Nothing is changed in the customer. Exchange / Purview and changes ask for their own sign-in when you first use them - see Security info > Onboarding guide.']
+};
+function onboardStart(kind) {
+  var t = ONBOARD_TEXT[kind]; if (!t) { return act(kind); }
+  return modal(t[0], t[1], { ok: 'Start sign-in' }).then(function (ok) { if (ok) { return act(kind); } });
+}
+// ----- Onboarding guide: the two ways to add customers - what is needed, the steps, and the options -----
+function onboardingCard() {
+  function ul(items) { return el('ul', {}, items.map(function (t) { return el('li', { text: t }); })); }
+  function ol(items) { return el('ol', {}, items.map(function (t) { return el('li', { text: t }); })); }
+  function way(title, when, need, steps, options, button) {
+    return el('div', { class: 'card', style: 'flex:1 1 360px;min-width:300px;margin:0' }, [el('h3', { text: title }), el('p', { class: 'muted', text: when }),
+      el('h4', { text: 'What you need' }), ul(need), el('h4', { text: 'Steps' }), ol(steps), el('h4', { text: 'Options (none are needed to start)' }), ul(options), el('div', { class: 'toolbar' }, [button])]);
+  }
+  var box = card([el('h2', { id: 'onboarding', text: 'Onboarding guide: add your customers' }),
+    el('p', { class: 'muted', text: 'There are two ways to add a customer. Both only read at first - nothing is changed in a customer until you start a change and confirm it. No password or sign-in for changes is ever stored.' })]);
+  box.appendChild(el('div', { style: 'display:flex;flex-wrap:wrap;gap:16px;align-items:stretch' }, [
+    way('Way 1: GDAP (partner sign-in)', 'Best when you are a Microsoft partner with many customers: one sign-in adds them all.',
+      ['A GDAP relationship with the customer in Partner Center (Customers > Admin relationships), approved by a Global Administrator of the customer.',
+        'For reading: the roles Global Reader and Security Reader in that relationship.',
+        'For changes later: the roles listed under Security info > Permissions and GDAP roles. Add only the roles for what you plan to deploy.',
+        'Your own partner account must be a member of the security group that holds those roles.'],
+      ['Press the button below and sign in with your partner account.',
+        'Microsoft asks once, in YOUR tenant, to approve the read permissions.',
+        'Your customers appear on the Customers page with their status. The first assessment starts by itself.',
+        'A customer that shows "Needs approval": press Grant access once (your GDAP role must allow it: Cloud Application Administrator or higher).'],
+      ['Exchange, Defender for Office 365 and Purview: one extra partner sign-in covers all GDAP customers. Needs the roles Exchange Administrator and Compliance Administrator.',
+        'Azure: one partner Azure sign-in covers the customers whose Azure you can reach as a partner.',
+        'Changes: by default you sign in when you start a change. With the ALSecuro apps for GDAP (Settings) one sign-in covers all GDAP customers.',
+        'Defender for Endpoint indicators: approved with the ALSecuro apps through Partner Center. Without those apps an administrator of the customer approves it once.'],
+      btn('Onboard with GDAP (partner sign-in)', 'primary', function () { onboardStart('partner'); })),
+    way('Way 2: Direct sign-in to one customer', 'Best for a single customer, a customer without GDAP, or your own tenant.',
+      ['An administrator account of the customer. For the first sign-in use a Global Administrator, because Microsoft asks to approve the read permissions.',
+        'Nothing has to be installed or registered in the customer: the sign-in uses Microsoft Graph Command Line Tools, a Microsoft application.'],
+      ['Press the button below and sign in with the administrator of the customer.',
+        'Approve the read permissions on Microsoft\'s screen. A short second step for Azure follows by itself.',
+        'The customer appears on the Customers page. The first assessment starts by itself.'],
+      ['Exchange, Defender for Office 365 and Purview: a sign-in per customer, asked the first time you open those areas.',
+        'Changes: you sign in with an administrator of the customer when you start a change. That sign-in ends by itself and is never stored.',
+        'Defender for Endpoint indicators: approved on Microsoft\'s consent screen the first time you use them.'],
+      btn('Sign in directly to a customer', 'primary', function () { onboardStart('signin'); }))]));
+  box.appendChild(el('h3', { text: 'Good to know' }));
+  box.appendChild(ul(['You can use both ways for the same customer. ALSecuro then tries your partner sign-in first and asks for the customer\'s own administrator only when Microsoft refuses the partner sign-in.',
+    'A sign-in for reading can be remembered on this PC (Settings, encrypted for your Windows user) so checks and backups can run by themselves. A sign-in for changes is never remembered.',
+    'When something is missing, ALSecuro names it: the readiness table before every change shows per customer what is needed, and Customers > Check GDAP access shows which roles your account really has.',
+    'To try everything without a customer: Home > Try with demo data.']));
+  box.appendChild(el('p', { class: 'muted' }, [document.createTextNode('Roles and permissions per feature: '), el('span', { text: 'see "Permissions and GDAP roles" further down this page' }), document.createTextNode('.')]));
+  return box;
+}
 // ----- Break-glass and GDAP health: read-only check that the emergency accounts would really work, and when GDAP relationships end -----
 function healthCard() {
   var box = card([el('h2', { text: 'Break-glass and GDAP health' }), el('p', { class: 'muted', text: 'Loading...' })]); var timer = null;
@@ -1852,7 +1910,7 @@ var pageBuilders = {
       el('div', { class: 'eyebrow', text: 'MSP security console' }), el('h1', { text: 'Secure every customer tenant.' }),
       el('p', { class: 'sub', text: 'Add your customers, then work through three steps. Everything runs on this computer.' }),
       el('h2', { class: 'homeh', text: 'Add customers' }),
-      el('div', { class: 'toolbar' }, [btn('Onboard with GDAP (partner sign-in)', 'primary big', function () { act('partner'); }), btn('Sign in directly to a customer', 'big', function () { act('signin'); }), el('a', { href: '#customers', class: 'muted homelink', text: 'Customer overview' }), btn('Try with demo data', 'sm', function () { act('demo').then(function () { location.hash = '#customers'; }); })]),
+      el('div', { class: 'toolbar' }, [btn('Onboard with GDAP (partner sign-in)', 'primary big', function () { onboardStart('partner'); }), btn('Sign in directly to a customer', 'big', function () { onboardStart('signin'); }), el('a', { href: '#customers', class: 'muted homelink', text: 'Customer overview' }), el('a', { href: '#security', class: 'muted homelink', text: 'Onboarding guide: what you need' }), btn('Try with demo data', 'sm', function () { act('demo').then(function () { location.hash = '#customers'; }); })]),
       el('p', { class: 'muted', text: 'What happens next: a Microsoft sign-in window opens (for a direct sign-in a short second step for Azure follows by itself). When it says you are done, come back here - you will find your customers and their sign-in status on the Customers page, and the first assessment starts automatically.' }),
       el('p', { class: 'muted', id: 'homestatus' })]);
     m.appendChild(hero);
@@ -1867,7 +1925,7 @@ var pageBuilders = {
   },
   customers: function (m) {
     m.appendChild(heading('CUSTOMERS', 'Customers', 'Select the customers the other pages work on. Sign-ins are remembered encrypted on this PC (read-only) - see Security info for exactly where.'));
-    m.appendChild(el('div', { class: 'toolbar' }, [btn('+ Sign in to a customer', 'primary', function () { act('signin'); }), btn('Partner sign-in (GDAP import)', '', function () { act('partner'); }), btn('Connect Azure for GDAP customers', '', function () { modal('Azure for GDAP customers', 'One Azure sign-in with your PARTNER account reaches the Azure of every GDAP customer: Azure plan (CSP) subscriptions through GDAP / Admin Agents and subscriptions where your partner group has an Azure role. ALSecuro then checks every GDAP customer and shows in the Azure column who has Azure. Nothing is changed.', { ok: 'Sign in and check', cancel: 'Cancel' }).then(function (ok) { if (ok) { act('partner/azure'); } }); }), btn('Assess selected', '', function () { var s = needSel(); if (s.length) { act('assess', { tenantIds: s, skipSignedOut: true }); } }), btn('Assess all', '', function () { act('assess', { all: true, skipSignedOut: true }); }), btn('Load demo customers', '', function () { act('demo'); }), btn('Remove selected', 'danger', function () { var s = needSel(); if (s.length) { act('remove', { tenantIds: s }); } }), btn('Sign out everywhere', '', function () { act('signout'); })]));
+    m.appendChild(el('div', { class: 'toolbar' }, [btn('+ Sign in to a customer', 'primary', function () { onboardStart('signin'); }), btn('Partner sign-in (GDAP import)', '', function () { onboardStart('partner'); }), btn('Connect Azure for GDAP customers', '', function () { modal('Azure for GDAP customers', 'One Azure sign-in with your PARTNER account reaches the Azure of every GDAP customer: Azure plan (CSP) subscriptions through GDAP / Admin Agents and subscriptions where your partner group has an Azure role. ALSecuro then checks every GDAP customer and shows in the Azure column who has Azure. Nothing is changed.', { ok: 'Sign in and check', cancel: 'Cancel' }).then(function (ok) { if (ok) { act('partner/azure'); } }); }), btn('Assess selected', '', function () { var s = needSel(); if (s.length) { act('assess', { tenantIds: s, skipSignedOut: true }); } }), btn('Assess all', '', function () { act('assess', { all: true, skipSignedOut: true }); }), btn('Load demo customers', '', function () { act('demo'); }), btn('Remove selected', 'danger', function () { var s = needSel(); if (s.length) { act('remove', { tenantIds: s }); } }), btn('Sign out everywhere', '', function () { act('signout'); })]));
     view.gdapBox = el('div'); m.appendChild(view.gdapBox);
     view.custChips = el('div', { class: 'chipbar', role: 'toolbar', 'aria-label': 'Filter customers by status' }); m.appendChild(view.custChips);
     // a filter hides rows: customers selected but hidden by the filter stay selected (only the visible ones change)
@@ -2039,6 +2097,7 @@ var pageBuilders = {
   },
   security: function (m) {
     m.appendChild(heading('SECURITY INFO', 'Security and data locations', 'ALSecuro runs only on this computer. This page shows exactly where data and sign-in tokens are stored, what is kept in memory only, and what ever leaves the PC.'));
+    m.appendChild(onboardingCard());
     view.sec = card([el('p', { class: 'muted', text: 'Loading...' })]); m.appendChild(view.sec);
     var perm = card([el('h2', { text: 'Permissions and GDAP roles' }), el('p', { class: 'muted', text: 'Loading...' })]); m.appendChild(perm);
     var many = card([el('h2', { text: 'Changes for many customers' }),

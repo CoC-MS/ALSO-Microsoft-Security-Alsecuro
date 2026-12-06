@@ -3550,4 +3550,19 @@ try {
 Write-Host ("1.6.1: partner route first for everyone under a partner={0}; refusal recorded only for a customer with its own sign-in, pure GDAP stays={1}; own sign-in wins={2}; Azure rule and sign-in routes={3}; Defender approval for GDAP without the apps={4}" -f $k7A, $k7B, $k7C, $k7E, $k7F)
 if (-not ($k7A -and $k7B -and $k7C -and $k7E -and $k7F)) { $fail++; Write-Host '1.6.1 check FAILED' }
 
+# ---- 1.6.2: onboarding guide (Security info page) and a short "what you need" window before each onboarding sign-in ----
+$k8Js = Get-Content (Join-Path $root 'src/Web/app.js') -Raw
+$k8I = $k8Js.IndexOf('function onboardingCard()'); $k8Fn = if ($k8I -ge 0) { $k8Js.Substring($k8I, $k8Js.IndexOf('// ----- Break-glass and GDAP health:', $k8I) - $k8I) } else { '' }
+$k8A = $k8Fn -and $k8Fn.Contains('Way 1: GDAP (partner sign-in)') -and $k8Fn.Contains('Way 2: Direct sign-in to one customer') -and @([regex]::Matches($k8Fn, 'What you need|Steps|Options \(none are needed to start\)')).Count -ge 3 -and
+    $k8Fn.Contains('Global Reader and Security Reader') -and $k8Fn.Contains('Microsoft Graph Command Line Tools') -and $k8Fn.Contains("onboardStart('partner')") -and $k8Fn.Contains("onboardStart('signin')") -and
+    @([regex]::Matches($k8Fn, "act\('([a-z/]+)'")).Count -eq 0 -and $k8Fn -notmatch "api\('POST'" -and $k8Fn.Contains('A sign-in for changes is never remembered')
+$k8Sec = $k8Js.Substring($k8Js.IndexOf('  security: function (m) {'), 900); $k8Doc = $k8Js.Substring($k8Js.IndexOf('  docs: function (m) {'), $k8Js.IndexOf('  vulns: function (m) {') - $k8Js.IndexOf('  docs: function (m) {'))
+$k8B = $k8Sec.Contains('m.appendChild(onboardingCard());') -and -not $k8Doc.Contains('onboardingCard') -and $k8Js.Contains("el('a', { href: '#security', class: 'muted homelink', text: 'Onboarding guide: what you need' })")
+# every onboarding button first shows what is needed; the sign-in starts only after "Start sign-in" and through the existing actions
+$k8C = $k8Js.Contains("function onboardStart(kind)") -and $k8Js.Contains("modal(t[0], t[1], { ok: 'Start sign-in' }).then(function (ok) { if (ok) { return act(kind); } })") -and @([regex]::Matches($k8Js, "onboardStart\('partner'\)")).Count -eq 3 -and
+    @([regex]::Matches($k8Js, "onboardStart\('signin'\)")).Count -eq 3 -and @([regex]::Matches($k8Js, "\{ act\('signin'\); \}")).Count -eq 0 -and $k8Js.Contains('sign in with your PARTNER account') -and $k8Js.Contains('sign in with the administrator of the CUSTOMER')
+$k8B = $k8B -and $k8C
+Write-Host ("1.6.2: onboarding guide content, existing sign-in actions only={0}; on the Security info page (not on Documentation), link from Home, shown before each onboarding sign-in={1}" -f $k8A, $k8B)
+if (-not ($k8A -and $k8B)) { $fail++; Write-Host '1.6.2 check FAILED' }
+
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }
