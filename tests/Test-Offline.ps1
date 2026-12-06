@@ -3617,4 +3617,39 @@ finally { foreach ($f in $k9Save.Keys) { if ($k9Save[$f]) { Set-Item "function:g
 Write-Host ("1.6.3: baseline history per day, trend, counts only={0}; evidence pack with history and health without account names={1}; customer report in plain words, encoded, no technician or emergency account={2}; route and GUI={3}" -f $k9A, $k9B, $k9C, $k9D)
 if (-not ($k9A -and $k9B -and $k9C -and $k9D)) { $fail++; Write-Host '1.6.3 check FAILED' }
 
+# ---- 1.6.4: read-only mode - one guard in front of every change route; reading and previews keep working; switching off needs a confirmation ----
+$m4Save = @{}; foreach ($f in 'Write-AsoLog', 'Disconnect-AsoWrite') { $m4Save[$f] = (Get-Item "function:$f" -ErrorAction SilentlyContinue).ScriptBlock }
+function global:Write-AsoLog { param([string]$Message, [string]$Level = 'INFO') $script:m4Log += $Message }
+$script:m4Log = @(); $script:m4Out = 0; function global:Disconnect-AsoWrite { $script:m4Out++; 2 }
+try {
+    Set-AsoLocalSetting 'readOnlyMode' $false
+    $m4Always = @('writesignin', 'azurewritesignin', 'gdap/consentwrite'); $m4Prev = @('tsettings/apply', 'drift/revert', 'mde/import', 'history/undo', 'pim/authcontext', 'purview/run', 'purview/remove', 'tenant/delete', 'breakglass/setup', 'breakglass/groups', 'clone/apply', 'undo', 'pkg/apply', 'fix/apply')
+    $m4Read = @('assess', 'backup', 'backup/compare', 'clone/compare', 'pkg/compare', 'baseline/check', 'health/check', 'evidencepack', 'customerreport', 'docs/build', 'signin', 'partner', 'changes/readiness', 'fix/build', 'tenant/inventory', 'purview/list', 'writesignout', 'readonly/set')
+    $m4Off = -not @($m4Always + $m4Prev | Where-Object { Test-AsoReadOnlyGuard 'POST' $_ @{} }).Count
+    $m4S1 = Invoke-AsoApi -Method 'POST' -Path 'readonly/set' -Body @{ on = $true } -Query @{}
+    $m4A = $m4Off -and ($m4S1.ok -eq $true) -and ($m4S1.readOnly -eq $true) -and (Test-AsoReadOnlyMode) -and ($script:m4Out -eq 1) -and ("$($script:m4Log)" -match 'Read-only mode switched ON') -and ($m4S1.message -match '2 sign-in')
+    # on: change routes are refused, their preview and every read route pass the guard, GET is never refused
+    $m4B = (-not @($m4Always | Where-Object { -not (Test-AsoReadOnlyGuard 'POST' $_ @{ dry = $true }) }).Count) -and (-not @($m4Prev | Where-Object { -not (Test-AsoReadOnlyGuard 'POST' $_ @{}) }).Count) -and (-not @($m4Prev | Where-Object { -not (Test-AsoReadOnlyGuard 'POST' $_ ([pscustomobject]@{ dry = $false })) }).Count) -and
+        (-not @($m4Prev | Where-Object { Test-AsoReadOnlyGuard 'POST' $_ @{ dry = $true } }).Count) -and (-not @($m4Prev | Where-Object { Test-AsoReadOnlyGuard 'POST' $_ ([pscustomobject]@{ whatIf = $true }) }).Count) -and (-not @($m4Read | Where-Object { Test-AsoReadOnlyGuard 'POST' $_ @{} }).Count) -and
+        (-not @($m4Always + $m4Prev | Where-Object { Test-AsoReadOnlyGuard 'GET' $_ $null }).Count) -and
+        [bool](Test-AsoReadOnlyGuard 'POST' 'azure' @{ what = 'Remediate' }) -and [bool](Test-AsoReadOnlyGuard 'POST' 'azure' @{ what = 'Rollback' }) -and (-not (Test-AsoReadOnlyGuard 'POST' 'azure' @{ what = 'Remediate'; whatIf = $true })) -and (-not (Test-AsoReadOnlyGuard 'POST' 'azure' @{ what = 'Audit' })) -and
+        [bool](Test-AsoReadOnlyGuard 'POST' 'fixrule/set' @{ enabled = $true }) -and (-not (Test-AsoReadOnlyGuard 'POST' 'fixrule/set' @{ enabled = $false })) -and [bool](Test-AsoReadOnlyGuard 'POST' 'partner/azure' @{ write = $true }) -and (-not (Test-AsoReadOnlyGuard 'POST' 'partner/azure' @{}))
+    $m4W = Invoke-AsoApi -Method 'POST' -Path 'writesignin' -Body @{ tenantIds = @('x') } -Query @{}; $m4U = Invoke-AsoApi -Method 'POST' -Path 'undo' -Body @{ ids = @('x') } -Query @{}
+    $m4B = $m4B -and ($m4W.ok -eq $false) -and ($m4W.readOnly -eq $true) -and ($m4W.error -match 'read-only mode' -and $m4W.error -match 'Nothing was changed') -and ($m4U.readOnly -eq $true)
+    # every route named in the guard exists, and every route that asks the protected-customer guard is covered by it
+    $m4Api = Get-Content -Raw (Join-Path $root 'src/Server/Api.ps1')
+    $m4B = $m4B -and $m4Api.Contains('fixRule = (Get-AsoFixRuleView); readOnly = (Test-AsoReadOnlyMode) } }') -and $m4Api.Contains('ok = $true; readOnly = (Test-AsoReadOnlyMode); customers = $stateRows;')
+    $m4C = (-not @($m4Always + $m4Prev + 'azure', 'partner/azure', 'fixrule/set', 'readonly/set' | Where-Object { -not $m4Api.Contains("'POST $_'") }).Count) -and $m4Api.Contains('$ro = Test-AsoReadOnlyGuard $Method $Path $Body; if ($ro) { return $ro }') -and $m4Api.Contains('if (Test-AsoReadOnlyMode) { return }   # read-only mode: nothing is fixed by itself') -and
+        ($m4Api.IndexOf('$ro = Test-AsoReadOnlyGuard $Method $Path $Body') -lt $m4Api.IndexOf("'GET ping' { return @{ ok = `$true } }   # heartbeat"))
+    # off: asks first, then switches; the setting survives in the local settings file
+    $m4S2 = Invoke-AsoApi -Method 'POST' -Path 'readonly/set' -Body @{ on = $false } -Query @{}; $m4Still = Test-AsoReadOnlyMode
+    $m4S3 = Invoke-AsoApi -Method 'POST' -Path 'readonly/set' -Body @{ on = $false; confirmed = $true } -Query @{}; $m4S4 = Invoke-AsoApi -Method 'POST' -Path 'readonly/set' -Body @{ on = $false } -Query @{}
+    $m4Js = Get-Content -Raw (Join-Path $root 'src/Web/app.js')
+    $m4D = ($m4S2.ok -eq $false) -and $m4Still -and ($m4S3.ok -eq $true) -and (-not (Test-AsoReadOnlyMode)) -and ($m4S4.message -match 'already off') -and ($script:m4Out -eq 1) -and ("$($script:m4Log)" -match 'switched OFF') -and (-not (Test-AsoReadOnlyGuard 'POST' 'undo' @{})) -and
+        $m4Js.Contains("act('readonly/set', { on: want })") -and $m4Js.Contains('It is a safety switch, not a lock') -and (@([regex]::Matches($m4Js, 'readOnlyNote\(\)')).Count -eq 4)
+} catch { $m4A = $false; $m4B = $false; $m4C = $false; $m4D = $false; Write-Host "1.6.4 error: $($_.Exception.Message) @ $($_.InvocationInfo.ScriptLineNumber)" }
+finally { try { Set-AsoLocalSetting 'readOnlyMode' $false } catch { }; foreach ($f in $m4Save.Keys) { if ($m4Save[$f]) { Set-Item "function:global:$f" $m4Save[$f] } else { Remove-Item "function:global:$f" -ErrorAction SilentlyContinue } } }
+Write-Host ("1.6.4: read-only mode off by default, switching on ends change sign-ins={0}; change routes refused, previews and reads pass={1}; guard in front of all routes, named routes exist, fix rule stops={2}; switching off asks first, GUI={3}" -f $m4A, $m4B, $m4C, $m4D)
+if (-not ($m4A -and $m4B -and $m4C -and $m4D)) { $fail++; Write-Host '1.6.4 check FAILED' }
+
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

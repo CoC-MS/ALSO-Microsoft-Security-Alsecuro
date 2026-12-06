@@ -319,6 +319,40 @@ function Api-BackgroundSet($Body) {
 # It is not an access control: what a technician may do is decided by the GDAP roles in Partner Center.
 function Get-AsoProtectedIds { @(@(Get-AsoLocalSetting 'protectedCustomers' @()) | ForEach-Object { ([string]$_).ToLowerInvariant() } | Where-Object { $_ -match '^[0-9a-f\-]{36}$' } | Select-Object -Unique) }
 function Test-AsoProtected($Tenant) { [bool]($Tenant -and ([string]$Tenant.TenantId).ToLowerInvariant() -in (Get-AsoProtectedIds)) }
+# ---- read-only mode: a switch on this computer that refuses every request that would change a customer. Reading, previews, backups and reports keep working. ----
+# It is a safety switch (for new colleagues, demos, a PC used only for reviews), not access control: whoever can open Settings can switch it off.
+function Test-AsoReadOnlyMode { [bool](Get-AsoLocalSetting 'readOnlyMode' $false) }
+$script:ReadOnlyAlways = @('writesignin', 'azurewritesignin', 'gdap/consentwrite')   # sign-ins and approvals that only exist for changes
+$script:ReadOnlyUnlessPreview = @('tsettings/apply', 'drift/revert', 'mde/import', 'history/undo', 'pim/authcontext', 'purview/run', 'purview/remove', 'tenant/delete', 'breakglass/setup', 'breakglass/groups', 'clone/apply', 'undo', 'pkg/apply', 'fix/apply')
+function Test-AsoReadOnlyGuard([string]$Method, [string]$Path, $Body) {
+    <# $null when the request may run, else the refusal. A preview (dry / whatIf) of a change route is allowed - it only reads. #>
+    if ($Method -ne 'POST' -or -not (Test-AsoReadOnlyMode)) { return $null }
+    $preview = $false; try { $preview = ([bool]$Body.dry -or [bool]$Body.whatIf) } catch { }
+    $block = ($Path -in $script:ReadOnlyAlways) -or ($Path -in $script:ReadOnlyUnlessPreview -and -not $preview)
+    if (-not $block) {
+        try {
+            if ($Path -eq 'azure' -and [string]$Body.what -in 'Remediate', 'Rollback' -and -not $preview) { $block = $true }
+            elseif ($Path -eq 'partner/azure' -and [bool]$Body.write) { $block = $true }
+            elseif ($Path -eq 'fixrule/set' -and [bool]$Body.enabled) { $block = $true }
+        } catch { }
+    }
+    if (-not $block) { return $null }
+    @{ ok = $false; readOnly = $true; error = 'ALSecuro is in read-only mode on this computer: reading, previews, backups and reports work, changes to customers are switched off. To change customers, switch it off under Settings > Read-only mode. Nothing was changed.' }
+}
+function Api-ReadOnlySet($Body) {
+    $on = [bool]$Body.on
+    if ($on -eq (Test-AsoReadOnlyMode)) { return @{ ok = $true; readOnly = $on; message = $(if ($on) { 'Read-only mode is already on.' } else { 'Read-only mode is already off.' }) } }
+    if (-not $on -and -not $Body.confirmed) { return New-AsoNeedConfirm 'Switch read-only mode off? After that, changes to customers are possible again on this computer (each still needs its own sign-in for changes and confirmation).' }
+    Set-AsoLocalSetting 'readOnlyMode' $on
+    if ($on) {
+        $n = 0; try { $n = [int](Disconnect-AsoWrite) } catch { }   # sign-ins for changes are ended at once
+        Write-AsoLog "Read-only mode switched ON on this computer ($n sign-in(s) for changes ended)"
+        return @{ ok = $true; readOnly = $true; message = "Read-only mode is on. Changes to customers are refused$(if ($n) { "; $n sign-in(s) for changes were ended" })." }
+    }
+    Write-AsoLog 'Read-only mode switched OFF on this computer' 'WARN'
+    @{ ok = $true; readOnly = $false; message = 'Read-only mode is off.' }
+}
+
 function Test-AsoProtectedGuard($Tenants) {
     <# $null when every customer may be changed now, else the refusal that names the first protected customer that is not unlocked. #>
     $ids = @(Get-AsoProtectedIds); if (-not $ids.Count) { return $null }
@@ -425,6 +459,7 @@ function Api-FixRuleResume {
 function Invoke-AsoFixRuleSchedule($Now) {
     # every 5 minutes: only with an approved rule, with nothing else running, with nobody working in a change window, and only for customers with a live sign-in for changes
     if (($Now - $script:FixRuleTick).TotalMinutes -lt 5) { return }; $script:FixRuleTick = $Now
+    if (Test-AsoReadOnlyMode) { return }   # read-only mode: nothing is fixed by itself
     $rule = Get-AsoFixRule; if (-not $rule.enabled -or $rule.stopped -or -not @($rule.families).Count) { return }
     if (@($script:ActiveJobs | Where-Object { -not ($_.Info -and $_.Info.quiet) }).Count -or (Test-AsoJobRunning 'Approved fix rule')) { return }
     if ($script:LastChangeRequest -and ($Now - $script:LastChangeRequest).TotalMinutes -lt 10) { return }
@@ -1023,6 +1058,7 @@ function Invoke-AsoApi {
     $key = "$Method $Path"
     # someone is working in a window that changes customers: the approved fix rule keeps out of the way for 10 minutes
     if ($Method -eq 'POST' -and $Path -match '^(azure|azurewritesignin|backup|breakglass|clone|drift|fix|golden|history|import|mde|pim|pkg|purview|remove|tenant|tsettings|undo|writesignin)(/|$)') { $script:LastChangeRequest = Get-Date }
+    $ro = Test-AsoReadOnlyGuard $Method $Path $Body; if ($ro) { return $ro }   # read-only mode: one guard in front of every change route
     switch ($key) {
         'GET ping' { return @{ ok = $true } }   # heartbeat of an open browser window (keeps the idle shutdown away)
         'GET state' { return Get-AsoApiState }
@@ -1155,7 +1191,8 @@ function Invoke-AsoApi {
             return @{ ok = $true; message = 'A browser window opens for the sign-in.' }
         }
         'GET diagnostics/api' { return @{ ok = $true; metrics = (Get-AsoApiMetrics) } }   # read-only: counters kept in memory since the app started
-        'GET settings' { return @{ ok = $true; apps = (Get-AsoAppStatus); gdapApps = (Get-AsoGdapAppsView); dataDir = (Get-AsoDataDir); version = (Get-AsoLocalVersion); pwsh = $PSVersionTable.PSVersion.ToString(); config = (Get-AsoConfig).thresholds; notify = (Get-AsoNotifyView); background = (Get-AsoBackgroundView); fixRule = (Get-AsoFixRuleView) } }
+        'GET settings' { return @{ ok = $true; apps = (Get-AsoAppStatus); gdapApps = (Get-AsoGdapAppsView); dataDir = (Get-AsoDataDir); version = (Get-AsoLocalVersion); pwsh = $PSVersionTable.PSVersion.ToString(); config = (Get-AsoConfig).thresholds; notify = (Get-AsoNotifyView); background = (Get-AsoBackgroundView); fixRule = (Get-AsoFixRuleView); readOnly = (Test-AsoReadOnlyMode) } }
+        'POST readonly/set' { return Api-ReadOnlySet $Body }
         'POST notify/set' { return Api-NotifySet $Body }
         'GET team' { return @{ ok = $true; team = (Get-AsoTeamView) } }
         'POST team/set' { return Api-TeamSet $Body }
@@ -1488,7 +1525,7 @@ function Get-AsoGroupRows($Rows) {
 function Get-AsoApiState {
     $stateRows = @(Get-AsoCustomerRows)
     @{
-        ok = $true; customers = $stateRows; groups = [object[]](Get-AsoGroupRows $stateRows); refreshHours = $(try { $rc = (Get-AsoConfig).refresh; if ($rc -and $rc.assessmentHours) { [double]$rc.assessmentHours } else { 6 } } catch { 6 })
+        ok = $true; readOnly = (Test-AsoReadOnlyMode); customers = $stateRows; groups = [object[]](Get-AsoGroupRows $stateRows); refreshHours = $(try { $rc = (Get-AsoConfig).refresh; if ($rc -and $rc.assessmentHours) { [double]$rc.assessmentHours } else { 6 } } catch { 6 })
         jobs = (@($script:ActiveJobs | Where-Object { -not $_.Info.quiet } | ForEach-Object { $_.Info }) + $script:JobHistory.ToArray())
         progress = $script:Progress; queue = $script:QueueText; sync = $script:SyncText
         signin = (Get-AsoSignInWait)   # a sign-in waiting in the browser: the job tray offers to open its page again

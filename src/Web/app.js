@@ -766,6 +766,7 @@ function backupChanges(tenantId) {
     box.appendChild(el('div', { class: 'mactions' }, [btn('Close', 'primary', function () { ov.remove(); })]));
   });
 }
+function readOnlyNote() { return S.state && S.state.readOnly ? note('Read-only mode is on for this computer: you can look and preview, but changes to customers are refused. Switch it off under Settings > Read-only mode.', 'warn') : null; }
 function evidenceCard() {
   // evidence pack: one printable document per run, built from the data on this PC only
   var box = card([el('h2', { text: 'Evidence pack and customer report' }), el('p', { class: 'muted', text: 'Evidence pack: one document for audits, cyber-insurance forms and customer reviews. Per customer: licence, baseline status with open and accepted deviations (and the reason you gave), the changes made with ALSecuro and who made them, the backups and their integrity, what changed between the two newest backups outside ALSecuro, the baseline over time, emergency access with the last health check, and whether the change log on this computer is intact. It is built from the data on this computer - nothing is read from Microsoft, nothing is sent anywhere, and it never contains passwords, tokens or policy contents.' })]);
@@ -1959,6 +1960,7 @@ var pageBuilders = {
   },
   undo: function (m) {
     m.appendChild(heading('UNDO / DELETE', 'Undo / Delete', 'Undo what ALSecuro changed, or delete items in a customer tenant. A preview always comes first.'));
+    var ron_undo = readOnlyNote(); if (ron_undo) { m.appendChild(ron_undo); }
     function big(title, text, fn) { return el('button', { class: 'bigbtn', type: 'button', onclick: fn }, [el('b', { text: title }), el('span', { text: text })]); }
     m.appendChild(el('div', { class: 'bigbtns' }, [
       big('Undo', 'Takes back what ALSecuro changed: removes what it created and puts changed settings back. Covers deployments, restores, deletes, Purview and Azure remediation. A preview comes first.', subTool('undo', 'undo')),
@@ -1967,6 +1969,7 @@ var pageBuilders = {
   },
   packages: function (m) {
     m.appendChild(heading('POLICIES', 'Remediation / Deployment', 'Deploy the ALSO baseline to your customers safely: Conditional Access policies are created OFF and Intune policies unassigned, so nothing is switched on or assigned until you do it. Every deployment can be undone.'));
+    var ron_packages = readOnlyNote(); if (ron_packages) { m.appendChild(ron_packages); }
     function big(title, text, fn) { return el('button', { class: 'bigbtn', type: 'button', onclick: fn }, [el('b', { text: title }), el('span', { text: text })]); }
     m.appendChild(el('div', { class: 'bigbtns' }, [
       big('Automatic - by licence', 'All ALSO policies for Entra, Intune, Defender, Purview, Azure and tenant-wide settings. ALSecuro scans each customer\u2019s tenant and licences and recommends what can be deployed and what cannot. You tick what to include; a preview comes before anything changes.', subTool('packages', 'auto')),
@@ -2061,6 +2064,7 @@ var pageBuilders = {
   },
   clone: function (m) {
     m.appendChild(heading('CONFIGURATION AS CODE', 'Clone & Backup', 'Copy a well configured customer (golden tenant) to other customers, or back up and restore a customer. You see every difference before anything changes, nothing is deleted, and every change can be undone. Copied Conditional Access policies start in report-only mode and Intune policies start unassigned; a restore keeps the state from the backup.'));
+    var ron_clone = readOnlyNote(); if (ron_clone) { m.appendChild(ron_clone); }
     function big(title, text, fn) { return el('button', { class: 'bigbtn', type: 'button', onclick: fn }, [el('b', { text: title }), el('span', { text: text })]); }
     m.appendChild(el('div', { class: 'bigbtns' }, [
       big('1  Create golden tenant', 'Pick ONE well configured customer and save a portable snapshot of its configuration (read-only).', subTool('clone', 'golden')),
@@ -2267,6 +2271,12 @@ var pageRefresh = {
           btn('Enter app IDs by hand', '', function () { showAppSetup().then(function () { view.setSig = ''; pageRefresh.settings(); }); }),
           btn('Approve the write app in selected GDAP customers', '', function () { act('gdap/consentwrite', { tenantIds: selIds() }); }, { disabled: !ga.writeReady })]));
       }
+      // read-only mode: a switch on this PC that refuses every change to a customer
+      view.set.appendChild(el('h3', { text: 'Read-only mode' }));
+      view.set.appendChild(el('p', { class: 'muted', text: 'On: ALSecuro on this computer can only read. Assessments, previews, backups, reports and documentation work; deploying, undoing, deleting and every other change to a customer is refused, sign-ins for changes cannot be started and nothing is fixed by itself. Useful for new colleagues, demos and a PC used only for reviews. It is a safety switch, not a lock: whoever can open this page can switch it off.' }));
+      var rsw = check('Read-only mode on this computer', !!r.readOnly);
+      rsw.input.onchange = function () { var want = rsw.input.checked; act('readonly/set', { on: want }).then(function (x) { if (!x || x.ok === false) { rsw.input.checked = !want; } S.stateAt = 0; view.setSig = ''; pageRefresh.settings(); }); };
+      view.set.appendChild(el('div', { class: 'toolbar' }, [rsw.el]));
       view.set.appendChild(el('h3', { text: 'Customer groups' }));
       view.set.appendChild(el('p', { class: 'muted', text: 'Groups let you tick many customers with one click wherever customers are chosen (Deploy, Delete, Undo, Backup, the customer chooser at the top). Groups by licence and by route (GDAP / Direct) are made automatically. Your own groups are listed here. Deleting a group changes nothing for the customers.' }));
       var own = groupRows().filter(function (g) { return g.kind === 'manual'; }); var gl = el('div', { class: 'kv' });
