@@ -65,6 +65,33 @@ function Get-AsoCustomer([string]$TenantId) {
     Get-AsoCustomers | Where-Object { $_.TenantId -ieq $TenantId } | Select-Object -First 1
 }
 
+# ---- customer groups (manual): names and members in local-settings.json; a group never owns a customer - deleting it changes nothing else ----
+function Test-AsoGroupName([string]$Name) { $n = ([string]$Name).Trim(); ($n.Length -ge 1) -and ($n.Length -le 40) -and ($n -match '^[\p{L}\p{N} _.,&()+#/-]+$') }
+function Get-AsoManualGroups {
+    $known = @{}; foreach ($c in @(Get-AsoCustomers)) { $known[[string]$c.TenantId] = 1 }
+    foreach ($g in @(Get-AsoLocalSetting 'customerGroups' @())) {
+        if (-not $g -or -not $g.id) { continue }
+        [pscustomobject]@{ id = [string]$g.id; name = [string]$g.name; kind = 'manual'; members = @(@($g.members) | ForEach-Object { ([string]$_).ToLowerInvariant() } | Where-Object { $known.ContainsKey($_) } | Select-Object -Unique) }   # a removed customer is no member any more
+    }
+}
+function Set-AsoCustomerGroup {
+    # Creates (no -Id) or changes a manual group. Members must be known customers; the name must be unique.
+    param([string]$Id = '', [Parameter(Mandatory)][string]$Name, [string[]]$Members = @())
+    $n = ([string]$Name).Trim(); if (-not (Test-AsoGroupName $n)) { throw 'The group name must be 1 to 40 characters: letters, digits, spaces and . , & ( ) + # / - _' }
+    $known = @{}; foreach ($c in @(Get-AsoCustomers)) { $known[[string]$c.TenantId] = 1 }
+    $m = @(@($Members) | ForEach-Object { ([string]$_).ToLowerInvariant() } | Where-Object { $_ } | Select-Object -Unique); $bad = @($m | Where-Object { -not $known.ContainsKey($_) })
+    if ($bad.Count) { throw "Unknown customer in the group: $($bad[0])" }
+    $all = @(Get-AsoManualGroups); if (@($all | Where-Object { $_.name -ieq $n -and $_.id -ne $Id }).Count) { throw "A group named '$n' already exists." }
+    if ($Id) { $g = @($all | Where-Object { $_.id -eq $Id })[0]; if (-not $g) { throw 'The group no longer exists.' }; $g.name = $n; $g.members = $m }
+    else { if ($all.Count -ge 100) { throw 'There are already 100 groups.' }; $g = [pscustomobject]@{ id = 'g' + [guid]::NewGuid().ToString('N').Substring(0, 12); name = $n; kind = 'manual'; members = $m }; $all += $g }
+    Set-AsoLocalSetting 'customerGroups' @($all | ForEach-Object { [pscustomobject]@{ id = $_.id; name = $_.name; members = @($_.members) } })
+    $g
+}
+function Remove-AsoCustomerGroup([string]$Id) {
+    $all = @(Get-AsoManualGroups); $left = @($all | Where-Object { $_.id -ne $Id }); if ($left.Count -eq $all.Count) { return $false }
+    Set-AsoLocalSetting 'customerGroups' @($left | ForEach-Object { [pscustomobject]@{ id = $_.id; name = $_.name; members = @($_.members) } }); $true
+}
+
 function Set-AsoCustomer {
     # Upsert. Unspecified properties of an existing customer are preserved.
     param(

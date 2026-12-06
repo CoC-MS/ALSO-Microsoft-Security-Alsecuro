@@ -1489,7 +1489,7 @@ $x4Txt = Get-Content (Join-Path $root 'src/Assessments/02-Roles.ps1') -Raw
 $x4Ok = $x4Ok -and $x4Txt -match 'Press Connect Azure on the Customers page once - it is then remembered'
 # browser: the delete window reads nothing on open, one Undo list, tools in the same tab, reports link back to Reports
 $x5Js = Get-Content (Join-Path $root 'src/Web/app.js') -Raw; $x5Html = Get-Content (Join-Path $root 'src/Reports/Html.ps1') -Raw
-$x5Undo = $x5Js.Substring($x5Js.IndexOf('function openUndoWizard'), 9000)
+$x5Undo = $x5Js.Substring($x5Js.IndexOf('function openUndoWizard'), 12000)
 $x5Ok = $x5Js -match "cur: '', pick: \{\}, pvAreas: null" -and $x5Undo -notmatch 'Azure remediation\x27, ' -and $x5Undo -match "'purview/deployments'" -and $x5Undo -match "'azure/snapshots'" -and $x5Undo -notmatch "tab: opts.tab" -and $x5Js -match 'function subTool\(page, key\) \{ return function \(\) \{ SUBTOOLS\[page\]\[key\]\(\); \}; \}' -and $x5Js -notmatch "'#' \+ page \+ '\?open='" -and $x5Html -match 'data-app=""reports""' -and $x5Html -match "getAttribute\('data-app'\)==='reports'"
 [void](Remove-AsoCustomers -TenantIds @($x0.TenantId))
 Write-Host ("Fixes 1.1.20: Purview list reads only the ticked areas={0}; parallel reads (cached once, throttled falls back, no token in log)={1}; deploy keeps same-named customer labels={2}; SharePoint sites with concealed names / report not readable={3}; GDAP partner groups + Azure note={4}; browser (read nothing on open, one Undo list, same tab, back to Reports)={5}" -f $x0Ok, $x1Ok, $x2Ok, $x3Ok, $x4Ok, $x5Ok)
@@ -2769,8 +2769,44 @@ try {
 }
 # h) GUI wiring and the setting
 $m2Js = Get-Content -Raw (Join-Path $root 'src/Web/app.js')
-$m2Hh = ($m2Js -match 'function manyGate\(ids, types, verb\)') -and ([regex]::Matches($m2Js, 'manyGate\(manyIds, ').Count -eq 4) -and ([regex]::Matches($m2Js, 'manyRun\(g, ').Count -eq 5) -and ($m2Js -match "With more than one customer the preview runs first") -and ($m2Js -match '300000 \* Math\.max\(1, \(ids \|\| \[\]\)\.length\)') -and ([int](Get-AsoConfig).changes.partnerSignInMinutes -eq 60)
+$m2Hh = ($m2Js -match 'function manyGate\(ids, types, verb, opts\)') -and ([regex]::Matches($m2Js, 'manyGate\(manyIds, ').Count -eq 4) -and ([regex]::Matches($m2Js, 'manyRun\(g, ').Count -eq 5) -and ($m2Js -match "With more than one customer the preview runs first") -and ($m2Js -match '300000 \* Math\.max\(1, \(ids \|\| \[\]\)\.length\)') -and ([int](Get-AsoConfig).changes.partnerSignInMinutes -eq 60)
 Write-Host ("1.2.0: readiness before sign-in={0}; one partner sign-in (approved GDAP only, not saved)={1}; ready-only split + pilot guard={2}; ready-only delete lists what was not started={3}; stop after 3 failed customers={4}; sign-ins one at a time, GDAP shared={5}; partner sign-in ends by itself, end all, no token in the log={6}; GUI wiring + setting={7}" -f $m2A, $m2B, $m2C, $m2D, $m2E, $m2Fq, $m2Gx, $m2Hh)
 if (-not ($m2A -and $m2B -and $m2C -and $m2D -and $m2E -and $m2Fq -and $m2Gx -and $m2Hh)) { $fail++; Write-Host '1.2.0 check FAILED' }
+
+# ---- 1.3.0: customer groups (own, by licence, by route), backup status per customer, one result per customer with "run again for the customers left" ----
+$g3Save = @{}; foreach ($f in 'Write-AsoLog', 'Get-AsoCustomers', 'Get-AsoBackupFileList') { $g3Save[$f] = (Get-Item "function:$f" -ErrorAction SilentlyContinue).ScriptBlock }
+$g3Old = Get-AsoLocalSetting 'customerGroups' $null
+$global:g3Cust = @(1..4 | ForEach-Object { [pscustomobject]@{ TenantId = "c0000000-0000-4000-8000-00000000000$_"; DisplayName = "G3 $_"; Source = $(if ($_ -eq 4) { 'Demo' } elseif ($_ -eq 3) { 'GDAP' } else { 'Direct' }) } })
+function global:Write-AsoLog { param([string]$Message, [string]$Level = 'INFO') }
+function global:Get-AsoCustomers { @($global:g3Cust) }
+try {
+    Set-AsoLocalSetting 'customerGroups' @()
+    $g3A = Invoke-AsoApi -Method 'POST' -Path 'groups/save' -Body ([pscustomobject]@{ id = ''; name = '  Pilot customers '; members = @($global:g3Cust[0].TenantId.ToUpper(), $global:g3Cust[1].TenantId, $global:g3Cust[1].TenantId) }) -Query @{}
+    $g3Dup = Invoke-AsoApi -Method 'POST' -Path 'groups/save' -Body ([pscustomobject]@{ id = ''; name = 'pilot CUSTOMERS'; members = @() }) -Query @{}
+    $g3BadN = Invoke-AsoApi -Method 'POST' -Path 'groups/save' -Body ([pscustomobject]@{ id = ''; name = '<script>'; members = @() }) -Query @{}
+    $g3BadM = Invoke-AsoApi -Method 'POST' -Path 'groups/save' -Body ([pscustomobject]@{ id = ''; name = 'Other'; members = @('not-a-customer') }) -Query @{}
+    $g3Ren = Invoke-AsoApi -Method 'POST' -Path 'groups/save' -Body ([pscustomobject]@{ id = $g3A.id; name = 'Wave 1'; members = @($global:g3Cust[1].TenantId, $global:g3Cust[2].TenantId) }) -Query @{}
+    $g3M = @(Get-AsoManualGroups)
+    $g3One = ($g3A.ok -eq $true) -and ($g3A.id -match '^g[0-9a-f]{12}$') -and ($g3Dup.ok -eq $false) -and ($g3Dup.error -match 'already exists') -and ($g3BadN.ok -eq $false) -and ($g3BadM.ok -eq $false) -and ($g3BadM.error -match 'Unknown customer') -and ($g3Ren.ok -eq $true) -and ($g3M.Count -eq 1) -and ($g3M[0].name -eq 'Wave 1') -and ((@($g3M[0].members) -join ',') -eq "$($global:g3Cust[1].TenantId),$($global:g3Cust[2].TenantId)")
+    # automatic groups from the rows the GUI already has: by licence (first part of the plan), by route; demo customers only in "Demo customers"
+    $g3Rows = @([pscustomobject]@{ tenantId = $global:g3Cust[0].TenantId; plan = 'Business Premium + Defender for Office 365 P2'; source = 'Direct' }, [pscustomobject]@{ tenantId = $global:g3Cust[1].TenantId; plan = 'Business Premium'; source = 'Direct' }, [pscustomobject]@{ tenantId = $global:g3Cust[2].TenantId; plan = ''; source = 'GDAP' }, [pscustomobject]@{ tenantId = $global:g3Cust[3].TenantId; plan = 'E5'; source = 'Demo' })
+    $g3G = [object[]](Get-AsoGroupRows $g3Rows); $g3By = @{}; foreach ($g in $g3G) { $g3By[[string]$g.id] = $g }
+    $g3Two = ($g3G[0].kind -eq 'manual') -and (@($g3By['lic:Business Premium'].members).Count -eq 2) -and (@($g3By['lic:Licence not read yet'].members).Count -eq 1) -and (-not $g3By.ContainsKey('lic:E5')) -and (@($g3By['route:GDAP'].members).Count -eq 1) -and (@($g3By['route:Direct'].members).Count -eq 2) -and (@($g3By['route:Demo'].members).Count -eq 1)
+    # a removed customer is no member any more; deleting a group leaves the customers alone
+    $global:g3Cust = @($global:g3Cust | Where-Object { $_.DisplayName -ne 'G3 3' }); $g3After = @(Get-AsoManualGroups)[0]
+    $g3Del = Invoke-AsoApi -Method 'POST' -Path 'groups/delete' -Body ([pscustomobject]@{ id = $g3A.id }) -Query @{}; $g3Del2 = Invoke-AsoApi -Method 'POST' -Path 'groups/delete' -Body ([pscustomobject]@{ id = $g3A.id }) -Query @{}
+    $g3Three = (@($g3After.members).Count -eq 1) -and ($g3Del.ok -eq $true) -and ($g3Del.message -match 'customers are unchanged') -and ($g3Del2.ok -eq $false) -and (@(Get-AsoManualGroups).Count -eq 0) -and (@($global:g3Cust).Count -eq 3)
+    # backup status: newest file per customer, no backup = -1
+    function global:Get-AsoBackupFileList($Tenant) { if ($Tenant.DisplayName -eq 'G3 1') { [pscustomobject]@{ LastWriteTime = (Get-Date).AddDays(-40) }; [pscustomobject]@{ LastWriteTime = (Get-Date).AddDays(-3).AddMinutes(-5) } } }
+    $g3Bk = Invoke-AsoApi -Method 'GET' -Path 'backups/status' -Body $null -Query @{}; $g3B1 = @($g3Bk.rows | Where-Object { $_.name -eq 'G3 1' })[0]; $g3B2 = @($g3Bk.rows | Where-Object { $_.name -eq 'G3 2' })[0]
+    $g3Four = ($g3Bk.ok -eq $true) -and ($g3B1.days -eq 3) -and ($g3B2.days -eq -1) -and ($g3B2.last -eq '')
+} finally {
+    Set-AsoLocalSetting 'customerGroups' $(if ($null -ne $g3Old) { @($g3Old) } else { @() })
+    foreach ($f in $g3Save.Keys) { if ($g3Save[$f]) { Set-Item "function:global:$f" $g3Save[$f] } else { Remove-Item "function:global:$f" -ErrorAction SilentlyContinue } }
+}
+$g3Js = Get-Content -Raw (Join-Path $root 'src/Web/app.js')
+$g3Five = ([regex]::Matches($g3Js, 'groupBar\(function').Count -eq 2) -and ($g3Js -match 'function openGroupEditor\(g\)') -and ([regex]::Matches($g3Js, 'runRetryBar\(r\.rows, ').Count -eq 3) -and ($g3Js -match "lastRunNote\('deploy'") -and ($g3Js -match "lastRunNote\('delete'") -and ($g3Js -match "noPilot: !!W\.retryNoPilot") -and ($g3Js -match 'Whole runs:') -and ($g3Js -match "'backups/status'")
+Write-Host ("1.3.0: own groups saved / renamed / validated={0}; automatic groups by licence and route={1}; removed customer leaves, group delete keeps customers={2}; backup status per customer={3}; GUI wiring={4}" -f $g3One, $g3Two, $g3Three, $g3Four, $g3Five)
+if (-not ($g3One -and $g3Two -and $g3Three -and $g3Four -and $g3Five)) { $fail++; Write-Host '1.3.0 check FAILED' }
 
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

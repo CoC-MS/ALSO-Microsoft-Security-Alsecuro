@@ -456,3 +456,5 @@ body.fpanel-open .shell>main{margin-right:460px;transition:margin-right .15s}
 .fp-docs li{margin:4px 0}
 @media(max-width:900px){body.fpanel-open .shell>main{margin-right:0}.fpanel{width:100vw;top:48px}}
 tr.grp td{background:var(--panel2);font-size:13px;padding:6px 12px}tr.grp td input{margin-right:10px;vertical-align:middle}tr.grp:hover{cursor:default}
+.groupbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:4px 0 8px}.groupbar:empty{display:none}.groupbar button.chip{border-radius:999px;padding:3px 11px;font-size:12px}.groupbar button.chip.own{border-style:dashed}.groupbar button.chip.on{background:var(--accent);color:#fff;border-color:var(--accent)}
+.retrybar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.retrybar span{flex:1 1 320px}select.custfilter{max-width:340px}

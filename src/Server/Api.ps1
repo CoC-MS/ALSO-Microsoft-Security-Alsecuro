@@ -474,6 +474,17 @@ function Invoke-AsoApi {
             return @{ ok = $true; pos = $np; text = $txt }
         }
         'GET uistate' { return @{ ok = $true; state = (Get-AsoUiState) } }
+        'POST groups/save' {
+            try { $g = Set-AsoCustomerGroup -Id ([string]$Body.id) -Name ([string]$Body.name) -Members @(@($Body.members) | ForEach-Object { [string]$_ }) } catch { return @{ ok = $false; error = [string]$_.Exception.Message } }
+            Write-AsoLog "Customer group saved: '$($g.name)' with $(@($g.members).Count) customer(s)."
+            return @{ ok = $true; id = $g.id; message = "Group '$($g.name)' saved ($(@($g.members).Count) customer(s))." }
+        }
+        'POST groups/delete' {
+            $gn = [string](@(Get-AsoManualGroups | Where-Object { $_.id -eq [string]$Body.id })[0]).name
+            if (-not (Remove-AsoCustomerGroup ([string]$Body.id))) { return @{ ok = $false; error = 'The group no longer exists.' } }
+            Write-AsoLog "Customer group deleted: '$gn' (the customers are unchanged)."
+            return @{ ok = $true; message = "Group '$gn' deleted. The customers are unchanged." }
+        }
         'POST uistate' {
             $allowed = 'theme', 'page', 'selected', 'fields', 'assess', 'alertsFilter', 'dashFilter', 'dashLayout', 'alertFilters', 'scope', 'repFilter', 'sol', 'navTree', 'dashView', 'dashGroups', 'tableCols', 'azFilter', 'custFilter'; $patch = @{}
             foreach ($k in $allowed) { if ($Body.ContainsKey($k)) { $patch[$k] = $Body[$k] } }
@@ -775,6 +786,14 @@ function Invoke-AsoApi {
             if (-not (Test-Path -LiteralPath $full -PathType Container)) { return New-AsoErr 'Folder not found.' }
             $out = @(Get-ChildItem -LiteralPath $full -Directory -ErrorAction SilentlyContinue | Where-Object { -not $_.Name.StartsWith('.') } | Sort-Object Name | Select-Object -First 400 | ForEach-Object { [pscustomobject]@{ name = $_.Name; path = $_.FullName } })
             $par = [IO.Path]::GetDirectoryName($full); return @{ ok = $true; path = $full; parent = [string]$par; dirs = $out } }
+        'GET backups/status' {
+            # newest backup file per customer (file dates only - no backup is opened): who has no recent backup
+            $now = Get-Date; $rows = foreach ($c in @(Get-AsoCustomers)) {
+                $f = $null; try { $f = @(Get-AsoBackupFileList $c | Sort-Object LastWriteTime -Descending)[0] } catch { }
+                [pscustomobject]@{ tenantId = [string]$c.TenantId; name = [string]$c.DisplayName; last = $(if ($f) { $f.LastWriteTime.ToString('yyyy-MM-dd HH:mm') } else { '' }); days = $(if ($f) { [int][math]::Floor(($now - $f.LastWriteTime).TotalDays) } else { -1 }) }
+            }
+            return @{ ok = $true; rows = @($rows) }
+        }
         'GET backups' { $t = Get-AsoCustomer ([string]$Query['tenant']); if (-not $t) { return @{ ok = $true; backups = @(); restorePoints = @() } }; return @{ ok = $true; backups = @(Get-AsoBackups -Tenant $t | ForEach-Object { [pscustomobject]@{ id = [IO.Path]::GetFileName($_.File); where = [IO.Path]::GetDirectoryName($_.File); created = $_.Created; resources = $_.Resources; sizeKB = $_.SizeKB; types = $_.Types; integrity = [string]$_.Integrity } }); restorePoints = @(Get-AsoRestorePoints $t | ForEach-Object { [pscustomobject]@{ created = $_.Created; snapshot = $_.Snapshot; createdN = $_.Created_n; updatedN = $_.Updated_n } }) } }
         # --- packages / fixes ---
         'POST lic/detect' { return Api-LicDetect $Body }
@@ -834,9 +853,20 @@ function Get-AsoGdapAccessView {
     @{ ok = $true; rows = $rows; autoConsent = [bool](Get-AsoLocalSetting 'gdapAutoConsent' $true); appReady = (Test-AsoGdapAppReady); appId = (Get-AsoGdapAppId) }
 }
 
+function Get-AsoGroupRows($Rows) {
+    # Groups for the customer choosers: the manual ones, then automatic ones by licence (from the last assessment - no Microsoft call) and by route. Demo customers are in no automatic group.
+    $out = New-Object System.Collections.Generic.List[object]; foreach ($g in @(Get-AsoManualGroups)) { $out.Add($g) }
+    $real = @(@($Rows) | Where-Object { [string]$_.source -ne 'Demo' }); $by = [ordered]@{}
+    foreach ($r in $real) { $base = (([string]$r.plan) -split ' \+ ')[0].Trim(); if (-not $base) { $base = 'Licence not read yet' }; if (-not $by.Contains($base)) { $by[$base] = New-Object System.Collections.Generic.List[string] }; $by[$base].Add([string]$r.tenantId) }
+    foreach ($k in @($by.Keys | Sort-Object { if ($_ -eq 'Licence not read yet') { 'zzz' } else { $_ } })) { $out.Add([pscustomobject]@{ id = "lic:$k"; name = $k; kind = 'licence'; members = @($by[$k]) }) }
+    $demo = @(@($Rows) | Where-Object { [string]$_.source -eq 'Demo' } | ForEach-Object { [string]$_.tenantId }); if ($demo.Count) { $out.Add([pscustomobject]@{ id = 'route:Demo'; name = 'Demo customers'; kind = 'route'; members = $demo }) }
+    foreach ($src in 'GDAP', 'Direct') { $m = @($real | Where-Object { [string]$_.source -eq $src } | ForEach-Object { [string]$_.tenantId }); if ($m.Count) { $out.Add([pscustomobject]@{ id = "route:$src"; name = $(if ($src -eq 'GDAP') { 'GDAP customers' } else { 'Direct customers' }); kind = 'route'; members = $m }) } }
+    $out.ToArray()
+}
 function Get-AsoApiState {
+    $stateRows = @(Get-AsoCustomerRows)
     @{
-        ok = $true; customers = @(Get-AsoCustomerRows); refreshHours = $(try { $rc = (Get-AsoConfig).refresh; if ($rc -and $rc.assessmentHours) { [double]$rc.assessmentHours } else { 6 } } catch { 6 })
+        ok = $true; customers = $stateRows; groups = [object[]](Get-AsoGroupRows $stateRows); refreshHours = $(try { $rc = (Get-AsoConfig).refresh; if ($rc -and $rc.assessmentHours) { [double]$rc.assessmentHours } else { 6 } } catch { 6 })
         jobs = (@($script:ActiveJobs | Where-Object { -not $_.Info.quiet } | ForEach-Object { $_.Info }) + $script:JobHistory.ToArray())
         progress = $script:Progress; queue = $script:QueueText; sync = $script:SyncText
         signin = (Get-AsoSignInWait)   # a sign-in waiting in the browser: the job tray offers to open its page again

@@ -119,12 +119,12 @@ function ensureWrite(ids, scopes) {
   });
 }
 /* ----- changes for many customers: readiness, then one customer first (pilot), then the rest ----- */
-var MANY_STATE = { ready: 'Ready', partly: 'Ready (partly)', partner: 'Needs the GDAP sign-in', approve: 'Needs approval', signin: 'Needs a sign-in' };
-function manyGate(ids, types, verb) {
+var MANY_STATE = { ready: 'Ready', partly: 'Partly ready', partner: 'Not ready: GDAP sign-in', approve: 'Not ready: approval', signin: 'Not ready: sign-in' };
+function manyGate(ids, types, verb, opts) {
   // resolves with { pilot: tenantId, rest: [tenantIds], left: [rows not ready] } or null when cancelled. Nothing is changed here.
   return new Promise(function (resolve) {
     var box = el('div', { class: 'modalbox wide manybox' }), ov = el('div', { class: 'modal', style: 'z-index:150' }, [box]); document.body.appendChild(ov);
-    var rows = [], pilot = '', busy = '', err = '', gone = false;
+    var rows = [], pilot = '', busy = '', err = '', gone = false; var noPilot = !!(opts && opts.noPilot);   // noPilot: this run repeats one whose pilot already ran in this wizard
     function close(v) { gone = true; ov.remove(); resolve(v); }
     function by(st) { return rows.filter(function (r) { return st.indexOf(r.state) >= 0; }); }
     function load() { busy = 'Checking the customers...'; draw(); return api('POST', 'changes/readiness', { tenantIds: ids, types: types }).then(function (r) { busy = ''; err = (r && r.ok === false) ? (r.error || 'The check failed.') : ''; rows = (r && r.rows) || []; draw(); }).catch(function (e) { busy = ''; err = 'No answer from ALSecuro (' + ((e && e.message) || 'connection lost') + ').'; draw(); }); }
@@ -135,7 +135,7 @@ function manyGate(ids, types, verb) {
     function draw() {
       if (gone) { return; } box.textContent = '';
       box.appendChild(el('h3', { text: verb + ' for ' + ids.length + ' customers' }));
-      box.appendChild(el('p', { class: 'muted', text: 'Customers that are ready run now; the others are left out with the reason and can be done later. The change first runs on ONE customer (the pilot). You see its result and decide whether to continue with the rest.' }));
+      box.appendChild(el('p', { class: 'muted', text: 'Customers that are ready run now; the others are left out with the reason and can be done later. ' + (noPilot ? 'The pilot for this run was already done, so all ready customers run now.' : 'The change first runs on ONE customer (the pilot). You see its result and decide whether to continue with the rest.') }));
       var rd = by(['ready', 'partly']), ap = by(['approve']), pa = by(['partner']), si = by(['signin']);
       box.appendChild(note(rd.length + ' ready' + (pa.length ? ', ' + pa.length + ' covered by one GDAP sign-in' : '') + (ap.length ? ', ' + ap.length + ' need the write app approved' : '') + (si.length ? ', ' + si.length + ' need their own sign-in' : '') + '.', rd.length === rows.length && rows.length ? 'ok' : ''));
       if (err) { box.appendChild(note(err, 'warn')); }
@@ -149,7 +149,7 @@ function manyGate(ids, types, verb) {
       bar.appendChild(btn('Check again', 'sm', function () { load(); }, { disabled: !!busy }));
       box.appendChild(bar);
       if (busy) { box.appendChild(el('p', { class: 'muted', text: busy })); }
-      if (rd.length) {
+      if (rd.length && !noPilot) {
         if (!rd.some(function (r) { return r.tenantId === pilot; })) { pilot = rd[0].tenantId; }
         var sel = el('select', { id: 'manypilot' }, rd.map(function (r) { var o = el('option', { value: r.tenantId, text: r.name }); if (r.tenantId === pilot) { o.selected = true; } return o; })); sel.onchange = function () { pilot = sel.value; draw(); };
         box.appendChild(el('p', {}, [el('label', { for: 'manypilot', text: 'Pilot customer (runs first): ' }), sel]));
@@ -157,7 +157,7 @@ function manyGate(ids, types, verb) {
       var left = rows.length - rd.length, pn = (rd.filter(function (r) { return r.tenantId === pilot; })[0] || {}).name || '';
       box.appendChild(el('div', { class: 'mactions' }, [
         btn('Cancel', 'ghost', function () { close(null); }),
-        btn(rd.length ? 'Start with ' + pn + (rd.length > 1 ? ', then ' + (rd.length - 1) + ' more' : '') + (left ? ' (' + left + ' left out)' : '') : 'No customer is ready', 'primary', function () { close({ pilot: pilot, rest: rd.filter(function (r) { return r.tenantId !== pilot; }).map(function (r) { return r.tenantId; }), left: rows.filter(function (r) { return r.state !== 'ready' && r.state !== 'partly'; }) }); }, { disabled: !rd.length || !!busy })]));
+        btn(!rd.length ? 'No customer is ready' : noPilot ? 'Run for ' + rd.length + ' customer(s)' + (left ? ' (' + left + ' left out)' : '') : 'Start with ' + pn + (rd.length > 1 ? ', then ' + (rd.length - 1) + ' more' : '') + (left ? ' (' + left + ' left out)' : ''), 'primary', function () { if (noPilot) { pilot = ''; } close({ pilot: pilot, rest: rd.filter(function (r) { return r.tenantId !== pilot; }).map(function (r) { return r.tenantId; }), left: rows.filter(function (r) { return r.state !== 'ready' && r.state !== 'partly'; }) }); }, { disabled: !rd.length || !!busy })]));
     }
     load();
   });
@@ -179,6 +179,7 @@ function manyPilotAsk(rows, g, verb) {
 function manyLeftRows(g) { return (g.left || []).map(function (r) { return { outcome: 'Skipped', tenant: r.name, tenantId: r.tenantId, type: 'Customer', name: 'Not started', detail: 'Customer not ready - ' + r.reason }; }); }
 function manyRun(g, runFor, verb) {
   // runFor(tenantIds) -> Promise<{ job, rows }>. Pilot first, then (after the operator confirmed) the rest. Resolves { job, rows, pilotOnly }.
+  if (!g.pilot) { return runFor(g.rest).then(function (b) { return { job: b.job, rows: b.rows.concat(manyLeftRows(g)) }; }); }
   return runFor([g.pilot]).then(function (a) {
     if (!g.rest.length) { return { job: a.job, rows: a.rows.concat(manyLeftRows(g)) }; }
     return manyPilotAsk(a.rows, g, verb).then(function (go) {
@@ -186,6 +187,39 @@ function manyRun(g, runFor, verb) {
       return runFor(g.rest).then(function (b) { return { job: b.job, rows: a.rows.concat(b.rows, manyLeftRows(g)) }; });
     });
   });
+}
+// ----- a run over several customers: who is left (failed or not started), run again for them, remember them for later -----
+function runNotStarted(x) { return x.outcome === 'Skipped' && (x.name === 'Not started' || /^Not started/.test(x.detail || '')); }
+function runOpenCustomers(rows) {
+  var all = customerRows(), by = {};
+  (rows || []).forEach(function (x) {
+    var ns = runNotStarted(x); if (x.outcome !== 'Failed' && x.outcome !== 'Partial' && !ns) { return; }
+    var id = x.tenantId || (all.filter(function (c) { return c.name === x.tenant; })[0] || {}).tenantId; if (!id || !all.some(function (c) { return c.tenantId === id; })) { return; }
+    var b = by[id] = by[id] || { tenantId: id, name: custNames([id]), failed: 0, notStarted: false }; if (ns) { b.notStarted = true; } else { b.failed++; }
+  });
+  return Object.keys(by).map(function (k) { return by[k]; });
+}
+function runRemember(kind, rows, extra) {
+  // kept on this PC only (ui-state): which customers the last run left open, so it can be continued later. Nothing runs by itself.
+  var o = runOpenCustomers(rows), p = {}; var v = o.length ? { when: new Date().toISOString(), ids: o.map(function (x) { return x.tenantId; }) } : null;
+  if (v && extra) { Object.keys(extra).forEach(function (k) { v[k] = extra[k]; }); } p['lastRun_' + kind] = v; saveUi(p);
+}
+function runRetryBar(rows, verb, onRetry) {
+  var o = runOpenCustomers(rows); if (!o.length) { return null; }
+  var nf = o.filter(function (x) { return x.failed; }).length, ns = o.filter(function (x) { return x.notStarted && !x.failed; }).length;
+  var names = o.slice(0, 6).map(function (x) { return x.name; }).join(', ') + (o.length > 6 ? ' and ' + (o.length - 6) + ' more' : '');
+  return el('div', { class: 'note warn retrybar' }, [el('span', { text: (nf ? nf + ' customer(s) with failed items' : '') + (nf && ns ? ', ' : '') + (ns ? ns + ' customer(s) not started' : '') + ': ' + names + '.  ' }),
+    btn(verb + ' again for ' + (o.length === 1 ? 'this customer' : 'these ' + o.length + ' customers'), 'sm', function () { onRetry(o.map(function (x) { return x.tenantId; })); })]);
+}
+function lastRunNote(kind, text, open) {
+  // on the page: "the last run left N customers open - continue". Customers that were removed since are dropped.
+  var v = (S.ui || {})['lastRun_' + kind]; if (!v || !v.ids) { return null; }
+  var ids = v.ids.filter(function (id) { return customerRows().some(function (c) { return c.tenantId === id; }); }); if (!ids.length) { return null; }
+  var d = new Date(v.when), when = isNaN(d) ? '' : d.toLocaleDateString() + ' ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  var box = el('div', { class: 'note warn retrybar' }, [el('span', { text: text + (when ? ' (' + when + ')' : '') + ': ' + ids.length + ' customer(s) failed or were not started - ' + custNames(ids.slice(0, 5)) + (ids.length > 5 ? ' and ' + (ids.length - 5) + ' more' : '') + '.  ' }),
+    btn('Continue with ' + (ids.length === 1 ? 'this customer' : 'these ' + ids.length + ' customers'), 'sm', function () { open(ids, v); }),
+    btn('Dismiss', 'sm ghost', function () { var p = {}; p['lastRun_' + kind] = null; saveUi(p); box.remove(); })]);
+  return box;
 }
 function writeFailText() { return S.lastWriteError ? 'The sign-in failed: ' + S.lastWriteError.replace(/\s+/g, ' ').slice(0, 300) + ' - nothing was changed. (Settings > Activity log shows which permissions were asked for and granted.)' : 'The sign-in was cancelled or not completed - nothing was changed.'; }
 function consentNotice(text, bad) {
@@ -579,6 +613,42 @@ function showAppSetup() {
     });
   });
 }
+// Customer groups (manual, by licence, by route): one click ticks all customers of a group; a second click on a fully ticked group unticks them
+function groupRows() { return (S.state && S.state.groups) || []; }
+function groupBar(isOn, setMany) {
+  var gs = groupRows().filter(function (g) { return (g.members || []).length; }); var bar = el('div', { class: 'groupbar' });
+  if (!gs.length) { return bar; }
+  bar.appendChild(el('span', { class: 'muted', text: 'Groups:' }));
+  gs.forEach(function (g) {
+    var b = btn(g.name + ' (' + g.members.length + ')', 'sm chip' + (g.kind === 'manual' ? ' own' : ''), function () { var all = g.members.every(isOn); setMany(g.members, !all); paint(); });
+    b.title = (g.kind === 'manual' ? 'Your group' : g.kind === 'licence' ? 'Automatic: customers with this licence (from the last assessment)' : 'Automatic') + ' - click to tick these customers, click again to untick them';
+    function paintOne() { b.classList.toggle('on', g.members.every(isOn)); } b.paintOne = paintOne; bar.appendChild(b);
+  });
+  function paint() { Array.prototype.forEach.call(bar.querySelectorAll('button'), function (b) { if (b.paintOne) { b.paintOne(); } }); }
+  bar.paint = paint; paint(); return bar;
+}
+function openGroupEditor(g) {
+  // create or change one manual group: a name and ticked customers. Resolves true when saved.
+  return new Promise(function (resolve) {
+    var rows = customerRows(); var ov = el('div', { class: 'modal' }); var box = el('div', { class: 'modalbox wide' }); ov.appendChild(box);
+    box.appendChild(el('h3', { text: g ? 'Change group' : 'New customer group' }));
+    var nm = el('input', { type: 'text', placeholder: 'Group name, for example "Pilot customers"', maxlength: '40', style: 'width:100%;margin:6px 0' }); nm.value = g ? g.name : ''; box.appendChild(nm);
+    var q = el('input', { type: 'text', placeholder: 'Search customers...', style: 'width:100%;margin:6px 0' }); box.appendChild(q);
+    var list = el('div', { class: 'pickerlist' }); var on = {}; ((g && g.members) || []).forEach(function (id) { on[id] = true; }); var items = [];
+    var cnt = el('span', { class: 'muted' }); function upd() { cnt.textContent = items.filter(function (x) { return x.cb.checked; }).length + ' customer(s) in the group'; }
+    rows.forEach(function (c) { var cb = el('input', { type: 'checkbox' }); cb.checked = !!on[c.tenantId]; cb.onchange = upd; var row = el('label', { class: 'pickrow' }, [cb, el('span', { text: c.name }), el('span', { class: 'muted', text: '  ' + (c.domain || '') + (c.plan ? ' - ' + c.plan : '') })]); list.appendChild(row); items.push({ c: c, cb: cb, row: row }); });
+    q.oninput = function () { var t = q.value.toLowerCase(); items.forEach(function (x) { x.row.style.display = (x.c.name + ' ' + (x.c.domain || '') + ' ' + (x.c.plan || '')).toLowerCase().indexOf(t) >= 0 ? '' : 'none'; }); };
+    box.appendChild(list); var err = el('p', { class: 'muted' }); box.appendChild(err);
+    function close(v) { ov.remove(); resolve(v); }
+    box.appendChild(el('div', { class: 'mactions' }, [cnt, el('span', { class: 'spacer' }), btn('Cancel', 'ghost', function () { close(false); }), btn('Save group', 'primary', function () {
+      api('POST', 'groups/save', { id: g ? g.id : '', name: nm.value, members: items.filter(function (x) { return x.cb.checked; }).map(function (x) { return x.c.tenantId; }) }).then(function (r) {
+        if (!r || r.ok === false) { err.textContent = (r && r.error) || 'The group could not be saved.'; err.className = 'note warn'; return; }
+        toast(r.message || 'Group saved.'); poll(); close(true);
+      });
+    })]));
+    upd(); document.body.appendChild(ov); nm.focus();
+  });
+}
 function openCustomerPicker() {
   var rows = customerRows(); var ov = el('div', { class: 'modal' }); var box = el('div', { class: 'modalbox wide' }); ov.appendChild(box);
   box.appendChild(el('h3', { text: 'Choose customers' })); var q = el('input', { type: 'text', placeholder: 'Search customers...', style: 'width:100%;margin:6px 0' }); box.appendChild(q);
@@ -586,6 +656,7 @@ function openCustomerPicker() {
   rows.forEach(function (c) { var cb = el('input', { type: 'checkbox' }); cb.checked = !!S.selected[c.tenantId]; cbs.push({ cb: cb, c: c, row: null }); var row = el('label', { class: 'pickrow' }, [cb, el('span', { text: c.name }), el('span', { class: 'muted', text: '  ' + c.domain + (c.plan ? ' - ' + c.plan : '') })]); cbs[cbs.length - 1].row = row; list.appendChild(row); });
   if (!rows.length) { list.appendChild(el('p', { class: 'muted', text: 'No customers yet - add them on the Customers page.' })); }
   q.oninput = function () { var t = q.value.toLowerCase(); cbs.forEach(function (x) { x.row.style.display = (x.c.name + ' ' + x.c.domain).toLowerCase().indexOf(t) >= 0 ? '' : 'none'; }); };
+  box.appendChild(groupBar(function (id) { var x = cbs.filter(function (y) { return y.c.tenantId === id; })[0]; return !!x && x.cb.checked; }, function (ids, v) { cbs.forEach(function (x) { if (ids.indexOf(x.c.tenantId) >= 0) { x.cb.checked = v; } }); }));
   box.appendChild(list);
   function done() { S.selected = {}; cbs.forEach(function (x) { if (x.cb.checked) { S.selected[x.c.tenantId] = true; } }); persistSelected(); updateChrome(); ov.remove(); refreshPage(); }
   box.appendChild(el('div', { class: 'mactions' }, [btn('Select all', 'ghost', function () { cbs.forEach(function (x) { if (x.row.style.display !== 'none') { x.cb.checked = true; } }); }), btn('Select none', 'ghost', function () { cbs.forEach(function (x) { x.cb.checked = false; }); }), btn('Cancel', 'ghost', function () { ov.remove(); }), btn('Done', 'primary', done)]));
@@ -1595,6 +1666,7 @@ var pageBuilders = {
     m.appendChild(el('div', { class: 'bigbtns' }, [
       big('Undo', 'Takes back what ALSecuro changed: removes what it created and puts changed settings back. Covers deployments, restores, deletes, Purview and Azure remediation. A preview comes first.', subTool('undo', 'undo')),
       big('Delete', 'Deletes or changes items in a customer tenant - Intune, Conditional Access, tenant-wide settings, users, groups, apps, devices, Exchange, Defender and Purview. A copy is kept so Undo can bring most of them back (not Purview objects, devices or apps). A preview comes first.', subTool('undo', 'delete'))]));
+    var lrd = lastRunNote('delete', 'Last deletion', function (ids) { openDeleteWizard({ tenantIds: ids }); }); if (lrd) { m.appendChild(lrd); }
   },
   packages: function (m) {
     m.appendChild(heading('POLICIES', 'Remediation / Deployment', 'Deploy the ALSO baseline to your customers safely: Conditional Access policies are created OFF and Intune policies unassigned, so nothing is switched on or assigned until you do it. Every deployment can be undone.'));
@@ -1603,6 +1675,7 @@ var pageBuilders = {
       big('Automatic - by licence', 'All ALSO policies for Entra, Intune, Defender, Purview, Azure and tenant-wide settings. ALSecuro scans each customer\u2019s tenant and licences and recommends what can be deployed and what cannot. You tick what to include; a preview comes before anything changes.', subTool('packages', 'auto')),
       big('Manually', 'You pick the ALSO packages yourself, and their tier (Business Premium, E5 and so on) - for example only Windows, only Conditional Access or only Defender for Office 365. A preview comes before anything changes.', subTool('packages', 'manual')),
       big('Import your own JSON files', 'Your own policy JSON files for Intune, Defender and Entra (Conditional Access): choose a folder, compare it with the customers and deploy what is missing.', subTool('packages', 'import'))]));
+    var lr = lastRunNote('deploy', 'Last deployment', function (ids, v) { openDeployWizard({ mode: v.mode === 'manual' ? 'manual' : 'auto', fixedMode: true, tenantIds: ids, title: v.mode === 'manual' ? 'Manual deployment' : 'Automatic deployment - by licence' }); }); if (lr) { m.appendChild(lr); }
     m.appendChild(el('p', { class: 'muted', text: 'Policies come from the ALSO GitHub repositories (see the status line at the bottom for the last sync).' }));
 
   },
@@ -1668,6 +1741,16 @@ var pageBuilders = {
       big('Undo', 'Undo a previous apply or restore. A preview comes first.', subTool('clone', 'undo')),
       big('Golden configurations', 'Import, export or delete golden configuration files.', subTool('clone', 'manage'))]));
     view.bkloc = el('p', { class: 'muted', text: '' }); m.appendChild(view.bkloc);
+    var bks = card([el('h2', { text: 'Backup status' }), el('p', { class: 'muted', text: 'Loading...' })]); m.appendChild(bks);
+    api('GET', 'backups/status').then(function (r) {
+      if (!r || r.ok === false || !bks.isConnected) { return; } var rows = r.rows || []; bks.textContent = ''; bks.appendChild(el('h2', { text: 'Backup status' }));
+      var old = rows.filter(function (x) { return x.days < 0 || x.days > 30; });
+      bks.appendChild(note(rows.length ? (old.length ? old.length + ' of ' + rows.length + ' customer(s) have no backup in the last 30 days.' : 'Every customer has a backup from the last 30 days.') : 'No customers yet.', old.length ? 'warn' : 'ok'));
+      if (old.length) { bks.appendChild(el('div', { class: 'toolbar' }, [btn('Back up these ' + old.length + ' customer(s)', 'primary', function () { openBackupWizard({ tenantIds: old.map(function (x) { return x.tenantId; }) }); })])); }
+      var bt = makeTable({ key: 'tenantId', search: rows.length > 12, max: 320, columns: [{ k: 'name', l: 'Customer' }, { k: 'last', l: 'Last backup' }, { k: 'age', l: 'Age', t: 'badge' }] });
+      bt.set(rows.map(function (x) { x.age = x.days < 0 ? 'No backup' : x.days === 0 ? 'Today' : x.days + ' day(s)'; if (!x.last) { x.last = '-'; } return x; }).sort(function (a, b) { return (b.days < 0 ? 99999 : b.days) - (a.days < 0 ? 99999 : a.days); })); bks.appendChild(bt.el);
+      bks.appendChild(el('p', { class: 'muted', text: 'Read from the backup files in the backup location on this PC. Backups are started by you; nothing is scheduled.' }));
+    });
     m.appendChild(el('div', { class: 'toolbar' }, [btn('Open golden folder', 'sm', function () { api('POST', 'openfolder', { what: 'golden' }).then(handle); })]));
   },
   assessment: function (m) {
@@ -1846,6 +1929,15 @@ var pageRefresh = {
           btn('Enter app IDs by hand', '', function () { showAppSetup().then(function () { view.setSig = ''; pageRefresh.settings(); }); }),
           btn('Approve the write app in selected GDAP customers', '', function () { act('gdap/consentwrite', { tenantIds: selIds() }); }, { disabled: !ga.writeReady })]));
       }
+      view.set.appendChild(el('h3', { text: 'Customer groups' }));
+      view.set.appendChild(el('p', { class: 'muted', text: 'Groups let you tick many customers with one click wherever customers are chosen (Deploy, Delete, Undo, Backup, the customer chooser at the top). Groups by licence and by route (GDAP / Direct) are made automatically. Your own groups are listed here. Deleting a group changes nothing for the customers.' }));
+      var own = groupRows().filter(function (g) { return g.kind === 'manual'; }); var gl = el('div', { class: 'kv' });
+      own.forEach(function (g) {
+        gl.appendChild(el('b', { text: g.name })); gl.appendChild(el('span', {}, [document.createTextNode(g.members.length + ' customer(s)  '), btn('Change', 'sm', function () { openGroupEditor(g).then(function (ok) { if (ok) { view.setSig = ''; setTimeout(function () { pageRefresh.settings(); }, 800); } }); }), document.createTextNode(' '),
+          btn('Delete', 'sm', function () { modal('Delete the group "' + g.name + '"?', 'Only the group is deleted. The customers and their data are unchanged.', { ok: 'Delete group' }).then(function (ok) { if (ok) { act('groups/delete', { id: g.id }).then(function () { poll(); view.setSig = ''; setTimeout(function () { pageRefresh.settings(); }, 800); }); } }); })]));
+      });
+      if (own.length) { view.set.appendChild(gl); }
+      view.set.appendChild(el('div', { class: 'toolbar' }, [btn('New group', '', function () { openGroupEditor(null).then(function (ok) { if (ok) { view.setSig = ''; setTimeout(function () { pageRefresh.settings(); }, 800); } }); })]));
       view.set.appendChild(el('h3', { text: 'Sign-ins for changes' }));
       view.set.appendChild(el('p', { class: 'muted', text: 'Sign-ins for changes are kept in memory only. They end when ALSecuro quits; the partner sign-in for GDAP customers also ends after 60 minutes without a change. Read sign-ins are not touched.' }));
       view.set.appendChild(el('div', { class: 'toolbar' }, [btn('End the sign-ins for changes', '', function () { act('writesignout', {}); })]));
@@ -2071,15 +2163,23 @@ function mdeConsentBox(texts, after) {
 function wzResultTable(rows) {
   var t = makeTable({ key: 'k', search: false, max: 260, columns: [{ k: 'res', l: 'Result', t: 'badge' }, { k: 'tenant', l: 'Customer' }, { k: 'type', l: 'Type' }, { k: 'name', l: 'Item' }, { k: 'detail', l: 'Details', pre: true }], empty: 'No results.' });
   t.set((rows || []).map(function (x, i) { x.k = i; x.res = outcomeText(x.outcome); return x; }));
-  // several customers: one line per customer first (done / failed / skipped), worst first - so a failure in one of 50 customers is seen at once
-  var by = {}; (rows || []).forEach(function (x) { var k = x.tenant || '-'; var b = by[k] = by[k] || { tenant: k, ok: 0, failed: 0, skipped: 0, other: 0, wi: 0 }; if (x.outcome === 'WhatIf') { b.wi++; } if (x.outcome === 'Failed' || x.outcome === 'Partial') { b.failed++; } else if (x.outcome === 'Skipped' || x.outcome === 'AlreadyGone') { b.skipped++; } else if (/Created|Updated|Applied|Reverted|Deleted|Deleting|Remediated|RolledBack/.test(x.outcome || '')) { b.ok++; } else { b.other++; } });
+  // several customers: one line per customer first (Done / Partly / Failed / Not started), problems first - so a failure in one of 50 customers is seen at once
+  var by = {}; (rows || []).forEach(function (x) { var k = x.tenant || '-'; var b = by[k] = by[k] || { tenant: k, ok: 0, failed: 0, skipped: 0, other: 0, wi: 0, ns: 0 }; if (x.outcome === 'WhatIf') { b.wi++; } if (runNotStarted(x)) { b.ns++; } else if (x.outcome === 'Failed' || x.outcome === 'Partial') { b.failed++; } else if (x.outcome === 'Skipped' || x.outcome === 'AlreadyGone') { b.skipped++; } else if (/Created|Updated|Applied|Reverted|Deleted|Deleting|Remediated|RolledBack/.test(x.outcome || '')) { b.ok++; } else { b.other++; } });
   var keys = Object.keys(by);
   var mcb = mdeConsentBox((rows || []).map(function (x) { return (x.tenant || '') + ': ' + (x.detail || ''); }));
   if (mcb && keys.length <= 1) { return { el: el('div', {}, [mcb, t.el]), table: t, set: t.set }; }
   if (keys.length > 1) {
+    var RANK = { Failed: 0, Partly: 1, 'Not started': 2, Done: 3, Preview: 4, 'No change': 5, Skipped: 6 };
+    var list = keys.map(function (k) { var b = by[k]; b.state = b.failed ? (b.ok ? 'Partly' : 'Failed') : b.ns && !b.ok && !b.wi && !b.other ? 'Not started' : b.ok ? 'Done' : b.wi ? 'Preview' : b.other ? 'No change' : 'Skipped'; return b; }).sort(function (a, b) { return RANK[a.state] - RANK[b.state] || a.tenant.localeCompare(b.tenant); });
+    var cn = {}; list.forEach(function (b) { cn[b.state] = (cn[b.state] || 0) + 1; });
     var sum = makeTable({ key: 'tenant', search: false, max: 200, columns: [{ k: 'tenant', l: 'Customer' }, { k: 'state', l: 'Result', t: 'badge' }, { k: 'ok', l: 'Done', num: true }, { k: 'failed', l: 'Failed', num: true }, { k: 'skipped', l: 'Skipped', num: true }, { k: 'other', l: 'Preview / other', num: true }] });
-    sum.set(keys.map(function (k) { var b = by[k]; b.state = b.failed ? 'Failed' : b.ok ? 'OK' : b.wi ? 'Preview' : b.other ? 'No change' : 'Skipped'; return b; }).sort(function (a, b) { return b.failed - a.failed || a.tenant.localeCompare(b.tenant); }));
-    var wrap = el('div', {}, [mcb, el('h4', { text: 'Per customer' }), sum.el, el('h4', { text: 'All items' }), t.el]); return { el: wrap, table: t, set: t.set };
+    sum.set(list);
+    var pick = el('select', { class: 'custfilter' }, [el('option', { value: '', text: 'All customers (' + (rows || []).length + ' items)' })].concat(list.map(function (b) { return el('option', { value: b.tenant, text: b.tenant + ' - ' + b.state }); })));
+    var prob = el('label', { class: 'pickrow', style: 'display:inline-flex' }, [el('input', { type: 'checkbox' }), el('span', { text: ' Only problems' })]);
+    function refilter() { var only = prob.firstChild.checked; t.set((rows || []).filter(function (x) { return (!pick.value || (x.tenant || '-') === pick.value) && (!only || x.outcome === 'Failed' || x.outcome === 'Partial' || runNotStarted(x)); })); }
+    pick.onchange = refilter; prob.firstChild.onchange = refilter;
+    var head = Object.keys(RANK).filter(function (k) { return cn[k]; }).map(function (k) { return cn[k] + ' ' + k.toLowerCase(); }).join(', ');
+    var wrap = el('div', {}, [mcb, el('h4', { text: 'Per customer: ' + head }), sum.el, el('h4', { text: 'Items' }), el('div', { class: 'toolbar' }, [pick, prob]), t.el]); return { el: wrap, table: t, set: t.set };
   }
   return t;
 }
@@ -2099,11 +2199,12 @@ function wzCustomerStep(sh, W, next, hint) {
   });
   if (!rows.length) { list.appendChild(el('p', { class: 'muted', text: 'No customers yet - add them on the Customers page first.' })); }
   q.oninput = function () { var t = q.value.toLowerCase(); items.forEach(function (x) { x.row.style.display = (x.c.name + ' ' + (x.c.domain || '')).toLowerCase().indexOf(t) >= 0 ? '' : 'none'; }); };
-  sh.body.appendChild(list);
+  var gb = groupBar(function (id) { return !!W.cust[id]; }, function (ids, v) { items.forEach(function (x) { if (ids.indexOf(x.c.tenantId) >= 0) { x.cb.checked = v; W.cust[x.c.tenantId] = v; } }); upd(); });
+  sh.body.appendChild(gb); sh.body.appendChild(list);
   var cnt = el('span', { class: 'muted' });
   sh.body.appendChild(el('div', { class: 'toolbar' }, [btn('Select all', 'sm', function () { items.forEach(function (x) { if (x.row.style.display !== 'none') { x.cb.checked = true; W.cust[x.c.tenantId] = true; } }); upd(); }), btn('Select none', 'sm', function () { items.forEach(function (x) { x.cb.checked = false; W.cust[x.c.tenantId] = false; }); upd(); }), cnt]));
   var nb = sh.nav(null, next, 'Next', true);
-  function upd() { var n = Object.keys(W.cust).filter(function (k) { return W.cust[k]; }).length; cnt.textContent = n + ' selected'; nb.disabled = !n; }
+  function upd() { var n = Object.keys(W.cust).filter(function (k) { return W.cust[k]; }).length; cnt.textContent = n + ' selected'; nb.disabled = !n; if (gb.paint) { gb.paint(); } }
   upd();
 }
 
@@ -2812,7 +2913,7 @@ function openDeployWizard(opts) {
     W.onlyT = null; W.many = null; W.manyCancel = false;
     var manyIds = chosen(), manyTypes = {}; W.sel.forEach(function (r) { manyTypes[r.type] = 1; }); if ((W.bgChoice === 'create' || W.bgChoice === 'group') && W.sel.some(function (r) { return r.type === 'ConditionalAccessPolicy'; })) { manyTypes.BreakGlassUser = 1; }
     var many = applyReq(true).path === 'pkg/apply' && manyIds.length > 1;
-    var prep = many ? manyGate(manyIds, Object.keys(manyTypes), 'Deployment').then(function (g) { if (sh.closed) { return false; } if (!g) { W.manyCancel = true; return false; } W.many = g; W.writeChecked = true; return true; }) : ensureAll();
+    var prep = many ? manyGate(manyIds, Object.keys(manyTypes), 'Deployment', { noPilot: !!W.retryNoPilot }).then(function (g) { if (sh.closed) { return false; } if (!g) { W.manyCancel = true; return false; } W.many = g; W.writeChecked = true; return true; }) : ensureAll();
     var needBg = W.mode !== 'settings' && W.mode !== 'fixes' && W.mode !== 'breakglass' && W.sel.some(function (r) { return r.type === 'ConditionalAccessPolicy'; });
     if (needBg && !many) { prep = prep.then(function (ok) { return ok ? prepareBg() : false; }); }
     prep.then(function (ok) {
@@ -2827,7 +2928,7 @@ function openDeployWizard(opts) {
             if (!bgOk) { return { job: null, rows: t.map(function (id) { return { outcome: 'Skipped', tenant: custNames([id]), tenantId: id, type: 'Customer', name: 'Not started', detail: 'The break-glass group was not prepared (failed or cancelled) - nothing was deployed for this customer.' }; }) }; }
             return new Promise(function (res) { W.onlyT = t; sh.busy = true; runApply(false, function (job, rows) { res({ job: job, rows: rows }); }, tick); });
           });
-        }, 'The deployment').then(function (x) { W.onlyT = null; W.result = { job: x.job, rows: x.rows, stopped: stopped || !!x.pilotOnly }; go('result'); });
+        }, 'The deployment').then(function (x) { W.onlyT = null; W.manyRan = !x.pilotOnly; W.result = { job: x.job, rows: x.rows, stopped: stopped || !!x.pilotOnly }; go('result'); });
         return;
       }
       runApply(false, function (job, rows) { W.result = { job: job, rows: rows, stopped: stopped }; go('result'); }, tick);
@@ -2842,6 +2943,8 @@ function openDeployWizard(opts) {
     if (r.job && r.job.state === 'failed') { sh.body.appendChild(note('The job reported an error: ' + r.job.error, 'warn')); }
     if (failed.length) { sh.body.appendChild(note('Failed items are listed below with the reason (often a missing role or licence). Fix it and deploy again - items that already exist are skipped.', 'warn')); }
     if (W.mode === 'breakglass' && !r.stopped) { api('GET', 'breakglass/credentials').then(function (c) { if (((c || {}).rows || []).length) { wzShowCreds(c.rows); } }).catch(function () { if (sh.alive()) { sh.body.insertBefore(note('The passwords of the new emergency accounts could not be shown (no answer from ALSecuro). They are shown only once - reset the passwords of the accounts in Entra and store them offline.', 'warn'), sh.body.firstChild); } }); }
+    var polRun = applyReq(true).path === 'pkg/apply'; if (polRun) { runRemember('deploy', r.rows, { mode: W.mode }); }
+    var rb = polRun ? runRetryBar(r.rows, 'Deploy', function (ids) { W.cust = {}; ids.forEach(function (i) { W.cust[i] = true; }); W.rows = []; W.preview = null; W.retryNoPilot = !!W.manyRan; go('check'); }) : null; if (rb) { sh.body.appendChild(rb); }
     sh.body.appendChild(wzResultTable(r.rows).el); sh.body.appendChild(el('p', { class: 'muted', text: 'Everything can be undone later under Undo / Delete.' }));
     var undoBtn = sh.nav(null, function () { sh.close(); }, 'Close', false, 'Close'); sh.foot.firstChild.style.display = 'none';
     // stopped: the rest of what was ticked did not run - say so, and still offer to go on
@@ -2882,6 +2985,16 @@ function openUndoWizard(opts) {
         fbar.appendChild(el('button', { class: 'ptab' + (filt.kind === k[0] ? ' on' : ''), type: 'button', onclick: function () { sync(); filt.kind = k[0]; show(); } }, [document.createTextNode(k[1]), el('span', { class: 'tcnt', text: String(c) })]));
       });
       var nUndone = all.filter(function (r) { return r.status === 'Undone'; }).length;
+      // a run over several customers leaves one row per customer: offer the whole run as one pick (same kind of change, started within an hour of each other)
+      var dep = all.filter(function (r) { return r.kind === 'Deployment' && r.status !== 'Undone' && r.whenUtc; }).sort(function (a, b) { return a.whenUtc < b.whenUtc ? -1 : 1; }), runs = [];
+      dep.forEach(function (r) { r.fam = String(r.what || '').replace(/\s+(BP|E3|E5|E7|Full|ALL|MDBS|MDES)$/, ''); });   // the same package in another licence tier belongs to the same run
+      dep.forEach(function (r) { var g = runs.filter(function (x) { return x.what === r.fam && (new Date(r.whenUtc) - new Date(x.last)) <= 3600000 && !x.ten[r.tenantId]; }).pop(); if (g) { g.rows.push(r); g.ten[r.tenantId] = 1; g.last = r.whenUtc; } else { var t = {}; t[r.tenantId] = 1; runs.push({ what: r.fam, first: r.when, last: r.whenUtc, rows: [r], ten: t }); } });
+      runs = runs.filter(function (g) { return g.rows.length > 1; }).reverse().slice(0, 6);
+      if (runs.length) {
+        var rbar = el('div', { class: 'groupbar', style: 'flex-basis:100%' }, [el('span', { class: 'muted', text: 'Whole runs:' })]);
+        runs.forEach(function (g) { var b = btn(g.what + ' ' + g.first + ' - ' + g.rows.length + ' customers', 'sm chip', function () { sync(); var allOn = g.rows.every(function (r) { return picked[r.id]; }); g.rows.forEach(function (r) { picked[r.id] = !allOn; }); filt.kind = ''; show(); upd(); }); b.title = 'Ticks the rows of all customers of this run (same kind of change, started within an hour of each other). Click again to untick them.'; if (g.rows.every(function (r) { return picked[r.id]; })) { b.classList.add('on'); } rbar.appendChild(b); });
+        fbar.appendChild(rbar);
+      }
       if (nUndone) { var ucb = el('input', { type: 'checkbox' }); ucb.checked = filt.undone; ucb.onchange = function () { sync(); filt.undone = ucb.checked; show(); }; fbar.appendChild(el('label', {}, [ucb, document.createTextNode('Show already undone (' + nUndone + ')')])); }
     }
     sh.body.appendChild(fbar); sh.body.appendChild(selbar);
@@ -3004,10 +3117,10 @@ function openUndoWizard(opts) {
     W.onlyT = null; W.skipSide = false;
     var selRows = W.rows.filter(function (r) { return W.sel.indexOf(r.id) >= 0; }), manyIds = Object.keys(selRows.reduce(function (m, r) { if (r.tenantId) { m[r.tenantId] = 1; } return m; }, {}));
     if (manyIds.length > 1) {
-      manyGate(manyIds, ['history:' + W.sel.join(',')], 'Undo').then(function (g) {
+      manyGate(manyIds, ['history:' + W.sel.join(',')], 'Undo', { noPilot: !!W.retryNoPilot }).then(function (g) {
         if (sh.closed) { return; }
         if (!g) { go('preview'); sh.setStatus('Cancelled before anything was changed.', ''); return; }
-        manyRun(g, function (t) { return new Promise(function (res) { W.onlyT = t; run(false, function (job, rows) { W.skipSide = true; res({ job: job, rows: rows }); }); }); }, 'The undo').then(function (x) { W.onlyT = null; W.skipSide = false; W.result = { job: x.job, rows: x.rows }; go('result'); });
+        manyRun(g, function (t) { return new Promise(function (res) { W.onlyT = t; run(false, function (job, rows) { W.skipSide = true; res({ job: job, rows: rows }); }); }); }, 'The undo').then(function (x) { W.onlyT = null; W.skipSide = false; W.retryNoPilot = !x.pilotOnly; W.result = { job: x.job, rows: x.rows }; go('result'); });
       });
       return;
     }
@@ -3017,6 +3130,7 @@ function openUndoWizard(opts) {
     var r = W.result || { rows: [] }; var failed = r.rows.filter(function (x) { return x.outcome === 'Failed'; }).length;
     sh.body.appendChild(el('h4', { text: 'Done' })); sh.body.appendChild(note(failed ? failed + ' item(s) could not be undone.  (' + wzCounts(r.rows) + ')' : wzProblem(r.rows, r.job).any ? 'Not everything was undone: ' + wzProblem(r.rows, r.job).text + '.  (' + wzCounts(r.rows) + ')' : 'Undone.  (' + wzCounts(r.rows) + ')', failed || wzProblem(r.rows, r.job).any ? 'warn' : 'ok'));
     if (r.job && r.job.state === 'failed') { sh.body.appendChild(note('The job reported an error: ' + r.job.error, 'warn')); }
+    var rb = runRetryBar(r.rows, 'Undo', function (ids) { W.sel = W.sel.filter(function (id) { var r0 = W.rows.filter(function (x) { return x.id === id; })[0]; return !!r0 && ids.indexOf(r0.tenantId) >= 0; }); W.preview = null; go(W.sel.length ? 'preview' : 'pick'); }); if (rb) { sh.body.appendChild(rb); }
     sh.body.appendChild(wzResultTable(r.rows).el); sh.nav(null, function () { sh.close(); }, 'Close', false, 'Close'); sh.foot.firstChild.style.display = 'none'; sh.setStatus('');
   }
   draw();
@@ -3024,9 +3138,10 @@ function openUndoWizard(opts) {
 
 
 /* ----- undo / delete chooser and delete wizard ----- */
-function openDeleteWizard() {
+function openDeleteWizard(opts) {
+  opts = opts || {};
   var W = { cust: {}, rows: {}, loaded: {}, selBy: {}, preview: null, result: null, cur: '', pick: {}, pvAreas: null };   // nothing is read until it is ticked and Next is pressed
-  selIds().forEach(function (i) { W.cust[i] = true; });
+  (opts.tenantIds && opts.tenantIds.length ? opts.tenantIds : selIds()).forEach(function (i) { W.cust[i] = true; });
   var sh = wzShell('Delete / change items in a customer tenant');
   var STEPS = [['customers', 'Customers'], ['choose', 'What to read'], ['items', 'Select items'], ['preview', 'Preview'], ['delete', 'Delete'], ['result', 'Result']]; var cur = 'customers';
   var SECTIONS = [['Settings', 'Tenant-wide settings'], ['Intune', 'Intune (all categories)'], ['Conditional Access', 'Conditional Access'], ['Groups', 'Entra groups'], ['Users', 'Users'], ['Applications', 'Applications'], ['Devices', 'Devices'], ['Exchange', 'Exchange Online'], ['MDO', 'Defender for Office 365'], ['Defender', 'Defender for Endpoint indicators'], ['Purview', 'Purview']];
@@ -3303,7 +3418,7 @@ function openDeleteWizard() {
     var sp = splitSel(); var types = {}; sp.tenant.forEach(function (r) { types[r.type] = 1; if (r.type === 'Group' && /role-assignable/.test(r.info || '')) { types.RoleAssignableGroup = 1; } });
     W.onlyT = null; W.skipPv = false; W.many = null; W.manyCancel = false;
     var manyIds = Object.keys(sp.tenant.reduce(function (m, x) { if (x.tenantId) { m[x.tenantId] = 1; } return m; }, {}));
-    var pre = manyIds.length > 1 ? manyGate(manyIds, Object.keys(types), 'Delete').then(function (g) { if (sh.closed) { return false; } if (!g) { W.manyCancel = true; return false; } W.many = g; W.writeChecked = true; return true; }) : Object.keys(types).length ? api('GET', 'writeneed?tenants=' + encodeURIComponent(Object.keys(sp.tenant.reduce(function (m, x) { if (x.tenantId) { m[x.tenantId] = 1; } return m; }, {})).join(',')) + '&types=' + encodeURIComponent(Object.keys(types).join(','))).then(function (r) {
+    var pre = manyIds.length > 1 ? manyGate(manyIds, Object.keys(types), 'Delete', { noPilot: !!W.retryNoPilot }).then(function (g) { if (sh.closed) { return false; } if (!g) { W.manyCancel = true; return false; } W.many = g; W.writeChecked = true; return true; }) : Object.keys(types).length ? api('GET', 'writeneed?tenants=' + encodeURIComponent(Object.keys(sp.tenant.reduce(function (m, x) { if (x.tenantId) { m[x.tenantId] = 1; } return m; }, {})).join(',')) + '&types=' + encodeURIComponent(Object.keys(types).join(','))).then(function (r) {
       if (r && r.needsWrite) { sh.setStatus('Sign in once to allow the deletion...', 'busy'); sh.signingIn = true; return ensureWrite(r.tenantIds, r.scopes).then(function (ok) { sh.signingIn = false; W.writeChecked = ok && !sh.closed; return ok && !sh.closed; }); }
       W.writeChecked = true; return true; }) : Promise.resolve(true);
     pre.then(function (ok) {
@@ -3311,7 +3426,7 @@ function openDeleteWizard() {
       if (!ok) { var wasCancel = W.manyCancel; W.manyCancel = false; go('preview'); sh.setStatus(wasCancel ? 'Cancelled before anything was deleted.' : writeFailText().replace('nothing was changed', 'nothing was deleted'), wasCancel ? '' : 'warn'); return; }
       if (W.many) {
         var g = W.many; W.many = null;
-        manyRun(g, function (t) { return new Promise(function (res) { W.onlyT = t; run(false, function (rows) { W.skipPv = true; res({ job: null, rows: rows }); }); }); }, 'The deletion').then(function (x) { W.onlyT = null; W.skipPv = false; W.result = { rows: x.rows }; go('result'); });
+        manyRun(g, function (t) { return new Promise(function (res) { W.onlyT = t; run(false, function (rows) { W.skipPv = true; res({ job: null, rows: rows }); }); }); }, 'The deletion').then(function (x) { W.onlyT = null; W.skipPv = false; W.manyRan = !x.pilotOnly; W.result = { rows: x.rows }; go('result'); });
         return;
       }
       run(false, function (rows) { W.result = { rows: rows }; go('result'); });
@@ -3321,6 +3436,8 @@ function openDeleteWizard() {
     var r = W.result || { rows: [] }; var failed = r.rows.filter(function (x) { return x.outcome === 'Failed'; }).length, del = r.rows.filter(function (x) { return x.outcome === 'Deleted'; }).length;
     sh.body.appendChild(el('h4', { text: 'Done' })); sh.body.appendChild(note(del + ' deleted' + (failed ? ', ' + failed + ' failed' : '') + (wzProblem(r.rows, r.job).any ? ', ' + wzProblem(r.rows, r.job).text : '') + '.  (' + wzCounts(r.rows) + ')', failed || wzProblem(r.rows, r.job).any ? 'warn' : 'ok'));
     if (r.job && r.job.state === 'failed') { sh.body.appendChild(note('The job reported an error: ' + r.job.error, 'warn')); }
+    runRemember('delete', r.rows);
+    var rb = runRetryBar(r.rows, 'Delete', function (ids) { W.cust = {}; ids.forEach(function (i) { W.cust[i] = true; }); W.rows = {}; W.loaded = {}; W.selBy = {}; W.tok = {}; W.errs = {}; W.infos = {}; W.preview = null; W.cur = ''; W.retryNoPilot = !!W.manyRan; go('choose'); }); if (rb) { sh.body.appendChild(rb); }
     sh.body.appendChild(wzResultTable(r.rows).el); sh.body.appendChild(el('p', { class: 'muted', text: 'Changed your mind? Undo / Delete > Undo restores users and Microsoft 365 groups and recreates policies from the saved copy (without assignments; Conditional Access policies come back switched OFF). Devices, apps and Purview objects cannot be restored.' }));
     sh.nav(null, function () { sh.close(); }, 'Close', false, 'Close'); sh.foot.firstChild.style.display = 'none'; sh.setStatus('');
   }
@@ -3552,9 +3669,9 @@ function openCompareWizard(mode) {
 }
 
 /* ----- backup ----- */
-function openBackupWizard() {
+function openBackupWizard(opts) {
   var W = { cust: {}, dir: '', result: null }, cur = 'location';
-  selIds().forEach(function (i) { W.cust[i] = true; });
+  (opts && opts.tenantIds && opts.tenantIds.length ? opts.tenantIds : selIds()).forEach(function (i) { W.cust[i] = true; });
   var sh = wzShell('Back up customer configuration'); var STEPS = [['location', 'Location'], ['customers', 'Customers'], ['backup', 'Back up'], ['result', 'Result']];
   function go(n) { cur = n; draw(); }
   function draw() { sh.steps = STEPS; sh.idx = STEPS.map(function (x) { return x[0]; }).indexOf(cur); sh.drawHead(); sh.body.textContent = ''; ({ location: function () { wzLocationStep(sh, W, function () { go('customers'); }); }, customers: dCusts, backup: dBackup, result: dResult })[cur](); }
