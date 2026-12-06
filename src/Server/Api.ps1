@@ -20,7 +20,7 @@ function Initialize-AsoApp {
     try { Sync-AsoAppConfig } catch { }
     $script:SessionCheckTick = (Get-Date).AddMinutes(-9999); $script:KeepAliveTick = (Get-Date).AddMinutes(-9999); $script:KeepAliveStart = Get-Date; $script:GdapSyncTick = Get-Date; try { $gl = @(Get-AsoCustomers | Where-Object { $_.Via -and $_.GdapCheckedUtc } | ForEach-Object { [datetime]::Parse([string]$_.GdapCheckedUtc, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal).ToLocalTime() } | Sort-Object -Descending | Select-Object -First 1); if ($gl.Count -and $gl[0] -lt $script:GdapSyncTick) { $script:GdapSyncTick = $gl[0] } } catch { }   # the daily GDAP refresh counts from the LAST refresh (also across restarts), not from this start
     $script:AlertsTick = (Get-Date).AddMinutes(-9999); $script:AssessTick = (Get-Date).AddMinutes(-9999)
-    $script:BaselineTick = Get-Date; $script:BaselineNotice = @{ seq = 0; text = '' }   # the first scheduled baseline check comes 15 minutes after the start, never during it
+    $script:BaselineTick = Get-Date; $script:BaselineNotice = @{ seq = 0; text = '' }; $script:BackupTick = (Get-Date).AddMinutes(10); $script:BackupNotice = @{ seq = 0; text = '' }   # the first scheduled baseline check comes 15 minutes after the start, never during it
     $script:SyncTick = (Get-Date).AddMinutes(-9999)
     if ((Get-AsoConfig).autoSync.checkOnStart -ne $false) { [void](Start-AsoSyncJob $false) }
 }
@@ -213,6 +213,57 @@ function Invoke-AsoBaselineSchedule($Now) {
     $due = @($due | Where-Object { -not (New-AsoNeedScopes @($_) @('PolicyRead')) })   # never asks for a sign-in or an approval by itself
     if ($due.Count) { Write-AsoLog "Baseline check (scheduled, read-only): $($due.Count) customer(s)"; [void](Start-AsoBaselineJob $due -Quiet) }
 }
+function Get-AsoBackupSchedule {
+    # config backupSchedule: days between scheduled backups per customer (0 = off) and how many scheduled backups are kept
+    $d = 7; $k = 12; try { $b = (Get-AsoConfig).backupSchedule; if ($b) { if ($null -ne $b.days) { $d = [double]$b.days }; if ($null -ne $b.keep) { $k = [int]$b.keep } } } catch { }
+    if ($k -lt 1) { $k = 1 }; @{ Days = $d; Keep = $k }
+}
+function Get-AsoBackupDue($Tenant, [datetime]$Now, [double]$Days) {
+    <# When the next scheduled backup of a customer is due: N days after its newest backup (made by hand or scheduled). A failed try waits 6 hours. Returns Due (bool) and NextUtc. #>
+    $f = $null; try { $f = @(Get-AsoBackupFileList $Tenant | Sort-Object LastWriteTime -Descending)[0] } catch { }
+    $next = if ($f) { ([datetime]$f.LastWriteTime).ToUniversalTime().AddDays($Days) } else { [datetime]::MinValue }
+    $st = Get-AsoBackupScheduleState $Tenant
+    if ($st -and [string]$st.error -and $st.lastTriedUtc) { try { $retry = ([datetime]$st.lastTriedUtc).ToUniversalTime().AddHours(6); if ($retry -gt $next) { $next = $retry } } catch { } }
+    @{ Due = ($Now.ToUniversalTime() -ge $next); NextUtc = $next; Last = $f; State = $st }
+}
+function Invoke-AsoBackupSchedule($Now) {
+    # every N days per customer (config backupSchedule.days, 0 = off), only while nothing else runs, longest without a backup first, at most 3 customers per round. Read sign-in only; never asks for a sign-in or an approval.
+    $cfg = Get-AsoBackupSchedule; if ($cfg.Days -le 0 -or ($Now - $script:BackupTick).TotalMinutes -lt 15) { return }
+    if (@($script:ActiveJobs | Where-Object { $_.Name -like 'Assessment*' -or -not ($_.Info -and $_.Info.quiet) }).Count -or (Test-AsoJobRunning 'Scheduled backup') -or (Test-AsoJobRunning 'Baseline check')) { return }
+    $script:BackupTick = $Now
+    if (Get-AsoBackupBase) { $chk = Test-AsoBackupLocation (Get-AsoBackupBase); if (-not $chk.ok) { if (-not $script:BackupLocWarned) { $script:BackupLocWarned = $true; Write-AsoLog "Scheduled backups wait: the backup location is not available ($($chk.error))." 'WARN' }; return } }
+    $script:BackupLocWarned = $false
+    $due = @(Get-AsoLiveTenants | ForEach-Object { $x = Get-AsoBackupDue $_ $Now $cfg.Days; if ($x.Due) { [pscustomobject]@{ T = $_; At = $x.NextUtc } } } | Sort-Object At | Select-Object -First 3 | ForEach-Object { $_.T })
+    $due = @($due | Where-Object { -not (New-AsoNeedScopes @($_) @('BackupRead')) })
+    if (-not $due.Count) { return }
+    Write-AsoLog "Scheduled backup (read-only): $($due.Count) customer(s)"
+    [void](Add-AsoWebJob -Quiet -Name 'Scheduled backup' -Arguments @{ Tenants = @($due); Keep = $cfg.Keep } -Script {
+            Stop-AsoDemo
+            foreach ($t in @($AsoArgs.Tenants)) { Invoke-AsoScheduledBackup -Tenant $t -Keep ([int]$AsoArgs.Keep) }   # one customer failing never stops the others (handled inside)
+        } -OnDone { param($s)
+            $o = @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['Ok'] }); $ch = @($o | Where-Object { $_.Ok -and $_.Outside -gt 0 }); $bad = @($o | Where-Object { -not $_.Ok })
+            if ($ch.Count) { $script:BackupNotice = @{ seq = [int]$script:BackupNotice.seq + 1; text = "Scheduled backup: $($ch.Count) customer(s) were changed outside ALSecuro since their previous backup: $((@($ch | Select-Object -First 5 | ForEach-Object { $_.Tenant }) -join ', '))$(if ($ch.Count -gt 5) { " and $($ch.Count - 5) more" }). See Clone and backup > Backup status." } }
+            "Scheduled backup: $(@($o | Where-Object { $_.Ok }).Count) saved$(if ($bad.Count) { ", $($bad.Count) failed" })." })
+}
+function Api-BackupStatus {
+    $now = Get-Date; $cfg = Get-AsoBackupSchedule
+    $rows = foreach ($c in @(Get-AsoCustomers)) {
+        $x = Get-AsoBackupDue $c $now $(if ($cfg.Days -gt 0) { $cfg.Days } else { 0 }); $f = $x.Last; $st = $x.State
+        $live = ($c.Source -ne 'Demo') -and ((Get-AsoSessionState $c) -eq 'signed-in')
+        [pscustomobject]@{ tenantId = [string]$c.TenantId; name = [string]$c.DisplayName; last = $(if ($f) { $f.LastWriteTime.ToString('yyyy-MM-dd HH:mm') } else { '' }); days = $(if ($f) { [int][math]::Floor(($now - $f.LastWriteTime).TotalDays) } else { -1 })
+            kind = $(if (-not $f) { '' } elseif (Test-AsoScheduledBackupName $f.Name) { 'Scheduled' } else { 'By hand' })
+            next = $(if ($cfg.Days -le 0) { '' } elseif ($c.Source -eq 'Demo') { 'Demo data - not scheduled' } elseif (-not $live) { 'Waits for a sign-in' } elseif ($x.Due) { 'Due - runs when ALSecuro is idle' } else { $x.NextUtc.ToLocalTime().ToString('yyyy-MM-dd') })
+            error = $(if ($st) { [string]$st.error } else { '' }); changes = $(if ($st -and $null -ne $st.changes) { [int]$st.changes } else { $null }); outside = $(if ($st -and $null -ne $st.outside) { [int]$st.outside } else { $null })
+            changesFrom = $(if ($st -and $st.changesFromUtc) { ConvertTo-AsoIsoUtc $st.changesFromUtc } else { '' }); removed = $(if ($st) { @($st.removed | Where-Object { $_ }).Count } else { 0 }); keptDamaged = $(if ($st) { @($st.keptDamaged | Where-Object { $_ }) } else { @() }) }
+    }
+    @{ ok = $true; rows = @($rows); days = $cfg.Days; keep = $cfg.Keep }
+}
+function Api-BackupChanges($Query) {
+    $c = Get-AsoCustomer ([string]$Query['tenant']); if (-not $c) { return New-AsoErr 'Unknown customer.' }
+    try { $r = Get-AsoBackupChanges -Tenant $c } catch { return New-AsoErr "The backups could not be compared: $($_.Exception.Message)" }
+    @{ ok = $true; name = [string]$c.DisplayName; ready = [bool]$r.Ready; reason = [string]$r.Reason; from = [string]$r.From; to = [string]$r.To; typesNotCompared = @($r.TypesNotCompared)
+        rows = @($r.Rows | ForEach-Object { [pscustomobject]@{ type = $_.Type; name = $_.Name; change = $_.Change; props = (@($_.Props) -join ', '); by = $(if ($_.ByAlsecuro) { 'ALSecuro' } else { 'Someone else' }) } }) }
+}
 function Get-AsoLiveTenants { @(Get-AsoCustomers | Where-Object { $_.Source -ne 'Demo' -and (Get-AsoSessionState $_) -eq 'signed-in' -and -not (Test-AsoTenantBlocked $_) }) }
 function Test-AsoJobRunning([string]$Name) { @($script:ActiveJobs | Where-Object { $_.Name -eq $Name }).Count -gt 0 }
 
@@ -286,6 +337,7 @@ function Invoke-AsoScheduler {
         }
     }
     try { Invoke-AsoBaselineSchedule $now } catch { Write-AsoLog "Baseline check schedule: $($_.Exception.Message)" 'WARN' }
+    try { Invoke-AsoBackupSchedule $now } catch { Write-AsoLog "Backup schedule: $($_.Exception.Message)" 'WARN' }
     # 3) Assessments: refresh tenants whose last assessment is older than N hours (default 6), one tenant batch at a time, never while you are working.
     $ah = if ($r.assessmentHours) { [double]$r.assessmentHours } else { 6 }
     # Scales to hundreds of customers: background (quiet) jobs such as the alert poll do not block it, the oldest customers go first, at most 30 per round in 3 parallel batches of 10.
@@ -898,14 +950,8 @@ function Invoke-AsoApi {
         'GET baseline/queue' { return Api-BaselineQueue }
         'POST baseline/check' { return (Api-BaselineCheck $Body) }
         'POST baseline/accept' { return (Api-BaselineAccept $Body) }
-        'GET backups/status' {
-            # newest backup file per customer (file dates only - no backup is opened): who has no recent backup
-            $now = Get-Date; $rows = foreach ($c in @(Get-AsoCustomers)) {
-                $f = $null; try { $f = @(Get-AsoBackupFileList $c | Sort-Object LastWriteTime -Descending)[0] } catch { }
-                [pscustomobject]@{ tenantId = [string]$c.TenantId; name = [string]$c.DisplayName; last = $(if ($f) { $f.LastWriteTime.ToString('yyyy-MM-dd HH:mm') } else { '' }); days = $(if ($f) { [int][math]::Floor(($now - $f.LastWriteTime).TotalDays) } else { -1 }) }
-            }
-            return @{ ok = $true; rows = @($rows) }
-        }
+        'GET backups/status' { return Api-BackupStatus }
+        'GET backups/changes' { return Api-BackupChanges $Query }
         'GET backups' { $t = Get-AsoCustomer ([string]$Query['tenant']); if (-not $t) { return @{ ok = $true; backups = @(); restorePoints = @() } }; return @{ ok = $true; backups = @(Get-AsoBackups -Tenant $t | ForEach-Object { [pscustomobject]@{ id = [IO.Path]::GetFileName($_.File); where = [IO.Path]::GetDirectoryName($_.File); created = $_.Created; resources = $_.Resources; sizeKB = $_.SizeKB; types = $_.Types; integrity = [string]$_.Integrity } }); restorePoints = @(Get-AsoRestorePoints $t | ForEach-Object { [pscustomobject]@{ created = $_.Created; snapshot = $_.Snapshot; createdN = $_.Created_n; updatedN = $_.Updated_n } }) } }
         # --- packages / fixes ---
         'POST lic/detect' { return Api-LicDetect $Body }
@@ -985,7 +1031,7 @@ function Get-AsoApiState {
         assessments = @(Get-AsoAssessmentCatalog | ForEach-Object { [pscustomobject]@{ id = $_.Id; title = $_.Title } })
         busy = (@($script:ActiveJobs | Where-Object { -not ($_.Info -and $_.Info.quiet) }).Count -gt 0)
         version = (Get-AsoLocalVersion)
-        baselineNotice = $script:BaselineNotice; fixQueue = $(if (-not $script:FixQueueSummary) { try { [void](Api-BaselineQueue) } catch { $script:FixQueueSummary = @{ customers = 0; items = 0 } } }; $script:FixQueueSummary); policyUpdates = @($script:PolicyUpdates); alertSeq = $script:AlertSeq; newAlerts = @($script:NewAlerts.ToArray() | Select-Object -Last 5); alertsText = $script:AlertsText
+        baselineNotice = $script:BaselineNotice; backupNotice = $script:BackupNotice; fixQueue = $(if (-not $script:FixQueueSummary) { try { [void](Api-BaselineQueue) } catch { $script:FixQueueSummary = @{ customers = 0; items = 0 } } }; $script:FixQueueSummary); policyUpdates = @($script:PolicyUpdates); alertSeq = $script:AlertSeq; newAlerts = @($script:NewAlerts.ToArray() | Select-Object -Last 5); alertsText = $script:AlertsText
     }
 }
 

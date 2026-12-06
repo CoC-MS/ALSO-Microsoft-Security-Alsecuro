@@ -1290,18 +1290,114 @@ function Get-AsoBackups {
 
 function New-AsoTenantBackup {
     <# Exact (non-portable) snapshot of the tenant configuration. Read-only against the tenant. Keeps the newest -Keep backups. #>
-    param([Parameter(Mandatory)]$Tenant, [string[]]$Types, [int]$Keep = 30, [scriptblock]$OnProgress)
+    param([Parameter(Mandatory)]$Tenant, [string[]]$Types, [int]$Keep = 30, [scriptblock]$OnProgress, [switch]$Scheduled)
     $doc = Export-AsoTenantSnapshot -Tenant $Tenant -Types $Types -Mode Backup -Name "Backup $($Tenant.DisplayName)" -OnProgress $OnProgress
     # nothing readable = no backup: an empty file would count as one of the kept backups and could never be restored
     if (-not @($doc.resources).Count) { throw "Nothing could be read, so no backup was saved.$(if (@($doc.errors).Count) { ' ' + (@($doc.errors | Select-Object -First 3) -join ' | ') })" }
-    $bdir = Get-AsoBackupFilesDir $Tenant; $f = Join-Path $bdir ("backup-{0}.json" -f (Get-Date).ToString('yyyyMMdd-HHmmss'))
+    $bdir = Get-AsoBackupFilesDir $Tenant; $f = Join-Path $bdir ("backup-{0}{1}.json" -f (Get-Date).ToString('yyyyMMdd-HHmmss'), $(if ($Scheduled) { '-auto' } else { '' }))   # '-auto' marks a scheduled backup: retention of scheduled backups never touches the ones made by hand
     Save-AsoJson -Object $doc -Path $f -Depth 40
     # checksum next to the backup: a restore refuses a file that was damaged or changed after it was saved
     try { [IO.File]::WriteAllText((Get-AsoBackupHashFile $f), (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash) } catch { Write-AsoLog "Backup checksum could not be written: $($_.Exception.Message)" 'WARN' }
-    $all = @(Get-ChildItem -LiteralPath $bdir -Filter 'backup-*.json' | Sort-Object LastWriteTime -Descending)
-    if ($all.Count -gt $Keep) { $all | Select-Object -Skip $Keep | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force; Remove-Item -LiteralPath (Get-AsoBackupHashFile $_.FullName) -Force -ErrorAction SilentlyContinue } }
+    # the limit of backups made by hand counts those only; scheduled backups have their own retention (Remove-AsoScheduledBackups)
+    $all = @(Get-ChildItem -LiteralPath $bdir -Filter 'backup-*.json' | Where-Object { $_.Name -notlike '*-auto.json' } | Sort-Object LastWriteTime -Descending)
+    if (-not $Scheduled -and $all.Count -gt $Keep) { $all | Select-Object -Skip $Keep | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force; Remove-Item -LiteralPath (Get-AsoBackupHashFile $_.FullName) -Force -ErrorAction SilentlyContinue } }
     Write-AsoLog "Backup saved for $($Tenant.DisplayName): $($doc.resources.Count) resources"
     [pscustomobject]@{ File = $f; Resources = @($doc.resources).Count; Errors = @($doc.errors); NotIncluded = @($doc.notIncluded) }
+}
+
+# ---- scheduled backups: retention and "what changed between the two newest backups" (local files only - no call to Microsoft) ----
+function Test-AsoScheduledBackupName([string]$Name) { $Name -like 'backup-*-auto.json' }
+function Get-AsoBackupScheduleFile($Tenant) { Join-Path (Get-AsoTenantDir ([string]$Tenant.TenantId)) 'scheduled-backup-state.json' }   # the name must not look like a backup file (backup-*.json)
+function Get-AsoBackupScheduleState($Tenant) { $d = $null; try { $d = Read-AsoJson (Get-AsoBackupScheduleFile $Tenant) } catch { }; $d }
+function Set-AsoBackupScheduleState {
+    param([Parameter(Mandatory)]$Tenant, [hashtable]$Patch)
+    $h = [ordered]@{}; $o = Get-AsoBackupScheduleState $Tenant
+    if ($o) { foreach ($p in $o.PSObject.Properties) { $h[$p.Name] = $(if ($p.Value -is [datetime]) { $p.Value.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } else { $p.Value }) } }
+    foreach ($k in $Patch.Keys) { $h[$k] = $Patch[$k] }
+    Save-AsoJson -Object $h -Path (Get-AsoBackupScheduleFile $Tenant) -Depth 6
+}
+function Remove-AsoScheduledBackups {
+    <# Keeps the newest -Keep SCHEDULED backups of a customer and removes older scheduled ones. Never removed: backups made by hand, the newest backup of the customer,
+       and a scheduled backup that is damaged or was changed after it was saved (it is kept and reported, so nobody loses the evidence). Returns Removed and Kept (file names). #>
+    param([Parameter(Mandatory)]$Tenant, [int]$Keep = 12)
+    if ($Keep -lt 1) { $Keep = 1 }
+    $files = @(Get-AsoBackupFileList $Tenant); $newest = if ($files.Count) { $files[0].FullName } else { '' }
+    $auto = @($files | Where-Object { Test-AsoScheduledBackupName $_.Name })
+    $removed = New-Object System.Collections.Generic.List[string]; $kept = New-Object System.Collections.Generic.List[string]
+    foreach ($f in @($auto | Select-Object -Skip $Keep)) {
+        if ($f.FullName -eq $newest) { continue }
+        $chk = Test-AsoBackupIntegrity $f.FullName
+        if ($chk -in 'damaged', 'changed') { $kept.Add("$($f.Name) ($chk)"); continue }
+        try { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction Stop; Remove-Item -LiteralPath (Get-AsoBackupHashFile $f.FullName) -Force -ErrorAction SilentlyContinue; $removed.Add($f.Name) }
+        catch { Write-AsoLog "Scheduled backup $($f.Name) of $($Tenant.DisplayName) could not be removed: $($_.Exception.Message)" 'WARN' }
+    }
+    if ($removed.Count) { Write-AsoLog "Backup retention for $($Tenant.DisplayName): removed $($removed.Count) scheduled backup(s) older than the newest $Keep." }
+    [pscustomobject]@{ Removed = $removed.ToArray(); Kept = $kept.ToArray() }
+}
+function Compare-AsoBackupDocs {
+    <# What differs between two backup documents of the same customer: Added, Removed, Changed (with the names of the changed properties). Objects are matched by id, then by name. Pure function. #>
+    param($Old, $New)
+    $out = New-Object System.Collections.Generic.List[object]
+    $idx = @{}; $byName = @{}; $used = @{}
+    foreach ($r in @($Old.resources)) { if (-not $r) { continue }; $t = ([string]$r.type).Split('/')[-1]; $sid = if ($r.PSObject.Properties['sourceId']) { [string]$r.sourceId } else { '' }; if ($sid) { $idx["$t|$sid"] = $r }; $nk = "$t|$(([string]$r.key).ToLowerInvariant())"; if (-not $byName.ContainsKey($nk)) { $byName[$nk] = $r } }
+    foreach ($r in @($New.resources)) {
+        if (-not $r) { continue }
+        $t = ([string]$r.type).Split('/')[-1]; $sid = if ($r.PSObject.Properties['sourceId']) { [string]$r.sourceId } else { '' }
+        $o = $null; if ($sid -and $idx.ContainsKey("$t|$sid")) { $o = $idx["$t|$sid"] }
+        if (-not $o) { $c = $byName["$t|$(([string]$r.key).ToLowerInvariant())"]; if ($c -and -not $used.ContainsKey([Runtime.CompilerServices.RuntimeHelpers]::GetHashCode($c))) { $o = $c } }
+        if (-not $o) { $out.Add([pscustomobject]@{ Type = $t; Name = [string]$r.key; Change = 'Added'; Props = @(); ByAlsecuro = $false }); continue }
+        $used[[Runtime.CompilerServices.RuntimeHelpers]::GetHashCode($o)] = $true
+        $a = ConvertTo-AsoFlatMap $o.properties; $b = ConvertTo-AsoFlatMap $r.properties; $diff = New-Object System.Collections.Generic.List[string]
+        foreach ($k in @(@($a.Keys) + @($b.Keys) | Select-Object -Unique | Sort-Object)) { if ([string]$a[$k] -cne [string]$b[$k]) { $diff.Add($(if ($k -match '^(@odata\.[A-Za-z]+|[^.\[]+)') { $Matches[1] } else { $k })) } }
+        if ([string]$o.key -cne [string]$r.key) { $diff.Add('name') }
+        if ($diff.Count) { $out.Add([pscustomobject]@{ Type = $t; Name = [string]$r.key; Change = 'Changed'; Props = @($diff | Select-Object -Unique | Select-Object -First 8); ByAlsecuro = $false }) }
+    }
+    foreach ($r in @($Old.resources)) { if ($r -and -not $used.ContainsKey([Runtime.CompilerServices.RuntimeHelpers]::GetHashCode($r))) { $out.Add([pscustomobject]@{ Type = ([string]$r.type).Split('/')[-1]; Name = [string]$r.key; Change = 'Removed'; Props = @(); ByAlsecuro = $false }) } }
+    # a type that is in only one of the two backups (not licensed any more, could not be read that day) says nothing about its objects: leave those rows out and name the types
+    $tOld = @($Old.resources | ForEach-Object { ([string]$_.type).Split('/')[-1] } | Select-Object -Unique); $tNew = @($New.resources | ForEach-Object { ([string]$_.type).Split('/')[-1] } | Select-Object -Unique)
+    $only = @(@($tOld | Where-Object { $tNew -notcontains $_ }) + @($tNew | Where-Object { $tOld -notcontains $_ }))
+    [pscustomobject]@{ Rows = @($out.ToArray() | Where-Object { $only -notcontains $_.Type }); TypesNotCompared = $only }
+}
+function Get-AsoBackupChanges {
+    <# Compares the two newest readable backups of a customer on this PC. Rows whose name is in a restore point of an ALSecuro run between the two backups are marked ByAlsecuro
+       (matched by name through the change log), so what is left was changed by someone else. Reads local files only. #>
+    param([Parameter(Mandatory)]$Tenant)
+    $ok = @(Get-AsoBackupFileList $Tenant | Where-Object { (Test-AsoBackupIntegrity $_.FullName) -in 'ok', 'unverified' } | Select-Object -First 2)
+    if ($ok.Count -lt 2) { return [pscustomobject]@{ Ready = $false; Reason = 'Two backups are needed to see what changed. This customer has ' + $ok.Count + ' readable backup(s).'; From = ''; To = ''; Rows = @(); TypesNotCompared = @() } }
+    $new = Read-AsoJson $ok[0].FullName; $old = Read-AsoJson $ok[1].FullName
+    $iso = { param($d, $f) $v = $null; try { $v = ([datetime]$d.createdUtc).ToUniversalTime() } catch { }; if (-not $v) { $v = $f.LastWriteTimeUtc }; $v }
+    $from = & $iso $old $ok[1]; $to = & $iso $new $ok[0]
+    $cmp = Compare-AsoBackupDocs -Old $old -New $new
+    $mine = @{}
+    try {
+        $rpDir = Get-AsoBackupDir $Tenant
+        foreach ($e in ([object[]](Get-AsoChangeLog -TenantId ([string]$Tenant.TenantId)))) {
+            $at = $null; try { $at = ([datetime]$e.utc).ToUniversalTime() } catch { }; if (-not $at -or $at -lt $from.AddMinutes(-1) -or $at -gt $to.AddMinutes(1)) { continue }
+            foreach ($n in @($e.restorePoints)) { $rp = $null; try { $rp = Read-AsoJson (Join-Path $rpDir ([string]$n)) } catch { }; if (-not $rp) { continue }
+                foreach ($lst in 'created', 'updated', 'deleted') { foreach ($i in @($rp.$lst | Where-Object { $_ -and $_.name })) { $mine[([string]$i.name).ToLowerInvariant()] = $true } } }
+        }
+    } catch { }
+    foreach ($r in @($cmp.Rows)) { if ($mine.ContainsKey(([string]$r.Name).ToLowerInvariant())) { $r.ByAlsecuro = $true } }
+    [pscustomobject]@{ Ready = $true; Reason = ''; From = $from.ToString('yyyy-MM-ddTHH:mm:ssZ'); To = $to.ToString('yyyy-MM-ddTHH:mm:ssZ'); Rows = @($cmp.Rows); TypesNotCompared = @($cmp.TypesNotCompared) }
+}
+function Invoke-AsoScheduledBackup {
+    <# One customer: backup (read sign-in only), retention of scheduled backups, comparison with the backup before. The outcome is stored per customer; a failure is stored too and never removes anything. #>
+    param([Parameter(Mandatory)]$Tenant, [int]$Keep = 12, [scriptblock]$OnProgress)
+    $now = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    try {
+        $b = New-AsoTenantBackup -Tenant $Tenant -Scheduled -OnProgress $OnProgress
+        $ret = Remove-AsoScheduledBackups -Tenant $Tenant -Keep $Keep
+        $ch = $null; try { $ch = Get-AsoBackupChanges -Tenant $Tenant } catch { Write-AsoLog "Backup comparison for $($Tenant.DisplayName): $($_.Exception.Message)" 'WARN' }
+        $outside = if ($ch -and $ch.Ready) { @($ch.Rows | Where-Object { -not $_.ByAlsecuro }).Count } else { 0 }; $all = if ($ch -and $ch.Ready) { @($ch.Rows).Count } else { 0 }
+        $patch = @{ lastScheduledUtc = $now; lastTriedUtc = $now; error = ''; changes = $all; outside = $outside; changesFromUtc = $(if ($ch -and $ch.Ready) { $ch.From } else { '' }); partial = [bool]@($b.Errors).Count }
+        if (@($ret.Removed).Count -or @($ret.Kept).Count) { $patch.removed = @($ret.Removed); $patch.keptDamaged = @($ret.Kept); $patch.removedUtc = $now }
+        Set-AsoBackupScheduleState -Tenant $Tenant -Patch $patch
+        [pscustomobject]@{ Tenant = [string]$Tenant.DisplayName; TenantId = [string]$Tenant.TenantId; Ok = $true; Outside = $outside; Changes = $all; Removed = @($ret.Removed).Count; Error = '' }
+    } catch {
+        $em = [string]$_.Exception.Message; Write-AsoLog "Scheduled backup failed for $($Tenant.DisplayName): $em" 'ERROR'
+        try { Set-AsoBackupScheduleState -Tenant $Tenant -Patch @{ lastTriedUtc = $now; error = $em } } catch { }
+        [pscustomobject]@{ Tenant = [string]$Tenant.DisplayName; TenantId = [string]$Tenant.TenantId; Ok = $false; Outside = 0; Changes = 0; Removed = 0; Error = $em }
+    }
 }
 
 function Compare-AsoBackupWithLive {

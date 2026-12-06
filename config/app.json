@@ -116,6 +116,7 @@
     "guideRefreshHours": 6
   },
   "baselineCheck": { "hours": 24 },
+  "backupSchedule": { "days": 7, "keep": 12 },
   "refresh": {
     "assessmentHours": 4,
     "azureAuditHours": 24,

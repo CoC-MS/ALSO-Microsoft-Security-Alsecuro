@@ -2978,4 +2978,101 @@ $d0G = ($d0Js -match 'function openFixQueue\(onClose\)') -and ($d0Js -match "btn
 Write-Host ("1.4.0: change log entries + chain={0}; tampering found={1}; who / per customer / no secrets / report={2}; routes={3}; fix queue={4}; GUI + local only={5}" -f $d0A, $d0B, $d0C, $d0D, $d0F, $d0G)
 if (-not ($d0A -and $d0B -and $d0C -and $d0D -and $d0F -and $d0G)) { $fail++; Write-Host '1.4.0 check FAILED' }
 
+# ---- 1.4.1: scheduled backups (read-only, interval, retention that never removes backups made by hand, the newest or a damaged one) and what changed between the two newest backups ----
+$e1Save = @{}; foreach ($f in 'Write-AsoLog', 'Get-AsoBackupFileList', 'Get-AsoBackupDir', 'Export-AsoTenantSnapshot', 'Get-AsoBackupFilesDir', 'Get-AsoLiveTenants', 'New-AsoNeedScopes', 'Add-AsoWebJob', 'Get-AsoConfig', 'Get-AsoBackupBase', 'Get-AsoCustomers', 'Get-AsoCustomer', 'Get-AsoSessionState', 'Get-AsoTenantDir') { $e1Save[$f] = (Get-Item "function:$f" -ErrorAction SilentlyContinue).ScriptBlock }
+function global:Write-AsoLog { param([string]$Message, [string]$Level = 'INFO') }
+$e1Tmp = Join-Path (Get-AsoDataDir) 'e1-test'; Remove-Item -LiteralPath $e1Tmp -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Path $e1Tmp -Force | Out-Null; $script:e1Dir = $e1Tmp
+$e1Cl = Get-AsoSubDir 'changelog'; Remove-Item (Join-Path $e1Cl '*') -Force -ErrorAction SilentlyContinue
+$e1T = [pscustomobject]@{ TenantId = 'e1e1e1e1-1111-1111-1111-111111111111'; DisplayName = 'E1 One'; Source = 'Direct'; Via = '' }
+$e1Jobs = $script:ActiveJobs; $e1Tick = $script:BackupTick; $e1Notice = $script:BackupNotice
+try {
+    function global:Get-AsoBackupDir($Tenant) { $script:e1Dir }
+    function global:Get-AsoBackupFilesDir($Tenant) { $script:e1Dir }
+    function global:Get-AsoTenantDir([string]$TenantId) { $script:e1Dir }
+    function global:Get-AsoBackupFileList($Tenant) { Get-ChildItem -LiteralPath $script:e1Dir -Filter 'backup-*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending }
+    $e1Mk = { param($name, $daysAgo, $res, [switch]$NoHash, [switch]$Damage)
+        $f = Join-Path $script:e1Dir $name; Save-AsoJson -Path $f -Depth 12 -Object ([ordered]@{ schema = 'x'; mode = 'Backup'; createdUtc = (Get-Date).ToUniversalTime().AddDays(-$daysAgo).ToString('yyyy-MM-ddTHH:mm:ssZ'); types = @('A'); resources = @($res) })
+        if (-not $NoHash) { [IO.File]::WriteAllText((Get-AsoBackupHashFile $f), (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash) }
+        if ($Damage) { Add-Content -LiteralPath $f -Value ' ' }
+        (Get-Item -LiteralPath $f).LastWriteTime = (Get-Date).AddDays(-$daysAgo); $f }
+    $e1R = { param($type, $key, $id, $props) [ordered]@{ type = "ALSO.Tenant/$type"; key = $key; sourceId = $id; properties = $props } }
+    # retention: 5 scheduled + 2 by hand; keep 2 scheduled. The damaged old scheduled one stays, the ones by hand stay
+    [void](& $e1Mk 'backup-20260101-000000.json' 60 @((& $e1R 'A' 'x' '1' @{ a = 1 })))
+    [void](& $e1Mk 'backup-20260102-000000.json' 50 @((& $e1R 'A' 'x' '1' @{ a = 1 })))
+    [void](& $e1Mk 'backup-20260103-000000-auto.json' 40 @((& $e1R 'A' 'x' '1' @{ a = 1 })))
+    [void](& $e1Mk 'backup-20260104-000000-auto.json' 30 @((& $e1R 'A' 'x' '1' @{ a = 1 })) -Damage)
+    [void](& $e1Mk 'backup-20260105-000000-auto.json' 20 @((& $e1R 'A' 'x' '1' @{ a = 1 })))
+    [void](& $e1Mk 'backup-20260106-000000-auto.json' 10 @((& $e1R 'A' 'x' '1' @{ a = 1 })))
+    [void](& $e1Mk 'backup-20260107-000000-auto.json' 5 @((& $e1R 'A' 'x' '1' @{ a = 1 })))
+    $e1Ret = Remove-AsoScheduledBackups -Tenant $e1T -Keep 2; $e1Left = @(Get-ChildItem $e1Tmp -Filter 'backup-*.json' | ForEach-Object { $_.Name } | Sort-Object)
+    $e1A1 = (@($e1Ret.Removed).Count -eq 2) -and (@($e1Ret.Removed) -contains 'backup-20260103-000000-auto.json') -and (@($e1Ret.Removed) -contains 'backup-20260105-000000-auto.json') -and (@($e1Ret.Kept).Count -eq 1) -and ($e1Ret.Kept[0] -match '20260104.*changed') -and ($e1Left.Count -eq 5) -and ($e1Left -contains 'backup-20260101-000000.json') -and ($e1Left -contains 'backup-20260102-000000.json') -and ($e1Left -contains 'backup-20260104-000000-auto.json') -and (-not (Test-Path (Join-Path $e1Tmp 'backup-20260103-000000-auto.sha256')))
+    # only scheduled backups left and Keep smaller than 1: the newest backup of the customer is never removed
+    Get-ChildItem $e1Tmp -Filter 'backup-*' | Remove-Item -Force; [void](& $e1Mk 'backup-20260201-000000-auto.json' 3 @((& $e1R 'A' 'x' '1' @{ a = 1 }))); $e1Ret2 = Remove-AsoScheduledBackups -Tenant $e1T -Keep 0
+    $e1A2 = (@($e1Ret2.Removed).Count -eq 0) -and (Test-Path (Join-Path $e1Tmp 'backup-20260201-000000-auto.json'))
+    # a backup by hand keeps its own limit and never removes a scheduled backup; a scheduled backup gets '-auto' and removes nothing by itself
+    function global:Export-AsoTenantSnapshot { param($Tenant, $Types, $Mode, $Name, $OnProgress) [pscustomobject]@{ schema = 'x'; mode = 'Backup'; createdUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); types = @('A'); resources = @([ordered]@{ type = 'ALSO.Tenant/A'; key = 'x'; sourceId = '1'; properties = @{ a = 1 } }); errors = @(); notIncluded = @() } }
+    $e1B1 = New-AsoTenantBackup -Tenant $e1T -Scheduled; Start-Sleep -Milliseconds 1100; $e1B2 = New-AsoTenantBackup -Tenant $e1T -Keep 1; Start-Sleep -Milliseconds 1100; $e1B3 = New-AsoTenantBackup -Tenant $e1T -Keep 1
+    $e1Now = @(Get-ChildItem $e1Tmp -Filter 'backup-*.json' | ForEach-Object { $_.Name })
+    $e1A3 = (Test-AsoScheduledBackupName ([IO.Path]::GetFileName($e1B1.File))) -and (-not (Test-AsoScheduledBackupName ([IO.Path]::GetFileName($e1B2.File)))) -and ($e1Now -contains [IO.Path]::GetFileName($e1B1.File)) -and ($e1Now -contains 'backup-20260201-000000-auto.json') -and ($e1Now -notcontains [IO.Path]::GetFileName($e1B2.File)) -and ($e1Now -contains [IO.Path]::GetFileName($e1B3.File)) -and ((Test-AsoBackupIntegrity $e1B1.File) -eq 'ok')
+    $e1A = $e1A1 -and $e1A2 -and $e1A3
+    # comparison of two backup documents: added, removed, changed (property names), renamed matched by id, a type in only one backup is not compared
+    $e1Old = [pscustomobject]@{ resources = @((& $e1R 'CA' 'Block legacy' 'c1' @{ state = 'enabled'; conditions = @{ users = @{ include = @('All') } } }), (& $e1R 'CA' 'Old name' 'c2' @{ state = 'enabled' }), (& $e1R 'CA' 'Gone' 'c3' @{ state = 'enabled' }), (& $e1R 'CA' 'Same' 'c4' @{ state = 'enabled'; list = @('a', 'b') }), (& $e1R 'Intune' 'Only old' 'i1' @{ x = 1 })) | ForEach-Object { [pscustomobject]$_ } }
+    $e1New = [pscustomobject]@{ resources = @((& $e1R 'CA' 'Block legacy' 'c1' @{ state = 'disabled'; conditions = @{ users = @{ include = @('All') } } }), (& $e1R 'CA' 'New name' 'c2' @{ state = 'enabled' }), (& $e1R 'CA' 'Same' 'c4' @{ state = 'enabled'; list = @('b', 'a') }), (& $e1R 'CA' 'Fresh' 'c9' @{ state = 'enabled' })) | ForEach-Object { [pscustomobject]$_ } }
+    $e1Cmp = Compare-AsoBackupDocs -Old $e1Old -New $e1New; $e1Rows = @($e1Cmp.Rows)
+    $e1C1 = ($e1Rows.Count -eq 4) -and (@($e1Rows | Where-Object { $_.Name -eq 'Block legacy' -and $_.Change -eq 'Changed' -and (@($_.Props) -join ',') -eq 'state' }).Count -eq 1) -and (@($e1Rows | Where-Object { $_.Name -eq 'New name' -and $_.Change -eq 'Changed' -and @($_.Props) -contains 'name' }).Count -eq 1) -and (@($e1Rows | Where-Object { $_.Name -eq 'Gone' -and $_.Change -eq 'Removed' }).Count -eq 1) -and (@($e1Rows | Where-Object { $_.Name -eq 'Fresh' -and $_.Change -eq 'Added' }).Count -eq 1) -and (@($e1Cmp.TypesNotCompared) -contains 'Intune') -and (-not @($e1Rows | Where-Object { $_.Name -eq 'Same' }).Count)
+    # two newest readable backups; a change that an ALSecuro run made in between is marked (change log + restore point), the rest is somebody else's
+    Get-ChildItem $e1Tmp -Filter 'backup-*' | Remove-Item -Force
+    $e1One = Get-AsoBackupChanges -Tenant $e1T
+    [void](& $e1Mk 'backup-20260301-000000-auto.json' 9 @((& $e1R 'CA' 'Block legacy' 'c1' @{ state = 'enabled' }), (& $e1R 'CA' 'Gone' 'c3' @{ state = 'enabled' })))
+    [void](& $e1Mk 'backup-20260308-000000-auto.json' 2 @((& $e1R 'CA' 'Block legacy' 'c1' @{ state = 'disabled' }), (& $e1R 'CA' 'By tool' 'c7' @{ state = 'enabled' })))
+    [void](& $e1Mk 'backup-20260309-000000-auto.json' 1 @((& $e1R 'CA' 'Broken' 'c8' @{ state = 'enabled' })) -Damage)
+    Save-AsoJson -Path (Join-Path $e1Tmp 'restorepoint-e1.json') -Depth 6 -Object ([ordered]@{ schema = 'alsecuro.restore-point/1'; tenantId = $e1T.TenantId; created = @([ordered]@{ type = 'ConditionalAccessPolicy'; name = 'By tool' }); updated = @(); deleted = @() })
+    [void](Add-AsoChangeLogEntry -Kind 'Deploy' -TenantId $e1T.TenantId -Customer 'E1 One' -Account 'a@b.example' -Route 'Customer sign-in' -Counts @{ Created = 1 } -RestorePoints @('restorepoint-e1.json'))
+    $e1Line = [IO.File]::ReadAllText((Get-AsoChangeLogFile)); $e1Utc = (Get-Date).ToUniversalTime().AddDays(-5).ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $e1Ch0 = Get-AsoBackupChanges -Tenant $e1T   # the run is outside the window between the two backups (it was "now"): nothing is marked
+    function global:Get-AsoChangeLog { param([string]$TenantId = '', [int]$Max = 0) , @([pscustomobject]@{ tenantId = $TenantId; utc = $script:e1Utc; restorePoints = @('restorepoint-e1.json') }) }; $script:e1Utc = $e1Utc
+    $e1Ch = Get-AsoBackupChanges -Tenant $e1T; Remove-Item 'function:global:Get-AsoChangeLog' -ErrorAction SilentlyContinue; . (Join-Path $root 'src/Core/ChangeLog.ps1')
+    $e1C2 = (-not $e1One.Ready) -and ($e1One.Reason -match 'Two backups are needed') -and $e1Ch.Ready -and (@($e1Ch.Rows).Count -eq 3) -and (@($e1Ch.Rows | Where-Object { $_.ByAlsecuro }).Count -eq 1) -and (@($e1Ch.Rows | Where-Object { $_.ByAlsecuro })[0].Name -eq 'By tool') -and (-not @($e1Ch.Rows | Where-Object { $_.Name -eq 'Broken' }).Count) -and (-not @($e1Ch0.Rows | Where-Object { $_.ByAlsecuro }).Count)
+    $e1C = $e1C1 -and $e1C2
+    # one scheduled backup: saved, compared, state stored; a failure is stored and removes nothing
+    function global:Export-AsoTenantSnapshot { param($Tenant, $Types, $Mode, $Name, $OnProgress) [pscustomobject]@{ schema = 'x'; mode = 'Backup'; createdUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); types = @('CA'); resources = @([ordered]@{ type = 'ALSO.Tenant/CA'; key = 'Block legacy'; sourceId = 'c1'; properties = @{ state = 'enabled' } }); errors = @(); notIncluded = @() } }
+    $e1Run = Invoke-AsoScheduledBackup -Tenant $e1T -Keep 12; $e1St = Get-AsoBackupScheduleState $e1T
+    function global:Export-AsoTenantSnapshot { param($Tenant, $Types, $Mode, $Name, $OnProgress) throw 'AADSTS-test: no sign-in' }
+    $e1Cnt = @(Get-ChildItem $e1Tmp -Filter 'backup-*.json').Count; $e1Fail = Invoke-AsoScheduledBackup -Tenant $e1T -Keep 1; $e1St2 = Get-AsoBackupScheduleState $e1T
+    $e1D1 = $e1Run.Ok -and ($e1Run.Changes -eq 2) -and ($e1Run.Outside -eq 1) -and ($e1St.error -eq '') -and ($null -ne $e1St.changes) -and (-not $e1Fail.Ok) -and ($e1St2.error -match 'no sign-in') -and (@(Get-ChildItem $e1Tmp -Filter 'backup-*.json').Count -eq $e1Cnt) -and ([string]$e1St2.lastScheduledUtc)
+    # schedule: off with days 0; not while a job runs; due after N days; a failed try waits 6 hours; never asks for a sign-in; the job is quiet and uses no write token
+    $script:e1Cfg = @{ days = 7; keep = 5 }; function global:Get-AsoConfig { [pscustomobject]@{ backupSchedule = [pscustomobject]$script:e1Cfg } }
+    function global:Get-AsoBackupBase { '' }; function global:Get-AsoLiveTenants { @($script:e1Live) }; $script:e1Live = @($e1T); $script:e1Need = $null; function global:New-AsoNeedScopes($T, $S) { $script:e1Need }
+    $script:e1Added = @(); function global:Add-AsoWebJob { param([string]$Name, [scriptblock]$Script, [hashtable]$Arguments = @{}, [scriptblock]$OnDone, [switch]$Quiet, [switch]$Immediate) $script:e1Added += [pscustomobject]@{ Name = $Name; Args = $Arguments; Quiet = [bool]$Quiet; Script = $Script; OnDone = $OnDone }; 1 }
+    $script:ActiveJobs = New-Object System.Collections.ArrayList; $e1NowT = Get-Date
+    Set-AsoBackupScheduleState -Tenant $e1T -Patch @{ error = ''; lastTriedUtc = '' }
+    $script:BackupTick = $e1NowT.AddHours(-1); Invoke-AsoBackupSchedule $e1NowT; $e1S1 = $script:e1Added.Count                        # newest backup is from just now: not due
+    Get-ChildItem $e1Tmp -Filter 'backup-*.json' | ForEach-Object { $_.LastWriteTime = (Get-Date).AddDays(-8) }
+    $script:BackupTick = $e1NowT.AddMinutes(-5); Invoke-AsoBackupSchedule $e1NowT; $e1S2 = $script:e1Added.Count                      # ticked 5 minutes ago: waits
+    $script:BackupTick = $e1NowT.AddHours(-1); $script:e1Cfg.days = 0; Invoke-AsoBackupSchedule $e1NowT; $e1S3 = $script:e1Added.Count; $script:e1Cfg.days = 7   # switched off
+    [void]$script:ActiveJobs.Add([pscustomobject]@{ Name = 'Apply configuration'; Info = [pscustomobject]@{ quiet = $false } }); Invoke-AsoBackupSchedule $e1NowT; $e1S4 = $script:e1Added.Count; $script:ActiveJobs.Clear()
+    $script:e1Need = @{ ok = $false }; $script:BackupTick = $e1NowT.AddHours(-1); Invoke-AsoBackupSchedule $e1NowT; $e1S5 = $script:e1Added.Count; $script:e1Need = $null   # an approval would be needed: left out, nothing asked
+    Set-AsoBackupScheduleState -Tenant $e1T -Patch @{ error = 'failed'; lastTriedUtc = (Get-Date).ToUniversalTime().AddHours(-1).ToString('yyyy-MM-ddTHH:mm:ssZ') }
+    $script:BackupTick = $e1NowT.AddHours(-1); Invoke-AsoBackupSchedule $e1NowT; $e1S6 = $script:e1Added.Count                        # failed an hour ago: waits 6 hours
+    Set-AsoBackupScheduleState -Tenant $e1T -Patch @{ error = ''; lastTriedUtc = '' }
+    $script:BackupTick = $e1NowT.AddHours(-1); Invoke-AsoBackupSchedule $e1NowT; $e1S7 = $script:e1Added.Count; $e1J = $script:e1Added[0]
+    $e1JobSrc = if ($e1J) { [string]$e1J.Script } else { '' }
+    $script:BackupNotice = @{ seq = 3; text = '' }; $e1Sum = if ($e1J) { & $e1J.OnDone ([pscustomobject]@{ Output = @([pscustomobject]@{ Tenant = 'E1 One'; Ok = $true; Outside = 2 }, [pscustomobject]@{ Tenant = 'E1 Two'; Ok = $false; Outside = 0 }) }) $null } else { '' }
+    $e1D2 = ($e1S1 -eq 0) -and ($e1S2 -eq 0) -and ($e1S3 -eq 0) -and ($e1S4 -eq 0) -and ($e1S5 -eq 0) -and ($e1S6 -eq 0) -and ($e1S7 -eq 1) -and ($e1J.Name -eq 'Scheduled backup') -and $e1J.Quiet -and ($e1J.Args.Keep -eq 5) -and ($e1JobSrc -match 'Invoke-AsoScheduledBackup') -and ($e1JobSrc -notmatch '-Write|GraphWrite') -and ($script:BackupNotice.seq -eq 4) -and ($script:BackupNotice.text -match '1 customer\(s\) were changed outside ALSecuro') -and ("$e1Sum" -match '1 saved, 1 failed')
+    $e1D = $e1D1 -and $e1D2
+    # routes: status (kind, next, changes) and changes (unknown customer refused)
+    function global:Get-AsoCustomers { @($script:e1Live) }; function global:Get-AsoCustomer([string]$TenantId) { @($script:e1Live | Where-Object { $_.TenantId -eq $TenantId })[0] }; function global:Get-AsoSessionState($T) { 'signed-in' }
+    $e1RS = Invoke-AsoApi -Method 'GET' -Path 'backups/status' -Body $null -Query @{}; $e1RC = Invoke-AsoApi -Method 'GET' -Path 'backups/changes' -Body $null -Query @{ tenant = $e1T.TenantId }; $e1RX = Invoke-AsoApi -Method 'GET' -Path 'backups/changes' -Body $null -Query @{ tenant = '..\..\x' }
+    $e1Row = @($e1RS.rows)[0]
+    $e1E = ($e1RS.days -eq 7) -and ($e1RS.keep -eq 5) -and ($e1Row.kind -eq 'Scheduled') -and ($e1Row.next -match '^Due') -and ($e1Row.days -eq 8) -and ($null -ne $e1Row.changes) -and ($e1RC.ok -eq $true) -and $e1RC.ready -and (@($e1RC.rows).Count -ge 1) -and (@($e1RC.rows)[0].by -in 'ALSecuro', 'Someone else') -and ($e1RX.ok -eq $false)
+} finally {
+    Remove-Item -LiteralPath $e1Tmp -Recurse -Force -ErrorAction SilentlyContinue; Remove-Item (Join-Path $e1Cl '*') -Force -ErrorAction SilentlyContinue; $script:ActiveJobs = $e1Jobs; $script:BackupTick = $e1Tick; $script:BackupNotice = $e1Notice
+    Remove-Item 'function:global:Get-AsoChangeLog' -ErrorAction SilentlyContinue
+    foreach ($f in $e1Save.Keys) { if ($e1Save[$f]) { Set-Item "function:global:$f" $e1Save[$f] } else { Remove-Item "function:global:$f" -ErrorAction SilentlyContinue } }
+}
+$e1Js = Get-Content -Raw (Join-Path $root 'src/Web/app.js'); $e1Cfg2 = Get-Content -Raw (Join-Path $root 'config/app.json') | ConvertFrom-Json
+$e1G = ($e1Js -match 'function backupChanges\(tenantId\)') -and ($e1Js -match "api\('GET', 'backups/changes\?tenant=' \+ encodeURIComponent\(tenantId\)\)") -and ($e1Js -match 'backups you made by hand are never removed by the schedule') -and ($e1Js -match 's\.backupNotice') -and ($e1Cfg2.backupSchedule.days -eq 7) -and ($e1Cfg2.backupSchedule.keep -eq 12)
+Write-Host ("1.4.1: retention rules={0}; backup comparison + by ALSecuro={1}; scheduled run + schedule rules={2}; routes={3}; GUI + config={4}" -f $e1A, $e1C, $e1D, $e1E, $e1G)
+if (-not ($e1A -and $e1C -and $e1D -and $e1E -and $e1G)) { $fail++; Write-Host '1.4.1 check FAILED' }
+
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

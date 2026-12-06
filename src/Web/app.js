@@ -486,7 +486,8 @@ function updateChrome() {
   var s = S.state; if (!s) { return; }
   var n = selIds().length; $('#selchip').textContent = n + ' customer' + (n === 1 ? '' : 's') + ' selected'; Array.prototype.forEach.call(document.querySelectorAll('.selbar-n'), function (x) { x.textContent = n + ' selected'; });
   $('#syncstatus').textContent = s.sync;
-  var bl = s.baselineNotice; if (bl && bl.seq !== undefined) { if (S.blSeq !== undefined && bl.seq > S.blSeq && bl.text) { toast(bl.text, true); } S.blSeq = bl.seq; }   // the scheduled baseline check found new deviations
+  var bl = s.baselineNotice; if (bl && bl.seq !== undefined) { if (S.blSeq !== undefined && bl.seq > S.blSeq && bl.text) { toast(bl.text, true); } S.blSeq = bl.seq; }
+  var bkn = s.backupNotice; if (bkn && bkn.seq !== undefined) { if (S.bkSeq !== undefined && bkn.seq > S.bkSeq && bkn.text) { toast(bkn.text, true); } S.bkSeq = bkn.seq; }   // the scheduled baseline check found new deviations
   var bn = $('#banner'); var pu = s.policyUpdates || [];
   if (bn.getAttribute('data-k') !== pu.join(',')) {
     bn.setAttribute('data-k', pu.join(',')); bn.textContent = '';
@@ -687,6 +688,26 @@ function openFixQueue(onClose) {
     });
   }
   load();
+}
+function backupChanges(tenantId) {
+  // what differs between the two newest backups of one customer (local files only)
+  var ov = el('div', { class: 'modal' }), box = el('div', { class: 'modalbox wide' }); ov.appendChild(box); document.body.appendChild(ov);
+  box.appendChild(el('h3', { text: 'What changed' })); box.appendChild(el('p', { class: 'muted', text: 'Comparing the two newest backups...' }));
+  api('GET', 'backups/changes?tenant=' + encodeURIComponent(tenantId)).then(function (r) {
+    box.textContent = ''; box.appendChild(el('h3', { text: 'What changed - ' + ((r && r.name) || '') }));
+    if (!r || r.ok === false) { box.appendChild(note((r && r.error) || 'The backups could not be compared.', 'warn')); }
+    else if (!r.ready) { box.appendChild(note(r.reason, '')); }
+    else {
+      var rows = (r.rows || []).map(function (x, i) { x.id = i; return x; }), out = rows.filter(function (x) { return x.by !== 'ALSecuro'; });
+      box.appendChild(el('p', { class: 'muted', text: 'Between the backup of ' + new Date(r.from).toLocaleString() + ' and the backup of ' + new Date(r.to).toLocaleString() + '. Read from the two backup files on this PC - the customer is not contacted.' }));
+      box.appendChild(note(!rows.length ? 'Nothing changed between the two backups.' : rows.length + ' item(s) changed, ' + out.length + ' of them not by ALSecuro.', out.length ? 'warn' : 'ok'));
+      if ((r.typesNotCompared || []).length) { box.appendChild(note('Not compared, because only one of the two backups contains them: ' + r.typesNotCompared.join(', ') + '.', '')); }
+      var tb = makeTable({ key: 'id', search: rows.length > 12, max: 420, columns: [{ k: 'by', l: 'Changed by', t: 'badge' }, { k: 'change', l: 'Change' }, { k: 'type', l: 'Type' }, { k: 'name', l: 'Item' }, { k: 'props', l: 'Changed properties' }], empty: 'No changes.' });
+      tb.set(rows.sort(function (a, b) { return (a.by === 'ALSecuro' ? 1 : 0) - (b.by === 'ALSecuro' ? 1 : 0) || a.type.localeCompare(b.type) || a.name.localeCompare(b.name); })); box.appendChild(tb.el);
+      box.appendChild(el('p', { class: 'muted', text: '"ALSecuro" means: an ALSecuro run between the two backups created, changed or deleted an item with this name (from the change log and its restore points). Everything else was changed by someone else or by Microsoft. To bring an item back, use Restore from a backup.' }));
+    }
+    box.appendChild(el('div', { class: 'mactions' }, [btn('Close', 'primary', function () { ov.remove(); })]));
+  });
 }
 function changeLogCard() {
   // the change log on this PC: who changed which customer, with a hash chain that shows edits
@@ -1889,9 +1910,15 @@ var pageBuilders = {
       var old = rows.filter(function (x) { return x.days < 0 || x.days > 30; });
       bks.appendChild(note(rows.length ? (old.length ? old.length + ' of ' + rows.length + ' customer(s) have no backup in the last 30 days.' : 'Every customer has a backup from the last 30 days.') : 'No customers yet.', old.length ? 'warn' : 'ok'));
       if (old.length) { bks.appendChild(el('div', { class: 'toolbar' }, [btn('Back up these ' + old.length + ' customer(s)', 'primary', function () { openBackupWizard({ tenantIds: old.map(function (x) { return x.tenantId; }) }); })])); }
-      var bt = makeTable({ key: 'tenantId', search: rows.length > 12, max: 320, columns: [{ k: 'name', l: 'Customer' }, { k: 'last', l: 'Last backup' }, { k: 'age', l: 'Age', t: 'badge' }] });
-      bt.set(rows.map(function (x) { x.age = x.days < 0 ? 'No backup' : x.days === 0 ? 'Today' : x.days + ' day(s)'; if (!x.last) { x.last = '-'; } return x; }).sort(function (a, b) { return (b.days < 0 ? 99999 : b.days) - (a.days < 0 ? 99999 : a.days); })); bks.appendChild(bt.el);
-      bks.appendChild(el('p', { class: 'muted', text: 'Read from the backup files in the backup location on this PC. Backups are started by you; nothing is scheduled.' }));
+      var outs = rows.filter(function (x) { return x.outside > 0; }), errs = rows.filter(function (x) { return x.error; }), dmg = rows.filter(function (x) { return (x.keptDamaged || []).length; });
+      if (outs.length) { bks.appendChild(note(outs.length + ' customer(s) were changed outside ALSecuro between their two newest backups: ' + outs.slice(0, 5).map(function (x) { return x.name + ' (' + x.outside + ')'; }).join(', ') + (outs.length > 5 ? ' ...' : '') + '. Tick a customer and press "Show what changed".', 'warn')); }
+      if (errs.length) { bks.appendChild(note('The last scheduled backup failed for ' + errs.length + ' customer(s): ' + errs.slice(0, 3).map(function (x) { return x.name + ' - ' + x.error; }).join(' | ') + '. It is tried again after 6 hours. No older backup was removed.', 'warn')); }
+      if (dmg.length) { bks.appendChild(note('Kept although older than the retention: ' + dmg.map(function (x) { return x.name + ': ' + x.keptDamaged.join(', '); }).join(' | ') + '. These scheduled backups are damaged or were changed after they were saved - check them and delete them yourself.', 'warn')); }
+      var bt = makeTable({ key: 'tenantId', select: 'multi', search: rows.length > 12, max: 320, columns: [{ k: 'name', l: 'Customer' }, { k: 'last', l: 'Last backup' }, { k: 'age', l: 'Age', t: 'badge' }, { k: 'kind', l: 'Made' }, { k: 'next', l: 'Next scheduled' }, { k: 'chg', l: 'Changed since the backup before' }, { k: 'ret', l: 'Removed by retention', num: true }] });
+      bt.set(rows.map(function (x) { x.age = x.days < 0 ? 'No backup' : x.days === 0 ? 'Today' : x.days + ' day(s)'; if (!x.last) { x.last = '-'; } x.chg = x.changes === null || x.changes === undefined ? '' : x.changes === 0 ? 'Nothing' : x.changes + ' item(s), ' + x.outside + ' not by ALSecuro'; x.ret = x.removed || ''; return x; }).sort(function (a, b) { return (b.outside || 0) - (a.outside || 0) || (b.days < 0 ? 99999 : b.days) - (a.days < 0 ? 99999 : a.days); }));
+      bks.appendChild(el('div', { class: 'toolbar' }, [btn('Show what changed', '', function () { var s2 = bt.selected(); if (s2.length !== 1) { toast('Tick exactly one customer.', true); return; } backupChanges(s2[0]); }), btn('Back up the ticked customers', '', function () { var s2 = bt.selected(); if (!s2.length) { toast('Tick customers first.', true); return; } openBackupWizard({ tenantIds: s2 }); })]));
+      bks.appendChild(bt.el);
+      bks.appendChild(el('p', { class: 'muted', text: 'Read from the backup files in the backup location on this PC. ' + (r.days > 0 ? 'Scheduled: every signed-in customer is backed up ' + r.days + ' day(s) after its newest backup, while ALSecuro is open and idle, with the read sign-in only. The newest ' + r.keep + ' scheduled backups per customer are kept; backups you made by hand are never removed by the schedule, and neither is the newest backup of a customer. Change it in config\\app.json (backupSchedule.days, backupSchedule.keep; days 0 switches it off).' : 'The backup schedule is switched off (config\\app.json, backupSchedule.days).') + ' "Changed since the backup before" compares the two newest backups on this PC - it shows what changed in the customer between them, and which of it was done with ALSecuro.' }));
     });
     m.appendChild(el('div', { class: 'toolbar' }, [btn('Open golden folder', 'sm', function () { api('POST', 'openfolder', { what: 'golden' }).then(handle); })]));
   },
