@@ -3481,4 +3481,32 @@ try {
 Write-Host ("1.5.5: break-glass judgement (none, healthy, broken, unread parts not judged)={0}; GDAP end date={1}; whole check read-only, stored, new problems once, read error not a finding={2}; view, routes, schedule, alert={3}" -f $k5A, $k5B, $k5C, $k5D)
 if (-not ($k5A -and $k5B -and $k5C -and $k5D)) { $fail++; Write-Host '1.5.5 check FAILED'; Write-Host "bad=$($k5BadKeys -join ',') r1=$($k5R1 | ConvertTo-Json -Compress) r3=$($k5R3 | ConvertTo-Json -Compress) keys=$($k5Keys -join ',') calls=$($script:k5Calls -join ' ; ')" }
 
+# ---- 1.6.0: the readiness table names the extra sign-ins a run will ask for (both routes); app secrets and certificates that end soon ----
+$k6Save = @{}; foreach ($f in 'Get-AsoResult') { $k6Save[$f] = (Get-Item "function:$f" -ErrorAction SilentlyContinue).ScriptBlock }
+try {
+    $k6D = [pscustomobject]@{ TenantId = '6a6a6a6a-1111-4111-8111-666666666601'; DisplayName = 'Direct Co'; Source = 'Direct'; Via = '' }
+    $k6G = [pscustomobject]@{ TenantId = '6a6a6a6a-1111-4111-8111-666666666602'; DisplayName = 'Gdap Co'; Source = 'GDAP'; Via = '6a6a6a6a-1111-4111-8111-6666666666ff' }
+    $k6Demo = [pscustomobject]@{ TenantId = '6a6a6a6a-1111-4111-8111-666666666603'; DisplayName = 'Demo Co'; Source = 'Demo'; Via = '' }
+    $k6R = @(Get-AsoChangeReadiness @($k6D, $k6G, $k6Demo) @('ExoTransportRule')); $k6By = @{}; foreach ($r in $k6R) { $k6By[[string]$r.name] = $r }
+    $k6A = $k6R.Count -eq 3 -and $k6By['Direct Co'].state -eq 'ready' -and @($k6By['Direct Co'].asks).Count -eq 1 -and $k6By['Direct Co'].reason -like '*asked to sign in with an admin of the customer when the run starts*' -and
+        $k6By['Gdap Co'].state -eq 'ready' -and $k6By['Gdap Co'].reason -like '*asked for your partner sign-in when the run starts*' -and $k6By['Gdap Co'].reason -notlike '*admin of the customer*' -and
+        @($k6By['Demo Co'].asks).Count -eq 0 -and $k6By['Demo Co'].reason -eq 'Demo data'
+    # a customer that is not ready keeps its own reason: nothing is added about later sign-ins
+    $k6N = @(Get-AsoChangeReadiness @($k6D) @('Group', 'ExoTransportRule'))[0]
+    $k6Api = Get-Content (Join-Path $root 'src/Server/Api.ps1') -Raw
+    $k6B = ($k6N.state -ne 'signin' -or @($k6N.asks).Count -eq 0) -and $k6Api.Contains("if (`$needMde -and -not (Test-AsoSignedIn -Tenant `$t -Client GraphWrite))") -and $k6Api.Contains("`$r.state -in 'ready', 'partly', 'partner'")
+    # app secrets and certificates from the stored assessment: soon and recently ended are named, the rest is left out; no assessment = nothing said
+    $k6Now = [datetime]::SpecifyKind([datetime]'2026-12-06T10:00:00', 'Utc')
+    $script:k6Res = [pscustomobject]@{ Tables = @([pscustomobject]@{ Id = 'apps'; Rows = @([pscustomobject]@{ App = 'x' }) }, [pscustomobject]@{ Id = 'credentials'; Rows = @(
+                    [pscustomobject]@{ App = 'Soon App'; Type = 'Secret'; End = '2026-12-20'; Status = 'OK' }, [pscustomobject]@{ App = 'Ended App'; Type = 'Certificate'; End = '2026-12-01'; Status = 'OK' },
+                    [pscustomobject]@{ App = 'Old App'; Type = 'Secret'; End = '2025-01-01'; Status = 'Expired' }, [pscustomobject]@{ App = 'Far App'; Type = 'Secret'; End = '2027-12-01'; Status = 'OK' }, [pscustomobject]@{ App = 'No End'; Type = 'Secret'; End = ''; Status = 'OK' }) }) }
+    function global:Get-AsoResult([string]$TenantId, [string]$Id) { if ($Id -eq 'EnterpriseApps') { $script:k6Res } else { $null } }
+    $k6F = Get-AsoAppCredentialFinding -Tenant $k6D -Now $k6Now -WarnDays 30
+    $script:k6Res = $null; $k6F0 = Get-AsoAppCredentialFinding -Tenant $k6D -Now $k6Now -WarnDays 30
+    $k6C = $k6F.level -eq 'warning' -and $k6F.text -like '2 app secret(s) or certificate(s)*Ended App (certificate, ended 2026-12-01); Soon App (secret, ends 2026-12-20)*' -and $k6F.text -notmatch 'Old App|Far App|No End' -and $null -eq $k6F0 -and
+        (Get-AsoHealthSettings).CredentialWarnDays -ge 1
+} finally { foreach ($f in $k6Save.Keys) { if ($k6Save[$f]) { Set-Item "function:global:$f" $k6Save[$f] } else { Remove-Item "function:global:$f" -ErrorAction SilentlyContinue } } }
+Write-Host ("1.6.0: readiness names the Exchange / Purview sign-in per route, demo untouched={0}; not-ready customers keep their reason, Defender note={1}; expiring app secrets from the stored assessment={2}" -f $k6A, $k6B, $k6C)
+if (-not ($k6A -and $k6B -and $k6C)) { $fail++; Write-Host '1.6.0 check FAILED'; Write-Host ($k6R | ConvertTo-Json -Compress -Depth 3); Write-Host "$($k6F.text)" }
+
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

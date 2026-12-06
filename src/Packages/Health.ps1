@@ -6,10 +6,10 @@
 
 function Get-AsoHealthSettings {
     # config healthCheck: days between scheduled checks per customer (0 = off), days before the GDAP end that count as "soon", days a sign-in of an emergency account is reported
-    $d = 7; $g = 30; $u = 30
-    try { $h = (Get-AsoConfig).healthCheck; if ($h) { if ($null -ne $h.days) { $d = [double]$h.days }; if ($null -ne $h.gdapWarnDays) { $g = [int]$h.gdapWarnDays }; if ($null -ne $h.usedDays) { $u = [int]$h.usedDays } } } catch { }
-    if ($g -lt 1) { $g = 1 }; if ($u -lt 1) { $u = 1 }
-    @{ Days = $d; GdapWarnDays = $g; UsedDays = $u }
+    $d = 7; $g = 30; $u = 30; $c = 30
+    try { $h = (Get-AsoConfig).healthCheck; if ($h) { if ($null -ne $h.days) { $d = [double]$h.days }; if ($null -ne $h.gdapWarnDays) { $g = [int]$h.gdapWarnDays }; if ($null -ne $h.usedDays) { $u = [int]$h.usedDays }; if ($null -ne $h.credentialWarnDays) { $c = [int]$h.credentialWarnDays } } } catch { }
+    if ($g -lt 1) { $g = 1 }; if ($u -lt 1) { $u = 1 }; if ($c -lt 1) { $c = 1 }
+    @{ Days = $d; GdapWarnDays = $g; UsedDays = $u; CredentialWarnDays = $c }
 }
 function Get-AsoHealthFile([string]$TenantId) {
     if ($TenantId -notmatch '^[0-9a-fA-F\-]{36}$') { throw 'Not a tenant id.' }
@@ -78,6 +78,24 @@ function Get-AsoGdapHealthFinding {
     $null
 }
 
+function Get-AsoAppCredentialFinding {
+    <# App secrets and certificates that end soon or ended in the last 30 days, from the "Secrets and certificates" table of the last assessment on this PC - no network call.
+       Only names and end dates are used; the assessment never stores a secret value. $null when there is nothing to say or no assessment yet. #>
+    param($Tenant, [datetime]$Now = (Get-Date), [int]$WarnDays = 30)
+    $r = $null; try { $r = Get-AsoResult ([string]$Tenant.TenantId) 'EnterpriseApps' } catch { }
+    if (-not $r) { return $null }
+    $rows = @($r.Tables | Where-Object { $_ -and [string]$_.Id -eq 'credentials' } | ForEach-Object { $_.Rows } | Where-Object { $_ -and $_.PSObject.Properties['End'] -and $_.End })
+    $today = $Now.ToUniversalTime().Date; $hit = @()
+    foreach ($x in $rows) {
+        $end = [datetime]::MinValue; if (-not [datetime]::TryParseExact([string]$x.End, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$end)) { continue }
+        $left = [int]($end - $today).TotalDays
+        if ($left -le $WarnDays -and $left -ge -30) { $hit += [pscustomobject]@{ Left = $left; Text = "$([string]$x.App) ($(([string]$x.Type).ToLowerInvariant()), $(if ($left -lt 0) { 'ended' } else { 'ends' }) $([string]$x.End))" } }
+    }
+    if (-not $hit.Count) { return $null }
+    $hit = @($hit | Sort-Object Left)
+    New-AsoHealthFinding "apps-expiring|$($hit.Count)|$($hit[0].Text)" 'warning' "$($hit.Count) app secret(s) or certificate(s) end within $WarnDays days or ended recently: $((@($hit | Select-Object -First 5 | ForEach-Object { $_.Text }) -join '; '))$(if ($hit.Count -gt 5) { " and $($hit.Count - 5) more" }). An app with an ended secret stops working. (From the last assessment - run the assessment again for current dates.)"
+}
+
 function Invoke-AsoHealthCheck {
     <# Runs the check for one customer and stores the result. Returns the stored document plus NewProblems (problems that were not there at the check before). Never throws. #>
     param([Parameter(Mandatory)]$Tenant)
@@ -90,6 +108,7 @@ function Invoke-AsoHealthCheck {
         if (-not $errs.Count) { $find += @(Test-AsoBreakGlassHealth -Data $data -Now $now -UsedDays $cfg.UsedDays) }
     } catch { $errs += (Get-AsoErrText $_) }
     $g = Get-AsoGdapHealthFinding -Tenant $Tenant -Now $now -WarnDays $cfg.GdapWarnDays; if ($g) { $find += $g }
+    $ac = $null; try { $ac = Get-AsoAppCredentialFinding -Tenant $Tenant -Now $now -WarnDays $cfg.CredentialWarnDays } catch { }; if ($ac) { $find += $ac }
     $gEnd = Get-AsoGdapEndDate $Tenant
     $oldKeys = @(); if ($old) { $oldKeys = @($old.findings | Where-Object { $_ -and $_.level -eq 'problem' } | ForEach-Object { [string]$_.key }) }
     $new = @($find | Where-Object { $_.level -eq 'problem' -and [string]$_.key -notin $oldKeys })

@@ -819,11 +819,12 @@ function Get-AsoChangeReadiness {
     $gTypes = @($Types | Where-Object { $_ -and $_ -notmatch '^(Exo|Mde|Pv)' } | Select-Object -Unique)
     $needGraph = (-not @($Types | Where-Object { $_ }).Count) -or [bool]$gTypes.Count
     $sc = @(Get-AsoWriteScopesFor $Types); $st = Get-AsoAuthState; $appOn = $false; try { $appOn = [bool](Test-AsoGdapWriteApp) } catch { }
-    foreach ($t in @($Tenants | Where-Object { $_ })) {
+    $needIpps = [bool]@($Types | Where-Object { $_ -match '^(Exo|Pv)' }).Count; $needMde = [bool]@($Types | Where-Object { $_ -match '^Mde' }).Count
+    $rdRows = foreach ($t in @($Tenants | Where-Object { $_ })) {
         $tid = ([string]$t.TenantId).ToLowerInvariant(); $isGdap = [bool]($t.Via -and [string]$t.Source -eq 'GDAP')
         $o = [ordered]@{ tenantId = [string]$t.TenantId; name = [string]$t.DisplayName; route = $(if ([string]$t.Source -eq 'Demo') { 'Demo' } elseif ($isGdap) { 'GDAP' } else { 'Direct' }); state = 'ready'; reason = ''; skipTypes = @(); partner = $(if ($isGdap) { [string]$t.Via } else { '' }) }
         if ([string]$t.Source -eq 'Demo') { $o.reason = 'Demo data'; [pscustomobject]$o; continue }
-        if (-not $needGraph) { $o.reason = $(if ($isGdap) { 'Uses your partner sign-in for Exchange / Purview / Defender. You are asked to sign in when the run starts, if needed.' } else { 'Uses the Exchange / Purview / Defender sign-in of the customer. You are asked to sign in when the run starts, if needed.' }); [pscustomobject]$o; continue }
+        if (-not $needGraph) { $o.reason = $(if ($isGdap) { 'Uses your partner sign-in for Exchange / Purview / Defender' } else { 'Uses the Exchange / Purview / Defender sign-in of the customer' }); [pscustomobject]$o; continue }
         $own = $st.Sessions.ContainsKey("GraphWrite|$tid"); $miss = @()
         if ($own) { $miss = @(@(Get-AsoMissingScopes -Tenant $t -Needed $sc -Resource graphwrite) + @(Get-AsoWriteTokenGap -Tenant $t -Types $Types) | Where-Object { $_ } | Select-Object -Unique) }
         if ($own -and -not $miss.Count) { $o.reason = 'Signed in for changes (this customer)'; [pscustomobject]$o; continue }
@@ -840,6 +841,19 @@ function Get-AsoChangeReadiness {
         elseif ($gt.Count) { $o.state = 'partly'; $o.reason = "$gapTxt These kinds are skipped for this customer." }
         else { $o.reason = $(if ($gap.Known) { 'Ready through GDAP (write app approved, roles cover the change)' } else { 'Ready through GDAP (write app approved; your roles in this customer are not known - Microsoft decides)' }) }
         [pscustomobject]$o
+    }
+    # Exchange / Purview and Defender for Endpoint use their own sign-ins. They do not decide whether a customer can start (the run asks for a missing one at its start),
+    # but the table says so in advance - on both routes - instead of a plain "Ready".
+    $byId = @{}; foreach ($t in @($Tenants | Where-Object { $_ })) { $byId[[string]$t.TenantId] = $t }
+    foreach ($r in @($rdRows)) {
+        $t = $byId[[string]$r.tenantId]; $ask = @()
+        if ($t -and $r.route -ne 'Demo' -and $r.state -in 'ready', 'partly', 'partner') {
+            if ($needIpps -and -not (Get-AsoIppsSessionKey $t)) { $ask += $(if ($r.route -eq 'GDAP') { 'Exchange / Purview: you are asked for your partner sign-in when the run starts.' } else { 'Exchange / Purview: you are asked to sign in with an admin of the customer when the run starts.' }) }
+            if ($needMde -and -not (Test-AsoSignedIn -Tenant $t -Client GraphWrite)) { $ask += 'Defender for Endpoint indicators: they use the sign-in for changes, which you are asked for when the run starts.' }
+        }
+        if ($ask.Count) { $r.reason = (([string]$r.reason).TrimEnd('.', ' ') + '. ' + ($ask -join ' ')).TrimStart('.', ' ') }
+        $r | Add-Member -NotePropertyName asks -NotePropertyValue @($ask) -Force
+        $r
     }
 }
 function Get-AsoReadySplit($Tenants, [string[]]$Types = @()) {

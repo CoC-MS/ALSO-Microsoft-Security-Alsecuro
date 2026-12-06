@@ -120,7 +120,8 @@
   "healthCheck": {
     "days": 7,
     "gdapWarnDays": 30,
-    "usedDays": 30
+    "usedDays": 30,
+    "credentialWarnDays": 30
   },
   "refresh": {
     "assessmentHours": 4,
