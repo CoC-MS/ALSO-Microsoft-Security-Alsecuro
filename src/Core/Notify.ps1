@@ -16,6 +16,8 @@ function Get-AsoNotifyKinds {
         backupFailed = 'Scheduled backup failed'
         changelog    = 'The change log failed its check'
         signin       = 'Sign-ins for reading have ended'
+        rule         = 'The approved fix rule created missing policies'
+        ruleStopped  = 'The approved fix rule was stopped'
         test         = 'Test alert'
     }
 }

@@ -22,6 +22,7 @@ function Initialize-AsoApp {
     $script:AlertsTick = (Get-Date).AddMinutes(-9999); $script:AssessTick = (Get-Date).AddMinutes(-9999)
     $script:BaselineTick = Get-Date; $script:BaselineNotice = @{ seq = 0; text = '' }; $script:BackupTick = (Get-Date).AddMinutes(10); $script:BackupNotice = @{ seq = 0; text = '' }   # the first scheduled baseline check comes 15 minutes after the start, never during it
     $script:SyncTick = (Get-Date).AddMinutes(-9999)
+    $script:FixRuleTick = Get-Date; $script:LastChangeRequest = $null
     $script:ChangeLogWatchTick = (Get-Date).AddHours(-24).AddMinutes(5); $script:NotifyReauthSeen = 0   # the change log is checked 5 minutes after the start, then once a day
     if ((Get-AsoConfig).autoSync.checkOnStart -ne $false) { [void](Start-AsoSyncJob $false) }
 }
@@ -302,6 +303,99 @@ function Api-BackgroundSet($Body) {
     @{ ok = $true; message = $(if ($Body.enabled) { 'ALSecuro now starts with Windows, without a window, and keeps running. Open it any time with Start.cmd.' } else { 'ALSecuro no longer starts with Windows.' }); background = (Get-AsoBackgroundView) }
 }
 
+# ---------- approved fix rule ----------
+function Get-AsoFixRuleView {
+    $r = Get-AsoFixRule; $g = @(Get-AsoManualGroups | ForEach-Object { [pscustomobject]@{ id = [string]$_.id; name = [string]$_.name; members = @($_.members).Count } })
+    $status = if (-not $r.enabled) { 'Off.' } elseif ($r.stopped) { "Stopped: $($r.stopReason)" } elseif (-not @($r.families).Count) { 'No kind of policy is approved.' }
+    elseif ([string]$r.scope -ne 'all' -and -not @($g | Where-Object { $_.id -eq [string]$r.scope }).Count) { 'The group of this rule no longer exists - the rule does nothing until you choose the customers again.' }
+    elseif (-not $r.pilotUtc) { 'Approved. The first run is for one customer (the pilot); the others follow when it had no failure. It runs while a sign-in for changes is active.' }
+    else { 'Approved. Runs while a sign-in for changes is active.' }
+    [pscustomobject]@{ enabled = $r.enabled; families = @($r.families); scope = $r.scope; approvedUtc = $r.approvedUtc; approvedBy = $r.approvedBy; pilotUtc = $r.pilotUtc; stopped = $r.stopped; stopReason = $r.stopReason; last = $r.last; status = $status
+        allFamilies = @(Get-AsoFixRuleFamilies); groups = $g; types = @(Get-AsoFixRuleTypes) }
+}
+function Api-FixRuleSet($Body) {
+    $r = Get-AsoFixRule
+    if (-not [bool]$Body.enabled) {
+        if ($r.enabled) { $r.enabled = $false; Save-AsoFixRule $r; Write-AsoLog 'Approved fix rule: switched off' }
+        return @{ ok = $true; message = 'The approved fix rule is off. Nothing runs by itself.'; rule = (Get-AsoFixRuleView) }
+    }
+    $ok = @(Get-AsoFixRuleFamilies | ForEach-Object { $_.id }); $fam = @(@($Body.families) | ForEach-Object { [string]$_ } | Where-Object { $_ -in $ok } | Select-Object -Unique)
+    if (-not $fam.Count) { return New-AsoErr 'Tick at least one kind of policy.' }
+    $scope = [string]$Body.scope; if (-not $scope) { $scope = 'all' }
+    $grp = $null; if ($scope -ne 'all') { $grp = @(Get-AsoManualGroups | Where-Object { [string]$_.id -eq $scope })[0]; if (-not $grp) { return New-AsoErr 'This group no longer exists - choose the customers again.' } }
+    $who = if ($grp) { "the $(@($grp.members).Count) customer(s) of the group '$($grp.name)'" } else { 'ALL customers' }
+    if (-not (Test-AsoConfirmed $Body 'APPROVE')) {
+        return New-AsoNeedConfirm -Typed 'APPROVE' "Approve this rule? Missing baseline policies of these kinds are then CREATED without asking you again, for ${who}: $($fam -join ', '). They are created unassigned (nothing reaches a device until you assign them). The rule runs only while a sign-in for changes is active, starts with one customer (the pilot), stops at the first failure, writes a restore point (Undo) and a change-log entry. It never deletes, never changes an existing policy and never touches Conditional Access or tenant-wide settings."
+    }
+    $r.enabled = $true; $r.families = $fam; $r.scope = $scope; $r.approvedUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); $r.approvedBy = [string][Environment]::UserName
+    $r.pilotTenantId = ''; $r.pilotUtc = ''; $r.stopped = $false; $r.stopReason = ''; $r.attempted = @{}   # a new approval starts with a new pilot
+    Save-AsoFixRule $r; $script:FixRuleTick = Get-Date
+    Write-AsoLog "Approved fix rule: approved by $($r.approvedBy) for $who - $($fam -join ', ')"
+    @{ ok = $true; message = 'Rule approved. It runs while a sign-in for changes is active, starting with one customer.'; rule = (Get-AsoFixRuleView) }
+}
+function Api-FixRuleResume {
+    $r = Get-AsoFixRule; if (-not $r.stopped) { return @{ ok = $true; message = 'The rule is not stopped.'; rule = (Get-AsoFixRuleView) } }
+    $r.stopped = $false; $r.stopReason = ''; $r.pilotTenantId = ''; $r.pilotUtc = ''; Save-AsoFixRule $r   # after a stop the next run is a pilot again; customers already tried wait for their next baseline check
+    Write-AsoLog 'Approved fix rule: resumed (the next run is a pilot for one customer)'
+    @{ ok = $true; message = 'Resumed. The next run is for one customer again.'; rule = (Get-AsoFixRuleView) }
+}
+function Invoke-AsoFixRuleSchedule($Now) {
+    # every 5 minutes: only with an approved rule, with nothing else running, with nobody working in a change window, and only for customers with a live sign-in for changes
+    if (($Now - $script:FixRuleTick).TotalMinutes -lt 5) { return }; $script:FixRuleTick = $Now
+    $rule = Get-AsoFixRule; if (-not $rule.enabled -or $rule.stopped -or -not @($rule.families).Count) { return }
+    if (@($script:ActiveJobs | Where-Object { -not ($_.Info -and $_.Info.quiet) }).Count -or (Test-AsoJobRunning 'Approved fix rule')) { return }
+    if ($script:LastChangeRequest -and ($Now - $script:LastChangeRequest).TotalMinutes -lt 10) { return }
+    $live = @{}; foreach ($c in @(Get-AsoCustomers)) { if ($c.Source -eq 'Demo' -or (Test-AsoSignedIn -Tenant $c -Client GraphWrite)) { $live[([string]$c.TenantId).ToLowerInvariant()] = $c } }
+    if (-not $live.Count) { return }
+    $sel = Select-AsoFixRuleWork -Rule $rule -QueueRows @((Api-BaselineQueue).rows) -Groups @(Get-AsoManualGroups)   # returns one array: filter it in a second step, not in the same pipeline
+    $work = @(@($sel) | Where-Object { $_ -and $live.ContainsKey(([string]$_.tenantId).ToLowerInvariant()) })
+    if (-not $work.Count) { return }
+    $pilot = -not $rule.pilotUtc; $go = @(); $dirty = $false
+    foreach ($w in @($work | Select-Object -First $(if ($pilot) { 1 } else { 10 }))) {
+        $t = $live[([string]$w.tenantId).ToLowerInvariant()]; if (Test-AsoTenantBlocked $t) { continue }
+        # the same check a manual deployment makes. Not ready (the sign-in does not carry the permission): left alone until the next baseline check - never a prompt, never a retry loop
+        if ($t.Source -ne 'Demo' -and (New-AsoNeedWrite @($t) @($w.types) -SessionOnly)) { $rule.attempted[([string]$w.tenantId).ToLowerInvariant()] = [string]$w.checkedUtc; $dirty = $true; continue }
+        $go += @{ Tenant = $t; Work = $w }
+    }
+    if ($dirty) { Save-AsoFixRule $rule }
+    if (-not $go.Count) { return }
+    Write-AsoLog "Approved fix rule: $(if ($pilot) { 'pilot run' } else { 'run' }) for $($go.Count) customer(s) - $((@($go | ForEach-Object { $_.Tenant.DisplayName }) -join ', '))"
+    [void](Add-AsoWebJob -Name 'Approved fix rule' -Arguments @{ Work = $go; Pilot = $pilot; Stop = [hashtable]::Synchronized(@{ stop = $false }) } -Script {
+            $halt = New-AsoRunHalt
+            foreach ($w in @($AsoArgs.Work)) {
+                $t = $w.Tenant
+                if ($halt.Halt) { [pscustomobject]@{ Type = 'Deployment'; Name = "Approved items for $($t.DisplayName)"; Action = ''; Outcome = 'Skipped'; Detail = 'Not started: the run was stopped because 3 customers in a row failed completely.'; TenantId = $t.TenantId; Tenant = $t.DisplayName; Id = '' }; continue }
+                if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
+                Send-AsoMessage "Approved fix rule: $($t.DisplayName)"
+                try { $r = @(Invoke-AsoFixRuleTenant -Tenant $t -Keys @($w.Work.keys) -Families @($w.Work.families) -StopFlag $AsoArgs.Stop -OnProgress { param($m) Send-AsoMessage $m }) }
+                catch { $r = @([pscustomobject]@{ Type = 'Deployment'; Name = "Approved items for $($t.DisplayName)"; Action = ''; Outcome = 'Failed'; Detail = "Stopped for this customer: $(Get-AsoErrText $_)"; TenantId = $t.TenantId; Tenant = $t.DisplayName; Id = '' }) }
+                if (-not $r.Count) { $r = @([pscustomobject]@{ Type = 'Deployment'; Name = "Approved items for $($t.DisplayName)"; Action = ''; Outcome = 'Skipped'; Detail = 'Nothing to do: the approved items are no longer missing.'; TenantId = $t.TenantId; Tenant = $t.DisplayName; Id = '' }) }
+                foreach ($x in $r) { Write-AsoLog "Approved fix rule $($t.DisplayName): $($x.Type)/$($x.Name) -> $($x.Outcome) $($x.Detail)" }
+                Step-AsoRunHalt $halt ([string]$t.TenantId) $r
+                $r
+            }
+            Stop-AsoDemo } -OnDone { param($s, $j) Complete-AsoFixRuleRun @($s.Output) $j })
+}
+function Complete-AsoFixRuleRun($Output, $Job) {
+    <# The run has finished: change log, what was tried, pilot / stop, alerts. Returns the summary line. #>
+    $rows = @($Output | Where-Object { $_ -and $_.PSObject.Properties['Outcome'] }); $script:FixQueueSummary = $null
+    Add-AsoChangeLogRun 'Deploy (automatic rule)' $rows $Job
+    $rule = Get-AsoFixRule; $done = @(); $failed = @(); $created = 0
+    foreach ($w in @($Job.Arguments.Work)) {
+        $tid = ([string]$w.Tenant.TenantId).ToLowerInvariant(); $rule.attempted[$tid] = [string]$w.Work.checkedUtc
+        $mine = @($rows | Where-Object { ([string]$_.TenantId).ToLowerInvariant() -eq $tid })
+        $nOk = @($mine | Where-Object { $_.Outcome -notin 'Failed', 'Skipped' }).Count; $created += $nOk
+        if (@($mine | Where-Object { $_.Outcome -eq 'Failed' }).Count) { $failed += [string]$w.Tenant.DisplayName } elseif ($nOk) { $done += [string]$w.Tenant.DisplayName }
+    }
+    if ($Job.Arguments.Pilot -and $done.Count -and -not $failed.Count) { $rule.pilotUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); $rule.pilotTenantId = [string]$Job.Arguments.Work[0].Tenant.TenantId }
+    if ($failed.Count) { $rule.stopped = $true; $rule.stopReason = "items failed for $($failed.Count) customer(s) ($((@($failed | Select-Object -First 5)) -join ', ')). Look at the activity log and at Undo, then press Resume." }
+    $rule.last = [ordered]@{ utc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); customers = @($Job.Arguments.Work).Count; created = $created; failedCustomers = $failed.Count; pilot = [bool]$Job.Arguments.Pilot }
+    Save-AsoFixRule $rule
+    if ($done.Count) { [void](Send-AsoAlert -Kind 'rule' -Customers $done -Count $done.Count); $script:BaselineNotice = @{ seq = [int]$script:BaselineNotice.seq + 1; text = "Approved fix rule: $created missing policy item(s) were created (unassigned) for $($done.Count) customer(s): $((@($done | Select-Object -First 5)) -join ', '). Restore points are under Undo." } }
+    if ($failed.Count) { Write-AsoLog "Approved fix rule stopped: $($rule.stopReason)" 'WARN'; [void](Send-AsoAlert -Kind 'ruleStopped' -Customers $failed -Count $failed.Count) }
+    "Approved fix rule$(if ($Job.Arguments.Pilot) { ' (pilot)' }): $created item(s) created for $($done.Count) customer(s)$(if ($failed.Count) { ", failed for $($failed.Count) - the rule is stopped" })."
+}
+
 function Invoke-AsoBaselineSchedule($Now) {
     # every N hours (config baselineCheck.hours, 0 = off), only while nothing else runs, oldest check first, at most 10 customers per round
     $h = Get-AsoBaselineHours; if ($h -le 0 -or ($Now - $script:BaselineTick).TotalMinutes -lt 15) { return }
@@ -464,6 +558,7 @@ function Invoke-AsoScheduler {
     }
     try { Invoke-AsoBaselineSchedule $now } catch { Write-AsoLog "Baseline check schedule: $($_.Exception.Message)" 'WARN' }
     try { Invoke-AsoBackupSchedule $now } catch { Write-AsoLog "Backup schedule: $($_.Exception.Message)" 'WARN' }
+    try { Invoke-AsoFixRuleSchedule $now } catch { Write-AsoLog "Approved fix rule: $($_.Exception.Message)" 'WARN' }
     try { Invoke-AsoChangeLogWatch $now; Clear-AsoWindowsNotifications } catch { Write-AsoLog "Change log check: $($_.Exception.Message)" 'WARN' }
     # 3) Assessments: refresh tenants whose last assessment is older than N hours (default 6), one tenant batch at a time, never while you are working.
     $ah = if ($r.assessmentHours) { [double]$r.assessmentHours } else { 6 }
@@ -766,6 +861,8 @@ function Test-AsoGuid([string]$s) { (-not $s) -or ($s -match '^[0-9a-fA-F]{8}-[0
 function Invoke-AsoApi {
     param([string]$Method, [string]$Path, $Body, $Query, $Ctx)
     $key = "$Method $Path"
+    # someone is working in a window that changes customers: the approved fix rule keeps out of the way for 10 minutes
+    if ($Method -eq 'POST' -and $Path -match '^(azure|azurewritesignin|backup|breakglass|clone|drift|fix|golden|history|import|mde|pim|pkg|purview|remove|tenant|tsettings|undo|writesignin)(/|$)') { $script:LastChangeRequest = Get-Date }
     switch ($key) {
         'GET ping' { return @{ ok = $true } }   # heartbeat of an open browser window (keeps the idle shutdown away)
         'GET state' { return Get-AsoApiState }
@@ -898,8 +995,11 @@ function Invoke-AsoApi {
             return @{ ok = $true; message = 'A browser window opens for the sign-in.' }
         }
         'GET diagnostics/api' { return @{ ok = $true; metrics = (Get-AsoApiMetrics) } }   # read-only: counters kept in memory since the app started
-        'GET settings' { return @{ ok = $true; apps = (Get-AsoAppStatus); gdapApps = (Get-AsoGdapAppsView); dataDir = (Get-AsoDataDir); version = (Get-AsoLocalVersion); pwsh = $PSVersionTable.PSVersion.ToString(); config = (Get-AsoConfig).thresholds; notify = (Get-AsoNotifyView); background = (Get-AsoBackgroundView) } }
+        'GET settings' { return @{ ok = $true; apps = (Get-AsoAppStatus); gdapApps = (Get-AsoGdapAppsView); dataDir = (Get-AsoDataDir); version = (Get-AsoLocalVersion); pwsh = $PSVersionTable.PSVersion.ToString(); config = (Get-AsoConfig).thresholds; notify = (Get-AsoNotifyView); background = (Get-AsoBackgroundView); fixRule = (Get-AsoFixRuleView) } }
         'POST notify/set' { return Api-NotifySet $Body }
+        'GET fixrule' { return @{ ok = $true; rule = (Get-AsoFixRuleView) } }
+        'POST fixrule/set' { return Api-FixRuleSet $Body }
+        'POST fixrule/resume' { return Api-FixRuleResume }
         'POST notify/test' { return Api-NotifyTest }
         'POST background/set' { return Api-BackgroundSet $Body }
         'POST openfolder' {

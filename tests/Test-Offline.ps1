@@ -3247,4 +3247,96 @@ try {
 Write-Host ("1.5.1: addresses https only={0}; settings without the address={1}; message content={2}; sending + result + log={3}; change-log watch + job alerts={4}; start with Windows={5}; GUI={6}" -f $i1A, $i1B, $i1C, $i1D, $i1E, $i1F, $i1G2)
 if (-not ($i1A -and $i1B -and $i1C -and $i1D -and $i1E -and $i1F -and $i1G2)) { $fail++; Write-Host '1.5.1 check FAILED' }
 
+# ---- 1.5.2: approved fix rule - creates MISSING, unassigned policies only; pilot first; stops at a failure; only with a live sign-in for changes; never Conditional Access or settings ----
+$j2Fn = 'Write-AsoLog', 'Add-AsoWebJob', 'Get-AsoCustomers', 'Get-AsoCustomer', 'Test-AsoSignedIn', 'New-AsoNeedWrite', 'Test-AsoTenantBlocked', 'Get-AsoManualGroups', 'Api-BaselineQueue', 'Send-AsoAlert', 'Send-AsoMessage', 'Invoke-AsoFixRuleTenant', 'Get-AsoPackagePlan', 'Invoke-AsoCloneApply', 'Get-AsoTenantProfileFromResult', 'Get-AsoWriteActor', 'Get-AsoBackupDir', 'Initialize-AsoDemo', 'Set-AsoDemoTenant', 'Stop-AsoDemo'
+$j2Save = @{}; foreach ($f in $j2Fn) { $j2Save[$f] = (Get-Item "function:$f" -ErrorAction SilentlyContinue).ScriptBlock }
+function global:Write-AsoLog { param([string]$Message, [string]$Level = 'INFO') $script:j2Log += "$Level $Message" }; $script:j2Log = @()
+Remove-Item (Join-Path (Get-AsoSubDir 'rules') '*') -Force -ErrorAction SilentlyContinue; $j2Cl = Get-AsoSubDir 'changelog'; Remove-Item (Join-Path $j2Cl '*') -Force -ErrorAction SilentlyContinue
+$j2Jobs0 = $script:ActiveJobs; $j2Tick = $script:FixRuleTick; $j2Lcr = $script:LastChangeRequest; $j2Bn = $script:BaselineNotice
+try {
+    # what a rule can ever do is fixed in code: no Conditional Access, no tenant-wide (singleton) type, no high-risk type
+    $j2Ty = @(Get-AsoFixRuleTypes); $j2All = @{}; foreach ($x in @(Get-AsoCloneTypes)) { $j2All[[string]$x.Id] = $x }
+    $j2A = ($j2Ty.Count -ge 8) -and (-not @($j2Ty | Where-Object { -not $j2All.ContainsKey($_) -or $j2All[$_].Kind -ne 'collection' -or $j2All[$_].Risk -eq 'High' -or $_ -match 'Conditional|Auth|NamedLocation|CrossTenant|Script' }).Count) -and (@(Get-AsoFixRuleFamilies | ForEach-Object { $_.id }) -notcontains 'ConditionalAccess') -and (@(Get-AsoFixRuleFamilies).Count -ge 3)
+    # which customers and items: pure selection from the fix queue
+    $j2I = { param($t, $n, $f, $s) [pscustomobject]@{ key = "$t|$n".ToLowerInvariant(); type = $t; name = $n; family = $f; state = $s } }
+    $j2Q = @(
+        [pscustomobject]@{ tenantId = 'AAAAAAAA-0000-0000-0000-000000000001'; name = 'One'; checkedUtc = '2026-12-01T00:00:00Z'; stale = $false; items = @((& $j2I 'IntuneSettingsCatalog' 'W1' 'Windows' 'Missing'), (& $j2I 'ConditionalAccessPolicy' 'CA1' 'ConditionalAccess' 'Missing'), (& $j2I 'ConditionalAccessPolicy' 'CA2' 'Windows' 'Missing'), (& $j2I 'Tenant-wide setting' 'S1' 'Settings' 'Different'), (& $j2I 'IntuneCompliancePolicy' 'W2' 'Windows' 'Different'), (& $j2I 'IntuneCompliancePolicy' 'M1' 'MacOS' 'Missing'), (& $j2I 'MacScript' 'MS' 'Windows' 'Missing')) }
+        [pscustomobject]@{ tenantId = 'aaaaaaaa-0000-0000-0000-000000000002'; name = 'Two'; checkedUtc = '2026-12-01T00:00:00Z'; stale = $true; items = @((& $j2I 'IntuneSettingsCatalog' 'W1' 'Windows' 'Missing')) }
+        [pscustomobject]@{ tenantId = 'aaaaaaaa-0000-0000-0000-000000000003'; name = 'Three'; checkedUtc = '2026-12-02T00:00:00Z'; stale = $false; items = @((& $j2I 'IntuneSettingsCatalog' 'W1' 'Windows' 'Missing')) }
+        [pscustomobject]@{ tenantId = 'aaaaaaaa-0000-0000-0000-000000000004'; name = 'Four'; checkedUtc = '2026-12-02T00:00:00Z'; stale = $false; items = @((& $j2I 'IntuneSettingsCatalog' 'W1' 'Windows' 'Missing')) }
+        [pscustomobject]@{ tenantId = 'aaaaaaaa-0000-0000-0000-000000000005'; name = 'Five'; checkedUtc = ''; stale = $false; items = @((& $j2I 'Azure control' 'x' 'Azure' 'Failing')) })
+    $j2R = { param($en, $fam, $scope, $att) [pscustomobject]@{ enabled = $en; families = @($fam); scope = $scope; stopped = $false; attempted = $att; pilotUtc = '' } }
+    $j2Grp = @([pscustomobject]@{ id = 'g1'; members = @('aaaaaaaa-0000-0000-0000-000000000003') })
+    $j2W1 = @(Select-AsoFixRuleWork -Rule (& $j2R $true 'Windows' 'all' @{}) -QueueRows $j2Q -Groups $j2Grp)
+    $j2W2 = @(Select-AsoFixRuleWork -Rule (& $j2R $true 'Windows' 'g1' @{}) -QueueRows $j2Q -Groups $j2Grp); $j2W3 = @(Select-AsoFixRuleWork -Rule (& $j2R $true 'Windows' 'gone' @{}) -QueueRows $j2Q -Groups $j2Grp)
+    $j2W4 = @(Select-AsoFixRuleWork -Rule (& $j2R $true 'Windows' 'all' @{ 'aaaaaaaa-0000-0000-0000-000000000003' = '2026-12-02T00:00:00Z'; 'aaaaaaaa-0000-0000-0000-000000000004' = '2026-11-30T00:00:00Z' }) -QueueRows $j2Q -Groups $j2Grp)
+    $j2W5 = @(Select-AsoFixRuleWork -Rule (& $j2R $false 'Windows' 'all' @{}) -QueueRows $j2Q -Groups $j2Grp); $j2St = (& $j2R $true 'Windows' 'all' @{}); $j2St.stopped = $true; $j2W6 = @(Select-AsoFixRuleWork -Rule $j2St -QueueRows $j2Q -Groups $j2Grp); $j2W7 = @(Select-AsoFixRuleWork -Rule (& $j2R $true @() 'all' @{}) -QueueRows $j2Q -Groups $j2Grp)
+    $j2B = ($j2W1.Count -eq 3) -and (($j2W1 | ForEach-Object { $_.name }) -join ',') -eq 'One,Three,Four' -and ($j2W1[0].keys.Count -eq 1) -and ($j2W1[0].keys[0] -eq 'intunesettingscatalog|w1') -and (($j2W1[0].types -join ',') -eq 'IntuneSettingsCatalog') -and ($j2W2.Count -eq 1) -and ($j2W2[0].name -eq 'Three') -and ($j2W3.Count -eq 0) -and
+        (($j2W4 | ForEach-Object { $_.name }) -join ',') -eq 'One,Four' -and ($j2W5.Count -eq 0) -and ($j2W6.Count -eq 0) -and ($j2W7.Count -eq 0)
+    # approving: needs the word typed; Conditional Access cannot be named; a missing group is refused; a new approval starts a new pilot
+    $script:j2Groups = @([pscustomobject]@{ id = 'g1'; name = 'Pilot group'; kind = 'manual'; members = @('aaaaaaaa-0000-0000-0000-000000000003') }); function global:Get-AsoManualGroups { @($script:j2Groups) }
+    $j2S1 = Api-FixRuleSet @{ enabled = $true; families = @('Windows', 'ConditionalAccess'); scope = 'all' }; $j2En1 = (Get-AsoFixRule).enabled
+    $j2S2 = Api-FixRuleSet @{ enabled = $true; families = @('ConditionalAccess'); scope = 'all'; confirmed = $true; typed = 'APPROVE' }
+    $j2S3 = Api-FixRuleSet @{ enabled = $true; families = @('Windows'); scope = 'nope'; confirmed = $true; typed = 'APPROVE' }
+    $j2S4 = Api-FixRuleSet @{ enabled = $true; families = @('Windows', 'ConditionalAccess'); scope = 'all'; confirmed = $true; typed = 'approve' }
+    $j2S5 = Api-FixRuleSet @{ enabled = $true; families = @('Windows', 'ConditionalAccess'); scope = 'all'; confirmed = $true; typed = 'APPROVE' }; $j2Rule = Get-AsoFixRule
+    $j2Rule.pilotUtc = '2026-12-01T00:00:00Z'; $j2Rule.stopped = $true; $j2Rule.stopReason = 'x'; $j2Rule.attempted['a'] = 'b'; Save-AsoFixRule $j2Rule; $j2Res = Api-FixRuleResume; $j2Rule2 = Get-AsoFixRule
+    $j2S6 = Api-FixRuleSet @{ enabled = $true; families = @('Windows'); scope = 'g1'; confirmed = $true; typed = 'APPROVE' }; $j2Rule3 = Get-AsoFixRule; $j2S7 = Api-FixRuleSet @{ enabled = $false }; $j2Off = (Get-AsoFixRule).enabled
+    $j2C = $j2S1.needsConfirm -and ($j2S1.typed -eq 'APPROVE') -and ($j2S1.message -match 'ALL customers') -and ($j2S1.message -notmatch 'ConditionalAccess,|, ConditionalAccess') -and (-not $j2En1) -and ($j2S2.ok -eq $false) -and (-not $j2S2.needsConfirm) -and ($j2S3.ok -eq $false) -and $j2S4.needsConfirm -and $j2S5.ok -and $j2Rule.enabled -and (($j2Rule.families -join ',') -eq 'Windows') -and $j2Rule.approvedBy -and $j2Rule.approvedUtc -and
+        $j2Res.ok -and (-not $j2Rule2.stopped) -and (-not $j2Rule2.pilotUtc) -and ($j2Rule2.attempted['a'] -eq 'b') -and $j2S6.ok -and ($j2Rule3.scope -eq 'g1') -and ($j2Rule3.attempted.Count -eq 0) -and $j2S7.ok -and (-not $j2Off) -and (($script:j2Log -join "`n") -match 'Approved fix rule: approved by')
+    # the schedule: only with a live sign-in for changes, nothing else running, nobody working; the first run is ONE customer; a customer that is not ready is never prompted and not tried again
+    [void](Api-FixRuleSet @{ enabled = $true; families = @('Windows'); scope = 'all'; confirmed = $true; typed = 'APPROVE' })
+    $j2Mk = { param($n, $src) [pscustomobject]@{ TenantId = "aaaaaaaa-0000-0000-0000-00000000000$n"; DisplayName = @('', 'One', 'Two', 'Three', 'Four', 'Five')[$n]; Source = $src; Via = '' } }
+    $script:j2Cust = @((& $j2Mk 1 'Direct'), (& $j2Mk 2 'Direct'), (& $j2Mk 3 'Direct'), (& $j2Mk 4 'Direct'), (& $j2Mk 5 'Direct')); function global:Get-AsoCustomers { @($script:j2Cust) }; function global:Get-AsoCustomer([string]$TenantId) { @($script:j2Cust | Where-Object { $_.TenantId -ieq $TenantId })[0] }
+    $script:j2Live = @(); function global:Test-AsoSignedIn { param($Tenant, [string]$Client = 'Graph') ($Client -eq 'GraphWrite') -and ([string]$Tenant.DisplayName -in $script:j2Live) }
+    $script:j2NotReady = @(); $script:j2NwCalls = @(); function global:New-AsoNeedWrite($Tenants, [string[]]$Types = @(), [switch]$SessionOnly) { $script:j2NwCalls += "$($Tenants[0].DisplayName)|$($Types -join '+')|$([bool]$SessionOnly)"; if ([string]$Tenants[0].DisplayName -in $script:j2NotReady) { @{ ok = $false; needsWrite = $false } } else { $null } }
+    function global:Test-AsoTenantBlocked($Tenant, [int]$Minutes = 30) { $false }
+    function global:Api-BaselineQueue { @{ ok = $true; rows = @($script:j2Rows) } }; $script:j2Rows = $j2Q
+    $script:j2Jobs = @(); function global:Add-AsoWebJob { param([string]$Name, [scriptblock]$Script, [hashtable]$Arguments = @{}, [scriptblock]$OnDone, [switch]$Quiet, [switch]$Immediate) $script:j2Jobs += [pscustomobject]@{ Name = $Name; Script = $Script; Arguments = $Arguments; OnDone = $OnDone; Quiet = [bool]$Quiet; Info = [pscustomobject]@{ started = (Get-Date).ToUniversalTime().ToString('o') } }; 1 }
+    $script:ActiveJobs = New-Object System.Collections.ArrayList; $script:LastChangeRequest = $null; $j2Now = Get-Date
+    $j2Run = { param($min) $script:FixRuleTick = $j2Now.AddMinutes(-$min); $script:j2Jobs = @(); Invoke-AsoFixRuleSchedule $j2Now; $script:j2Jobs.Count }
+    $j2N1 = & $j2Run 6                                              # nobody signed in for changes
+    $script:j2Live = @('One', 'Three', 'Four'); $j2N2 = & $j2Run 2  # not yet 5 minutes
+    [void]$script:ActiveJobs.Add([pscustomobject]@{ Name = 'Apply configuration'; Info = [pscustomobject]@{ quiet = $false } }); $j2N3 = & $j2Run 6; $script:ActiveJobs.Clear()
+    [void]$script:ActiveJobs.Add([pscustomobject]@{ Name = 'Alerts (auto)'; Info = [pscustomobject]@{ quiet = $true } }); $script:LastChangeRequest = $j2Now.AddMinutes(-3); $j2N4 = & $j2Run 6; $script:LastChangeRequest = $j2Now.AddMinutes(-11)
+    $script:j2NotReady = @('One'); $j2N5 = & $j2Run 6; $j2Att = (Get-AsoFixRule).attempted['aaaaaaaa-0000-0000-0000-000000000001']; $j2Nw = $script:j2NwCalls -join ';'
+    $script:j2NotReady = @(); $j2N6 = & $j2Run 6; $j2Pj = $script:j2Jobs[0]
+    $j2D = ($j2N1 -eq 0) -and ($j2N2 -eq 0) -and ($j2N3 -eq 0) -and ($j2N4 -eq 0) -and ($j2N5 -eq 0) -and ($j2Att -eq '2026-12-01T00:00:00Z') -and ($j2Nw -eq 'One|IntuneSettingsCatalog|True') -and ($j2N6 -eq 1) -and ($j2Pj.Name -eq 'Approved fix rule') -and (-not $j2Pj.Quiet) -and $j2Pj.Arguments.Pilot -and (@($j2Pj.Arguments.Work).Count -eq 1) -and ($j2Pj.Arguments.Work[0].Tenant.DisplayName -eq 'Three') -and (($j2Pj.Arguments.Work[0].Work.keys -join ',') -eq 'intunesettingscatalog|w1')
+    # the run: the pilot counts only without a failure; then the others; a failure stops the rule and alerts; everything is in the change log as "automatic rule"
+    function global:Send-AsoMessage { param($m) }; function global:Initialize-AsoDemo { }; function global:Set-AsoDemoTenant { param($t) }; function global:Stop-AsoDemo { }
+    function global:Get-AsoWriteActor($Tenant, [string]$For = 'Graph') { @{ Account = 'tech@msp.example'; Route = 'Customer sign-in' } }; function global:Get-AsoBackupDir($Tenant) { Join-Path (Get-AsoDataDir) 'j2-none' }
+    $script:j2Alerts = @(); function global:Send-AsoAlert { param([string]$Kind, [string[]]$Customers = @(), [int]$Count = 0) $script:j2Alerts += "$Kind|$($Customers -join '+')"; $true }
+    $script:j2Fail = @(); $script:j2Calls = @(); function global:Invoke-AsoFixRuleTenant { param($Tenant, [string[]]$Keys, [string[]]$Families, [hashtable]$StopFlag, [scriptblock]$OnProgress) $script:j2Calls += [string]$Tenant.DisplayName; if ([string]$Tenant.DisplayName -in $script:j2Fail) { throw 'boom' }; @([pscustomobject]@{ Type = 'IntuneSettingsCatalog'; Name = 'W1'; Action = 'Create'; Outcome = 'Created'; Detail = ''; TenantId = $Tenant.TenantId; Tenant = $Tenant.DisplayName; Id = 'x' }) }
+    $j2Exec = { param($job) $AsoArgs = $job.Arguments; $o = @(& $job.Script); $sum = & $job.OnDone ([pscustomobject]@{ Output = $o }) $job; [pscustomobject]@{ Out = $o; Sum = [string]$sum } }
+    $j2X1 = & $j2Exec $j2Pj; $j2Ra = Get-AsoFixRule; $j2Log1 = [object[]](Get-AsoChangeLog)
+    $j2N7 = & $j2Run 6; $j2Bj = $script:j2Jobs[0]; $script:j2Fail = @('Four'); $j2X2 = & $j2Exec $j2Bj; $j2Rb = Get-AsoFixRule; $j2Log2 = [object[]](Get-AsoChangeLog)
+    $j2N8 = & $j2Run 6; $j2View = Get-AsoFixRuleView
+    # three customers failing completely in a row: the fourth is not started
+    $script:j2Fail = @('One', 'Two', 'Three'); $script:j2Calls = @(); $j2Hj = [pscustomobject]@{ Name = 'Approved fix rule'; Arguments = @{ Pilot = $false; Stop = @{}; Work = @(1, 2, 3, 4 | ForEach-Object { @{ Tenant = (& $j2Mk $_ 'Direct'); Work = [pscustomobject]@{ keys = @('k'); families = @('Windows'); checkedUtc = 'c' } } }) }; Script = $j2Bj.Script }
+    $AsoArgs = $j2Hj.Arguments; $j2Ho = @(& $j2Hj.Script)
+    $j2E = ($j2X1.Sum -match '\(pilot\): 1 item\(s\) created for 1 customer') -and $j2Ra.pilotUtc -and ($j2Ra.pilotTenantId -match '0003$') -and (-not $j2Ra.stopped) -and ($j2Ra.attempted['aaaaaaaa-0000-0000-0000-000000000003'] -eq '2026-12-02T00:00:00Z') -and ($j2Log1.Count -eq 1) -and ($j2Log1[0].kind -eq 'Deploy (automatic rule)') -and ($j2Log1[0].account -eq 'tech@msp.example') -and ($j2Log1[0].counts.Created -eq 1) -and
+        ($j2N7 -eq 1) -and (-not $j2Bj.Arguments.Pilot) -and ((@($j2Bj.Arguments.Work) | ForEach-Object { $_.Tenant.DisplayName }) -join ',') -eq 'Four' -and $j2Rb.stopped -and ($j2Rb.stopReason -match 'Four') -and ($j2Log2.Count -eq 2) -and ($j2Log2[0].counts.Failed -eq 1) -and ($j2N8 -eq 0) -and ($j2View.status -match '^Stopped') -and
+        (($script:j2Alerts -join ';') -eq 'rule|Three;ruleStopped|Four') -and ($script:BaselineNotice.text -match 'Approved fix rule: 1 missing policy item') -and (($script:j2Calls -join ',') -eq 'One,Two,Three') -and ($j2Ho.Count -eq 4) -and ($j2Ho[3].Outcome -eq 'Skipped') -and ($j2Ho[3].Detail -match '3 customers in a row')
+    # reading the customer again: only what is STILL missing, in the queue, of an allowed type; created through the normal apply without Conditional Access, drift or assignments
+    Set-Item 'function:global:Invoke-AsoFixRuleTenant' $j2Save['Invoke-AsoFixRuleTenant']
+    function global:Get-AsoTenantProfileFromResult($Tenant) { @{ x = 1 } }
+    $script:j2PlanArgs = $null; function global:Get-AsoPackagePlan { param($Tenant, $Profile, [string[]]$Families, [hashtable]$TierOverride = @{}, [bool]$OnlyApplicable = $true, [scriptblock]$OnProgress, [bool]$CompareContent = $false) $script:j2PlanArgs = $Families
+        $r = { param($t, $n, $f, $s) [pscustomobject]@{ Type = $t; Name = $n; Family = $f; State = $s; TenantId = $Tenant.TenantId } }
+        [pscustomobject]@{ Rows = @((& $r 'IntuneSettingsCatalog' 'W1' 'Windows' 'Missing'), (& $r 'IntuneSettingsCatalog' 'W9' 'Windows' 'Missing'), (& $r 'IntuneCompliancePolicy' 'W2' 'Windows' 'Drifted'), (& $r 'ConditionalAccessPolicy' 'CA2' 'Windows' 'Missing'), (& $r 'IntuneSettingsCatalog' 'W3' 'Windows' 'InDesiredState'), (& $r 'IntuneCompliancePolicy' 'M1' 'MacOS' 'Missing')); Docs = @{ Windows = 'DOC-W'; MacOS = 'DOC-M' } } }
+    $script:j2Apply = @(); function global:Invoke-AsoCloneApply { param($Tenant, $Rows, $Snapshot, [string[]]$ExcludeGroupIds, [switch]$RestoreOriginalState, [string]$PackageCaState = 'disabled', [switch]$IncludeDrifted, [switch]$WhatIf, [scriptblock]$OnProgress, [hashtable]$StopFlag, [switch]$SkipExclusionGroups, [switch]$RestoreAssignments)
+        $script:j2Apply += [pscustomobject]@{ Rows = (@($Rows) | ForEach-Object { "$($_.Type)/$($_.Name)" }) -join ','; Doc = $Snapshot; Ca = $PackageCaState; Drift = [bool]$IncludeDrifted; WhatIf = [bool]$WhatIf; Skip = [bool]$SkipExclusionGroups; Asg = [bool]$RestoreAssignments; Orig = [bool]$RestoreOriginalState; Ex = @($ExcludeGroupIds).Count }
+        @($Rows) | ForEach-Object { [pscustomobject]@{ Type = $_.Type; Name = $_.Name; Action = 'Create'; Outcome = 'Created'; Detail = ''; Id = 'n' } } }
+    $j2T = @(Invoke-AsoFixRuleTenant -Tenant (& $j2Mk 1 'Direct') -Keys @('intunesettingscatalog|w1', 'conditionalaccesspolicy|ca2', 'intunecompliancepolicy|w2', 'intunecompliancepolicy|m1', 'intunesettingscatalog|w3') -Families @('Windows', 'MacOS', 'ConditionalAccess'))
+    $j2Ap = @($script:j2Apply | Sort-Object Doc -Descending)
+    $j2F = ($j2Ap.Count -eq 2) -and ($j2Ap[0].Rows -eq 'IntuneSettingsCatalog/W1') -and ($j2Ap[0].Doc -eq 'DOC-W') -and ($j2Ap[1].Rows -eq 'IntuneCompliancePolicy/M1') -and ($j2Ap[1].Doc -eq 'DOC-M') -and (-not @($script:j2Apply | Where-Object { $_.Ca -ne 'disabled' -or $_.Drift -or $_.WhatIf -or -not $_.Skip -or $_.Asg -or $_.Orig -or $_.Ex }).Count) -and (($script:j2PlanArgs -join ',') -eq 'Windows,MacOS') -and (@($j2T).Count -eq 2) -and (-not @($j2T | Where-Object { $_.TenantId -notmatch '0001$' -or $_.Tenant -ne 'One' }).Count)
+    $j2Api = Get-Content -Raw (Join-Path $root 'src/Server/Api.ps1'); $j2Js = Get-Content -Raw (Join-Path $root 'src/Web/app.js'); $j2Mod = Get-Content -Raw (Join-Path $root 'src/Packages/FixRule.ps1')
+    $j2G = ($j2Api -match "'POST fixrule/set'") -and ($j2Api -match "'POST fixrule/resume'") -and ($j2Api -match 'Invoke-AsoFixRuleSchedule \$now') -and ($j2Api -match '\$script:LastChangeRequest = Get-Date') -and ($j2Mod -notmatch 'Remove-|-Method\s+(Delete|Patch)') -and ($j2Js -match 'Approved fix rule \(optional\)') -and ($j2Js -match "act\('fixrule/set'") -and ($j2Js -match "act\('fixrule/resume'") -and ($j2Js -match 'never touches Conditional Access')
+} finally {
+    foreach ($f in $j2Save.Keys) { if ($j2Save[$f]) { Set-Item "function:global:$f" $j2Save[$f] } else { Remove-Item "function:$f" -ErrorAction SilentlyContinue } }
+    $script:ActiveJobs = $j2Jobs0; $script:FixRuleTick = $j2Tick; $script:LastChangeRequest = $j2Lcr; $script:BaselineNotice = $j2Bn; $script:FixQueueSummary = $null
+    Remove-Item (Join-Path (Get-AsoSubDir 'rules') '*') -Force -ErrorAction SilentlyContinue; Remove-Item (Join-Path $j2Cl '*') -Force -ErrorAction SilentlyContinue
+}
+Write-Host ("1.5.2: fixed limits={0}; selection={1}; approval={2}; schedule gates + pilot={3}; run, stop, change log, alerts={4}; re-read and apply={5}; routes + GUI={6}" -f $j2A, $j2B, $j2C, $j2D, $j2E, $j2F, $j2G)
+if (-not ($j2A -and $j2B -and $j2C -and $j2D -and $j2E -and $j2F -and $j2G)) { $fail++; Write-Host '1.5.2 check FAILED' }
+
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }
