@@ -486,6 +486,7 @@ function updateChrome() {
   var s = S.state; if (!s) { return; }
   var n = selIds().length; $('#selchip').textContent = n + ' customer' + (n === 1 ? '' : 's') + ' selected'; Array.prototype.forEach.call(document.querySelectorAll('.selbar-n'), function (x) { x.textContent = n + ' selected'; });
   $('#syncstatus').textContent = s.sync;
+  var bl = s.baselineNotice; if (bl && bl.seq !== undefined) { if (S.blSeq !== undefined && bl.seq > S.blSeq && bl.text) { toast(bl.text, true); } S.blSeq = bl.seq; }   // the scheduled baseline check found new deviations
   var bn = $('#banner'); var pu = s.policyUpdates || [];
   if (bn.getAttribute('data-k') !== pu.join(',')) {
     bn.setAttribute('data-k', pu.join(',')); bn.textContent = '';
@@ -648,6 +649,57 @@ function openGroupEditor(g) {
     })]));
     upd(); document.body.appendChild(ov); nm.focus();
   });
+}
+// ----- Baseline status: the read-only check of every customer against the ALSO baseline for its licence -----
+function baselineItems(rows, onClose) {
+  // all deviations of the given customers in one list: accept (do not report again) or report again. Nothing is changed in a tenant.
+  var ov = el('div', { class: 'modal' }); var box = el('div', { class: 'modalbox wide' }); ov.appendChild(box); document.body.appendChild(ov);
+  function load() { return api('GET', 'baseline').then(function (r) { var ids = rows.map(function (x) { return x.tenantId; }); rows = ((r && r.rows) || []).filter(function (x) { return ids.indexOf(x.tenantId) >= 0; }); draw(); }); }
+  function draw() {
+    box.textContent = ''; box.appendChild(el('h3', { text: 'Deviations from the baseline - ' + (rows.length === 1 ? rows[0].name : rows.length + ' customers') }));
+    var list = []; rows.forEach(function (c) { (c.items || []).forEach(function (i) { list.push({ id: c.tenantId + '|' + i.key, tenantId: c.tenantId, key: i.key, tenant: c.name, type: i.type, name: i.name, pack: (i.family || '') + (i.tier ? ' ' + i.tier : ''), st: i.accepted ? 'Accepted' : i.state === 'Unreadable' ? 'Could not be read' : i.state, isNew: i.new ? 'New' : '', detail: (i.note ? 'Accepted: ' + i.note + '  ' : '') + (i.detail || ''), accepted: !!i.accepted, state: i.state }); }); });
+    var tb = makeTable({ key: 'id', select: 'multi', max: 420, columns: [{ k: 'tenant', l: 'Customer' }, { k: 'st', l: 'Status', t: 'badge' }, { k: 'isNew', l: 'New', t: 'badge' }, { k: 'type', l: 'Type' }, { k: 'name', l: 'Item' }, { k: 'pack', l: 'Package' }, { k: 'detail', l: 'Details', pre: true }], empty: 'No deviations - everything of the baseline is in place.' });
+    tb.set(list); box.appendChild(el('div', { class: 'wzscroll' }, [tb.el]));
+    function setAcc(on) {
+      var sel = tb.selected().map(function (id) { return list.filter(function (x) { return x.id === id; })[0]; }).filter(function (x) { return x && x.state !== 'Unreadable' && x.accepted !== on; });
+      if (!sel.length) { toast(on ? 'Tick deviations that are not accepted yet.' : 'Tick accepted deviations.', true); return; }
+      ov.style.display = 'none';   // the question is shown on its own, then this list comes back
+      var go = on ? modal('Accept ' + sel.length + ' deviation(s)?', 'They stay listed as "Accepted" and are not reported as open or new again. You can take this back at any time. Nothing is changed in the customer tenant.', { ok: 'Accept', input: true, placeholder: 'Why (optional), for example "customer uses another product"' }) : Promise.resolve(true);
+      go.then(function (v) {
+        ov.style.display = ''; if (v === false || v === null || v === undefined) { return; } var by = {}; sel.forEach(function (x) { (by[x.tenantId] = by[x.tenantId] || []).push(x.key); });
+        Promise.all(Object.keys(by).map(function (t) { return api('POST', 'baseline/accept', { tenantId: t, keys: by[t], on: on, note: typeof v === 'string' ? v : '' }); })).then(function () { toast(sel.length + ' item(s) ' + (on ? 'accepted.' : 'will be reported again.')); load(); });
+      });
+    }
+    box.appendChild(el('div', { class: 'mactions' }, [btn('Accept ticked - do not report again', '', function () { setAcc(true); }), btn('Report ticked again', '', function () { setAcc(false); }), el('span', { class: 'spacer' }), btn('Close', 'primary', function () { ov.remove(); if (onClose) { onClose(); } })]));
+  }
+  draw();
+}
+function baselineCard() {
+  var box = card([el('h2', { text: 'Baseline status' }), el('p', { class: 'muted', text: 'Loading...' })]); var grp = '', timer = null;
+  function age(u) { if (!u) { return 'Never'; } var h = (Date.now() - new Date(u)) / 3600000; return h < 1 ? 'Less than 1 hour ago' : h < 48 ? Math.round(h) + ' hours ago' : Math.round(h / 24) + ' days ago'; }
+  function load() {
+    return api('GET', 'baseline').then(function (r) {
+      if (!r || r.ok === false) { return; }
+      var all = r.rows || [], g = groupRows().filter(function (x) { return x.id === grp; })[0], rows = g ? all.filter(function (x) { return g.members.indexOf(x.tenantId) >= 0; }) : all;
+      box.textContent = ''; box.appendChild(el('h2', { text: 'Baseline status' }));
+      box.appendChild(el('p', { class: 'muted', text: 'ALSecuro compares every customer with the ALSO baseline for its licence (policies by name, tenant-wide settings from the last assessment). It only reads - nothing is changed. ' + (r.hours > 0 ? 'It runs by itself every ' + r.hours + ' hours while ALSecuro is open and the customer is signed in.' : 'The schedule is switched off (config\\app.json, baselineCheck.hours).') }));
+      var chk = rows.filter(function (x) { return x.checkedUtc; }), open = chk.filter(function (x) { return x.missing + x.different > 0; }), nw = chk.filter(function (x) { return x.new > 0; }), bad = rows.filter(function (x) { return x.error; });
+      box.appendChild(note(!rows.length ? 'No customers yet.' : !chk.length ? 'No customer was checked yet. Press "Check now".' : (chk.length - open.length) + ' of ' + chk.length + ' checked customer(s) have the whole baseline in place, ' + open.length + ' have deviations' + (nw.length ? ', ' + nw.length + ' have NEW deviations since the last check' : '') + (bad.length ? ', ' + bad.length + ' could not be read' : '') + (rows.length - chk.length ? ', ' + (rows.length - chk.length) + ' not checked yet' : '') + '.', nw.length || bad.length ? 'warn' : open.length ? '' : chk.length ? 'ok' : ''));
+      var tb = makeTable({ key: 'tenantId', select: 'multi', search: rows.length > 12, max: 360, columns: [{ k: 'name', l: 'Customer' }, { k: 'st', l: 'Status', t: 'badge' }, { k: 'missing', l: 'Missing', num: true }, { k: 'different', l: 'Different', num: true }, { k: 'new', l: 'New', num: true }, { k: 'accepted', l: 'Accepted', num: true }, { k: 'inPlace', l: 'In place', num: true }, { k: 'when', l: 'Checked' }, { k: 'error', l: 'Note', pre: true }], empty: 'No customers.' });
+      tb.set(rows.map(function (x) { x.st = x.error ? 'Could not be read' : !x.checkedUtc ? 'Not checked' : x.new > 0 ? 'New deviations' : x.missing + x.different > 0 ? 'Deviations' : 'In place'; x.when = age(x.checkedUtc); return x; }).sort(function (a, b) { return (b.new || 0) - (a.new || 0) || ((b.missing || 0) + (b.different || 0)) - ((a.missing || 0) + (a.different || 0)) || a.name.localeCompare(b.name); }));
+      function picked() { var s = tb.selected(); return s.length ? rows.filter(function (x) { return s.indexOf(x.tenantId) >= 0; }) : rows; }
+      var gsel = el('select', { class: 'custfilter' }, [el('option', { value: '', text: 'All customers' })].concat(groupRows().map(function (x) { var o = el('option', { value: x.id, text: x.name + ' (' + x.members.length + ')' }); if (x.id === grp) { o.selected = true; } return o; }))); gsel.onchange = function () { grp = gsel.value; load(); };
+      box.appendChild(el('div', { class: 'toolbar' }, [gsel,
+        btn(r.running ? 'Check is running...' : 'Check now', 'primary', function () { var p = picked(); act('baseline/check', { tenantIds: p.map(function (x) { return x.tenantId; }) }).then(function (x) { if (x && x.ok !== false) { toast('Baseline check started for ' + p.length + ' customer(s). Nothing is changed.'); watch(); } }); }, { disabled: !!r.running || !rows.length }),
+        btn('Show deviations', '', function () { var p = picked().filter(function (x) { return (x.items || []).length; }); if (!p.length) { toast('No deviations for these customers.'); return; } baselineItems(p, load); }),
+        btn('Deploy what is missing', '', function () { var p = picked().filter(function (x) { return x.missing > 0; }); if (!p.length) { toast('Nothing is missing for these customers.'); return; } openDeployWizard({ mode: 'auto', fixedMode: true, tenantIds: p.map(function (x) { return x.tenantId; }), title: 'Automatic deployment - by licence' }); })]));
+      box.appendChild(tb.el);
+      box.appendChild(el('p', { class: 'muted', text: 'Buttons use the ticked customers, or all listed ones when none is ticked. "Deploy what is missing" opens the normal deployment with preview, readiness check and pilot customer.' }));
+      if (r.running) { watch(); }
+    });
+  }
+  function watch() { clearTimeout(timer); timer = setTimeout(function () { if (!box.isConnected) { return; } load(); }, 4000); }
+  load(); box.reload = load; return box;
 }
 function openCustomerPicker() {
   var rows = customerRows(); var ov = el('div', { class: 'modal' }); var box = el('div', { class: 'modalbox wide' }); ov.appendChild(box);
@@ -1675,6 +1727,7 @@ var pageBuilders = {
       big('Automatic - by licence', 'All ALSO policies for Entra, Intune, Defender, Purview, Azure and tenant-wide settings. ALSecuro scans each customer\u2019s tenant and licences and recommends what can be deployed and what cannot. You tick what to include; a preview comes before anything changes.', subTool('packages', 'auto')),
       big('Manually', 'You pick the ALSO packages yourself, and their tier (Business Premium, E5 and so on) - for example only Windows, only Conditional Access or only Defender for Office 365. A preview comes before anything changes.', subTool('packages', 'manual')),
       big('Import your own JSON files', 'Your own policy JSON files for Intune, Defender and Entra (Conditional Access): choose a folder, compare it with the customers and deploy what is missing.', subTool('packages', 'import'))]));
+    m.appendChild(baselineCard());
     var lr = lastRunNote('deploy', 'Last deployment', function (ids, v) { openDeployWizard({ mode: v.mode === 'manual' ? 'manual' : 'auto', fixedMode: true, tenantIds: ids, title: v.mode === 'manual' ? 'Manual deployment' : 'Automatic deployment - by licence' }); }); if (lr) { m.appendChild(lr); }
     m.appendChild(el('p', { class: 'muted', text: 'Policies come from the ALSO GitHub repositories (see the status line at the bottom for the last sync).' }));
 

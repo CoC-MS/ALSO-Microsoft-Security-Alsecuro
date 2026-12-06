@@ -20,6 +20,7 @@ function Initialize-AsoApp {
     try { Sync-AsoAppConfig } catch { }
     $script:SessionCheckTick = (Get-Date).AddMinutes(-9999); $script:KeepAliveTick = (Get-Date).AddMinutes(-9999); $script:KeepAliveStart = Get-Date; $script:GdapSyncTick = Get-Date; try { $gl = @(Get-AsoCustomers | Where-Object { $_.Via -and $_.GdapCheckedUtc } | ForEach-Object { [datetime]::Parse([string]$_.GdapCheckedUtc, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal).ToLocalTime() } | Sort-Object -Descending | Select-Object -First 1); if ($gl.Count -and $gl[0] -lt $script:GdapSyncTick) { $script:GdapSyncTick = $gl[0] } } catch { }   # the daily GDAP refresh counts from the LAST refresh (also across restarts), not from this start
     $script:AlertsTick = (Get-Date).AddMinutes(-9999); $script:AssessTick = (Get-Date).AddMinutes(-9999)
+    $script:BaselineTick = Get-Date; $script:BaselineNotice = @{ seq = 0; text = '' }   # the first scheduled baseline check comes 15 minutes after the start, never during it
     $script:SyncTick = (Get-Date).AddMinutes(-9999)
     if ((Get-AsoConfig).autoSync.checkOnStart -ne $false) { [void](Start-AsoSyncJob $false) }
 }
@@ -153,6 +154,57 @@ function Invoke-AsoTick {
 # ---------- scheduler: keeps data fresh without the operator asking ----------
 $script:TokCleanTick = [datetime]::MinValue; $script:AutoAssessed = @{}; $script:NewCustTick = [datetime]::MinValue; $script:NewAlerts = New-Object System.Collections.Generic.List[object]; $script:AlertSeq = 0; $script:AlertsText = ''
 # background polls skip customers that refused the partner sign-in a moment ago (MFA / Conditional Access of that customer): no retry storm every 90 s
+# ---- baseline check (read-only): compare customers with the ALSO baseline for their licence; scheduled and on demand ----
+function Get-AsoBaselineHours { $h = 24; try { $b = (Get-AsoConfig).baselineCheck; if ($b -and $null -ne $b.hours) { $h = [double]$b.hours } } catch { }; $h }
+function Start-AsoBaselineJob {
+    param($Tenants, [switch]$Quiet)
+    Add-AsoWebJob -Name 'Baseline check' -Quiet:$Quiet -Arguments @{ Tenants = @($Tenants) } -Script {
+        $n = 0; $all = @($AsoArgs.Tenants)
+        foreach ($t in $all) {
+            $n++; Send-AsoMessage ("PROGRESS|{0}|Baseline check {1} of {2}: {3}" -f [int](100 * ($n - 1) / [math]::Max(1, $all.Count)), $n, $all.Count, $t.DisplayName)
+            if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId } else { Stop-AsoDemo }
+            try { $d = Save-AsoBaselineCheck -Tenant $t -Items @(Get-AsoBaselineItems -Tenant $t); [pscustomobject]@{ Tenant = $t.DisplayName; TenantId = $t.TenantId; New = [int]$d.counts.new; Open = ([int]$d.counts.missing + [int]$d.counts.different); Error = '' } }
+            catch { $e = Get-AsoErrText $_; [void](Save-AsoBaselineCheck -Tenant $t -ErrorText $e); [pscustomobject]@{ Tenant = $t.DisplayName; TenantId = $t.TenantId; New = 0; Open = 0; Error = $e } }   # one customer failing never stops the others
+        }
+        Stop-AsoDemo
+    } -OnDone { param($s)
+        $rows = @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['TenantId'] }); $new = @($rows | Where-Object { $_.New -gt 0 }); $bad = @($rows | Where-Object { $_.Error })
+        foreach ($b in $bad) { Write-AsoLog "Baseline check: $($b.Tenant) could not be read - $($b.Error)" 'WARN' }
+        if ($new.Count) { $script:BaselineNotice = @{ seq = [int]$script:BaselineNotice.seq + 1; text = "$($new.Count) customer(s) have new deviations from the baseline: $((@($new | Select-Object -First 5 | ForEach-Object { $_.Tenant }) -join ', '))$(if ($new.Count -gt 5) { " and $($new.Count - 5) more" }). See Remediation / Deployment > Baseline status." } }
+        "Baseline check: $($rows.Count) customer(s) checked, $(@($rows | Where-Object { $_.Open -gt 0 }).Count) with deviations, $($new.Count) with new ones$(if ($bad.Count) { ", $($bad.Count) could not be read" }). Nothing was changed."
+    }
+}
+function Api-Baseline {
+    $rows = foreach ($c in @(Get-AsoCustomers)) {
+        $d = Get-AsoBaselineCheck $c; $cn = if ($d) { $d.counts } else { $null }
+        [pscustomobject]@{ tenantId = [string]$c.TenantId; name = [string]$c.DisplayName; checkedUtc = $(if ($d) { ConvertTo-AsoIsoUtc $d.checkedUtc } else { '' }); error = $(if ($d) { [string]$d.error } else { '' })
+            inPlace = $(if ($cn) { [int]$cn.inPlace } else { $null }); missing = $(if ($cn) { [int]$cn.missing } else { $null }); different = $(if ($cn) { [int]$cn.different } else { $null }); unreadable = $(if ($cn) { [int]$cn.unreadable } else { $null }); accepted = $(if ($cn) { [int]$cn.accepted } else { $null }); new = $(if ($cn) { [int]$cn.new } else { $null })
+            items = $(if ($d) { @($d.items) } else { @() }) }
+    }
+    @{ ok = $true; rows = @($rows); hours = (Get-AsoBaselineHours); running = (Test-AsoJobRunning 'Baseline check') }
+}
+function Api-BaselineCheck($Body) {
+    $t = @(Get-AsoTenantsFromBody $Body); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
+    if (Test-AsoJobRunning 'Baseline check') { return New-AsoErr 'A baseline check is already running.' }
+    $need = Test-AsoNeedSignIn $t; if ($need.Count) { return New-AsoErr "Sign in first: $($need -join ', ')" }
+    $ns = New-AsoNeedScopes $t @('PolicyRead'); if ($ns) { return $ns }
+    [void](Start-AsoBaselineJob $t); @{ ok = $true }
+}
+function Api-BaselineAccept($Body) {
+    $c = Get-AsoCustomer ([string]$Body.tenantId); if (-not $c) { return New-AsoErr 'Unknown customer.' }
+    $n = Set-AsoBaselineAccepted -Tenant $c -Keys @(@($Body.keys) | ForEach-Object { [string]$_ }) -On ([bool]$Body.on) -Note ([string]$Body.note)
+    if ($n) { Write-AsoLog "Baseline check: $n deviation(s) $(if ([bool]$Body.on) { 'accepted' } else { 'reported again' }) for $($c.DisplayName)." }
+    @{ ok = $true; changed = $n; message = "$n item(s) $(if ([bool]$Body.on) { 'accepted - not reported again' } else { 'will be reported again' })." }
+}
+function Invoke-AsoBaselineSchedule($Now) {
+    # every N hours (config baselineCheck.hours, 0 = off), only while nothing else runs, oldest check first, at most 10 customers per round
+    $h = Get-AsoBaselineHours; if ($h -le 0 -or ($Now - $script:BaselineTick).TotalMinutes -lt 15) { return }
+    if (@($script:ActiveJobs | Where-Object { $_.Name -like 'Assessment*' -or -not ($_.Info -and $_.Info.quiet) }).Count -or (Test-AsoJobRunning 'Baseline check')) { return }
+    $script:BaselineTick = $Now
+    $due = @(Get-AsoLiveTenants | ForEach-Object { $d = Get-AsoBaselineCheck $_; $at = [datetime]::MinValue; try { if ($d -and $d.triedUtc) { $at = ([datetime]$d.triedUtc).ToUniversalTime() } } catch { }; [pscustomobject]@{ T = $_; At = $at } } | Where-Object { ($Now.ToUniversalTime() - $_.At).TotalHours -ge $h } | Sort-Object At | Select-Object -First 10 | ForEach-Object { $_.T })
+    $due = @($due | Where-Object { -not (New-AsoNeedScopes @($_) @('PolicyRead')) })   # never asks for a sign-in or an approval by itself
+    if ($due.Count) { Write-AsoLog "Baseline check (scheduled, read-only): $($due.Count) customer(s)"; [void](Start-AsoBaselineJob $due -Quiet) }
+}
 function Get-AsoLiveTenants { @(Get-AsoCustomers | Where-Object { $_.Source -ne 'Demo' -and (Get-AsoSessionState $_) -eq 'signed-in' -and -not (Test-AsoTenantBlocked $_) }) }
 function Test-AsoJobRunning([string]$Name) { @($script:ActiveJobs | Where-Object { $_.Name -eq $Name }).Count -gt 0 }
 
@@ -225,6 +277,7 @@ function Invoke-AsoScheduler {
             [void](Api-Assess @{ tenantIds = @($cand | ForEach-Object { $_.TenantId }); ids = @(Get-AsoAssessmentCatalog | ForEach-Object { $_.Id }); skipSignedOut = $true; limitToGranted = $true })
         }
     }
+    try { Invoke-AsoBaselineSchedule $now } catch { Write-AsoLog "Baseline check schedule: $($_.Exception.Message)" 'WARN' }
     # 3) Assessments: refresh tenants whose last assessment is older than N hours (default 6), one tenant batch at a time, never while you are working.
     $ah = if ($r.assessmentHours) { [double]$r.assessmentHours } else { 6 }
     # Scales to hundreds of customers: background (quiet) jobs such as the alert poll do not block it, the oldest customers go first, at most 30 per round in 3 parallel batches of 10.
@@ -786,6 +839,9 @@ function Invoke-AsoApi {
             if (-not (Test-Path -LiteralPath $full -PathType Container)) { return New-AsoErr 'Folder not found.' }
             $out = @(Get-ChildItem -LiteralPath $full -Directory -ErrorAction SilentlyContinue | Where-Object { -not $_.Name.StartsWith('.') } | Sort-Object Name | Select-Object -First 400 | ForEach-Object { [pscustomobject]@{ name = $_.Name; path = $_.FullName } })
             $par = [IO.Path]::GetDirectoryName($full); return @{ ok = $true; path = $full; parent = [string]$par; dirs = $out } }
+        'GET baseline' { return (Api-Baseline) }
+        'POST baseline/check' { return (Api-BaselineCheck $Body) }
+        'POST baseline/accept' { return (Api-BaselineAccept $Body) }
         'GET backups/status' {
             # newest backup file per customer (file dates only - no backup is opened): who has no recent backup
             $now = Get-Date; $rows = foreach ($c in @(Get-AsoCustomers)) {
@@ -873,7 +929,7 @@ function Get-AsoApiState {
         assessments = @(Get-AsoAssessmentCatalog | ForEach-Object { [pscustomobject]@{ id = $_.Id; title = $_.Title } })
         busy = (@($script:ActiveJobs | Where-Object { -not ($_.Info -and $_.Info.quiet) }).Count -gt 0)
         version = (Get-AsoLocalVersion)
-        policyUpdates = @($script:PolicyUpdates); alertSeq = $script:AlertSeq; newAlerts = @($script:NewAlerts.ToArray() | Select-Object -Last 5); alertsText = $script:AlertsText
+        baselineNotice = $script:BaselineNotice; policyUpdates = @($script:PolicyUpdates); alertSeq = $script:AlertSeq; newAlerts = @($script:NewAlerts.ToArray() | Select-Object -Last 5); alertsText = $script:AlertsText
     }
 }
 

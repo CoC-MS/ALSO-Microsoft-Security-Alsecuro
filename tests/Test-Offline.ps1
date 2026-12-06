@@ -2809,4 +2809,67 @@ $g3Five = ([regex]::Matches($g3Js, 'groupBar\(function').Count -eq 2) -and ($g3J
 Write-Host ("1.3.0: own groups saved / renamed / validated={0}; automatic groups by licence and route={1}; removed customer leaves, group delete keeps customers={2}; backup status per customer={3}; GUI wiring={4}" -f $g3One, $g3Two, $g3Three, $g3Four, $g3Five)
 if (-not ($g3One -and $g3Two -and $g3Three -and $g3Four -and $g3Five)) { $fail++; Write-Host '1.3.0 check FAILED' }
 
+# ---- 1.3.1: baseline check (read-only) - items from the package plan and the tenant-wide settings, new since the last check, accepted deviations, unreadable customers, schedule ----
+$b1Save = @{}; foreach ($f in 'Write-AsoLog', 'Get-AsoCustomers', 'Get-AsoCustomer', 'Get-AsoLiveTenants', 'New-AsoNeedScopes', 'Add-AsoWebJob', 'Get-AsoBaselineItems', 'Get-AsoToken', 'Test-AsoNeedSignIn', 'Get-AsoConfig', 'Send-AsoMessage', 'Stop-AsoDemo') { $b1Save[$f] = (Get-Item "function:$f" -ErrorAction SilentlyContinue).ScriptBlock }
+$global:b1T = [pscustomobject]@{ TenantId = 'd0000000-0000-4000-8000-000000000001'; DisplayName = 'B1 one'; Source = 'Direct' }; $global:b1U = [pscustomobject]@{ TenantId = 'd0000000-0000-4000-8000-000000000002'; DisplayName = 'B1 two'; Source = 'Direct' }
+$global:b1Log = New-Object System.Collections.Generic.List[string]; $global:b1Jobs = New-Object System.Collections.Generic.List[object]; $global:b1Tok = New-Object System.Collections.Generic.List[string]
+function global:Write-AsoLog { param([string]$Message, [string]$Level = 'INFO') [void]$global:b1Log.Add("[$Level] $Message") }
+function global:Get-AsoCustomers { @($global:b1T, $global:b1U) }
+function global:Get-AsoCustomer { param($id) @(@($global:b1T, $global:b1U) | Where-Object { [string]$_.TenantId -eq [string]$id })[0] }
+function global:Send-AsoMessage { param($m) }
+function global:Stop-AsoDemo { }
+$b1Tick = $script:BaselineTick; $b1Not = $script:BaselineNotice; $b1Act = $script:ActiveJobs
+try {
+    foreach ($t in $global:b1T, $global:b1U) { Remove-Item -LiteralPath (Get-AsoBaselineCheckFile $t) -ErrorAction SilentlyContinue }
+    # a) items: plan rows + setting rows; what is not part of the baseline for this customer is left out
+    $b1Plan = @([pscustomobject]@{ Type = 'ConditionalAccessPolicy'; Name = 'CA001'; State = 'InDesiredState'; Family = 'ca'; Tier = 'BP'; Detail = '' }, [pscustomobject]@{ Type = 'ConditionalAccessPolicy'; Name = 'CA002'; State = 'Missing'; Family = 'ca'; Tier = 'BP'; Detail = 'not found' }, [pscustomobject]@{ Type = 'windows'; Name = 'Windows'; State = 'Skipped'; Family = 'windows'; Tier = ''; Detail = 'no licence' }, [pscustomobject]@{ Type = 'DeviceConfig'; Name = 'Win-1'; State = 'Unreadable'; Family = 'windows'; Tier = 'BP'; Detail = '403' })
+    $b1Set = @([pscustomobject]@{ Key = 'guestInvite'; Setting = 'Guest invitations'; Status = 'Drift'; Current = 'Everyone'; Expected = 'Admins' }, [pscustomobject]@{ Key = 'smtpAuth'; Setting = 'SMTP AUTH'; Status = 'OK'; Current = 'Off' }, [pscustomobject]@{ Key = ''; Setting = 'x'; Status = 'Drift' })
+    $b1I = [object[]](ConvertTo-AsoBaselineItems -PlanRows $b1Plan -SettingRows $b1Set)
+    $b1A = ($b1I.Count -eq 5) -and ((@($b1I | ForEach-Object { $_.state }) -join ',') -eq 'InPlace,Missing,Unreadable,Different,InPlace') -and ($b1I[1].key -eq 'conditionalaccesspolicy|ca002') -and ($b1I[3].key -eq 'setting|guestinvite') -and ($b1I[3].detail -match 'Now: Everyone - recommended: Admins')
+    # b) first check: nothing is "new"; second check with one more deviation: that one is new; accepted ones are not open and not new
+    $b1D1 = Save-AsoBaselineCheck -Tenant $global:b1T -Items $b1I
+    $b1I2 = $b1I + [pscustomobject]@{ key = 'conditionalaccesspolicy|ca003'; type = 'ConditionalAccessPolicy'; name = 'CA003'; family = 'ca'; tier = 'BP'; state = 'Missing'; detail = '' }
+    $b1D2 = Save-AsoBaselineCheck -Tenant $global:b1T -Items $b1I2
+    $b1Acc = Set-AsoBaselineAccepted -Tenant $global:b1T -Keys @('setting|guestinvite', 'not-in-the-result', 'deviceconfig|win-1') -On $true -Note 'customer decision'
+    $b1D3 = Get-AsoBaselineCheck $global:b1T; $b1D4 = Save-AsoBaselineCheck -Tenant $global:b1T -Items $b1I2
+    $b1Back = Set-AsoBaselineAccepted -Tenant $global:b1T -Keys @('setting|guestinvite') -On $false; $b1D5 = Get-AsoBaselineCheck $global:b1T
+    $b1B = ($b1D1.counts.new -eq 0) -and ($b1D1.counts.missing -eq 1) -and ($b1D1.counts.different -eq 1) -and ($b1D1.counts.unreadable -eq 1) -and ($b1D1.counts.inPlace -eq 2) -and ($b1D2.counts.new -eq 1) -and (@($b1D2.items | Where-Object { $_.new }).Count -eq 1) -and (@($b1D2.items | Where-Object { $_.new })[0].name -eq 'CA003') -and
+        ($b1Acc -eq 1) -and ($b1D3.counts.accepted -eq 1) -and ($b1D3.counts.different -eq 0) -and ($b1D4.counts.accepted -eq 1) -and ($b1D4.counts.new -eq 0) -and ($b1D4.counts.missing -eq 2) -and (@($b1D4.items | Where-Object { $_.accepted })[0].note -eq 'customer decision') -and ($b1Back -eq 1) -and ($b1D5.counts.accepted -eq 0) -and ($b1D5.counts.different -eq 1)
+    # c) a customer that cannot be read keeps its last result and carries the error - it is never shown as in place
+    $b1E = Save-AsoBaselineCheck -Tenant $global:b1T -ErrorText 'NotSignedIn: sign in again'; $b1E2 = Save-AsoBaselineCheck -Tenant $global:b1U -ErrorText 'no repository'
+    $b1Api = Api-Baseline; $b1R1 = @($b1Api.rows | Where-Object { $_.name -eq 'B1 one' })[0]; $b1R2 = @($b1Api.rows | Where-Object { $_.name -eq 'B1 two' })[0]
+    $b1C = ($b1E.error -match 'NotSignedIn') -and (@($b1E.items).Count -eq 4) -and ([string]$b1E.checkedUtc -eq [string]$b1D4.checkedUtc) -and ($b1R1.checkedUtc -match '^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$') -and ($b1R1.error -match 'NotSignedIn') -and ($b1R1.missing -eq 2) -and ($b1R2.checkedUtc -eq '') -and ($null -eq $b1R2.inPlace) -and ($b1R2.error -eq 'no repository') -and ($b1Api.hours -eq 24)
+    # d) the job: reads with the read sign-in only (a token for changes is never asked), one customer failing does not stop the next, the notice counts customers with new deviations
+    function global:Add-AsoWebJob { param([string]$Name, [scriptblock]$Script, [hashtable]$Arguments = @{}, [scriptblock]$OnDone, [switch]$Quiet, [switch]$Immediate) [void]$global:b1Jobs.Add(@{ Name = $Name; Args = $Arguments; Script = $Script; OnDone = $OnDone; Quiet = [bool]$Quiet }); 1 }
+    function global:Get-AsoToken { param($Tenant, [string]$Resource = 'graph') [void]$global:b1Tok.Add($Resource); 'demo-token' }
+    function global:Get-AsoBaselineItems { param($Tenant, [scriptblock]$OnProgress) [void](Get-AsoToken -Tenant $Tenant -Resource graph); if ($Tenant.DisplayName -eq 'B1 two') { throw 'boom' }; $global:b1Items }
+    function global:Test-AsoNeedSignIn { param($t) @() }
+    function global:New-AsoNeedScopes { param($Tenants, [string[]]$Sections) $null }
+    $global:b1Items = $b1I2 + [pscustomobject]@{ key = 'conditionalaccesspolicy|ca004'; type = 'ConditionalAccessPolicy'; name = 'CA004'; family = 'ca'; tier = 'BP'; state = 'Missing'; detail = '' }
+    $script:BaselineNotice = @{ seq = 3; text = '' }; $script:ActiveJobs = @()
+    $b1Go = Api-BaselineCheck ([pscustomobject]@{ tenantIds = @($global:b1T.TenantId, $global:b1U.TenantId) }); $b1J = $global:b1Jobs[0]; $AsoArgs = $b1J.Args; $b1Out = @(& $b1J.Script); $b1Sum = & $b1J.OnDone ([pscustomobject]@{ Output = $b1Out }) $null
+    $b1Dd = ($b1Go.ok -eq $true) -and ($b1J.Name -eq 'Baseline check') -and ($b1Out.Count -eq 2) -and ($b1Out[0].New -eq 1) -and ($b1Out[1].Error -match 'boom') -and (@($global:b1Tok | Where-Object { $_ -match 'write' }).Count -eq 0) -and ($script:BaselineNotice.seq -eq 4) -and ($script:BaselineNotice.text -match '^1 customer\(s\) have new deviations from the baseline: B1 one') -and
+        ($b1Sum -match '2 customer\(s\) checked, 1 with deviations, 1 with new ones, 1 could not be read\. Nothing was changed\.') -and ((Get-AsoBaselineCheck $global:b1U).error -match 'boom')
+    # e) schedule: not within 15 minutes of the last round, not while another job runs, 0 = off, only customers whose last try is older than the interval, never one that would need a sign-in or approval
+    function global:Get-AsoLiveTenants { @($global:b1T, $global:b1U) }
+    $global:b1Jobs.Clear(); $b1Now = Get-Date
+    $script:BaselineTick = $b1Now.AddMinutes(-5); Invoke-AsoBaselineSchedule $b1Now; $b1S1 = $global:b1Jobs.Count
+    $script:BaselineTick = $b1Now.AddMinutes(-20); Invoke-AsoBaselineSchedule $b1Now; $b1S2 = $global:b1Jobs.Count   # both were tried just now: nothing is due
+    foreach ($t in $global:b1T, $global:b1U) { $f = Get-AsoBaselineCheckFile $t; $d = Read-AsoJson $f; $d.triedUtc = (Get-Date).ToUniversalTime().AddHours(-30).ToString('yyyy-MM-ddTHH:mm:ssZ'); Save-AsoJson -Object $d -Path $f -Depth 6 }
+    $script:BaselineTick = $b1Now.AddMinutes(-20); $script:ActiveJobs = @([pscustomobject]@{ Name = 'Apply configuration'; Info = @{ quiet = $false } }); Invoke-AsoBaselineSchedule $b1Now; $b1S3 = $global:b1Jobs.Count
+    $script:ActiveJobs = @(); function global:New-AsoNeedScopes { param($Tenants, [string[]]$Sections) if (@($Tenants)[0].DisplayName -eq 'B1 two') { @{ needsScopes = $true } } }
+    $script:BaselineTick = $b1Now.AddMinutes(-20); Invoke-AsoBaselineSchedule $b1Now; $b1S4 = $global:b1Jobs.Count; $b1SJ = $global:b1Jobs[0]
+    $b1Cfg = $b1Save['Get-AsoConfig']; function global:Get-AsoConfig { [pscustomobject]@{ baselineCheck = [pscustomobject]@{ hours = 0 }; refresh = [pscustomobject]@{} } }
+    $global:b1Jobs.Clear(); $script:BaselineTick = $b1Now.AddMinutes(-20); Invoke-AsoBaselineSchedule $b1Now; $b1S5 = $global:b1Jobs.Count
+    $b1Ee = ($b1S1 -eq 0) -and ($b1S2 -eq 0) -and ($b1S3 -eq 0) -and ($b1S4 -eq 1) -and $b1SJ.Quiet -and (@($b1SJ.Args.Tenants).Count -eq 1) -and ($b1SJ.Args.Tenants[0].DisplayName -eq 'B1 one') -and ($b1S5 -eq 0)
+} finally {
+    foreach ($t in $global:b1T, $global:b1U) { Remove-Item -LiteralPath (Get-AsoBaselineCheckFile $t) -ErrorAction SilentlyContinue }
+    $script:BaselineTick = $b1Tick; $script:BaselineNotice = $b1Not; $script:ActiveJobs = $b1Act
+    foreach ($f in $b1Save.Keys) { if ($b1Save[$f]) { Set-Item "function:global:$f" $b1Save[$f] } else { Remove-Item "function:global:$f" -ErrorAction SilentlyContinue } }
+}
+$b1Js = Get-Content -Raw (Join-Path $root 'src/Web/app.js'); $b1Src = Get-Content -Raw (Join-Path $root 'src/Packages/BaselineCheck.ps1')
+$b1F = ($b1Js -match 'function baselineCard\(\)') -and ($b1Js -match "m\.appendChild\(baselineCard\(\)\)") -and ($b1Js -match "'baseline/accept'") -and ($b1Js -match 'Deploy what is missing') -and ($b1Src -notmatch 'graphwrite|-Write\b|Invoke-AsoGraph[^\r\n]*(POST|PATCH|DELETE|PUT)') -and ([double](Get-AsoConfig).baselineCheck.hours -eq 24)
+Write-Host ("1.3.1: baseline items={0}; new since last check + accepted={1}; unreadable keeps last result={2}; job reads only, notice={3}; schedule rules={4}; GUI + read-only source={5}" -f $b1A, $b1B, $b1C, $b1Dd, $b1Ee, $b1F)
+if (-not ($b1A -and $b1B -and $b1C -and $b1Dd -and $b1Ee -and $b1F)) { $fail++; Write-Host '1.3.1 check FAILED' }
+
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }
