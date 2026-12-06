@@ -1197,6 +1197,7 @@ function Connect-AsoIpps {
     $state.Sessions["Ipps|$tid"] = @{ RefreshToken = $tok.refresh_token; ClientId = [string]$tok.client_id; Account = $acct; HomeTenantId = $tid }
     $state.Tokens["Ipps|$tid|ipps"] = @{ AccessToken = $tok.access_token; Expires = (Get-Date).AddSeconds([int]$tok.expires_in - 120) }
     $state.Remove("IppsSilentWhy|$tid"); Save-AsoTokenCache
+    $pr = Get-AsoPartnerRefused; foreach ($k in @($pr.Keys | Where-Object { "$_" -like 'Ipps|*' -and "$_" -ne "Ipps|$tid" })) { $pr.Remove($k) }   # a new partner sign-in gets a fresh try for every customer
     Write-AsoLog "Exchange / Purview (Security & Compliance) sign-in for tenant $TenantId"
     $true
 }
@@ -1275,11 +1276,18 @@ function Connect-AsoMdeRead {
         [pscustomobject]@{ Ok = $false; Why = "Not approved ($w). An administrator of the customer can approve it later - ALSecuro asks again when Defender for Endpoint is first read." }
     }
 }
+# A customer that was added with its own sign-in AND sits under the partner tenant: the partner sign-in stays first (one sign-in covers them all).
+# Only when Microsoft refuses the partner sign-in for such a customer, its own sign-in is used from then on (until ALSecuro is closed, or the partner signs in again).
+# Pure GDAP customers never take this path: they are reached through the partner sign-in only.
+function Test-AsoOwnSignInTenant($Tenant) { [bool]($Tenant -and $Tenant.Via -and [string]$Tenant.Source -notin 'GDAP', 'Demo') }
+function Get-AsoPartnerRefused { $s = Get-AsoAuthState; if (-not $s.ContainsKey('PartnerRefused') -or $null -eq $s.PartnerRefused) { $s.PartnerRefused = [hashtable]::Synchronized(@{}) }; $s.PartnerRefused }
+function Set-AsoPartnerRefused($Tenant, [ValidateSet('Ipps', 'Arm')][string]$Kind) { if (Test-AsoOwnSignInTenant $Tenant) { (Get-AsoPartnerRefused)["$Kind|$(([string]$Tenant.TenantId).ToLowerInvariant())"] = $true } }
+function Test-AsoOwnRoute($Tenant, [ValidateSet('Ipps', 'Arm')][string]$Kind) { (Test-AsoOwnSignInTenant $Tenant) -and [bool](Get-AsoPartnerRefused)["$Kind|$(([string]$Tenant.TenantId).ToLowerInvariant())"] }
 function Get-AsoIppsSessionKey($Tenant) {
     # the customer's own Purview sign-in, or (GDAP) the partner's Purview sign-in: Microsoft's Exchange / Security & Compliance client honours GDAP, so ONE partner sign-in reaches every customer
     $s = (Get-AsoAuthState).Sessions; $tid = ([string]$Tenant.TenantId).ToLowerInvariant()
     if ($s.ContainsKey("Ipps|$tid")) { return "Ipps|$tid" }
-    if ($Tenant.Via) { $k = "Ipps|$(([string]$Tenant.Via).ToLowerInvariant())"; if ($s.ContainsKey($k)) { return $k } }
+    if ($Tenant.Via -and -not (Test-AsoOwnRoute $Tenant 'Ipps')) { $k = "Ipps|$(([string]$Tenant.Via).ToLowerInvariant())"; if ($s.ContainsKey($k)) { return $k } }
     $null
 }
 function Get-AsoIppsToken($Tenant, [ValidateSet('ipps', 'exo')][string]$Resource = 'ipps') {
@@ -1300,7 +1308,8 @@ function Get-AsoIppsToken($Tenant, [ValidateSet('ipps', 'exo')][string]$Resource
         $partner = ($key -ne "Ipps|$tid")
         # an expired / revoked sign-in is forgotten; a refusal by ONE GDAP customer (missing GDAP role, MFA demand) never drops the partner sign-in
         if ($d -match 'invalid_grant.*AADSTS(50173|700082|700084)|AADSTS(50173|700082|700084)' -or (-not $partner -and $d -match 'invalid_grant|interaction_required|AADSTS(65001)')) { $state.Sessions.Remove($key); Write-AsoLog "Exchange / Purview sign-in for '$($Tenant.DisplayName)' expired: $(Get-AsoAadstsShort $d)" 'WARN'; Save-AsoTokenCache }
-        if ($partner) { $script:AsoIppsLastError = "The partner Purview sign-in cannot reach '$($Tenant.DisplayName)': $(if ($d.Length -gt 220) { $d.Substring(0, 220) } else { $d })" }
+        if ($partner) { $script:AsoIppsLastError = "The partner Purview sign-in cannot reach '$($Tenant.DisplayName)': $(if ($d.Length -gt 220) { $d.Substring(0, 220) } else { $d })"
+            if ($d -notmatch 'AADSTS(50173|700082|700084)') { Set-AsoPartnerRefused $Tenant 'Ipps' } }   # a refusal for THIS customer (not an ended partner sign-in): its own sign-in is offered next
         return $null
     }
     if ($r.refresh_token -and $r.refresh_token -ne $sess.RefreshToken) { $sess.RefreshToken = $r.refresh_token; Save-AsoTokenCache }
@@ -1326,7 +1335,7 @@ function Test-AsoSignedIn {
     $tid = ([string]$Tenant.TenantId).ToLowerInvariant()
     if ($s.Sessions.ContainsKey("$Client|$tid")) { return $true }
     if ($Client -eq 'GraphWrite' -and (Test-AsoPartnerWriteRoute $Tenant) -and (Get-AsoPartnerWriteSession ([string]$Tenant.Via))) { return $true }   # GDAP: the partner's one sign-in for changes
-    if ($Client -in 'Arm', 'ArmWrite' -and $Tenant.Via -and $s.Sessions.ContainsKey("$Client|$(([string]$Tenant.Via).ToLowerInvariant())")) { return $true }   # GDAP: one partner Azure sign-in reaches every customer (CSP / AOBO)
+    if ($Client -in 'Arm', 'ArmWrite' -and $Tenant.Via -and -not (Test-AsoOwnRoute $Tenant 'Arm') -and $s.Sessions.ContainsKey("$Client|$(([string]$Tenant.Via).ToLowerInvariant())")) { return $true }   # GDAP: one partner Azure sign-in reaches every customer (CSP / AOBO)
     if ($Client -eq 'Arm' -and (Get-AsoArmFallbackSession $Tenant)) { return $true }
     $false
 }
@@ -1352,7 +1361,7 @@ function Get-AsoToken {
     if ($sess -and $sess.DeadToken -and $sess.DeadToken -eq $sess.RefreshToken -and $Tenant.Via -and [string]$Tenant.Source -ne 'Direct' -and $client -in 'Graph', 'Arm' -and $state.Sessions["$client|$(([string]$Tenant.Via).ToLowerInvariant())"]) {
         $state.Sessions.Remove($sessKey); $state.NeedsReauth.Remove($sessKey); $sess = $null; Save-AsoTokenCache
     }
-    if (-not $sess -and $Tenant.Via -and $client -in 'Graph', 'Arm', 'ArmWrite') { $k2 = "$client|$(([string]$Tenant.Via).ToLowerInvariant())"; if ($state.Sessions[$k2]) { $sessKey = $k2; $sess = $state.Sessions[$k2] } }
+    if (-not $sess -and $Tenant.Via -and $client -in 'Graph', 'Arm', 'ArmWrite' -and -not ($client -in 'Arm', 'ArmWrite' -and (Test-AsoOwnRoute $Tenant 'Arm'))) { $k2 = "$client|$(([string]$Tenant.Via).ToLowerInvariant())"; if ($state.Sessions[$k2]) { $sessKey = $k2; $sess = $state.Sessions[$k2] } }
     # changes in a GDAP customer: the partner's ONE write sign-in (ALSecuro write app), when the customer has no write sign-in of its own
     $pw = $false
     if (-not $sess -and $client -eq 'GraphWrite' -and (Test-AsoPartnerWriteRoute $Tenant)) { $ps = Get-AsoPartnerWriteSession ([string]$Tenant.Via); if ($ps) { $sess = $ps; $sessKey = "GraphWritePartner|$(([string]$Tenant.Via).ToLowerInvariant())"; $pw = $true; $ps.LastUsed = (Get-Date) } }
@@ -1387,7 +1396,7 @@ function Get-AsoToken {
             if ($Resource -in 'mde', 'mdewrite') {
                 # Defender for Endpoint is optional: a refusal never marks the Microsoft 365 sign-in as expired or the customer as 'needs consent'
                 $why = if ($detail -match 'AADSTS500011|AADSTS650057') { 'Defender for Endpoint is not set up in this tenant (no Defender for Endpoint / Defender for Business licence, or it was never opened in security.microsoft.com).' }
-                elseif ($detail -match 'AADSTS65001|consent_required|AADSTS90094') { if ([string]$Tenant.Source -eq 'GDAP') { Get-AsoMdeGdapText } else { "Defender for Endpoint has not been approved for ALSecuro in this customer yet. Use Re-authenticate on the Customers page (it is approved on the same Microsoft screen as the sign-in), or press 'Approve Defender for Endpoint access' - then go Back and press Next again." } }
+                elseif ($detail -match 'AADSTS65001|consent_required|AADSTS90094') { if ([string]$Tenant.Source -eq 'GDAP' -and (Test-AsoGdapAppReady)) { Get-AsoMdeGdapText } elseif ([string]$Tenant.Source -eq 'GDAP') { "Defender for Endpoint has not been approved for ALSecuro in this customer yet. Press 'Approve Defender for Endpoint access': an administrator account of the customer itself approves it on Microsoft's consent screen - then go Back and press Next again." } else { "Defender for Endpoint has not been approved for ALSecuro in this customer yet. Use Re-authenticate on the Customers page (it is approved on the same Microsoft screen as the sign-in), or press 'Approve Defender for Endpoint access' - then go Back and press Next again." } }
                 elseif ($detail -match 'invalid_grant|interaction_required|AADSTS(50076|50079|50173|700082)') { 'the sign-in has to be renewed (Re-authenticate).' }
                 else { "Microsoft refused the Defender for Endpoint sign-in ($(if ($detail.Length -gt 160) { $detail.Substring(0, 160) } else { $detail }))." }
                 throw "MdeNotAvailable: $why"
@@ -1418,7 +1427,7 @@ function Get-AsoToken {
                     throw "NeedsReauth: the partner sign-in has expired ($pWhy). Use Partner sign-in to renew it - this covers every GDAP customer."
                 }
             }
-            if ($viaPartner -and $client -in 'Arm', 'ArmWrite' -and $detail -notmatch 'AADSTS(50173|700082|700084)') { throw "AzureSignInRefused: Microsoft refused the partner sign-in into the tenant of '$($Tenant.DisplayName)' ($(if ($detail.Length -gt 200) { $detail.Substring(0, 200) } else { $detail }))" }   # one customer refusing Azure never marks the partner sign-in
+            if ($viaPartner -and $client -in 'Arm', 'ArmWrite' -and $detail -notmatch 'AADSTS(50173|700082|700084)') { Set-AsoPartnerRefused $Tenant 'Arm'; throw "AzureSignInRefused: Microsoft refused the partner sign-in into the tenant of '$($Tenant.DisplayName)' ($(if ($detail.Length -gt 200) { $detail.Substring(0, 200) } else { $detail }))" }   # one customer refusing Azure never marks the partner sign-in
             if ($viaPartner -and $detail -match 'consent_required|AADSTS(65001|650052|90094|500011|70011)') {
                 $state.NeedsConsent[$tid] = $(if ($detail.Length -gt 200) { $detail.Substring(0, 200) } else { $detail })
                 Write-AsoLog "Customer '$($Tenant.DisplayName)' has not approved the ALSecuro app yet" 'WARN'
@@ -1676,6 +1685,8 @@ function Grant-AsoMdeConsent {
     $done = 'Go back to ALSecuro - it continues by itself.'
     # the consent goes to the client that will read / change: for a GDAP customer the ALSecuro apps when they are in use, otherwise the Microsoft client
     $mdeRead = if ($Tenant.Via -and [string]$Tenant.Source -eq 'GDAP' -and (Test-AsoGdapAppReady)) { Get-AsoGdapAppId } else { Get-AsoClientId 'Graph' }
+    # GDAP customer without the ALSecuro apps: an administrator of the CUSTOMER approves, so the partner account is not pre-filled
+    if ([string]$Tenant.Source -eq 'GDAP' -and -not (Test-AsoGdapAppReady)) { $who = '' }
     try {
         if ($Mode -in 'Read', 'Both') {
             $tok = Invoke-AsoBrowserSignIn -ClientId $mdeRead -Scopes @($script:AsoMdeConsentScope) -Authority $tid -LoginHint $who -Prompt 'consent' -HoldTab -UseTab:$InTab -StepTitle $(if ($Mode -eq 'Both') { 'Step 1 of 2 done' } else { 'Defender for Endpoint approved for reading' }) -StepText $(if ($Mode -eq 'Both') { 'Defender for Endpoint approved for reading. Continue with step 2 (making changes) in this tab.' } else { $done })

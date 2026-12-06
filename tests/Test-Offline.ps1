@@ -1292,7 +1292,7 @@ $v5eOk = $global:v5Si.Count -eq 2 -and @($global:v5Si | Where-Object { $_.P -ne 
 $v5st.Tokens.Remove("Graph|$v5tid|graph")
 # the GUI button appears for both Defender for Endpoint permission messages (the JS pattern is checked against the server texts)
 $v5rx = [regex]::Match($v4Ui, 'var MDE_CONSENT_RX = /([^\n]+)/;').Groups[1].Value
-$v5m1 = [regex]::Match((Get-Content (Join-Path $root 'src/Core/Auth.ps1') -Raw), 'AADSTS65001\|consent_required\|AADSTS90094''\) \{ (?:if \(\[string\]\$Tenant\.Source -eq ''GDAP''\) \{ Get-AsoMdeGdapText \} else \{ )?"([^"]+)"').Groups[1].Value; $v5m2 = [regex]::Match((Get-Content (Join-Path $root 'src/Integrations/Defender.ps1') -Raw), 'access denied by Defender for Endpoint \(403\)[^"]+').Value
+$v5m1 = [regex]::Match((Get-Content (Join-Path $root 'src/Core/Auth.ps1') -Raw), 'AADSTS65001\|consent_required\|AADSTS90094''\) \{ (?:if \(\[string\]\$Tenant\.Source -eq ''GDAP'' -and \(Test-AsoGdapAppReady\)\) \{ Get-AsoMdeGdapText \} elseif \(\[string\]\$Tenant\.Source -eq ''GDAP''\) \{ )?"([^"]+)"').Groups[1].Value; $v5m2 = [regex]::Match((Get-Content (Join-Path $root 'src/Integrations/Defender.ps1') -Raw), 'access denied by Defender for Endpoint \(403\)[^"]+').Value
 $v5fOk = $v5rx -and $v5m1 -match $v5rx -and $v5m2 -match $v5rx -and $v5m1 -match 'Approve Defender for Endpoint access' -and $v4Ui -match "api\('POST', 'mde/consent'" -and (Get-Content $apiF -Raw) -match "'POST mde/consent' \{ return Api-MdeConsent"
 Write-Host ("Sections 1.1.14: Exchange Online / Defender for Office 365 split (app protection stays in Intune)={0}; GUI tabs={1}; Exchange sign-in hint={2}; Exchange sign-in asked before reading, once={3}; Defender for Endpoint consent (2 steps, consent screen, Ti.ReadWrite, tokens dropped)={4}; button shown for the permission texts={5}" -f $v5aOk, $v5bOk, $v5cOk, $v5dOk, $v5eOk, $v5fOk)
 if (-not ($v5aOk -and $v5bOk -and $v5cOk -and $v5dOk -and $v5eOk -and $v5fOk)) { Write-Host '  sections 1.1.14 check FAILED' -ForegroundColor Red; $fail++ }
@@ -1979,15 +1979,19 @@ if (-not $w1Ok2) { Write-Host '  1.1.36 delete icons check FAILED' -ForegroundCo
 # ---- 1.1.37: one consent screen at onboarding (Defender for Endpoint on the Microsoft 365 screen); no stale / duplicate / GDAP approval tabs ----
 $x1Auth = Get-Content -Raw (Join-Path $PSScriptRoot '..\src\Core\Auth.ps1'); $x1Api = Get-Content -Raw (Join-Path $PSScriptRoot '..\src\Server\Api.ps1')
 $x1Src = ($x1Auth -match '\$authScope = \(@\(\$scope\) \+ @\(\$ConsentScopes') -and ($x1Auth -match '&scope=\$\(\[uri\]::EscapeDataString\(\$authScope\)\)') -and ($x1Auth -match 'code_verifier = \$verifier; scope = \$scope \}') -and ($x1Auth -match '-Scopes \$scopes -ConsentScopes @\(\$script:AsoMdeConsentScope\)') -and ($x1Auth -match "AADSTS\(650057\|500011\|65002\|650052\|70011\)") -and ($x1Api -match "SignInWait\.step\] -match 'Defender for Endpoint'|SignInWait\.step -match 'Defender for Endpoint'") -and ($x1Api -match 'removed meanwhile')
-$x1Save = @{}; foreach ($f in 'Get-AsoToken', 'Get-AsoTenantsFromBody', 'Add-AsoWebJob') { $x1Save[$f] = (Get-Item "function:$f" -ErrorAction SilentlyContinue).ScriptBlock }
+$x1Save = @{}; foreach ($f in 'Get-AsoToken', 'Get-AsoTenantsFromBody', 'Add-AsoWebJob', 'Test-AsoGdapAppReady') { $x1Save[$f] = (Get-Item "function:$f" -ErrorAction SilentlyContinue).ScriptBlock }
 function global:Get-AsoToken { param($Tenant, $Resource) throw 'MdeNotAvailable: Defender for Endpoint has not been approved for ALSecuro in this customer yet.' }
 $x1G = [pscustomobject]@{ TenantId = 'g1'; DisplayName = 'Gdap One'; Source = 'GDAP'; Via = 'p1' }; $x1D = [pscustomobject]@{ TenantId = 'd1'; DisplayName = 'Direct One'; Source = 'Direct' }
+# with the ALSecuro apps for GDAP in use a GDAP customer never gets a consent tab (approved through Partner Center); without them it is asked like any other customer (1.6.1)
+function global:Test-AsoGdapAppReady { $false }; $script:MdeAsked = @{}; $x1N0 = New-AsoNeedMdeConsent @($x1G, $x1D); $x1N0Ok = $x1N0 -and @($x1N0.tenantIds) -contains 'g1' -and @($x1N0.tenantIds) -contains 'd1'
+function global:Test-AsoGdapAppReady { $true }
 $script:MdeAsked = @{}
 $x1N = New-AsoNeedMdeConsent @($x1G, $x1D)
-$x1NOk = $x1N -and $x1N.needsMdeConsent -and @($x1N.tenantIds) -contains 'd1' -and @($x1N.tenantIds) -notcontains 'g1'
+$x1NOk = $x1N0Ok -and $x1N -and $x1N.needsMdeConsent -and @($x1N.tenantIds) -contains 'd1' -and @($x1N.tenantIds) -notcontains 'g1'
 function global:Get-AsoTenantsFromBody { param($Body) @($x1G) }; $global:x1Jobs = 0; function global:Add-AsoWebJob { $global:x1Jobs++; 1 }
 $x1C = Api-MdeConsent @{ tenantIds = @('g1'); mode = 'read' }
 $x1COk = $x1C.ok -eq $false -and [string]$x1C.error -match 'GDAP' -and $global:x1Jobs -eq 0
+function global:Test-AsoGdapAppReady { $false }; $x1C2 = Api-MdeConsent @{ tenantIds = @('g1'); mode = 'read' }; $x1COk = $x1COk -and $x1C2.ok -eq $true -and $global:x1Jobs -eq 1 -and [string]$x1C2.message -match 'administrator account of the customer itself'
 foreach ($f in $x1Save.Keys) { if ($x1Save[$f]) { Set-Item "function:global:$f" $x1Save[$f] } else { Remove-Item "function:global:$f" -ErrorAction SilentlyContinue } }
 $script:MdeAsked = @{}
 Write-Host ("1.1.37: Defender for Endpoint on the first consent screen, retry without it, stale approval stopped={0}; GDAP never gets a consent tab={1}; GDAP approval explains Partner Center={2}" -f $x1Src, $x1NOk, $x1COk)
@@ -3508,5 +3512,42 @@ try {
 } finally { foreach ($f in $k6Save.Keys) { if ($k6Save[$f]) { Set-Item "function:global:$f" $k6Save[$f] } else { Remove-Item "function:global:$f" -ErrorAction SilentlyContinue } } }
 Write-Host ("1.6.0: readiness names the Exchange / Purview sign-in per route, demo untouched={0}; not-ready customers keep their reason, Defender note={1}; expiring app secrets from the stored assessment={2}" -f $k6A, $k6B, $k6C)
 if (-not ($k6A -and $k6B -and $k6C)) { $fail++; Write-Host '1.6.0 check FAILED'; Write-Host ($k6R | ConvertTo-Json -Compress -Depth 3); Write-Host "$($k6F.text)" }
+
+# ---- 1.6.1: a customer with its own sign-in under a partner keeps the partner route first and falls back to its own sign-in only after a refusal; Defender approval for GDAP customers without the ALSecuro apps ----
+$k7St = Get-AsoAuthState; $k7Keep = @{}; foreach ($k in @($k7St.Sessions.Keys | Where-Object { "$_" -like 'Ipps|7b7b*' -or "$_" -like 'Arm|7b7b*' })) { $k7Keep[$k] = $k7St.Sessions[$k] }
+$k7Via = '7b7b7b7b-1111-4111-8111-7777777777ff'
+$k7H = [pscustomobject]@{ TenantId = '7b7b7b7b-1111-4111-8111-777777777701'; DisplayName = 'Hybrid Co'; Source = 'Direct'; Via = $k7Via }
+$k7G = [pscustomobject]@{ TenantId = '7b7b7b7b-1111-4111-8111-777777777702'; DisplayName = 'Pure Gdap Co'; Source = 'GDAP'; Via = $k7Via }
+$k7D = [pscustomobject]@{ TenantId = '7b7b7b7b-1111-4111-8111-777777777703'; DisplayName = 'Plain Co'; Source = 'Direct'; Via = '' }
+try {
+    (Get-AsoPartnerRefused).Clear(); $k7St.Sessions["Ipps|$k7Via"] = @{ RefreshToken = 'x'; Account = 'p@partner'; HomeTenantId = $k7Via }; $k7St.Sessions["Arm|$k7Via"] = @{ RefreshToken = 'x'; Account = 'p@partner'; HomeTenantId = $k7Via }
+    # before any refusal: everyone under the partner uses the partner sign-in
+    $k7A = (Get-AsoIppsSessionKey $k7H) -eq "Ipps|$k7Via" -and (Get-AsoIppsSessionKey $k7G) -eq "Ipps|$k7Via" -and $null -eq (Get-AsoIppsSessionKey $k7D) -and
+        (Test-AsoOwnSignInTenant $k7H) -and -not (Test-AsoOwnSignInTenant $k7G) -and -not (Test-AsoOwnSignInTenant $k7D) -and -not (Test-AsoOwnRoute $k7H 'Ipps')
+    # a refusal is recorded only for a customer that has its own sign-in; a pure GDAP customer never leaves the partner route
+    Set-AsoPartnerRefused $k7H 'Ipps'; Set-AsoPartnerRefused $k7G 'Ipps'; Set-AsoPartnerRefused $k7D 'Ipps'
+    $k7B = (Test-AsoOwnRoute $k7H 'Ipps') -and -not (Test-AsoOwnRoute $k7G 'Ipps') -and -not (Test-AsoOwnRoute $k7D 'Ipps') -and $null -eq (Get-AsoIppsSessionKey $k7H) -and (Get-AsoIppsSessionKey $k7G) -eq "Ipps|$k7Via" -and
+        -not (Test-AsoOwnRoute $k7H 'Arm') -and (Get-AsoPartnerRefused).Count -eq 1
+    # its own sign-in wins as soon as it exists
+    $k7St.Sessions["Ipps|$($k7H.TenantId)"] = @{ RefreshToken = 'y'; Account = 'a@hybrid'; HomeTenantId = $k7H.TenantId }
+    $k7C = (Get-AsoIppsSessionKey $k7H) -eq "Ipps|$($k7H.TenantId)"
+    # Azure: the same rule for the partner Azure sign-in
+    $script:k7Handler = $script:AsoHttpHandler
+    Set-AsoPartnerRefused $k7H 'Arm'
+    $k7Au = Get-Content (Join-Path $root 'src/Core/Auth.ps1') -Raw; $k7Api = Get-Content (Join-Path $root 'src/Server/Api.ps1') -Raw
+    $k7E = (Test-AsoOwnRoute $k7H 'Arm') -and -not (Test-AsoOwnRoute $k7G 'Arm') -and
+        $k7Au.Contains("-and -not (`$client -in 'Arm', 'ArmWrite' -and (Test-AsoOwnRoute `$Tenant 'Arm'))") -and $k7Au.Contains("{ Set-AsoPartnerRefused `$Tenant 'Arm'; throw `"AzureSignInRefused:") -and
+        $k7Au.Contains("if (`$d -notmatch 'AADSTS(50173|700082|700084)') { Set-AsoPartnerRefused `$Tenant 'Ipps' }") -and
+        @([regex]::Matches($k7Api, [regex]::Escape("-not `$_.Via -or (Test-AsoOwnRoute `$_ 'Arm')"))).Count -eq 2 -and $k7Api.Contains("-not `$_.Via -or (Test-AsoOwnRoute `$_ 'Ipps')") -and
+        $k7Api.Contains("if (`$_.Via -and -not (Test-AsoOwnRoute `$_ 'Ipps')) { 'via|'")
+    # Defender for Endpoint: GDAP customers are left out of the consent screen only when the ALSecuro apps for GDAP are in use
+    $k7F = $k7Api.Contains("`$gd = @(`$t | Where-Object { `$_.Source -eq 'GDAP' -and `$mdeApps })") -and $k7Api.Contains("if (`$x.Source -eq 'Demo' -or (`$x.Source -eq 'GDAP' -and `$mdeApps)) { return `$false }") -and
+        $k7Au.Contains("if ([string]`$Tenant.Source -eq 'GDAP' -and (Test-AsoGdapAppReady)) { Get-AsoMdeGdapText } elseif ([string]`$Tenant.Source -eq 'GDAP')") -and
+        $k7Au.Contains("if ([string]`$Tenant.Source -eq 'GDAP' -and -not (Test-AsoGdapAppReady)) { `$who = '' }") -and $k7Api.Contains('administrator account of the customer itself')
+} finally {
+    (Get-AsoPartnerRefused).Clear(); foreach ($k in @($k7St.Sessions.Keys | Where-Object { "$_" -like 'Ipps|7b7b*' -or "$_" -like 'Arm|7b7b*' })) { $k7St.Sessions.Remove($k) }; foreach ($k in $k7Keep.Keys) { $k7St.Sessions[$k] = $k7Keep[$k] }
+}
+Write-Host ("1.6.1: partner route first for everyone under a partner={0}; refusal recorded only for a customer with its own sign-in, pure GDAP stays={1}; own sign-in wins={2}; Azure rule and sign-in routes={3}; Defender approval for GDAP without the apps={4}" -f $k7A, $k7B, $k7C, $k7E, $k7F)
+if (-not ($k7A -and $k7B -and $k7C -and $k7E -and $k7F)) { $fail++; Write-Host '1.6.1 check FAILED' }
 
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

@@ -1188,8 +1188,8 @@ function Invoke-AsoApi {
         'POST signout' { if (-not (Test-AsoConfirmed $Body 'DELETE')) { return New-AsoNeedConfirm -Typed 'DELETE' 'Sign out of every customer and delete the remembered sign-ins on this PC? You will need to sign in again.' }; Disconnect-AsoAll; return @{ ok = $true; message = 'Signed out of all customers.' } }
         'POST partner/azure' { $na = New-AsoNeedApps; if ($na) { return $na }; return (Start-AsoPartnerAzure -Write:([bool]$Body.write)) }
         'POST azuresignin' { $na = New-AsoNeedApps; if ($na) { return $na }
-            $sel = @(Get-AsoTenantsFromBody $Body); if (@($sel | Where-Object { $_.Via }).Count) { [void](Start-AsoPartnerAzure) }   # GDAP customers: one partner sign-in reaches all of them
-            foreach ($c in @($sel | Where-Object { -not $_.Via })) { [void](Add-AsoWebJob -Name "Azure sign-in $($c.DisplayName)" -Arguments @{ T = $c.TenantId } -Script { $tt = Get-AsoCustomer $AsoArgs.T; try { Connect-AsoAzure -TenantId $AsoArgs.T -LoginHint ([string]$tt.SignedInAs) | Out-Null } catch { $o = Get-AsoAzureOutcome -Text $_.Exception.Message; [void](Set-AsoCustomer -TenantId $AsoArgs.T -AzureStatus $o.Status -AzureMessage $o.Message); Send-AsoMessage $o.Message; return }; $r = Invoke-AsoAzurePrecheck -Tenant $tt -Force; Send-AsoMessage $r.Message } -OnDone { param($s) 'Azure sign-in finished - see the Azure status of the customer.' }) }; return @{ ok = $true } }
+            $sel = @(Get-AsoTenantsFromBody $Body); if (@($sel | Where-Object { $_.Via -and -not (Test-AsoOwnRoute $_ 'Arm') }).Count) { [void](Start-AsoPartnerAzure) }   # GDAP customers: one partner sign-in reaches all of them
+            foreach ($c in @($sel | Where-Object { -not $_.Via -or (Test-AsoOwnRoute $_ 'Arm') })) { [void](Add-AsoWebJob -Name "Azure sign-in $($c.DisplayName)" -Arguments @{ T = $c.TenantId } -Script { $tt = Get-AsoCustomer $AsoArgs.T; try { Connect-AsoAzure -TenantId $AsoArgs.T -LoginHint ([string]$tt.SignedInAs) | Out-Null } catch { $o = Get-AsoAzureOutcome -Text $_.Exception.Message; [void](Set-AsoCustomer -TenantId $AsoArgs.T -AzureStatus $o.Status -AzureMessage $o.Message); Send-AsoMessage $o.Message; return }; $r = Invoke-AsoAzurePrecheck -Tenant $tt -Force; Send-AsoMessage $r.Message } -OnDone { param($s) 'Azure sign-in finished - see the Azure status of the customer.' }) }; return @{ ok = $true } }
         'POST writesignin' { $na = New-AsoNeedApps; if ($na) { return $na };
             $t = @(Get-AsoTenantsFromBody $Body | Where-Object { $_.Source -ne 'Demo' }); if (-not $t.Count) { return @{ ok = $true; message = 'Demo customers need no write sign-in.' } }
             # GDAP customers: no sign-in window for a relationship that has ended, or (with the ALSecuro apps for GDAP) before the write app is approved in the customer
@@ -1291,7 +1291,7 @@ function Invoke-AsoApi {
         'POST apps/ids' { try { Set-AsoAppIds -AssessmentAppId ([string]$Body.assessmentAppId).Trim() -EnforceAppId ([string]$Body.enforceAppId).Trim(); return @{ ok = $true; message = 'ALSecuro apps saved.' } } catch { return New-AsoErr $_.Exception.Message } }
         'POST apps/reset' { if (-not $Body.confirmed) { return New-AsoNeedConfirm 'Go back to the generic Microsoft Graph Command Line Tools sign-in? Customer sign-ins are cleared.' }; Reset-AsoApps; return @{ ok = $true; message = 'Using the generic sign-in again.' } }
         'GET apps/consent' { $out = foreach ($id in @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' })) { $c = Get-AsoCustomer $id; [pscustomobject]@{ tenant = $(if ($c) { $c.DisplayName } else { $id }); links = @(Get-AsoConsentLinks $id) } }; return @{ ok = $true; rows = @($out); registered = (Get-AsoAppStatus).Registered } }
-        'POST azurewritesignin' { $na = New-AsoNeedApps; if ($na) { return $na }; $sel = @(Get-AsoTenantsFromBody $Body); if (@($sel | Where-Object { $_.Via }).Count) { [void](Start-AsoPartnerAzure -Write) }; foreach ($c in @($sel | Where-Object { -not $_.Via })) { [void](Add-AsoWebJob -Name "Azure changes sign-in $($c.DisplayName)" -Arguments @{ T = $c.TenantId; U = [string]$c.SignedInAs } -Script { Connect-AsoAzureWrite -TenantId $AsoArgs.T -LoginHint $AsoArgs.U | Out-Null } -OnDone { param($s) 'Azure changes sign-in complete.' }) }; return @{ ok = $true } }
+        'POST azurewritesignin' { $na = New-AsoNeedApps; if ($na) { return $na }; $sel = @(Get-AsoTenantsFromBody $Body); if (@($sel | Where-Object { $_.Via -and -not (Test-AsoOwnRoute $_ 'Arm') }).Count) { [void](Start-AsoPartnerAzure -Write) }; foreach ($c in @($sel | Where-Object { -not $_.Via -or (Test-AsoOwnRoute $_ 'Arm') })) { [void](Add-AsoWebJob -Name "Azure changes sign-in $($c.DisplayName)" -Arguments @{ T = $c.TenantId; U = [string]$c.SignedInAs } -Script { Connect-AsoAzureWrite -TenantId $AsoArgs.T -LoginHint $AsoArgs.U | Out-Null } -OnDone { param($s) 'Azure changes sign-in complete.' }) }; return @{ ok = $true } }
         'POST consent' { $na = New-AsoNeedApps; if ($na) { return $na }; $t = @(Get-AsoTenantsFromBody $Body | Where-Object { $_.Source -ne 'Demo' }); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
             foreach ($c in $t) { [void](Add-AsoWebJob -Name "Grant access $($c.DisplayName)" -Arguments @{ T = $c } -Script { Grant-AsoConsent -Tenant $AsoArgs.T -Kind Graph } -OnDone { param($s) 'Access granted.' }) }; return @{ ok = $true; message = 'A browser window opens: sign in with your partner account and approve the app for the customer.' } }
         'GET vulns' { return Api-Vulns }
@@ -1324,11 +1324,12 @@ function Invoke-AsoApi {
         'POST purview/signin' {
             $sel = @(Get-AsoPurviewTenants $Body | Where-Object { $_.Source -ne 'Demo' })
             # GDAP customers: ONE Purview sign-in with the partner account (in the partner tenant) reaches all of them
-            foreach ($v in @($sel | Where-Object { $_.Via } | ForEach-Object { ([string]$_.Via).ToLowerInvariant() } | Select-Object -Unique)) {
+            foreach ($v in @($sel | Where-Object { $_.Via -and -not (Test-AsoOwnRoute $_ 'Ipps') } | ForEach-Object { ([string]$_.Via).ToLowerInvariant() } | Select-Object -Unique)) {
                 $script:IppsTried["via|$v"] = $true; $pa = (Get-AsoAuthState).Sessions["Graph|$v"]
                 [void](Add-AsoWebJob -Name 'Purview sign-in (partner, all GDAP customers)' -Arguments @{ T = $v; U = $(if ($pa) { [string]$pa.Account } else { '' }) } -Script { [void](Connect-AsoIpps -TenantId $AsoArgs.T -LoginHint $AsoArgs.U) } -OnDone ([scriptblock]::Create("param(`$s) if (`$s.Failed) { 'The partner Purview sign-in did not work. GDAP customers are reached only through it - press Partner sign-in and try again.' } else { Invoke-AsoAfterSignIn @(Get-AsoCustomers | Where-Object { ([string]`$_.Via).ToLowerInvariant() -eq '$v' } | ForEach-Object { `$_.TenantId }); 'Signed in to Exchange / Purview for your GDAP customers.' }")))
             }
-            foreach ($c in @($sel | Where-Object { -not $_.Via })) { $script:IppsTried[[string]$c.TenantId] = $true; [void](Add-AsoWebJob -Name "Purview sign-in $($c.DisplayName)" -Arguments @{ T = $c.TenantId; U = [string]$c.SignedInAs } -Script { [void](Connect-AsoIpps -TenantId $AsoArgs.T -LoginHint $AsoArgs.U) } -OnDone ([scriptblock]::Create("param(`$s) if (`$s.Failed) { 'The ALSecuro Purview sign-in did not work - the Microsoft sign-in is used instead.' } else { Invoke-AsoAfterSignIn @('$($c.TenantId)'); 'Signed in to Exchange / Purview.' }"))) }
+            # also: a customer added with its own sign-in whose partner route Microsoft refused - it signs in with an admin of the customer
+            foreach ($c in @($sel | Where-Object { -not $_.Via -or (Test-AsoOwnRoute $_ 'Ipps') })) { $script:IppsTried[[string]$c.TenantId] = $true; [void](Add-AsoWebJob -Name "Purview sign-in $($c.DisplayName)" -Arguments @{ T = $c.TenantId; U = [string]$c.SignedInAs } -Script { [void](Connect-AsoIpps -TenantId $AsoArgs.T -LoginHint $AsoArgs.U) } -OnDone ([scriptblock]::Create("param(`$s) if (`$s.Failed) { 'The ALSecuro Purview sign-in did not work - the Microsoft sign-in is used instead.' } else { Invoke-AsoAfterSignIn @('$($c.TenantId)'); 'Signed in to Exchange / Purview.' }"))) }
             return @{ ok = $true } }
         'POST purview/warm' { return @{ ok = $true } }   # nothing to pre-start: Purview runs over Microsoft's admin API (the module worker only starts when that is not possible)   # only pre-starts when no sign-in window would appear by surprise
         'POST purview/list' { return Api-PurviewList $Body }
@@ -2643,7 +2644,9 @@ function Api-MdeConsent($Body) {
     # Microsoft's consent screen for Defender for Endpoint custom indicators, one customer after the other (each opens its own browser tab); never approves anything by itself
     $t = @(Get-AsoTenantsFromBody $Body | Where-Object { $_.Source -ne 'Demo' }); if (-not $t.Count) { return New-AsoErr 'Select customers first (demo customers need no approval).' }
     # GDAP customers: a partner account cannot approve an app on the customer's consent screen - Defender for Endpoint comes with the ALSecuro app approval (Partner Center)
-    $gd = @($t | Where-Object { $_.Source -eq 'GDAP' }); $t = @($t | Where-Object { $_.Source -ne 'GDAP' })
+    # ... but only when the ALSecuro apps for GDAP are in use. Without them there is no such approval, so an administrator of the customer approves on Microsoft's consent screen, as for any other customer.
+    $mdeApps = $false; try { $mdeApps = [bool](Test-AsoGdapAppReady) } catch { }
+    $gd = @($t | Where-Object { $_.Source -eq 'GDAP' -and $mdeApps }); $gdOwn = @($t | Where-Object { $_.Source -eq 'GDAP' -and -not $mdeApps }); $t = @($t | Where-Object { $_.Source -ne 'GDAP' -or -not $mdeApps })
     if (-not $t.Count) { return New-AsoErr (Get-AsoMdeGdapText) }
     # ONE job, customers one after the other: two consent tabs at the same time would confuse which customer is being approved
     $mode = switch ([string]$Body.mode) { 'read' { 'Read' } 'write' { 'Write' } default { 'Both' } }
@@ -2654,15 +2657,15 @@ function Api-MdeConsent($Body) {
                 Send-AsoMessage "Waiting for the Defender for Endpoint approval ($($AsoArgs.Mode.ToLower())) of $($c.DisplayName) in the browser"; try { [void](Grant-AsoMdeConsent -Tenant $c -Mode $AsoArgs.Mode) } catch { $failed += "$($c.DisplayName): $($_.Exception.Message)"; Write-AsoLog "Defender for Endpoint approval for $($c.DisplayName) not completed: $($_.Exception.Message)" 'WARN' } }
             if ($failed.Count) { throw ('Not approved - ' + ($failed -join ' | ')) }
         } -OnDone { param($s) if ($s.Failed) { 'Defender for Endpoint was not approved for every customer - nothing else was changed. See the activity log.' } else { 'Defender for Endpoint approved - go Back and press Next again to read it.' } })
-    @{ ok = $true; message = $(if ($gd.Count) { "$(Get-AsoMdeGdapText) " } else { '' }) + "A Microsoft consent tab opens for $(($t | ForEach-Object { $_.DisplayName }) -join ', ') - an administrator of the customer approves Defender for Endpoint $(switch ($mode) { 'Read' { 'for reading' } 'Write' { 'for changes' } default { 'there (two short steps per customer)' } })." }
+    @{ ok = $true; message = $(if ($gd.Count) { "$(Get-AsoMdeGdapText) " } else { '' }) + $(if ($gdOwn.Count) { 'GDAP customers: sign in on the consent screen with an administrator account of the customer itself - Microsoft may refuse your partner account there. ' } else { '' }) + "A Microsoft consent tab opens for $(($t | ForEach-Object { $_.DisplayName }) -join ', ') - an administrator of the customer approves Defender for Endpoint $(switch ($mode) { 'Read' { 'for reading' } 'Write' { 'for changes' } default { 'there (two short steps per customer)' } })." }
 }
 $script:MdeAsked = @{}
 function New-AsoNeedMdeConsent($Tenants, [switch]$Write) {
     # Defender for Endpoint custom indicators need Microsoft's consent for ALSecuro's read app (asked when they are first read) and for its change app
     # (asked right before indicators are created or deleted). Only a refusal that says 'not approved' asks; once per customer and step per 10 minutes.
-    $res = if ($Write) { 'mdewrite' } else { 'mde' }
+    $res = if ($Write) { 'mdewrite' } else { 'mde' }; $mdeApps = $false; try { $mdeApps = [bool](Test-AsoGdapAppReady) } catch { }
     $n = @($Tenants | Where-Object {
-            $x = $_; if ($x.Source -in 'Demo', 'GDAP') { return $false }   # GDAP: approved with the ALSecuro app (Partner Center) - the read reports it instead
+            $x = $_; if ($x.Source -eq 'Demo' -or ($x.Source -eq 'GDAP' -and $mdeApps)) { return $false }   # GDAP with the ALSecuro apps: approved with the app (Partner Center) - the read reports it instead
             $k = "$($x.TenantId)|$res"; if ($script:MdeAsked[$k] -and ((Get-Date) - $script:MdeAsked[$k]).TotalMinutes -lt 10) { return $false }
             try { [void](Get-AsoToken -Tenant $x -Resource $res); $false } catch { [string]$_.Exception.Message -match 'not been approved' } })
     if (-not $n.Count) { return $null }
@@ -3535,7 +3538,7 @@ function New-AsoNeedExoSignIn($Tenants) {
 }
 function New-AsoNeedPurviewSignIn($Tenants) {
     # ALSecuro's own Purview sign-in first (once per customer per app run); when it was tried and did not work, the module's sign-in is used instead.
-    $n = @($Tenants | Where-Object { $_.Source -ne 'Demo' -and -not (Test-AsoPurviewWorkerAlive ([string]$_.TenantId)) -and -not (Get-AsoIppsSessionKey $_) -and -not $script:IppsTried[$(if ($_.Via) { 'via|' + ([string]$_.Via).ToLowerInvariant() } else { [string]$_.TenantId })] })
+    $n = @($Tenants | Where-Object { $_.Source -ne 'Demo' -and -not (Test-AsoPurviewWorkerAlive ([string]$_.TenantId)) -and -not (Get-AsoIppsSessionKey $_) -and -not $script:IppsTried[$(if ($_.Via -and -not (Test-AsoOwnRoute $_ 'Ipps')) { 'via|' + ([string]$_.Via).ToLowerInvariant() } else { [string]$_.TenantId })] })
     if (-not $n.Count) { return $null }
     @{ ok = $false; needsPurviewSignIn = $true; tenantIds = @($n | ForEach-Object { $_.TenantId }); error = "Sign in to Purview for: $(($n | ForEach-Object { $_.DisplayName }) -join ', ')" }
 }
@@ -3569,7 +3572,7 @@ function Send-AsoPurviewJob($Cmd, [switch]$ForceModule) {
         # GDAP: the PowerShell module path is only the FALLBACK of a job whose admin API calls got no answer, and then only with the token of the customer's own tenant (never an interactive sign-in, which could land in the PARTNER tenant)
         $base = Join-Path (Get-AsoPurviewDir) ((([IO.Path]::GetFileNameWithoutExtension([string]$Cmd.Log)) -replace '-\d{15,}$', '') + '.txt'); $Cmd.Log = New-AsoPurviewJobLog $base
         $why = if ($script:AsoIppsLastError) { [string]$script:AsoIppsLastError } else { 'there is no partner Exchange / Purview sign-in.' }
-        [IO.File]::WriteAllText($Cmd.Log, "ERROR: Purview cannot be reached for this GDAP customer through the partner sign-in: $why`r`nCheck that the GDAP relationship includes Compliance Administrator (and Exchange Administrator for the audit log), then use Partner sign-in again. Nothing was changed.`r`n##DONE##`r`n", (New-Object Text.UTF8Encoding($false)))
+        [IO.File]::WriteAllText($Cmd.Log, "ERROR: Purview cannot be reached for this GDAP customer through the partner sign-in: $why`r`nCheck that the GDAP relationship includes Compliance Administrator (and Exchange Administrator for the audit log), then use Partner sign-in again.$(if (Test-AsoOwnSignInTenant $Cmd.Tenant) { ' This customer was also added with its own sign-in: start again and ALSecuro asks for a sign-in with an admin of the customer instead.' }) Nothing was changed.`r`n##DONE##`r`n", (New-Object Text.UTF8Encoding($false)))
         if (-not $script:PurviewRestLogs) { $script:PurviewRestLogs = @{} }; $script:PurviewRestLogs[$Cmd.Log] = $true
         Write-AsoLog "Purview job for GDAP customer '$($Cmd.Tenant.DisplayName)' not started: no partner admin API access ($why)" 'WARN'
         return
