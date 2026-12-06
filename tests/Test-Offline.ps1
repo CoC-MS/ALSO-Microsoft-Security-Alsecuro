@@ -3422,4 +3422,63 @@ $k4C = $k4Js.Contains('function wzDoneTitle(') -and $k4Js.Contains("'Finished - 
 Write-Host ("1.5.4: summaries in plain words per kind of run={0}; progress and rows={1}; GUI wording={2}" -f $k4A, $k4B, $k4C)
 if (-not ($k4A -and $k4B -and $k4C)) { $fail++; Write-Host '1.5.4 check FAILED'; Write-Host "$k4Dep | $k4Und | $k4Del | $k4Mix | $k4Non" }
 
+# ---- 1.5.5: health check - break-glass accounts that would really work, GDAP end dates (read-only, nothing judged that could not be read) ----
+$k5Save = @{}; foreach ($f in 'Invoke-AsoGraph', 'Get-AsoCaPolicyList', 'Write-AsoLog') { $k5Save[$f] = (Get-Item "function:$f" -ErrorAction SilentlyContinue).ScriptBlock }
+$k5Now = [datetime]::SpecifyKind([datetime]'2026-12-06T10:00:00', 'Utc')
+$k5Acc = { param($id, $en = $true, $last = $null) [pscustomobject]@{ Id = $id; Upn = "svr_ea_$id@x.onmicrosoft.com"; Enabled = $en; SignInKnown = $true; LastSignInUtc = $last } }
+$k5Pol = { param($n, $st, $g = @(), $u = @()) [pscustomobject]@{ Name = $n; State = $st; ExcludeGroups = @($g); ExcludeUsers = @($u) } }
+try {
+    # a) the judgement itself (no network)
+    $k5None = @(Test-AsoBreakGlassHealth -Data ([pscustomobject]@{ GroupId = ''; GroupName = 'G'; Prefix = 'svr_ea_'; Accounts = @(); Members = $null; Admins = $null; Policies = $null }) -Now $k5Now)
+    $k5Good = @(Test-AsoBreakGlassHealth -Now $k5Now -Data ([pscustomobject]@{ GroupId = 'g1'; GroupName = 'G'; Prefix = 'svr_ea_'; Accounts = @((& $k5Acc 'a1'), (& $k5Acc 'a2' $true $k5Now.AddDays(-200))); Members = @('a1', 'a2'); Admins = @('a1', 'a2', 'zz')
+                Policies = @((& $k5Pol 'P1' 'enabled' @('g1')), (& $k5Pol 'P2' 'enabled' @() @('a1', 'a2')), (& $k5Pol 'P3' 'disabled'), (& $k5Pol 'P4' 'enabledForReportingButNotEnforced')) }))
+    $k5Bad = @(Test-AsoBreakGlassHealth -Now $k5Now -UsedDays 30 -Data ([pscustomobject]@{ GroupId = 'g1'; GroupName = 'G'; Prefix = 'svr_ea_'; Accounts = @((& $k5Acc 'a1' $false $k5Now.AddDays(-3))); Members = @('other'); Admins = @('other')
+                Policies = @((& $k5Pol 'Open policy' 'enabled' @('g9')), (& $k5Pol 'Only one user' 'enabled' @() @('zz')), (& $k5Pol 'Fine' 'enabled' @('g1'))) }))
+    $k5Unread = @(Test-AsoBreakGlassHealth -Now $k5Now -Data ([pscustomobject]@{ GroupId = 'g1'; GroupName = 'G'; Prefix = 'svr_ea_'; Accounts = @((& $k5Acc 'a1'), (& $k5Acc 'a2')); Members = $null; Admins = $null; Policies = $null }))
+    $k5BadKeys = @($k5Bad | ForEach-Object { ([string]$_.key -split '\|')[0] })
+    $k5A = $k5None.Count -eq 1 -and $k5None[0].key -eq 'bg-none' -and $k5None[0].level -eq 'problem' -and $k5Good.Count -eq 0 -and $k5Unread.Count -eq 0 -and
+        (@('bg-one', 'bg-disabled', 'bg-notmember', 'bg-noadmin', 'bg-used', 'bg-policies') | Where-Object { $_ -notin $k5BadKeys }).Count -eq 0 -and $k5Bad.Count -eq 6 -and
+        (@($k5Bad | Where-Object key -eq 'bg-policies')[0].text -like '2 switched-on*Open policy; Only one user*') -and @($k5Bad | Where-Object { $_.key -like 'bg-used*' })[0].level -eq 'warning'
+    # b) GDAP end date from the customer list only
+    $k5G = { param($days, $src = 'GDAP') [pscustomobject]@{ TenantId = '11111111-1111-4111-8111-111111111111'; DisplayName = 'C'; Source = $src; Via = $(if ($src -eq 'GDAP') { 'p' } else { '' }); GdapEnds = $k5Now.AddDays($days).ToString('o') } }
+    $k5G1 = Get-AsoGdapHealthFinding -Tenant (& $k5G 10) -Now $k5Now -WarnDays 30; $k5G2 = Get-AsoGdapHealthFinding -Tenant (& $k5G -2) -Now $k5Now -WarnDays 30
+    $k5B = $k5G1.level -eq 'warning' -and $k5G1.text -like '*10 day(s) left*' -and $k5G2.level -eq 'problem' -and $k5G2.key -like 'gdap-ended|*' -and
+        $null -eq (Get-AsoGdapHealthFinding -Tenant (& $k5G 200) -Now $k5Now -WarnDays 30) -and $null -eq (Get-AsoGdapHealthFinding -Tenant (& $k5G 10 'Direct') -Now $k5Now -WarnDays 30)
+    # c) the whole check with stand-ins for the Graph reads: stored result, new problems only once, a read error is never turned into a finding
+    $script:k5Calls = @(); $script:k5Fail = $false; $script:k5Log = @()
+    function global:Write-AsoLog { param([string]$Message, [string]$Level = 'INFO') $script:k5Log += "$Level $Message" }
+    function global:Invoke-AsoGraph { param($Tenant, [string]$Uri, [switch]$Beta, [int]$MaxItems = 0, [string]$Method = 'GET', $Body)
+        $script:k5Calls += "$Method $Uri"
+        if ($Method -ne 'GET') { throw 'the health check must never write' }
+        if ($Uri.StartsWith('/groups?')) { return @([pscustomobject]@{ id = 'g1'; displayName = (Get-AsoBgGroupName) }) }
+        if ($Uri.StartsWith('/users?')) { if ($script:k5Fail) { throw 'HTTP 403 Forbidden' }; return @([pscustomobject]@{ id = 'a1'; userPrincipalName = 'svr_ea_01@x.onmicrosoft.com'; accountEnabled = $true }, [pscustomobject]@{ id = 'a2'; userPrincipalName = 'svr_ea_02@x.onmicrosoft.com'; accountEnabled = $false }) }
+        if ($Uri -like '/users/*signInActivity*') { if ($Uri -like '/users/a2*') { throw 'needs a premium licence' }; return [pscustomobject]@{ id = 'a1'; signInActivity = [pscustomobject]@{ lastSignInDateTime = '2020-01-01T00:00:00Z' } } }
+        if ($Uri -like '/groups/g1/members*') { return @([pscustomobject]@{ id = 'a1' }, [pscustomobject]@{ id = 'a2' }) }
+        if ($Uri -like '/roleManagement/directory/roleAssignments*') { return @([pscustomobject]@{ principalId = 'a1'; directoryScopeId = '/' }, [pscustomobject]@{ principalId = 'a2'; directoryScopeId = '/administrativeUnits/x' }) }
+        throw "unexpected read: $Uri" }
+    function global:Get-AsoCaPolicyList { param($Tenant, [int]$MaxItems = 0) @([pscustomobject]@{ displayName = 'CA1'; state = 'enabled'; conditions = [pscustomobject]@{ users = [pscustomobject]@{ excludeGroups = @('g1'); excludeUsers = @() } } }) }
+    $k5T = [pscustomobject]@{ TenantId = '5a5a5a5a-1111-4111-8111-555555555555'; DisplayName = 'Health Test'; Source = 'Direct'; Via = '' }
+    Remove-Item (Get-AsoHealthFile $k5T.TenantId) -Force -ErrorAction SilentlyContinue
+    $k5R1 = Invoke-AsoHealthCheck -Tenant $k5T; $k5D1 = Get-AsoHealth $k5T; $k5R2 = Invoke-AsoHealthCheck -Tenant $k5T
+    $k5Raw = Get-Content (Get-AsoHealthFile $k5T.TenantId) -Raw
+    $script:k5Fail = $true; $k5R3 = Invoke-AsoHealthCheck -Tenant $k5T; $k5D3 = Get-AsoHealth $k5T; $script:k5Fail = $false
+    $k5Keys = @($k5D1.findings | ForEach-Object { ([string]$_.key -split '\|')[0] + '|' + ([string]$_.key -split '\|')[1] })
+    $k5C = $k5R1.Problems -eq 2 -and $k5R1.NewProblems -eq 2 -and $k5R2.NewProblems -eq 0 -and $k5R1.Error -eq '' -and ('bg-disabled|a2' -in $k5Keys) -and ('bg-noadmin|a2' -in $k5Keys) -and $k5D1.findings.Count -eq 2 -and
+        $k5D1.accounts -eq 2 -and $k5D1.group -eq $true -and $k5D1.checkedUtc -and $k5Raw -notmatch '(?i)password|token|secret' -and @($script:k5Calls | Where-Object { $_ -notlike 'GET *' }).Count -eq 0 -and
+        $k5R3.Error -like '*could not be read*' -and $k5R3.Problems -eq 0 -and @($k5D3.findings).Count -eq 0 -and [bool]$k5D3.checkedUtc -and [math]::Abs((([datetime]$k5D3.checkedUtc).ToUniversalTime() - ([datetime]$k5D1.checkedUtc).ToUniversalTime()).TotalSeconds) -lt 30 -and ([datetime]$k5D3.triedUtc) -ge ([datetime]$k5D1.triedUtc)
+    # d) view, routes, schedule, alert kind
+    $k5Msg = New-AsoNotifyMessage -Kind 'health' -Customers @('Health Test') -Count 1 -Version '1.5.5'
+    $k5Api = Get-Content (Join-Path $root 'src/Server/Api.ps1') -Raw; $k5Hs = Get-Content (Join-Path $root 'src/Packages/Health.ps1') -Raw; $k5Js = Get-Content (Join-Path $root 'src/Web/app.js') -Raw
+    $k5Empty = Api-HealthCheck @{ tenantIds = @() }
+    $k5D = $k5Msg.Title -eq 'ALSecuro: Break-glass accounts have a new problem' -and $k5Msg.Text -like '1 customer(s): Health Test*' -and $k5Empty.ok -eq $false -and
+        $k5Api.Contains("'GET health' { return (Get-AsoHealthView) }") -and $k5Api.Contains("'POST health/check' { return Api-HealthCheck `$Body }") -and $k5Api.Contains('try { Invoke-AsoHealthSchedule $now }') -and
+        $k5Api.Contains("New-AsoNeedScopes `$t @('ConditionalAccess', 'InactiveUsers')") -and $k5Hs -notmatch '(?i)-Method\s+(Post|Patch|Put|Delete)' -and $k5Hs -notmatch '/beta/' -and
+        $k5Js.Contains('function healthCard()') -and $k5Js.Contains('m.appendChild(healthCard());') -and $k5Js.Contains("act('health/check'")
+} finally {
+    foreach ($f in $k5Save.Keys) { if ($k5Save[$f]) { Set-Item "function:global:$f" $k5Save[$f] } else { Remove-Item "function:global:$f" -ErrorAction SilentlyContinue } }
+    try { Remove-Item (Get-AsoHealthFile '5a5a5a5a-1111-4111-8111-555555555555') -Force -ErrorAction SilentlyContinue } catch { }
+}
+Write-Host ("1.5.5: break-glass judgement (none, healthy, broken, unread parts not judged)={0}; GDAP end date={1}; whole check read-only, stored, new problems once, read error not a finding={2}; view, routes, schedule, alert={3}" -f $k5A, $k5B, $k5C, $k5D)
+if (-not ($k5A -and $k5B -and $k5C -and $k5D)) { $fail++; Write-Host '1.5.5 check FAILED'; Write-Host "bad=$($k5BadKeys -join ',') r1=$($k5R1 | ConvertTo-Json -Compress) r3=$($k5R3 | ConvertTo-Json -Compress) keys=$($k5Keys -join ',') calls=$($script:k5Calls -join ' ; ')" }
+
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

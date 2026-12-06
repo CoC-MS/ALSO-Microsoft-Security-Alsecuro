@@ -14,6 +14,7 @@ function Get-AsoNotifyKinds {
         baseline     = 'New deviations from the baseline'
         outside      = 'Changes made outside ALSecuro'
         backupFailed = 'Scheduled backup failed'
+        health       = 'Break-glass accounts have a new problem'
         changelog    = 'The change log failed its check'
         signin       = 'Sign-ins for reading have ended'
         rule         = 'The approved fix rule created missing policies'

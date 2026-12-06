@@ -117,6 +117,11 @@
   },
   "baselineCheck": { "hours": 24 },
   "backupSchedule": { "days": 7, "keep": 12 },
+  "healthCheck": {
+    "days": 7,
+    "gdapWarnDays": 30,
+    "usedDays": 30
+  },
   "refresh": {
     "assessmentHours": 4,
     "azureAuditHours": 24,

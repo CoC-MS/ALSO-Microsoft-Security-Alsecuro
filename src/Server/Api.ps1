@@ -501,6 +501,54 @@ function Get-AsoBackupDue($Tenant, [datetime]$Now, [double]$Days) {
     if ($st -and [string]$st.error -and $st.lastTriedUtc) { try { $retry = ([datetime]$st.lastTriedUtc).ToUniversalTime().AddHours(6); if ($retry -gt $next) { $next = $retry } } catch { } }
     @{ Due = ($Now.ToUniversalTime() -ge $next); NextUtc = $next; Last = $f; State = $st }
 }
+# ---- Health check: break-glass accounts and GDAP end dates (read-only, src/Packages/Health.ps1) ----
+$script:HealthTick = [datetime]::MinValue
+function Start-AsoHealthJob {
+    param($Tenants, [switch]$Quiet)
+    Add-AsoWebJob -Name 'Health check' -Quiet:$Quiet -Arguments @{ Tenants = @($Tenants) } -Script {
+        Stop-AsoDemo; $n = 0; $all = @($AsoArgs.Tenants)
+        foreach ($t in $all) {
+            $n++; Send-AsoMessage ("PROGRESS|{0}|{1}: checking the emergency accounts - customer {2} of {3}" -f [int](100 * ($n - 1) / [math]::Max(1, $all.Count)), [string]$t.DisplayName, $n, $all.Count)
+            Invoke-AsoHealthCheck -Tenant $t   # one customer failing never stops the others (handled inside)
+        }
+    } -OnDone { param($s)
+        $rows = @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['NewProblems'] }); $new = @($rows | Where-Object { $_.NewProblems -gt 0 }); $bad = @($rows | Where-Object { $_.Error })
+        foreach ($b in $bad) { Write-AsoLog "Health check: $($b.Tenant) could not be read completely - $($b.Error)" 'WARN' }
+        if ($new.Count) { [void](Send-AsoAlert -Kind 'health' -Customers @($new | ForEach-Object { [string]$_.Tenant }) -Count $new.Count) }
+        "$($rows.Count) customer(s) checked, $(@($rows | Where-Object { $_.Problems -gt 0 }).Count) with problems$(if ($new.Count) { " ($($new.Count) new)" })$(if ($bad.Count) { ", $($bad.Count) could not be read completely" }). Nothing was changed."
+    }
+}
+function Get-AsoHealthView {
+    $cfg = Get-AsoHealthSettings; $now = Get-Date
+    $rows = @(Get-AsoCustomers | ForEach-Object {
+            $c = $_; $isDemo = ([string]$c.Source -eq 'Demo'); $d = $(if ($isDemo) { $null } else { Get-AsoHealth $c })
+            # the GDAP end date comes from the customer list, so it is always current - also before the first check
+            $g = $(if ($isDemo) { $null } else { Get-AsoGdapHealthFinding -Tenant $c -Now $now -WarnDays $cfg.GdapWarnDays }); $gEnd = $(if ($isDemo) { $null } else { Get-AsoGdapEndDate $c })
+            $f = @(); if ($d) { $f = @($d.findings | Where-Object { $_ -and [string]$_.key -notlike 'gdap-*' } | ForEach-Object { [pscustomobject]@{ level = [string]$_.level; text = [string]$_.text } }) }
+            if ($g) { $f += [pscustomobject]@{ level = [string]$g.level; text = [string]$g.text } }
+            [pscustomobject]@{ tenantId = [string]$c.TenantId; name = [string]$c.DisplayName; demo = $isDemo; route = $(if ($c.Via -and [string]$c.Source -eq 'GDAP') { 'GDAP' } elseif ($isDemo) { 'Demo' } else { 'Direct' })
+                checkedUtc = $(if ($d) { [string]$d.checkedUtc } else { '' }); error = $(if ($d) { [string]$d.error } else { '' }); accounts = $(if ($d) { [int]$d.accounts } else { 0 }); group = [bool]($d -and $d.group)
+                gdapEnds = $(if ($gEnd) { $gEnd.UtcDateTime.ToString('yyyy-MM-dd') } else { '' }); problems = @($f | Where-Object level -eq 'problem').Count; warnings = @($f | Where-Object level -eq 'warning').Count; findings = @($f) }
+        })
+    @{ ok = $true; rows = $rows; days = $cfg.Days; gdapWarnDays = $cfg.GdapWarnDays; running = (Test-AsoJobRunning 'Health check') }
+}
+function Api-HealthCheck($Body) {
+    $t = @(Get-AsoTenantsFromBody $Body | Where-Object { $_.Source -ne 'Demo' }); if (-not $t.Count) { return New-AsoErr 'Select customers first (demo customers are not checked).' }
+    if (Test-AsoJobRunning 'Health check') { return New-AsoErr 'A health check is already running.' }
+    $need = Test-AsoNeedSignIn $t; if ($need.Count) { return New-AsoErr "Sign in first: $($need -join ', ')" }
+    $ns = New-AsoNeedScopes $t @('ConditionalAccess', 'InactiveUsers'); if ($ns) { return $ns }
+    [void](Start-AsoHealthJob $t); @{ ok = $true }
+}
+function Invoke-AsoHealthSchedule($Now) {
+    # every N days per customer (config healthCheck.days, 0 = off), only while nothing else runs, oldest check first, at most 5 customers per round. Read sign-in only; never asks for a sign-in or an approval.
+    $cfg = Get-AsoHealthSettings; if ($cfg.Days -le 0 -or ($Now - $script:HealthTick).TotalMinutes -lt 15) { return }
+    if (@($script:ActiveJobs | Where-Object { $_.Name -like 'Assessment*' -or -not ($_.Info -and $_.Info.quiet) }).Count -or (Test-AsoJobRunning 'Health check') -or (Test-AsoJobRunning 'Baseline check') -or (Test-AsoJobRunning 'Scheduled backup')) { return }
+    $script:HealthTick = $Now
+    $due = @(Get-AsoLiveTenants | ForEach-Object { $d = Get-AsoHealth $_; $at = [datetime]::MinValue; try { if ($d -and $d.triedUtc) { $at = ([datetime]$d.triedUtc).ToUniversalTime() } } catch { }; [pscustomobject]@{ T = $_; At = $at } } | Where-Object { ($Now.ToUniversalTime() - $_.At).TotalDays -ge $cfg.Days } | Sort-Object At | Select-Object -First 5 | ForEach-Object { $_.T })
+    $due = @($due | Where-Object { -not (New-AsoNeedScopes @($_) @('ConditionalAccess', 'InactiveUsers')) })
+    if ($due.Count) { Write-AsoLog "Health check (scheduled, read-only): $($due.Count) customer(s)"; [void](Start-AsoHealthJob $due -Quiet) }
+}
+
 function Invoke-AsoBackupSchedule($Now) {
     # every N days per customer (config backupSchedule.days, 0 = off), only while nothing else runs, longest without a backup first, at most 3 customers per round. Read sign-in only; never asks for a sign-in or an approval.
     $cfg = Get-AsoBackupSchedule; if ($cfg.Days -le 0 -or ($Now - $script:BackupTick).TotalMinutes -lt 15) { return }
@@ -641,6 +689,7 @@ function Invoke-AsoScheduler {
     }
     try { Invoke-AsoBaselineSchedule $now } catch { Write-AsoLog "Baseline check schedule: $($_.Exception.Message)" 'WARN' }
     try { Invoke-AsoBackupSchedule $now } catch { Write-AsoLog "Backup schedule: $($_.Exception.Message)" 'WARN' }
+    try { Invoke-AsoHealthSchedule $now } catch { Write-AsoLog "Health check schedule: $($_.Exception.Message)" 'WARN' }
     try { if (($now - $script:TeamTick).TotalMinutes -ge 15) { $script:TeamTick = $now; [void](Start-AsoTeamPublish) } } catch { Write-AsoLog "Team folder: $($_.Exception.Message)" 'WARN' }
     try { Invoke-AsoFixRuleSchedule $now } catch { Write-AsoLog "Approved fix rule: $($_.Exception.Message)" 'WARN' }
     try { Invoke-AsoChangeLogWatch $now; Clear-AsoWindowsNotifications } catch { Write-AsoLog "Change log check: $($_.Exception.Message)" 'WARN' }
@@ -1329,6 +1378,8 @@ function Invoke-AsoApi {
             $out = @(Get-ChildItem -LiteralPath $full -Directory -ErrorAction SilentlyContinue | Where-Object { -not $_.Name.StartsWith('.') } | Sort-Object Name | Select-Object -First 400 | ForEach-Object { [pscustomobject]@{ name = $_.Name; path = $_.FullName } })
             $par = [IO.Path]::GetDirectoryName($full); return @{ ok = $true; path = $full; parent = [string]$par; dirs = $out } }
         'GET baseline' { return (Api-Baseline) }
+        'GET health' { return (Get-AsoHealthView) }
+        'POST health/check' { return Api-HealthCheck $Body }
         'GET baseline/queue' { return Api-BaselineQueue }
         'POST baseline/check' { return (Api-BaselineCheck $Body) }
         'POST baseline/accept' { return (Api-BaselineAccept $Body) }

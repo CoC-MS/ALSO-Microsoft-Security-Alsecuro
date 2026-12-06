@@ -1,0 +1,102 @@
+# Health check: are the emergency (break-glass) accounts of a customer really usable, and does the GDAP relationship end soon?
+# Read-only: documented Microsoft Graph v1.0 reads with the read sign-in. Nothing is changed and no password is ever read or stored.
+# The result per customer is kept on this PC (health/<tenant>.json): findings in plain words, never account secrets.
+# Honest limits: the last sign-in of an account needs Entra ID P1 in the customer (else it is reported as "not known");
+# a Global Administrator role that is only eligible (PIM) counts as missing, because an emergency account must work without activation.
+
+function Get-AsoHealthSettings {
+    # config healthCheck: days between scheduled checks per customer (0 = off), days before the GDAP end that count as "soon", days a sign-in of an emergency account is reported
+    $d = 7; $g = 30; $u = 30
+    try { $h = (Get-AsoConfig).healthCheck; if ($h) { if ($null -ne $h.days) { $d = [double]$h.days }; if ($null -ne $h.gdapWarnDays) { $g = [int]$h.gdapWarnDays }; if ($null -ne $h.usedDays) { $u = [int]$h.usedDays } } } catch { }
+    if ($g -lt 1) { $g = 1 }; if ($u -lt 1) { $u = 1 }
+    @{ Days = $d; GdapWarnDays = $g; UsedDays = $u }
+}
+function Get-AsoHealthFile([string]$TenantId) {
+    if ($TenantId -notmatch '^[0-9a-fA-F\-]{36}$') { throw 'Not a tenant id.' }
+    Join-Path (Get-AsoSubDir 'health') ($TenantId.ToLowerInvariant() + '.json')
+}
+function Get-AsoHealth($Tenant) { try { Read-AsoJson (Get-AsoHealthFile ([string]$Tenant.TenantId)) } catch { $null } }
+
+function Get-AsoBreakGlassHealthData {
+    <# Reads what the check needs. Every part that cannot be read is named in Errors and is then NOT judged (never reported as a problem). #>
+    param([Parameter(Mandatory)]$Tenant)
+    $s = Get-AsoBreakGlassState -Tenant $Tenant
+    $d = [ordered]@{ GroupId = [string]$s.GroupId; GroupName = [string]$s.GroupName; Prefix = [string]$s.Prefix; Accounts = @(); Members = $null; Admins = $null; Policies = $null; Errors = @() }
+    if ($s.ReadError) { $d.Errors += [string]$s.ReadError; return [pscustomobject]$d }
+    $pre = [string]$s.Prefix; $users = @()
+    try { $users = @(Invoke-AsoGraph -Tenant $Tenant -Uri ("/users?`$filter=startswith(userPrincipalName,'$pre')&`$select=id,userPrincipalName,accountEnabled")) } catch { $d.Errors += "The emergency accounts could not be read: $(Get-AsoErrText $_)"; return [pscustomobject]$d }
+    $acc = @()
+    foreach ($u in $users) {
+        $last = $null; $known = $false
+        # one read per account (documented: GET /users/{id}?$select=signInActivity). Needs Entra ID P1 in the customer - without it the last sign-in is "not known".
+        try { $x = Invoke-AsoGraph -Tenant $Tenant -Uri ("/users/$([string]$u.id)?`$select=id,signInActivity"); $known = $true
+            foreach ($p in 'lastSignInDateTime', 'lastNonInteractiveSignInDateTime', 'lastSuccessfulSignInDateTime') { $v = $null; try { $v = $x.signInActivity.$p } catch { }; if ($v) { try { $t = ([datetime]$v).ToUniversalTime(); if (-not $last -or $t -gt $last) { $last = $t } } catch { } } }
+        } catch { }
+        $acc += [pscustomobject]@{ Id = [string]$u.id; Upn = [string]$u.userPrincipalName; Enabled = [bool]$u.accountEnabled; SignInKnown = $known; LastSignInUtc = $last }
+    }
+    $d.Accounts = $acc
+    if ($d.GroupId) { try { $d.Members = @(Invoke-AsoGraph -Tenant $Tenant -Uri ("/groups/$($d.GroupId)/members?`$select=id") | ForEach-Object { [string]$_.id }) } catch { $d.Errors += "The members of the exclusion group could not be read: $(Get-AsoErrText $_)" } }
+    if ($acc.Count) { try { $d.Admins = @(Invoke-AsoGraph -Tenant $Tenant -Uri ("/roleManagement/directory/roleAssignments?`$filter=roleDefinitionId eq '$($script:AsoGlobalAdminRoleId)'") | Where-Object { [string]$_.directoryScopeId -in '', '/' } | ForEach-Object { [string]$_.principalId }) } catch { $d.Errors += "The Global Administrator assignments could not be read: $(Get-AsoErrText $_)" } }
+    if ($d.GroupId -or $acc.Count) { try { $d.Policies = @(Get-AsoCaPolicyList -Tenant $Tenant -MaxItems 1500 | ForEach-Object { [pscustomobject]@{ Name = [string]$_.displayName; State = [string]$_.state; ExcludeGroups = @($_.conditions.users.excludeGroups | Where-Object { $_ } | ForEach-Object { [string]$_ }); ExcludeUsers = @($_.conditions.users.excludeUsers | Where-Object { $_ } | ForEach-Object { [string]$_ }) } }) } catch { $d.Errors += "The Conditional Access policies could not be read: $(Get-AsoErrText $_)" } }
+    [pscustomobject]$d
+}
+
+function New-AsoHealthFinding([string]$Key, [string]$Level, [string]$Text) { [pscustomobject]@{ key = $Key; level = $Level; text = $Text } }
+
+function Test-AsoBreakGlassHealth {
+    <# Judges the data that was read. Level 'problem' = the emergency access may not work; 'warning' = look at it. No network call. #>
+    param($Data, [datetime]$Now = (Get-Date), [int]$UsedDays = 30)
+    $f = New-Object System.Collections.Generic.List[object]
+    $acc = @($Data.Accounts)
+    if (-not $Data.GroupId -and -not $acc.Count) { $f.Add((New-AsoHealthFinding 'bg-none' 'problem' 'No break-glass accounts are set up. If Conditional Access or MFA fails, nobody can get into this tenant.')); return $f.ToArray() }
+    if (-not $acc.Count) { $f.Add((New-AsoHealthFinding 'bg-noaccounts' 'problem' "The exclusion group exists, but there is no emergency account ($($Data.Prefix)...).")) }
+    elseif ($acc.Count -lt 2) { $f.Add((New-AsoHealthFinding 'bg-one' 'warning' 'There is only one emergency account. Microsoft recommends two.')) }
+    if (-not $Data.GroupId) { $f.Add((New-AsoHealthFinding 'bg-nogroup' 'problem' "The exclusion group '$($Data.GroupName)' is missing, so the emergency accounts are not excluded from the Conditional Access policies.")) }
+    foreach ($a in $acc) {
+        $n = ($a.Upn -split '@')[0]
+        if (-not $a.Enabled) { $f.Add((New-AsoHealthFinding "bg-disabled|$($a.Id)" 'problem' "$n is switched off (sign-in blocked).")) }
+        if ($Data.GroupId -and $null -ne $Data.Members -and $a.Id -notin @($Data.Members)) { $f.Add((New-AsoHealthFinding "bg-notmember|$($a.Id)" 'problem' "$n is not a member of the exclusion group.")) }
+        if ($null -ne $Data.Admins -and $a.Id -notin @($Data.Admins)) { $f.Add((New-AsoHealthFinding "bg-noadmin|$($a.Id)" 'problem' "$n is not a permanent Global Administrator (an eligible role does not count: it needs activation).")) }
+        if ($a.SignInKnown -and $a.LastSignInUtc -and ($Now.ToUniversalTime() - $a.LastSignInUtc).TotalDays -le $UsedDays) { $f.Add((New-AsoHealthFinding "bg-used|$($a.Id)|$($a.LastSignInUtc.ToString('yyyy-MM-dd'))" 'warning' "$n was used on $($a.LastSignInUtc.ToString('yyyy-MM-dd')). Check that this was a planned test or a real emergency.")) }
+    }
+    if ($null -ne $Data.Policies) {
+        $ids = @($acc | ForEach-Object { $_.Id })
+        $open = @($Data.Policies | Where-Object { $p = $_; $p.State -eq 'enabled' -and -not ($Data.GroupId -and $Data.GroupId -in @($p.ExcludeGroups)) -and -not ($ids.Count -and -not @($ids | Where-Object { $_ -notin @($p.ExcludeUsers) }).Count) })
+        if ($open.Count) { $f.Add((New-AsoHealthFinding 'bg-policies' 'problem' "$($open.Count) switched-on Conditional Access policy / policies do not exclude the emergency accounts: $((@($open | Select-Object -First 5 | ForEach-Object { $_.Name }) -join '; '))$(if ($open.Count -gt 5) { " and $($open.Count - 5) more" }).")) }
+    }
+    $f.ToArray()   # items are emitted one by one: callers wrap the call in @()
+}
+
+function Get-AsoGdapHealthFinding {
+    <# The GDAP relationship of a GDAP customer ends soon or has ended. From the customer list on this PC - no network call. $null when there is nothing to say. #>
+    param($Tenant, [datetime]$Now = (Get-Date), [int]$WarnDays = 30)
+    if (-not ($Tenant.Via -and [string]$Tenant.Source -eq 'GDAP')) { return $null }
+    $end = Get-AsoGdapEndDate $Tenant; if (-not $end) { return $null }
+    $left = [int][math]::Floor(($end.UtcDateTime - $Now.ToUniversalTime()).TotalDays); $day = $end.UtcDateTime.ToString('yyyy-MM-dd')
+    if ($left -lt 0) { return (New-AsoHealthFinding "gdap-ended|$day" 'problem' "The GDAP relationship ended on $day. Request a new one in Partner Center.") }
+    if ($left -le $WarnDays) { return (New-AsoHealthFinding "gdap-soon|$day" 'warning' "The GDAP relationship ends on $day ($left day(s) left). Renew it in Partner Center - a relationship without auto-extend ends for good.") }
+    $null
+}
+
+function Invoke-AsoHealthCheck {
+    <# Runs the check for one customer and stores the result. Returns the stored document plus NewProblems (problems that were not there at the check before). Never throws. #>
+    param([Parameter(Mandatory)]$Tenant)
+    $cfg = Get-AsoHealthSettings; $now = Get-Date; $old = Get-AsoHealth $Tenant
+    $find = @(); $errs = @(); $accN = 0; $group = $false
+    try {
+        $data = Get-AsoBreakGlassHealthData -Tenant $Tenant
+        $errs = @($data.Errors); $accN = @($data.Accounts).Count; $group = [bool]$data.GroupId
+        # a part that could not be read is not judged: with a read error only the findings that need no further data are kept
+        if (-not $errs.Count) { $find += @(Test-AsoBreakGlassHealth -Data $data -Now $now -UsedDays $cfg.UsedDays) }
+    } catch { $errs += (Get-AsoErrText $_) }
+    $g = Get-AsoGdapHealthFinding -Tenant $Tenant -Now $now -WarnDays $cfg.GdapWarnDays; if ($g) { $find += $g }
+    $gEnd = Get-AsoGdapEndDate $Tenant
+    $oldKeys = @(); if ($old) { $oldKeys = @($old.findings | Where-Object { $_ -and $_.level -eq 'problem' } | ForEach-Object { [string]$_.key }) }
+    $new = @($find | Where-Object { $_.level -eq 'problem' -and [string]$_.key -notin $oldKeys })
+    $doc = [ordered]@{ schema = 'alsecuro.health/1'; tenantId = [string]$Tenant.TenantId; triedUtc = $now.ToUniversalTime().ToString('o')
+        checkedUtc = $(if ($errs.Count -and $old -and $old.checkedUtc) { $(try { ([datetime]$old.checkedUtc).ToUniversalTime().ToString('o') } catch { '' }) } elseif ($errs.Count) { '' } else { $now.ToUniversalTime().ToString('o') })
+        error = ((@($errs) -join ' ').Trim()); accounts = $accN; group = $group; gdapEnds = $(if ($gEnd) { $gEnd.UtcDateTime.ToString('yyyy-MM-dd') } else { '' })
+        findings = @($find | ForEach-Object { [ordered]@{ key = [string]$_.key; level = [string]$_.level; text = [string]$_.text } }) }
+    try { Save-AsoJson -Object $doc -Path (Get-AsoHealthFile ([string]$Tenant.TenantId)) -Depth 5 } catch { }
+    [pscustomobject]@{ Tenant = [string]$Tenant.DisplayName; TenantId = [string]$Tenant.TenantId; Problems = @($find | Where-Object level -eq 'problem').Count; Warnings = @($find | Where-Object level -eq 'warning').Count; NewProblems = $new.Count; Error = [string]$doc.error }
+}

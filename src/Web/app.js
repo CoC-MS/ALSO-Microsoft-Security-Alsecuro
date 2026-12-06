@@ -826,6 +826,36 @@ function baselineItems(rows, onClose) {
   }
   draw();
 }
+// ----- Break-glass and GDAP health: read-only check that the emergency accounts would really work, and when GDAP relationships end -----
+function healthCard() {
+  var box = card([el('h2', { text: 'Break-glass and GDAP health' }), el('p', { class: 'muted', text: 'Loading...' })]); var timer = null;
+  function age(u) { if (!u) { return 'Never'; } var h = (Date.now() - new Date(u)) / 3600000; return h < 1 ? 'Less than 1 hour ago' : h < 48 ? Math.round(h) + ' hours ago' : Math.round(h / 24) + ' days ago'; }
+  function watch() { if (timer) { return; } timer = setInterval(function () { if (!document.body.contains(box)) { clearInterval(timer); timer = null; return; } api('GET', 'health').then(function (r) { if (r && !r.running) { clearInterval(timer); timer = null; draw(r); } }); }, 4000); }
+  function draw(r) {
+    var rows = r.rows || [];
+    box.textContent = ''; box.appendChild(el('h2', { text: 'Break-glass and GDAP health' }));
+    box.appendChild(el('p', { class: 'muted', text: 'Checks that the emergency (break-glass) accounts of every customer would really work: they exist, are switched on, are permanent Global Administrators, are in the exclusion group, and every switched-on Conditional Access policy excludes them. It also shows GDAP relationships that end within ' + r.gdapWarnDays + ' days. It only reads - nothing is changed and no password is read. ' + (r.days > 0 ? 'It runs by itself every ' + r.days + ' day(s) while ALSecuro is open and the customer is signed in.' : 'The schedule is switched off (config\\app.json, healthCheck.days).') }));
+    var live = rows.filter(function (x) { return !x.demo; }), chk = live.filter(function (x) { return x.checkedUtc; }), prob = live.filter(function (x) { return x.problems > 0; }), warn = live.filter(function (x) { return !x.problems && x.warnings > 0; });
+    box.appendChild(note(!live.length ? 'No customers yet (demo customers are not checked).' : !chk.length && !prob.length && !warn.length ? 'No customer was checked yet. Press "Check now".' : prob.length ? prob.length + ' customer(s) have a problem with their emergency access or GDAP relationship. ' + warn.length + ' more have a warning.' : warn.length ? 'No problems. ' + warn.length + ' customer(s) have a warning.' : 'All ' + chk.length + ' checked customer(s) are fine.', prob.length ? 'warn' : chk.length && !warn.length ? 'ok' : ''));
+    var tb = makeTable({ key: 'tenantId', select: 'multi', search: rows.length > 12, max: 360, columns: [{ k: 'name', l: 'Customer' }, { k: 'st', l: 'Status', t: 'badge' }, { k: 'bg', l: 'Emergency accounts' }, { k: 'gdap', l: 'GDAP ends' }, { k: 'when', l: 'Checked' }, { k: 'what', l: 'What to look at', pre: true }], empty: 'No customers.' });
+    tb.set(rows.map(function (x) {
+      x.st = x.demo ? 'Demo - not checked' : x.problems ? 'Problem' : x.warnings ? 'Warning' : x.error ? 'Could not be read' : x.checkedUtc ? 'OK' : 'Not checked';
+      x.bg = x.demo || !x.checkedUtc ? '-' : x.accounts + ' account(s), exclusion group ' + (x.group ? 'present' : 'missing');
+      x.gdap = x.gdapEnds || (x.route === 'GDAP' ? 'Not known' : '-'); x.when = x.demo ? '-' : age(x.checkedUtc);
+      x.what = (x.findings || []).map(function (f) { return (f.level === 'problem' ? 'Problem: ' : 'Warning: ') + f.text; }).concat(x.error ? ['Not everything could be read: ' + x.error] : []).join('\n');
+      return x;
+    }).sort(function (a, b) { return (b.problems || 0) - (a.problems || 0) || (b.warnings || 0) - (a.warnings || 0) || a.name.localeCompare(b.name); }));
+    function picked() { var s = tb.selected(); return (s.length ? rows.filter(function (x) { return s.indexOf(x.tenantId) >= 0; }) : rows).filter(function (x) { return !x.demo; }); }
+    box.appendChild(el('div', { class: 'toolbar' }, [
+      btn(r.running ? 'Check is running...' : 'Check now', 'primary', function () { var p = picked(); if (!p.length) { toast('Demo customers are not checked.'); return; } act('health/check', { tenantIds: p.map(function (x) { return x.tenantId; }) }).then(function (x) { if (x && x.ok !== false) { toast('Health check started for ' + p.length + ' customer(s). Nothing is changed.'); watch(); } }); }, { disabled: !!r.running || !live.length }),
+      btn('Set up break-glass accounts', '', function () { var p = picked().filter(function (x) { return x.checkedUtc && (!x.accounts || !x.group); }); if (!p.length) { toast('Tick customers without emergency accounts first (run "Check now" to find them).'); return; } openDeployWizard({ mode: 'breakglass', lock: true, tenantIds: p.map(function (x) { return x.tenantId; }), title: 'Break-glass accounts' }); })]));
+    box.appendChild(tb.el);
+    box.appendChild(el('p', { class: 'muted', text: 'Good to know: the last sign-in of an account is only known when the customer has Entra ID P1. A Global Administrator role that is only eligible counts as missing, because an emergency account must work without activation. Test the stored passwords yourself from time to time - ALSecuro never has them.' }));
+    if (r.running) { watch(); }
+  }
+  api('GET', 'health').then(function (r) { if (r && r.ok !== false) { draw(r); } else { box.lastChild.textContent = 'The health status could not be loaded.'; } });
+  return box;
+}
 function baselineCard() {
   var box = card([el('h2', { text: 'Baseline status' }), el('p', { class: 'muted', text: 'Loading...' })]); var grp = '', timer = null;
   function age(u) { if (!u) { return 'Never'; } var h = (Date.now() - new Date(u)) / 3600000; return h < 1 ? 'Less than 1 hour ago' : h < 48 ? Math.round(h) + ' hours ago' : Math.round(h / 24) + ' days ago'; }
@@ -1882,6 +1912,7 @@ var pageBuilders = {
       big('Manually', 'You pick the ALSO packages yourself, and their tier (Business Premium, E5 and so on) - for example only Windows, only Conditional Access or only Defender for Office 365. A preview comes before anything changes.', subTool('packages', 'manual')),
       big('Import your own JSON files', 'Your own policy JSON files for Intune, Defender and Entra (Conditional Access): choose a folder, compare it with the customers and deploy what is missing.', subTool('packages', 'import'))]));
     m.appendChild(baselineCard());
+    m.appendChild(healthCard());
     var lr = lastRunNote('deploy', 'Last deployment', function (ids, v) { openDeployWizard({ mode: v.mode === 'manual' ? 'manual' : 'auto', fixedMode: true, tenantIds: ids, title: v.mode === 'manual' ? 'Manual deployment' : 'Automatic deployment - by licence' }); }); if (lr) { m.appendChild(lr); }
     m.appendChild(el('p', { class: 'muted', text: 'Policies come from the ALSO GitHub repositories (see the status line at the bottom for the last sync).' }));
 
@@ -4045,7 +4076,7 @@ function msgRefresh() { if (MSG.drawList) { MSG.drawList(false); } else { msgDra
 /* a finished job: failed, partly failed (some customers / items) or fine - never plain "finished" when something failed */
 function jobBad(j) { return j.state === 'failed' || j.outcome === 'failed' || j.outcome === 'partial'; }
 // the name of a run as a user would say it (the internal job names stay as they are)
-var JOB_LABELS = { 'Dry run': 'Preview', 'Apply configuration': 'Deployment', 'Compare packages': 'Check of the customers', 'Compare imported policies': 'Check of the customers', 'Undo apply': 'Undo', 'Undo deployments': 'Undo', 'Undo preview': 'Undo preview', 'Delete policies': 'Delete', 'Apply tenant settings': 'Tenant-wide settings', 'Tenant settings preview': 'Preview of tenant-wide settings', 'Configuration backup': 'Backup', 'Compare backup with live': 'Comparison with the backup', 'Snapshot golden tenant': 'Golden copy', 'Compare with golden': 'Comparison with the golden copy', 'Apply fixes': 'Fixes', 'Import Defender indicators': 'Defender indicators', 'Document configuration': 'Documentation' };
+var JOB_LABELS = { 'Health check': 'Break-glass and GDAP health check', 'Dry run': 'Preview', 'Apply configuration': 'Deployment', 'Compare packages': 'Check of the customers', 'Compare imported policies': 'Check of the customers', 'Undo apply': 'Undo', 'Undo deployments': 'Undo', 'Undo preview': 'Undo preview', 'Delete policies': 'Delete', 'Apply tenant settings': 'Tenant-wide settings', 'Tenant settings preview': 'Preview of tenant-wide settings', 'Configuration backup': 'Backup', 'Compare backup with live': 'Comparison with the backup', 'Snapshot golden tenant': 'Golden copy', 'Compare with golden': 'Comparison with the golden copy', 'Apply fixes': 'Fixes', 'Import Defender indicators': 'Defender indicators', 'Document configuration': 'Documentation' };
 function jobLabel(n) { var m = /^Read tenant: (.*)$/.exec(n || ''); return m ? 'Reading ' + m[1] : (JOB_LABELS[n] || n); }
 function jobText(j) {
   if (j.state === 'failed') { return 'failed - ' + (j.error || 'unknown error'); }
