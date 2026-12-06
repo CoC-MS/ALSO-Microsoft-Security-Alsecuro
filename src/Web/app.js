@@ -2127,6 +2127,32 @@ var pageRefresh = {
       });
       if (own.length) { view.set.appendChild(gl); }
       view.set.appendChild(el('div', { class: 'toolbar' }, [btn('New group', '', function () { openGroupEditor(null).then(function (ok) { if (ok) { view.setSig = ''; setTimeout(function () { pageRefresh.settings(); }, 800); } }); })]));
+      // start with Windows + alerts: read-only work without the window open, and a message when something needs attention
+      var bg = r.background || {}, nf = r.notify || {}; var again = function () { view.setSig = ''; pageRefresh.settings(); };
+      view.set.appendChild(el('h3', { text: 'Background and alerts' }));
+      view.set.appendChild(el('p', { class: 'muted', text: 'Start with Windows: ALSecuro starts without a window when you log on to Windows and keeps running, so the read-only schedules run without you: baseline check, scheduled backup, assessment refresh. It uses your remembered read sign-ins only. It never asks for a sign-in and never changes a customer - changes still need you and a sign-in for changes. Open the window any time with Start.cmd; Quit stops it until the next logon.' }));
+      var bsw = check('Start ALSecuro with Windows and keep it running in the background', bg.enabled); bsw.input.disabled = !bg.available;
+      bsw.input.onchange = function () { var want = bsw.input.checked; act('background/set', { enabled: want }).then(function (x) { if (!x || x.ok === false) { bsw.input.checked = !want; } again(); }); };
+      view.set.appendChild(el('div', { class: 'toolbar' }, [bsw.el]));
+      if (!bg.available) { view.set.appendChild(note('Starting with Windows needs Windows. On this operating system ALSecuro runs while it is open; it stops ' + (bg.idleMinutes || 480) + ' minutes after the last browser window was closed.')); }
+      else if (bg.enabled && !bg.current) { view.set.appendChild(el('div', { class: 'toolbar' }, [el('span', { class: 'muted', text: 'The shortcut in your Startup folder points to another ALSecuro folder or PowerShell. ' }), btn('Repair', 'sm', function () { act('background/set', { enabled: true }).then(again); })])); }
+      if (bg.available && bg.enabled && !bg.remember) { view.set.appendChild(note('"Remember sign-ins" is off, so after a restart there is no sign-in the background checks could use.')); }
+      view.set.appendChild(el('p', { class: 'muted', text: 'Alerts are sent when a scheduled check finds new deviations from the baseline, a customer was changed outside ALSecuro, a scheduled backup failed, read sign-ins have ended, or the change log fails its daily check. An alert holds the kind of event, the number of customers and their names - nothing else. All channels are optional.' }));
+      var wsw = check('Windows notification on this PC', nf.windows); wsw.input.disabled = !nf.windowsAvailable;
+      wsw.input.onchange = function () { var want = wsw.input.checked; act('notify/set', { windows: want }).then(function (x) { if (!x || x.ok === false) { wsw.input.checked = !want; } again(); }); };
+      view.set.appendChild(el('div', { class: 'toolbar' }, [wsw.el]));
+      var chan = function (key, label, isSet, host, help) {
+        var ask = function () { modal(label, help + ' Only https addresses are accepted. ' + (nf.stored ? 'The address is stored encrypted for your Windows account and is not shown again.' : 'The address is kept until ALSecuro closes and is not shown again.'), { ok: 'Save', input: true, value: '' }).then(function (v) { if (v === null || v === undefined || v === false) { return; } v = String(v).trim(); if (!v) { toast('No address entered - nothing was changed.', true); return; } var b = {}; b[key] = v; act('notify/set', b).then(again); }); };
+        var row = [el('b', { text: label + ': ' }), el('span', { text: isSet ? 'set (' + host + ')  ' : 'not set  ' }), btn(isSet ? 'Replace address...' : 'Set address...', 'sm', ask)];
+        if (isSet) { row.push(document.createTextNode(' ')); row.push(btn('Remove', 'sm', function () { var b = {}; b[key] = ''; act('notify/set', b).then(again); })); }
+        view.set.appendChild(el('div', { class: 'toolbar' }, row));
+      };
+      chan('teams', 'Teams channel', nf.teamsSet, nf.teamsHost, 'Paste the address of a Teams workflow of the kind "Post to a channel when a webhook request is received". ALSecuro posts one card per alert.');
+      chan('webhook', 'Webhook for a ticket system', nf.webhookSet, nf.webhookHost, 'Paste the address that receives a JSON message (fields: product, version, kind, title, count, customers, more, utc).');
+      if (!nf.stored && (nf.teamsSet || nf.webhookSet)) { view.set.appendChild(note('On this operating system an address cannot be stored encrypted, so it is kept only until ALSecuro closes.')); }
+      var la = nf.last, lastTxt = 'Last alert: none yet.';
+      if (la && la.utc) { var ps = []; if (la.windows !== null && la.windows !== undefined) { ps.push('Windows notification ' + (la.windows ? 'shown' : 'not shown')); } [['Teams', la.teams], ['webhook', la.webhook]].forEach(function (x) { if (x[1]) { ps.push(x[0] + (x[1].ok ? ' delivered' : ' failed - ' + (x[1].error || 'no answer'))); } }); lastTxt = 'Last alert: ' + (la.title || la.kind) + ', ' + new Date(la.utc).toLocaleString() + ' - ' + (ps.join('; ') || 'no channel'); }
+      view.set.appendChild(el('div', { class: 'toolbar' }, [btn('Send test alert', '', function () { act('notify/test', {}).then(function () { setTimeout(again, 4000); setTimeout(again, 20000); }); }, { disabled: !(nf.windows || nf.teamsSet || nf.webhookSet) }), el('span', { class: 'muted', text: '  ' + lastTxt })]));
       view.set.appendChild(el('h3', { text: 'Sign-ins for changes' }));
       view.set.appendChild(el('p', { class: 'muted', text: 'Sign-ins for changes are kept in memory only. They end when ALSecuro quits; the partner sign-in for GDAP customers also ends after 60 minutes without a change. Read sign-ins are not touched.' }));
       view.set.appendChild(el('div', { class: 'toolbar' }, [btn('End the sign-ins for changes', '', function () { act('writesignout', {}); })]));

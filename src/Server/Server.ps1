@@ -154,7 +154,7 @@ function Start-AsoWebApp {
                 # the PC slept (or the process was suspended): the browser gets a fresh idle window instead of the server stopping the moment the PC wakes up
                 if ($script:LastTickAt -and ((Get-Date) - $script:LastTickAt).TotalMinutes -gt 2) { $script:Web.LastPing = Get-Date; Write-AsoLog 'The computer was asleep - ALSecuro keeps running' }
                 $script:LastTickAt = Get-Date; try { Invoke-AsoTick } catch { Write-AsoLog "Tick error: $($_.Exception.Message)" 'ERROR' }
-                if (((Get-Date) - $script:Web.LastPing).TotalMinutes -gt (Get-AsoIdleMinutes) -and $script:ActiveJobs.Count -eq 0 -and $script:ConsoleQueue.Count -eq 0) { $script:Web.Running = $false; Write-AsoLog "No browser window has used ALSecuro for $(Get-AsoIdleMinutes) minutes - shutting down"; break }
+                if (((Get-Date) - $script:Web.LastPing).TotalMinutes -gt (Get-AsoIdleMinutes) -and $script:ActiveJobs.Count -eq 0 -and $script:ConsoleQueue.Count -eq 0 -and -not (Test-AsoBackgroundOn)) { $script:Web.Running = $false; Write-AsoLog "No browser window has used ALSecuro for $(Get-AsoIdleMinutes) minutes - shutting down"; break }
                 if (-not $script:Web.Running) { break }
             }
             if ($task.IsCompleted -and -not $task.IsFaulted) { Handle-AsoRequest $task.Result }

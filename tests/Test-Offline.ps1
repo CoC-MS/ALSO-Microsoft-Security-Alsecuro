@@ -3182,4 +3182,69 @@ $h0G = ($h0Js -match "btn\('Fix Azure controls\.\.\.'") -and ($h0Js -match "btn\
 Write-Host ("1.5.0: who for Purview / Azure={0}; Purview runs logged when finished={1}; Azure runs logged, no previews, no secrets={2}; fix queue Azure + Purview={3}; GUI={4}" -f $h0A, $h0B, $h0C, $h0D, $h0G)
 if (-not ($h0A -and $h0B -and $h0C -and $h0D -and $h0G)) { $fail++; Write-Host '1.5.0 check FAILED' }
 
+# ---- 1.5.1: start with Windows in the background (per-user shortcut, read-only), alerts (Windows notification, Teams, webhook) without secrets in files or the log ----
+$i1Save = @{}; foreach ($f in 'Write-AsoLog', 'Add-AsoWebJob', 'Send-AsoWindowsNotification', 'Send-AsoNotifyHttp', 'Test-AsoChangeLog', 'Get-AsoIdleMinutes', 'Get-AsoNotifyConfig') { $i1Save[$f] = (Get-Item "function:$f" -ErrorAction SilentlyContinue).ScriptBlock }
+function global:Write-AsoLog { param([string]$Message, [string]$Level = 'INFO') $script:i1Log += "$Level $Message" }; $script:i1Log = @()
+function global:Get-AsoIdleMinutes { 480 }
+$i1Dir = Get-AsoSubDir 'notify'; Remove-Item (Join-Path $i1Dir '*') -Force -ErrorAction SilentlyContinue
+$i1Secret = 'https://prod-12.westeurope.logic.azure.com/workflows/abc123/triggers/manual/paths/invoke?sig=TOPSECRETSIG'
+$i1Tick = $script:ChangeLogWatchTick
+try {
+    # addresses: https only, complete, no user name or password, no spaces
+    $i1A = (-not (Test-AsoNotifyUrl $i1Secret)) -and ((Test-AsoNotifyUrl 'http://example.com/hook') -match 'https') -and [bool](Test-AsoNotifyUrl '') -and [bool](Test-AsoNotifyUrl '/relative/path') -and [bool](Test-AsoNotifyUrl 'https://user:pw@example.com/x') -and [bool](Test-AsoNotifyUrl 'https://example.com/a b') -and [bool](Test-AsoNotifyUrl ('https://example.com/' + ('a' * 2000))) -and [bool](Test-AsoNotifyUrl 'file:///c:/x')
+    # settings: a bad address changes nothing; the stored file and the view never hold the address (here: no DPAPI, memory only); remove works
+    $i1Thrown = $false; try { Set-AsoNotifyConfig -Teams 'http://example.com/x' } catch { $i1Thrown = $true }
+    $i1C0 = Get-AsoNotifyConfig
+    Set-AsoNotifyConfig -Windows $true -Teams $i1Secret
+    $i1C1 = Get-AsoNotifyConfig; $i1File = [string](Get-Content -Raw (Get-AsoNotifyFile)); $i1View = Get-AsoNotifyView; $i1ViewTxt = $i1View | ConvertTo-Json -Depth 5
+    $i1R = Api-NotifySet ([pscustomobject]@{ webhook = 'http://plain.example/x' }); $i1R2 = Api-NotifySet @{ webhook = 'https://psa.example/api/alerts?key=WEBHOOKKEY' }; $i1R3 = Api-NotifySet ([pscustomobject]@{})
+    $i1C2 = Get-AsoNotifyConfig
+    $i1B = $i1Thrown -and (-not $i1C0.Teams) -and (-not $i1C0.Windows) -and ($i1C1.Teams -eq $i1Secret) -and $i1C1.Windows -and ($i1File -notmatch 'TOPSECRETSIG|logic\.azure') -and ($i1ViewTxt -notmatch 'TOPSECRETSIG|workflows') -and ($i1View.teamsHost -eq 'prod-12.westeurope.logic.azure.com') -and $i1View.teamsSet -and (-not $i1View.webhookSet) -and
+        ($i1R.ok -eq $false) -and ($i1R.error -match 'https') -and $i1R2.ok -and ($i1R3.ok -eq $false) -and ($i1C2.Webhook -match 'WEBHOOKKEY') -and ($i1C2.Teams -eq $i1Secret) -and (-not (($script:i1Log -join "`n") -match 'TOPSECRETSIG|WEBHOOKKEY|psa\.example')) -and (($script:i1Log -join "`n") -match 'webhook address set') -and (($i1R2 | ConvertTo-Json -Depth 6) -notmatch 'WEBHOOKKEY')
+    # the message: kind, count and customer names only; at most 20 names; control characters removed; both bodies are valid JSON
+    $i1Names = @(1..25 | ForEach-Object { "Cust $_" }); $i1Names[0] = "Bad`r`nName`t1"
+    $i1M = New-AsoNotifyMessage -Kind 'baseline' -Customers $i1Names -Count 25 -Version '9.9.9'; $i1G = $i1M.Webhook | ConvertFrom-Json; $i1T = $i1M.Teams | ConvertFrom-Json
+    $i1Unk = $false; try { [void](New-AsoNotifyMessage -Kind 'nope') } catch { $i1Unk = $true }
+    $i1Sig = New-AsoNotifyMessage -Kind 'signin' -Count 4; $i1Tst = New-AsoNotifyMessage -Kind 'test'
+    $i1C = ($i1G.kind -eq 'baseline') -and ($i1G.count -eq 25) -and (@($i1G.customers).Count -eq 20) -and ($i1G.more -eq 5) -and ($i1G.version -eq '9.9.9') -and ($i1G.product -eq 'ALSecuro') -and ($i1G.customers[0] -notmatch '[\r\n\t]') -and ((@($i1G.PSObject.Properties.Name) | Sort-Object) -join ',') -eq 'count,customers,kind,more,product,title,utc,version' -and
+        ($i1T.type -eq 'message') -and ($i1T.attachments[0].contentType -eq 'application/vnd.microsoft.card.adaptive') -and ($i1T.attachments[0].content.type -eq 'AdaptiveCard') -and ($i1T.attachments[0].content.body[1].text -match '25 customer\(s\).*and 5 more') -and $i1Unk -and ($i1Sig.Text -match '^4 sign-in') -and ($i1Tst.Title -eq 'ALSecuro: Test alert')
+    # sending: nothing without a channel; the web requests run in a quiet job; the result is kept without the address; a failed delivery is a warning in the log
+    $script:i1Jobs = @(); function global:Add-AsoWebJob { param([string]$Name, [scriptblock]$Script, [hashtable]$Arguments = @{}, [scriptblock]$OnDone, [switch]$Quiet, [switch]$Immediate) $script:i1Jobs += [pscustomobject]@{ Name = $Name; Script = $Script; Arguments = $Arguments; OnDone = $OnDone; Quiet = [bool]$Quiet; Immediate = [bool]$Immediate }; 1 }
+    $script:i1Win = @(); function global:Send-AsoWindowsNotification([string]$Title, [string]$Text) { $script:i1Win += "$Title|$Text"; $true }
+    $i1RealHttp = $i1Save['Send-AsoNotifyHttp']
+    $i1H1 = & $i1RealHttp -Url 'http://example.com/x' -Json '{}'; $i1H2 = & $i1RealHttp -Url 'https://127.0.0.1:1/hook/PATHSECRET?sig=QUERYSECRET' -Json '{}'
+    $script:i1Sent = @(); function global:Send-AsoNotifyHttp { param([string]$Url, [string]$Json) $script:i1Sent += [pscustomobject]@{ Url = $Url; Json = $Json }; if ($Url -match 'psa') { [pscustomobject]@{ ok = $false; status = 500; error = 'The server answered with status 500.' } } else { [pscustomobject]@{ ok = $true; status = 202; error = '' } } }
+    $i1S1 = Send-AsoAlert -Kind 'outside' -Customers @('Contoso', 'Fabrikam') -Count 2
+    $i1J = $script:i1Jobs[0]; $AsoArgs = $i1J.Arguments; $i1Out = @(& $i1J.Script); $script:i1Log = @(); [void](& $i1J.OnDone ([pscustomobject]@{ Output = $i1Out }) $i1J)
+    $i1Last = [string](Get-Content -Raw (Get-AsoNotifyLastFile)); $i1LastO = $i1Last | ConvertFrom-Json; $i1LogTxt = $script:i1Log -join "`n"
+    Set-AsoNotifyConfig -Windows $false -Teams '' -Webhook ''; $script:i1Jobs = @(); $script:i1Win = @(); $i1S2 = Send-AsoAlert -Kind 'baseline' -Customers @('Contoso') -Count 1; $i1NoJob = $script:i1Jobs.Count
+    Set-AsoNotifyConfig -Windows $true; $i1S3 = Send-AsoAlert -Kind 'backupFailed' -Customers @('Contoso') -Count 1; $i1T1 = Api-NotifyTest
+    $i1D = $i1S1 -and ($i1J.Name -eq 'Alert') -and $i1J.Quiet -and $i1J.Immediate -and ($script:i1Sent.Count -eq 2) -and ($script:i1Sent[0].Url -eq $i1Secret) -and (($script:i1Sent[0].Json | ConvertFrom-Json).type -eq 'message') -and (($script:i1Sent[1].Json | ConvertFrom-Json).customers -join ',') -eq 'Contoso,Fabrikam' -and
+        ($i1LastO.kind -eq 'outside') -and ($i1LastO.windows -eq $true) -and ($i1LastO.teams.ok -eq $true) -and ($i1LastO.webhook.ok -eq $false) -and ($i1LastO.webhook.status -eq 500) -and ($i1Last -notmatch 'TOPSECRETSIG|WEBHOOKKEY|logic\.azure|psa\.example') -and ($i1LogTxt -match '^WARN Alert \(outside\): Windows notification shown; Teams delivered; webhook failed') -and ($i1LogTxt -notmatch 'TOPSECRETSIG|WEBHOOKKEY') -and
+        ($i1S2 -eq $false) -and ($i1NoJob -eq 0) -and $i1S3 -and ($script:i1Jobs.Count -eq 0) -and ($script:i1Win.Count -eq 2) -and ($script:i1Win[0] -match 'Scheduled backup failed\|1 customer\(s\): Contoso') -and $i1T1.ok -and
+        ($i1H1.ok -eq $false) -and ($i1H1.error -match 'https') -and ($i1H2.ok -eq $false) -and ($i1H2.error -notmatch 'PATHSECRET|QUERYSECRET')
+    Set-AsoNotifyConfig -Windows $false; $i1T2 = Api-NotifyTest; $i1D = $i1D -and ($i1T2.ok -eq $false)
+    # the daily change-log check alerts once per break, again only when the break changes; the scheduled jobs send their alerts
+    Set-AsoNotifyConfig -Windows $true; $script:i1Win = @(); Set-AsoLocalSetting 'changeLogAlerted' ''
+    $script:i1Cl = [pscustomobject]@{ ok = $false; firstBad = 3; reason = 'This entry was edited after it was written.' }; function global:Test-AsoChangeLog { $script:i1Cl }
+    $i1Now = Get-Date; $script:ChangeLogWatchTick = $i1Now.AddHours(-25); Invoke-AsoChangeLogWatch $i1Now; $i1W1 = $script:i1Win.Count
+    Invoke-AsoChangeLogWatch $i1Now; $i1W2 = $script:i1Win.Count
+    $script:ChangeLogWatchTick = $i1Now.AddHours(-25); Invoke-AsoChangeLogWatch $i1Now; $i1W3 = $script:i1Win.Count
+    $script:i1Cl = [pscustomobject]@{ ok = $false; firstBad = 2; reason = 'x' }; $script:ChangeLogWatchTick = $i1Now.AddHours(-25); Invoke-AsoChangeLogWatch $i1Now; $i1W4 = $script:i1Win.Count
+    $script:i1Cl = [pscustomobject]@{ ok = $true; firstBad = 0; reason = '' }; $script:ChangeLogWatchTick = $i1Now.AddHours(-25); Invoke-AsoChangeLogWatch $i1Now; $i1W5 = $script:i1Win.Count; $i1Seen = [string](Get-AsoLocalSetting 'changeLogAlerted' 'x')
+    $i1Api = Get-Content -Raw (Join-Path $root 'src/Server/Api.ps1'); $i1Srv = Get-Content -Raw (Join-Path $root 'src/Server/Server.ps1')
+    $i1E = ($i1W1 -eq 1) -and ($i1W2 -eq 1) -and ($i1W3 -eq 1) -and ($i1W4 -eq 2) -and ($i1W5 -eq 2) -and ($i1Seen -eq '') -and ($i1Api -match "Send-AsoAlert -Kind 'baseline'") -and ($i1Api -match "Send-AsoAlert -Kind 'outside'") -and ($i1Api -match "Send-AsoAlert -Kind 'backupFailed'") -and ($i1Api -match "Send-AsoAlert -Kind 'signin'") -and ($i1Api -match 'Invoke-AsoChangeLogWatch \$now')
+    # start with Windows: a shortcut for this user only that starts the normal start script without a window; while it exists the idle stop is off. Not available outside Windows.
+    $i1Sp = Get-AsoStartupLinkSpec; $i1Bv = Get-AsoBackgroundView; $i1Bs = Api-BackgroundSet ([pscustomobject]@{ enabled = $true })
+    $i1F = ($i1Sp.Arguments -match '-File "[^"]*Start-ALSecuro\.ps1" -NoBrowser$') -and ($i1Sp.Arguments -notmatch '-Command|-Enc') -and ($i1Sp.Target -match 'pwsh') -and ($i1Srv -match '-and -not \(Test-AsoBackgroundOn\)\) \{ \$script:Web\.Running = \$false') -and ($i1Api -match "GetFolderPath\('Startup'\)") -and ($i1Api -notmatch 'schtasks|HKLM|Register-ScheduledTask') -and
+        ($IsWindows -or ((-not (Test-AsoBackgroundOn)) -and (-not $i1Bv.available) -and (-not $i1Bv.enabled) -and ($i1Bs.ok -eq $false) -and ($i1Bs.error -match 'needs Windows'))) -and ($i1Api -match "'POST notify/set'") -and ($i1Api -match "'POST notify/test'") -and ($i1Api -match "'POST background/set'") -and ($i1Api -match 'notify = \(Get-AsoNotifyView\); background = \(Get-AsoBackgroundView\)')
+    $i1Js = Get-Content -Raw (Join-Path $root 'src/Web/app.js')
+    $i1G2 = ($i1Js -match 'Background and alerts') -and ($i1Js -match "act\('background/set'") -and ($i1Js -match "act\('notify/test'") -and ($i1Js -match 'never changes a customer') -and ($i1Js -match 'is not shown again') -and ($i1Js -match 'Send test alert')
+} finally {
+    foreach ($f in $i1Save.Keys) { if ($i1Save[$f]) { Set-Item "function:global:$f" $i1Save[$f] } else { Remove-Item "function:$f" -ErrorAction SilentlyContinue } }
+    $script:ChangeLogWatchTick = $i1Tick; try { Set-AsoNotifyConfig -Windows $false -Teams '' -Webhook '' } catch { }; Remove-Item (Join-Path $i1Dir '*') -Force -ErrorAction SilentlyContinue
+}
+Write-Host ("1.5.1: addresses https only={0}; settings without the address={1}; message content={2}; sending + result + log={3}; change-log watch + job alerts={4}; start with Windows={5}; GUI={6}" -f $i1A, $i1B, $i1C, $i1D, $i1E, $i1F, $i1G2)
+if (-not ($i1A -and $i1B -and $i1C -and $i1D -and $i1E -and $i1F -and $i1G2)) { $fail++; Write-Host '1.5.1 check FAILED' }
+
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

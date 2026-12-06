@@ -22,6 +22,7 @@ function Initialize-AsoApp {
     $script:AlertsTick = (Get-Date).AddMinutes(-9999); $script:AssessTick = (Get-Date).AddMinutes(-9999)
     $script:BaselineTick = Get-Date; $script:BaselineNotice = @{ seq = 0; text = '' }; $script:BackupTick = (Get-Date).AddMinutes(10); $script:BackupNotice = @{ seq = 0; text = '' }   # the first scheduled baseline check comes 15 minutes after the start, never during it
     $script:SyncTick = (Get-Date).AddMinutes(-9999)
+    $script:ChangeLogWatchTick = (Get-Date).AddHours(-24).AddMinutes(5); $script:NotifyReauthSeen = 0   # the change log is checked 5 minutes after the start, then once a day
     if ((Get-AsoConfig).autoSync.checkOnStart -ne $false) { [void](Start-AsoSyncJob $false) }
 }
 
@@ -171,7 +172,7 @@ function Start-AsoBaselineJob {
     } -OnDone { param($s) $script:FixQueueSummary = $null;
         $rows = @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['TenantId'] }); $new = @($rows | Where-Object { $_.New -gt 0 }); $bad = @($rows | Where-Object { $_.Error })
         foreach ($b in $bad) { Write-AsoLog "Baseline check: $($b.Tenant) could not be read - $($b.Error)" 'WARN' }
-        if ($new.Count) { $script:BaselineNotice = @{ seq = [int]$script:BaselineNotice.seq + 1; text = "$($new.Count) customer(s) have new deviations from the baseline: $((@($new | Select-Object -First 5 | ForEach-Object { $_.Tenant }) -join ', '))$(if ($new.Count -gt 5) { " and $($new.Count - 5) more" }). Open Remediation / Deployment > Baseline status and press Review and fix." } }
+        if ($new.Count) { $script:BaselineNotice = @{ seq = [int]$script:BaselineNotice.seq + 1; text = "$($new.Count) customer(s) have new deviations from the baseline: $((@($new | Select-Object -First 5 | ForEach-Object { $_.Tenant }) -join ', '))$(if ($new.Count -gt 5) { " and $($new.Count - 5) more" }). Open Remediation / Deployment > Baseline status and press Review and fix." }; [void](Send-AsoAlert -Kind 'baseline' -Customers @($new | ForEach-Object { [string]$_.Tenant }) -Count $new.Count) }
         "Baseline check: $($rows.Count) customer(s) checked, $(@($rows | Where-Object { $_.Open -gt 0 }).Count) with deviations, $($new.Count) with new ones$(if ($bad.Count) { ", $($bad.Count) could not be read" }). Nothing was changed."
     }
 }
@@ -221,6 +222,86 @@ function Api-BaselineAccept($Body) {
     if ($n) { Write-AsoLog "Baseline check: $n deviation(s) $(if ([bool]$Body.on) { 'accepted' } else { 'reported again' }) for $($c.DisplayName)." }
     @{ ok = $true; changed = $n; message = "$n item(s) $(if ([bool]$Body.on) { 'accepted - not reported again' } else { 'will be reported again' })." }
 }
+# ---------- start with Windows, in the background ----------
+# A shortcut in the Startup folder of THIS Windows user (no administrator rights, nothing machine-wide) starts ALSecuro without a window at logon.
+# It runs as the same user, so it reads the same DPAPI-protected read sign-ins; it never has a sign-in for changes (those live in memory only and need a person).
+# While the shortcut exists, ALSecuro does not stop itself after the idle time, so the read-only schedules keep running. Quit in Settings still stops it.
+function Get-AsoStartupLinkPath { if (-not $IsWindows) { return '' }; Join-Path ([Environment]::GetFolderPath('Startup')) 'ALSecuro (background).lnk' }
+function Get-AsoStartupLinkSpec {
+    $root = Get-AsoRoot; $ps = ''; try { $ps = [string](Get-Process -Id $PID).Path } catch { }
+    @{ Target = $ps; Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$(Join-Path $root 'Start-ALSecuro.ps1')`" -NoBrowser"; WorkDir = [string]$root
+        Description = 'Starts ALSecuro without a window so its read-only checks and backups run. Remove it in ALSecuro > Settings.' }
+}
+function Test-AsoBackgroundOn { $p = Get-AsoStartupLinkPath; [bool]($p -and (Test-Path -LiteralPath $p)) }
+function Get-AsoBackgroundView {
+    $on = Test-AsoBackgroundOn; $current = $true
+    if ($on) { try { $l = (New-Object -ComObject WScript.Shell).CreateShortcut((Get-AsoStartupLinkPath)); $sp = Get-AsoStartupLinkSpec; $current = ([string]$l.Arguments -eq $sp.Arguments -and [string]$l.TargetPath -ieq $sp.Target) } catch { $current = $false } }
+    [pscustomobject]@{ available = [bool]$IsWindows; enabled = $on; current = $current; remember = [bool](Get-AsoLocalSetting 'rememberSignIns' $true); idleMinutes = (Get-AsoIdleMinutes) }
+}
+function Set-AsoBackground([bool]$On) {
+    if (-not $IsWindows) { throw 'Starting with Windows needs Windows. On this operating system ALSecuro runs while you keep it open.' }
+    $p = Get-AsoStartupLinkPath
+    if (-not $On) { if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force }; Write-AsoLog 'Start with Windows: switched off (the shortcut in your Startup folder was removed)'; return }
+    $sp = Get-AsoStartupLinkSpec; if (-not $sp.Target -or -not (Test-Path -LiteralPath $sp.Target)) { throw 'The PowerShell program that runs ALSecuro could not be found, so the shortcut was not created.' }
+    $l = (New-Object -ComObject WScript.Shell).CreateShortcut($p)
+    $l.TargetPath = $sp.Target; $l.Arguments = $sp.Arguments; $l.WorkingDirectory = $sp.WorkDir; $l.Description = $sp.Description; $l.WindowStyle = 7; $l.Save()
+    if (-not (Test-Path -LiteralPath $p)) { throw 'Windows did not create the shortcut in your Startup folder.' }
+    Write-AsoLog 'Start with Windows: switched on (a shortcut in your Startup folder starts ALSecuro without a window at logon)'
+}
+
+# ---------- alerts ----------
+function Save-AsoNotifyLast($Kind, $Windows, $Teams, $Webhook) {
+    $ch = { param($r) if ($null -eq $r) { $null } else { [ordered]@{ ok = [bool]$r.ok; status = [int]$r.status; error = [string]$r.error } } }
+    try { Save-AsoJson -Object ([ordered]@{ utc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); kind = [string]$Kind; title = [string](Get-AsoNotifyKinds)[[string]$Kind]; windows = $Windows; teams = (& $ch $Teams); webhook = (& $ch $Webhook) }) -Path (Get-AsoNotifyLastFile) -Depth 3 } catch { }
+    $parts = @(); if ($null -ne $Windows) { $parts += "Windows notification $(if ($Windows) { 'shown' } else { 'not shown' })" }
+    foreach ($x in @(@('Teams', $Teams), @('webhook', $Webhook))) { if ($null -ne $x[1]) { $parts += "$($x[0]) $(if ($x[1].ok) { 'delivered' } else { 'failed - ' + [string]$x[1].error })" } }
+    Write-AsoLog "Alert ($Kind): $($parts -join '; ')" $(if (@($Teams, $Webhook | Where-Object { $_ -and -not $_.ok }).Count) { 'WARN' } else { 'INFO' })
+}
+function Send-AsoAlert {
+    <# Sends one alert to the channels switched on in Settings. Customer names and a count only. Returns $false when no channel is on. Never throws. #>
+    param([string]$Kind, [string[]]$Customers = @(), [int]$Count = 0)
+    try {
+        $cfg = Get-AsoNotifyConfig; if (-not ($cfg.Windows -or $cfg.Teams -or $cfg.Webhook)) { return $false }
+        $msg = New-AsoNotifyMessage -Kind $Kind -Customers $Customers -Count $Count -Version (Get-AsoLocalVersion)
+        $win = $null; if ($cfg.Windows) { $win = [bool](Send-AsoWindowsNotification $msg.Title $msg.Text) }
+        if (-not ($cfg.Teams -or $cfg.Webhook)) { Save-AsoNotifyLast $Kind $win $null $null; return $true }
+        # the two web requests run in a job, so a slow server never holds up the window. The addresses stay in memory.
+        [void](Add-AsoWebJob -Quiet -Immediate -Name 'Alert' -Arguments @{ Kind = $Kind; Win = $win; Teams = $cfg.Teams; Webhook = $cfg.Webhook; TeamsBody = $msg.Teams; WebhookBody = $msg.Webhook } -Script {
+                if ($AsoArgs.Teams) { $r = Send-AsoNotifyHttp -Url $AsoArgs.Teams -Json $AsoArgs.TeamsBody; [pscustomobject]@{ AlertChannel = 'teams'; ok = $r.ok; status = $r.status; error = $r.error } }
+                if ($AsoArgs.Webhook) { $r = Send-AsoNotifyHttp -Url $AsoArgs.Webhook -Json $AsoArgs.WebhookBody; [pscustomobject]@{ AlertChannel = 'webhook'; ok = $r.ok; status = $r.status; error = $r.error } }
+            } -OnDone { param($s, $j)
+                $o = @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['AlertChannel'] })
+                Save-AsoNotifyLast $j.Arguments.Kind $j.Arguments.Win (@($o | Where-Object { $_.AlertChannel -eq 'teams' })[0]) (@($o | Where-Object { $_.AlertChannel -eq 'webhook' })[0]); '' })
+        $true
+    } catch { Write-AsoLog "Alert ($Kind) could not be sent: $($_.Exception.Message)" 'WARN'; $false }
+}
+function Invoke-AsoChangeLogWatch($Now) {
+    # once a day the hash chain of the change log is re-computed; a break is logged and alerted once (again only when it changes)
+    if (($Now - $script:ChangeLogWatchTick).TotalHours -lt 24) { return }; $script:ChangeLogWatchTick = $Now
+    $r = Test-AsoChangeLog; $sig = if ($r.ok) { '' } else { "$($r.firstBad)|$($r.reason)" }; $seen = [string](Get-AsoLocalSetting 'changeLogAlerted' '')
+    if ($sig -eq $seen) { return }
+    if ($sig) { Write-AsoLog "Change log: the daily check failed at entry $($r.firstBad) - $($r.reason)" 'WARN'; [void](Send-AsoAlert -Kind 'changelog' -Count 1) }
+    Set-AsoLocalSetting 'changeLogAlerted' $sig
+}
+function Api-NotifySet($Body) {
+    $a = @{}; $what = @()
+    if ($Body -and $null -ne $Body.windows) { $a.Windows = [bool]$Body.windows; $what += "Windows notification $(if ($a.Windows) { 'on' } else { 'off' })" }
+    foreach ($k in 'teams', 'webhook') { if ($Body -and $null -ne $Body.$k) { $v = ([string]$Body.$k).Trim(); $a[$(if ($k -eq 'teams') { 'Teams' } else { 'Webhook' })] = $v; $what += "$k address $(if ($v) { 'set' } else { 'removed' })" } }
+    if (-not $a.Count) { return @{ ok = $false; error = 'Nothing to change.' } }
+    try { Set-AsoNotifyConfig @a } catch { return @{ ok = $false; error = [string]$_.Exception.Message } }
+    Write-AsoLog "Alert settings changed: $($what -join ', ')"   # never the address itself
+    $msg = "Saved: $($what -join ', ')."; if (-not $IsWindows -and ($a.ContainsKey('Teams') -or $a.ContainsKey('Webhook'))) { $msg += ' On this operating system the address is kept until ALSecuro closes (it cannot be stored encrypted here).' }
+    @{ ok = $true; message = $msg; notify = (Get-AsoNotifyView) }
+}
+function Api-NotifyTest {
+    if (-not (Send-AsoAlert -Kind 'test')) { return @{ ok = $false; error = 'No alert channel is switched on. Switch on the Windows notification or set an address first.' } }
+    @{ ok = $true; message = 'Test alert sent. The result is shown under "Last alert" in a few seconds.' }
+}
+function Api-BackgroundSet($Body) {
+    try { Set-AsoBackground ([bool]$Body.enabled) } catch { return @{ ok = $false; error = [string]$_.Exception.Message } }
+    @{ ok = $true; message = $(if ($Body.enabled) { 'ALSecuro now starts with Windows, without a window, and keeps running. Open it any time with Start.cmd.' } else { 'ALSecuro no longer starts with Windows.' }); background = (Get-AsoBackgroundView) }
+}
+
 function Invoke-AsoBaselineSchedule($Now) {
     # every N hours (config baselineCheck.hours, 0 = off), only while nothing else runs, oldest check first, at most 10 customers per round
     $h = Get-AsoBaselineHours; if ($h -le 0 -or ($Now - $script:BaselineTick).TotalMinutes -lt 15) { return }
@@ -259,7 +340,8 @@ function Invoke-AsoBackupSchedule($Now) {
             foreach ($t in @($AsoArgs.Tenants)) { Invoke-AsoScheduledBackup -Tenant $t -Keep ([int]$AsoArgs.Keep) }   # one customer failing never stops the others (handled inside)
         } -OnDone { param($s)
             $o = @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['Ok'] }); $ch = @($o | Where-Object { $_.Ok -and $_.Outside -gt 0 }); $bad = @($o | Where-Object { -not $_.Ok })
-            if ($ch.Count) { $script:BackupNotice = @{ seq = [int]$script:BackupNotice.seq + 1; text = "Scheduled backup: $($ch.Count) customer(s) were changed outside ALSecuro since their previous backup: $((@($ch | Select-Object -First 5 | ForEach-Object { $_.Tenant }) -join ', '))$(if ($ch.Count -gt 5) { " and $($ch.Count - 5) more" }). See Clone and backup > Backup status." } }
+            if ($ch.Count) { $script:BackupNotice = @{ seq = [int]$script:BackupNotice.seq + 1; text = "Scheduled backup: $($ch.Count) customer(s) were changed outside ALSecuro since their previous backup: $((@($ch | Select-Object -First 5 | ForEach-Object { $_.Tenant }) -join ', '))$(if ($ch.Count -gt 5) { " and $($ch.Count - 5) more" }). See Clone and backup > Backup status." }; [void](Send-AsoAlert -Kind 'outside' -Customers @($ch | ForEach-Object { [string]$_.Tenant }) -Count $ch.Count) }
+            if ($bad.Count) { [void](Send-AsoAlert -Kind 'backupFailed' -Customers @($bad | ForEach-Object { [string]$_.Tenant }) -Count $bad.Count) }
             "Scheduled backup: $(@($o | Where-Object { $_.Ok }).Count) saved$(if ($bad.Count) { ", $($bad.Count) failed" })." })
 }
 function ConvertTo-AsoSavedSelections($List) {
@@ -361,7 +443,7 @@ function Invoke-AsoScheduler {
     $kh = if ($r.keepAliveHours) { [double]$r.keepAliveHours } else { 6 }; if ($kh -lt 1) { $kh = 1 }
     if (Test-AsoKeepAliveDue -Now $now -Hours $kh) {
         $script:KeepAliveTick = $now
-        [void](Add-AsoWebJob -Quiet -Name 'Sign-in keep-alive' -Arguments @{ Force = $false } -Script { Invoke-AsoSessionKeepAlive -Force:([bool]$AsoArgs.Force) } -OnDone { param($s) $x = @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['Renewed'] }) | Select-Object -Last 1; if ($x -and ($x.Renewed -or $x.NeedsReauth)) { Write-AsoLog "Sign-in keep-alive: $($x.Renewed) renewed, $($x.NeedsReauth) need a new sign-in, $($x.Errors) not reached" }; '' })
+        [void](Add-AsoWebJob -Quiet -Name 'Sign-in keep-alive' -Arguments @{ Force = $false } -Script { Invoke-AsoSessionKeepAlive -Force:([bool]$AsoArgs.Force) } -OnDone { param($s) $x = @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['Renewed'] }) | Select-Object -Last 1; if ($x -and ($x.Renewed -or $x.NeedsReauth)) { Write-AsoLog "Sign-in keep-alive: $($x.Renewed) renewed, $($x.NeedsReauth) need a new sign-in, $($x.Errors) not reached" }; if ($x) { if ([int]$x.NeedsReauth -gt [int]$script:NotifyReauthSeen) { [void](Send-AsoAlert -Kind 'signin' -Count ([int]$x.NeedsReauth)) }; $script:NotifyReauthSeen = [int]$x.NeedsReauth }; '' })
     }
     # 2c) GDAP like CIPP: refresh the GDAP customer list from the remembered partner sign-in (new customers, ended relationships, roles) and approve the
     # ALSecuro app in new GDAP customers. Read only apart from that approval (switch 'gdapAutoConsent' off to approve by hand). Never removes a customer.
@@ -382,6 +464,7 @@ function Invoke-AsoScheduler {
     }
     try { Invoke-AsoBaselineSchedule $now } catch { Write-AsoLog "Baseline check schedule: $($_.Exception.Message)" 'WARN' }
     try { Invoke-AsoBackupSchedule $now } catch { Write-AsoLog "Backup schedule: $($_.Exception.Message)" 'WARN' }
+    try { Invoke-AsoChangeLogWatch $now; Clear-AsoWindowsNotifications } catch { Write-AsoLog "Change log check: $($_.Exception.Message)" 'WARN' }
     # 3) Assessments: refresh tenants whose last assessment is older than N hours (default 6), one tenant batch at a time, never while you are working.
     $ah = if ($r.assessmentHours) { [double]$r.assessmentHours } else { 6 }
     # Scales to hundreds of customers: background (quiet) jobs such as the alert poll do not block it, the oldest customers go first, at most 30 per round in 3 parallel batches of 10.
@@ -815,7 +898,10 @@ function Invoke-AsoApi {
             return @{ ok = $true; message = 'A browser window opens for the sign-in.' }
         }
         'GET diagnostics/api' { return @{ ok = $true; metrics = (Get-AsoApiMetrics) } }   # read-only: counters kept in memory since the app started
-        'GET settings' { return @{ ok = $true; apps = (Get-AsoAppStatus); gdapApps = (Get-AsoGdapAppsView); dataDir = (Get-AsoDataDir); version = (Get-AsoLocalVersion); pwsh = $PSVersionTable.PSVersion.ToString(); config = (Get-AsoConfig).thresholds } }
+        'GET settings' { return @{ ok = $true; apps = (Get-AsoAppStatus); gdapApps = (Get-AsoGdapAppsView); dataDir = (Get-AsoDataDir); version = (Get-AsoLocalVersion); pwsh = $PSVersionTable.PSVersion.ToString(); config = (Get-AsoConfig).thresholds; notify = (Get-AsoNotifyView); background = (Get-AsoBackgroundView) } }
+        'POST notify/set' { return Api-NotifySet $Body }
+        'POST notify/test' { return Api-NotifyTest }
+        'POST background/set' { return Api-BackgroundSet $Body }
         'POST openfolder' {
             $p = switch ([string]$Body.what) { 'data' { Get-AsoDataDir } 'reports' { Get-AsoSubDir 'reports' } 'golden' { Get-AsoGoldenDir } default { $null } }
             if (-not $p) { return New-AsoErr 'Unknown folder.' }; Start-Process $p; return @{ ok = $true }
