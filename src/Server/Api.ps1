@@ -193,7 +193,7 @@ function Api-Baseline {
         $d = Get-AsoBaselineCheck $c; $cn = if ($d) { $d.counts } else { $null }
         [pscustomobject]@{ tenantId = [string]$c.TenantId; name = [string]$c.DisplayName; checkedUtc = $(if ($d) { ConvertTo-AsoIsoUtc $d.checkedUtc } else { '' }); error = $(if ($d) { [string]$d.error } else { '' })
             inPlace = $(if ($cn) { [int]$cn.inPlace } else { $null }); missing = $(if ($cn) { [int]$cn.missing } else { $null }); different = $(if ($cn) { [int]$cn.different } else { $null }); unreadable = $(if ($cn) { [int]$cn.unreadable } else { $null }); accepted = $(if ($cn) { [int]$cn.accepted } else { $null }); new = $(if ($cn) { [int]$cn.new } else { $null })
-            items = $(if ($d) { @($d.items) } else { @() }) }
+            items = $(if ($d) { @($d.items) } else { @() }); trend = $(try { $tr = Get-AsoBaselineTrend $c; if ($tr) { [string]$tr.text } else { '' } } catch { '' }) }
     }
     @{ ok = $true; rows = @($rows); hours = (Get-AsoBaselineHours); running = (Test-AsoJobRunning 'Baseline check') }
 }
@@ -584,6 +584,17 @@ function ConvertTo-AsoSavedSelections($List) {
         $seen[$name.ToLowerInvariant()] = $true; $out.Add([ordered]@{ name = $name; sol = $clean })
     }
     $out.ToArray()
+}
+function Api-CustomerReport($Body) {
+    $t = @(Get-AsoTenantsFromBody $Body); if (-not $t.Count) { return New-AsoErr 'Tick the customers for the report first.' }
+    if (Test-AsoJobRunning 'Customer report') { return New-AsoErr 'Customer reports are already being created.' }
+    $days = 90; try { if ($Body.days) { $days = [int]$Body.days } } catch { }; if ($days -notin 30, 90, 180, 365) { $days = 90 }
+    [void](Add-AsoWebJob -Name 'Customer report' -Arguments @{ Tenants = @($t); Days = $days } -Script {
+            Stop-AsoDemo; Send-AsoMessage "Creating the customer report for $(@($AsoArgs.Tenants).Count) customer(s) from the data on this computer"
+            New-AsoCustomerReport -Tenants @($AsoArgs.Tenants) -Days ([int]$AsoArgs.Days)
+        } -OnDone { param($s) $r = @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['Files'] }) | Select-Object -Last 1
+            if ($r) { Write-AsoLog "Customer report created for $($r.Customers) customer(s)."; "Customer report created for $($r.Customers) customer(s) - open it on the Documentation page." } else { 'The customer report could not be created - see the activity log.' } })
+    @{ ok = $true; message = "The report for $($t.Count) customer(s) is being created - one page per customer. It appears in the list when it is ready." }
 }
 function Api-EvidencePack($Body) {
     $t = @(Get-AsoTenantsFromBody $Body); if (-not $t.Count) { return New-AsoErr 'Tick the customers for the evidence pack first.' }
@@ -1275,6 +1286,11 @@ function Invoke-AsoApi {
             return @{ ok = $true; url = "/reports/changes/$name"; message = "Change log exported: $($all.Count) entries." }
         }
         'POST evidencepack' { return Api-EvidencePack $Body }
+        'POST customerreport' { return Api-CustomerReport $Body }
+        'GET customerreports' {
+            $dir = Join-Path (Get-AsoSubDir 'reports') 'customer'
+            return @{ ok = $true; running = (Test-AsoJobRunning 'Customer report'); rows = @(Get-ChildItem $dir -File -Filter 'customer-report-*.html' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 200 | ForEach-Object { [pscustomobject]@{ name = $_.Name; created = $_.LastWriteTime.ToString('yyyy-MM-dd HH:mm'); sizeKB = [int][math]::Ceiling($_.Length / 1KB); url = "/reports/customer/$($_.Name)" } }) }
+        }
         'GET evidencepacks' {
             $dir = Join-Path (Get-AsoSubDir 'reports') 'evidence'
             return @{ ok = $true; running = (Test-AsoJobRunning 'Evidence pack'); rows = @(Get-ChildItem $dir -File -Filter 'evidence-pack-*.html' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 100 | ForEach-Object { [pscustomobject]@{ name = $_.Name; created = $_.LastWriteTime.ToString('yyyy-MM-dd HH:mm'); sizeKB = [int][math]::Ceiling($_.Length / 1KB); url = "/reports/evidence/$($_.Name)" } }) }

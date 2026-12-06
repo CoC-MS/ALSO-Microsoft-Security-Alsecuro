@@ -96,6 +96,20 @@ function Get-AsoAppCredentialFinding {
     New-AsoHealthFinding "apps-expiring|$($hit.Count)|$($hit[0].Text)" 'warning' "$($hit.Count) app secret(s) or certificate(s) end within $WarnDays days or ended recently: $((@($hit | Select-Object -First 5 | ForEach-Object { $_.Text }) -join '; '))$(if ($hit.Count -gt 5) { " and $($hit.Count - 5) more" }). An app with an ended secret stops working. (From the last assessment - run the assessment again for current dates.)"
 }
 
+function Get-AsoHealthPublicText($Finding) {
+    # the text of a finding for documents that leave the PC: findings about one account are given without the account name
+    switch -Regex ([string]$Finding.key) {
+        '^bg-disabled\|' { return 'An emergency account is switched off (sign-in blocked).' }
+        '^bg-notmember\|' { return 'An emergency account is not a member of the exclusion group.' }
+        '^bg-noadmin\|' { return 'An emergency account is not a permanent Global Administrator.' }
+        '^bg-used\|' { return "An emergency account was used on $(([string]$Finding.key -split '\|')[-1]). Check that this was a planned test or a real emergency." }
+        '^bg-noaccounts$' { return 'The exclusion group exists, but there is no emergency account.' }
+        '^bg-nogroup$' { return 'The exclusion group is missing, so the emergency accounts are not excluded from the Conditional Access policies.' }
+        '^apps-expiring\|' { return "$(([string]$Finding.key -split '\|')[1]) app secret(s) or certificate(s) end soon or ended recently." }
+        default { return [string]$Finding.text }
+    }
+}
+
 function Invoke-AsoHealthCheck {
     <# Runs the check for one customer and stores the result. Returns the stored document plus NewProblems (problems that were not there at the check before). Never throws. #>
     param([Parameter(Mandatory)]$Tenant)

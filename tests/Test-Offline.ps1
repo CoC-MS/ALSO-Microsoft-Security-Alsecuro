@@ -3565,4 +3565,56 @@ $k8B = $k8B -and $k8C
 Write-Host ("1.6.2: onboarding guide content, existing sign-in actions only={0}; on the Security info page (not on Documentation), link from Home, shown before each onboarding sign-in={1}" -f $k8A, $k8B)
 if (-not ($k8A -and $k8B)) { $fail++; Write-Host '1.6.2 check FAILED' }
 
+# ---- 1.6.3: baseline history and trend, health check in the evidence pack (no account names), customer report (plain words, encoded, no technician account) ----
+$k9Save = @{}; foreach ($f in 'Write-AsoLog', 'Add-AsoWebJob', 'Get-AsoTenantsFromBody', 'Test-AsoJobRunning') { $k9Save[$f] = (Get-Item "function:$f" -ErrorAction SilentlyContinue).ScriptBlock }
+function global:Write-AsoLog { param([string]$Message, [string]$Level = 'INFO') }
+$k9T = [pscustomobject]@{ TenantId = 'a9a9a9a9-1111-1111-1111-111111111111'; DisplayName = 'K9 <b>Bakery</b> & Sons'; DefaultDomain = 'k9bakery.example'; Source = 'Direct' }
+$k9E = [pscustomobject]@{ TenantId = 'a9a9a9a9-2222-2222-2222-222222222222'; DisplayName = 'K9 Empty'; DefaultDomain = 'k9empty.example'; Source = 'GDAP' }
+try {
+    foreach ($f in (Get-AsoBaselineHistoryFile $k9T), (Get-AsoBaselineCheckFile $k9T), (Get-AsoHealthFile $k9T.TenantId)) { Remove-Item $f -Force -ErrorAction SilentlyContinue }
+    $k9Now = Get-Date
+    Add-AsoBaselineHistory -Tenant $k9T -Counts ([pscustomobject]@{ inPlace = 20; missing = 18; different = 2; accepted = 0; unreadable = 0 }) -Now $k9Now.AddDays(-60)
+    Add-AsoBaselineHistory -Tenant $k9T -Counts ([pscustomobject]@{ inPlace = 1; missing = 39; different = 0; accepted = 0; unreadable = 0 }) -Now $k9Now.AddDays(-10)
+    Add-AsoBaselineHistory -Tenant $k9T -Counts ([pscustomobject]@{ inPlace = 30; missing = 10; different = 0; accepted = 0; unreadable = 0 }) -Now $k9Now.AddDays(-10)   # same day: replaces
+    $k9Items = @(1..8 | ForEach-Object { [pscustomobject]@{ key = "p$_"; type = 'Policy'; name = "Policy $_"; family = 'Windows'; tier = 'BP'; state = 'InPlace'; detail = '' } }) + @(
+        [pscustomobject]@{ key = 'm1'; type = 'Policy'; name = 'Block <script>legacy</script> sign-in'; family = 'CA'; tier = 'BP'; state = 'Missing'; detail = '' },
+        [pscustomobject]@{ key = 'd1'; type = 'Tenant-wide setting'; name = 'Guest invites'; family = 'Entra'; tier = 'BP'; state = 'Different'; detail = '' })
+    [void](Save-AsoBaselineCheck -Tenant $k9T -Items $k9Items); [void](Set-AsoBaselineAccepted -Tenant $k9T -Keys @('d1') -On $true -Note 'Agreed with the owner & noted')
+    [void](Save-AsoBaselineCheck -Tenant $k9T -Items $k9Items)                       # second check on the same day: still one point for today
+    [void](Save-AsoBaselineCheck -Tenant $k9T -Items @() -ErrorText 'could not read')   # a failed check adds no point
+    $k9H = @(Get-AsoBaselineHistory $k9T); $k9Tr = Get-AsoBaselineTrend $k9T; $k9D60 = $k9Now.AddDays(-60).ToUniversalTime().ToString('yyyy-MM-dd')
+    $k9A = ($k9H.Count -eq 3) -and ($k9H[0].pct -eq 50) -and ($k9H[1].pct -eq 75) -and ($k9H[2].pct -eq 90) -and ($k9H[2].accepted -eq 1) -and ($k9Tr.pct -eq 90) -and ($k9Tr.wasPct -eq 50) -and ($k9Tr.text -eq "90% (was 50% on $k9D60)") -and
+        ($null -eq (Get-AsoBaselineTrend $k9E)) -and ($null -eq (Get-AsoBaselinePercent ([pscustomobject]@{ inPlace = 0; missing = 0; different = 0; accepted = 0 }))) -and ((Get-Content -Raw (Get-AsoBaselineHistoryFile $k9T)) -notmatch 'Policy 1|Guest')
+    $k9Api = Get-Content -Raw (Join-Path $root 'src/Server/Api.ps1'); $k9A = $k9A -and $k9Api.Contains('trend = $(try { $tr = Get-AsoBaselineTrend $c;')
+    # health: stored findings carry account names; documents get them without
+    Save-AsoJson -Object ([ordered]@{ schema = 'alsecuro.health/1'; tenantId = $k9T.TenantId; triedUtc = '2026-12-01T10:00:00.0000000Z'; checkedUtc = '2026-12-01T10:00:00.0000000Z'; error = ''; accounts = 2; group = $true; gdapEnds = ''
+            findings = @([ordered]@{ key = 'bg-disabled|u1'; level = 'problem'; text = 'bg-admin1 is switched off (sign-in blocked).' }, [ordered]@{ key = 'bg-used|u2|2026-11-28'; level = 'warning'; text = 'bg-admin2 was used on 2026-11-28. Check that this was a planned test or a real emergency.' }, [ordered]@{ key = 'gdap-soon|2026-12-20'; level = 'warning'; text = 'The GDAP relationship ends on 2026-12-20 (19 day(s) left).' }) }) -Path (Get-AsoHealthFile $k9T.TenantId) -Depth 5
+    [void](Add-AsoChangeLogEntry -Kind 'Deploy' -TenantId $k9T.TenantId -Customer $k9T.DisplayName -Account 'tech@partner.example' -Route 'Direct sign-in' -Counts @{ Created = 8 })
+    [void](Add-AsoChangeLogEntry -Kind 'Deploy' -TenantId $k9T.TenantId -Customer $k9T.DisplayName -Account 'tech@partner.example' -Route 'Direct sign-in' -Counts @{ Created = 1 })
+    $k9Ev = Get-AsoEvidenceData -Tenant $k9T -Days 90; $k9P = New-AsoEvidencePack -Tenants @($k9T, $k9E) -Days 90; $k9PH = Get-Content -Raw (Join-Path (Join-Path (Get-AsoSubDir 'reports') 'evidence') $k9P.Html)
+    $k9B = (@($k9Ev.History).Count -eq 3) -and (@($k9Ev.Health.findings).Count -eq 3) -and ($k9Ev.Health.findings[0].Level -eq 'Problem') -and ($k9Ev.Health.findings[0].Text -eq 'An emergency account is switched off (sign-in blocked).') -and ($k9Ev.Health.findings[1].Text -match 'was used on 2026-11-28') -and ($k9Ev.Health.findings[2].Text -match 'GDAP relationship ends') -and
+        ($k9PH -match 'Baseline over time') -and ($k9PH -match '<td>90%</td>') -and ($k9PH -match 'Health check \(emergency access') -and ($k9PH -notmatch 'bg-admin') -and ($k9PH -match 'No health check was run for this customer yet') -and ($k9PH -notmatch '<script')
+    # customer report
+    $k9R = Get-AsoCustomerReportData -Tenant $k9T -Days 90; $k9R0 = Get-AsoCustomerReportData -Tenant $k9E -Days 90
+    $k9C = ($k9R.Percent -eq 90) -and ($k9R.InPlace -eq 9) -and ($k9R.Total -eq 10) -and ($k9R.OpenCount -eq 1) -and ($k9R.Level -eq 'fair') -and ($k9R.Trend -eq "Up from 50% on $k9D60.") -and (@($k9R.Work).Count -eq 1) -and ($k9R.Work[0].Times -eq 2) -and (@($k9R.Open).Count -eq 1) -and (@($k9R.Agreed).Count -eq 1) -and
+        (@($k9R.Safety).Count -eq 3) -and (-not $k9R.Safety[0].Ok) -and (-not $k9R.Safety[1].Ok) -and ($k9R.Safety[1].Text -match '1 problem') -and ($null -eq $k9R0.Percent) -and ($k9R0.Level -eq 'unknown') -and ($k9R0.Headline -match 'not compared')
+    $k9N = New-AsoCustomerReport -Tenants @($k9T, $k9E) -Days 90; $k9Dir = Join-Path (Get-AsoSubDir 'reports') 'customer'; $k9Html = Get-Content -Raw (Join-Path $k9Dir $k9N.Files[0]); $k9Html0 = Get-Content -Raw (Join-Path $k9Dir $k9N.Files[1])
+    $k9Src = Get-Content -Raw (Join-Path $root 'src/Reports/CustomerReport.ps1'); $k9Empty = ''; try { [void](New-AsoCustomerReport -Tenants @()) } catch { $k9Empty = [string]$_.Exception.Message }
+    $k9C = $k9C -and ($k9N.Customers -eq 2) -and ($k9N.Files[0] -match '^customer-report-K9-b-Bakery-b-Sons-a9a9a9a9-\d{8}-\d{6}\.html$') -and ($k9Html -match 'K9 &lt;b&gt;Bakery&lt;/b&gt; &amp; Sons') -and ($k9Html -notmatch '<script') -and ($k9Html -match 'Block &lt;script&gt;legacy') -and ($k9Html -match 'Not set up') -and ($k9Html -match 'Agreed with the owner &amp; noted') -and
+        ($k9Html -notmatch 'tech@partner|bg-admin|a9a9a9a9-1111') -and ($k9Html -match '>90%<') -and ($k9Html -match 'Up from 50%') -and ($k9Html -match 'Look at it') -and ($k9Html0 -match 'Not known yet') -and ($k9Html0 -match 'no">Look at it') -and ($k9Html0 -match 'not compared with the baseline yet') -and ($k9Html0 -match 'No change was made in this period') -and
+        ($k9Src -notmatch 'Invoke-AsoGraph|Get-AsoToken|Invoke-RestMethod|Invoke-WebRequest') -and ($k9Empty -match 'at least one customer')
+    # route: a job with the chosen customers, days limited to the offered values, one at a time; list with links into reports/customer
+    $script:k9Jobs = @(); function global:Add-AsoWebJob { param([string]$Name, [scriptblock]$Script, [hashtable]$Arguments = @{}, [scriptblock]$OnDone, [switch]$Quiet, [switch]$Immediate) $script:k9Jobs += [pscustomobject]@{ Name = $Name; Args = $Arguments; Script = $Script; OnDone = $OnDone }; 1 }
+    $script:k9Sel = @($k9T); function global:Get-AsoTenantsFromBody($Body) { @($script:k9Sel) }; $script:k9Run = $false; function global:Test-AsoJobRunning([string]$Name) { $script:k9Run }
+    $k9P1 = Invoke-AsoApi -Method 'POST' -Path 'customerreport' -Body ([pscustomobject]@{ tenantIds = @($k9T.TenantId); days = 30 }) -Query @{}; $k9P2 = Invoke-AsoApi -Method 'POST' -Path 'customerreport' -Body ([pscustomobject]@{ tenantIds = @($k9T.TenantId); days = 7 }) -Query @{}
+    $script:k9Run = $true; $k9P3 = Invoke-AsoApi -Method 'POST' -Path 'customerreport' -Body ([pscustomobject]@{}) -Query @{}; $script:k9Run = $false; $script:k9Sel = @(); $k9P4 = Invoke-AsoApi -Method 'POST' -Path 'customerreport' -Body ([pscustomobject]@{}) -Query @{}
+    $k9L = Invoke-AsoApi -Method 'GET' -Path 'customerreports' -Body $null -Query @{}; $k9Sum = & $script:k9Jobs[0].OnDone ([pscustomobject]@{ Output = @('text', [pscustomobject]@{ Files = @('a.html'); Customers = 1 }) }) $null
+    $k9Js = Get-Content -Raw (Join-Path $root 'src/Web/app.js')
+    $k9D = ($k9P1.ok -eq $true) -and ($script:k9Jobs.Count -eq 2) -and ($script:k9Jobs[0].Name -eq 'Customer report') -and ($script:k9Jobs[0].Args.Days -eq 30) -and ($script:k9Jobs[1].Args.Days -eq 90) -and ($k9P3.ok -eq $false) -and ($k9P4.ok -eq $false) -and (@($k9L.rows).Count -ge 2) -and (@($k9L.rows)[0].url -match '^/reports/customer/customer-report-') -and ("$k9Sum" -match 'created for 1 customer') -and
+        ([string]$script:k9Jobs[0].Script -match 'New-AsoCustomerReport') -and $k9Js.Contains("act('customerreport', { tenantIds: ids, days: days })") -and $k9Js.Contains("api('GET', 'customerreports')") -and $k9Js.Contains("{ k: 'trend', l: 'Baseline in place' }")
+} catch { $k9A = $false; $k9B = $false; $k9C = $false; $k9D = $false; Write-Host "1.6.3 error: $($_.Exception.Message) @ $($_.InvocationInfo.ScriptLineNumber)" }
+finally { foreach ($f in $k9Save.Keys) { if ($k9Save[$f]) { Set-Item "function:global:$f" $k9Save[$f] } else { Remove-Item "function:global:$f" -ErrorAction SilentlyContinue } } }
+Write-Host ("1.6.3: baseline history per day, trend, counts only={0}; evidence pack with history and health without account names={1}; customer report in plain words, encoded, no technician or emergency account={2}; route and GUI={3}" -f $k9A, $k9B, $k9C, $k9D)
+if (-not ($k9A -and $k9B -and $k9C -and $k9D)) { $fail++; Write-Host '1.6.3 check FAILED' }
+
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

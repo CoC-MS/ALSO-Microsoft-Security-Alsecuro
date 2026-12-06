@@ -64,7 +64,51 @@ function Save-AsoBaselineCheck {
     }
     $doc = [ordered]@{ schema = 'alsecuro.baseline-check/1'; tenantId = [string]$Tenant.TenantId; checkedUtc = $now; triedUtc = $now; error = ''; counts = $c; items = $dev.ToArray(); accepted = $acc }
     Save-AsoJson -Object $doc -Path (Get-AsoBaselineCheckFile $Tenant) -Depth 6
+    Add-AsoBaselineHistory -Tenant $Tenant -Counts $c
     [pscustomobject]$doc
+}
+
+# ---- history: one point per day of the check counts, so the status can be shown over time. Counts only - no item names. ----
+function Get-AsoBaselineHistoryFile($Tenant) { Join-Path (Get-AsoTenantDir ([string]$Tenant.TenantId)) 'baseline-history.json' }
+function Get-AsoBaselinePercent($Counts) {
+    # share of the baseline that is in place or an accepted deviation; $null when nothing was compared
+    if (-not $Counts) { return $null }
+    $ok = [int]$Counts.inPlace + [int]$Counts.accepted; $all = $ok + [int]$Counts.missing + [int]$Counts.different
+    if ($all -le 0) { return $null }
+    [int][math]::Floor(100 * $ok / $all)
+}
+function Get-AsoBaselineHistory($Tenant) {
+    # points oldest first: day (yyyy-MM-dd, UTC), inPlace, missing, different, accepted, unreadable, pct
+    $d = $null; try { $d = Read-AsoJson (Get-AsoBaselineHistoryFile $Tenant) } catch { }
+    if (-not $d) { return }
+    foreach ($x in @($d.points)) {
+        if (-not $x) { continue }
+        $day = $(if ($x.day -is [datetime]) { $x.day.ToString('yyyy-MM-dd') } else { [string]$x.day }); if ($day -notmatch '^\d{4}-\d{2}-\d{2}$') { continue }
+        [pscustomobject]@{ day = $day; inPlace = [int]$x.inPlace; missing = [int]$x.missing; different = [int]$x.different; accepted = [int]$x.accepted; unreadable = [int]$x.unreadable; pct = (Get-AsoBaselinePercent $x) }
+    }
+}
+function Add-AsoBaselineHistory {
+    <# Adds the counts of a successful check. A second check on the same day replaces that day's point; the newest 400 days are kept. Never throws - history must not break a check. #>
+    param([Parameter(Mandatory)]$Tenant, [Parameter(Mandatory)]$Counts, [datetime]$Now = (Get-Date))
+    try {
+        $day = $Now.ToUniversalTime().ToString('yyyy-MM-dd')
+        $pts = @(Get-AsoBaselineHistory $Tenant | Where-Object { $_.day -ne $day } | ForEach-Object { [ordered]@{ day = $_.day; inPlace = $_.inPlace; missing = $_.missing; different = $_.different; accepted = $_.accepted; unreadable = $_.unreadable } })
+        $pts += [ordered]@{ day = $day; inPlace = [int]$Counts.inPlace; missing = [int]$Counts.missing; different = [int]$Counts.different; accepted = [int]$Counts.accepted; unreadable = [int]$Counts.unreadable }
+        $pts = @($pts | Sort-Object { $_.day } | Select-Object -Last 400)
+        Save-AsoJson -Object ([ordered]@{ schema = 'alsecuro.baseline-history/1'; tenantId = [string]$Tenant.TenantId; points = $pts }) -Path (Get-AsoBaselineHistoryFile $Tenant) -Depth 4
+    } catch { }
+}
+function Get-AsoBaselineTrend {
+    <# Where the customer stands now and where it stood about -Days ago (the newest point that is at least that old, else the oldest point). $null without history. #>
+    param([Parameter(Mandatory)]$Tenant, [int]$Days = 30)
+    $pts = @(Get-AsoBaselineHistory $Tenant); if (-not $pts.Count) { return $null }
+    $last = $pts[-1]; $ref = $null
+    if ($pts.Count -gt 1) {
+        $lim = ([datetime]::ParseExact($last.day, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)).AddDays(-$Days).ToString('yyyy-MM-dd')
+        $ref = @($pts | Where-Object { $_.day -le $lim }) | Select-Object -Last 1; if (-not $ref) { $ref = $pts[0] }
+    }
+    $txt = $(if ($null -eq $last.pct) { '' } elseif ($ref -and $null -ne $ref.pct -and $ref.pct -ne $last.pct) { "$($last.pct)% (was $($ref.pct)% on $($ref.day))" } elseif ($ref -and $null -ne $ref.pct) { "$($last.pct)% (unchanged since $($ref.day))" } else { "$($last.pct)%" })
+    [pscustomobject]@{ pct = $last.pct; day = $last.day; wasPct = $(if ($ref) { $ref.pct } else { $null }); wasDay = $(if ($ref) { $ref.day } else { '' }); points = $pts.Count; text = $txt }
 }
 
 function Get-AsoBaselineQueue {
