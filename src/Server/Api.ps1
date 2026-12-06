@@ -101,6 +101,7 @@ function Format-AsoOutcomeSummary($Rows, [string]$Prefix) {
 
 function Invoke-AsoTick {
     $m = $null
+    if ($script:ChangeLogPending.Count -and ((Get-Date) - $script:ChangeLogPendingTick).TotalSeconds -ge 5) { $script:ChangeLogPendingTick = Get-Date; Complete-AsoChangeLogPending }
     while ($script:JobQueue.Messages.TryDequeue([ref]$m)) {
         if ($m -like 'PROGRESS|*') { $p = $m.Split('|'); $script:Progress.value = [double]$p[1]; $script:Progress.text = $p[2] } else { $script:Progress.text = $m }
     }
@@ -183,12 +184,28 @@ function Api-Baseline {
     }
     @{ ok = $true; rows = @($rows); hours = (Get-AsoBaselineHours); running = (Test-AsoJobRunning 'Baseline check') }
 }
+function Get-AsoQueueAzure($Tenant) {
+    # failing controls of the last Azure baseline audit that the Azure remediation can fix by itself (stored result only - nothing is read from Azure here)
+    try { @(Get-AsoAzurePlanRows @([string]$Tenant.TenantId) | Where-Object { $_.auto -and [int]$_.resources -gt 0 }) } catch { @() }
+}
+function Get-AsoQueuePurview($Tenant) {
+    # Purview baseline areas (labels, DLP, retention) in which the last Purview assessment found no ALSO object, for customers whose licence covers the area. No result or not signed in = not in the queue (never a guess).
+    try {
+        $r = Get-AsoResult ([string]$Tenant.TenantId) 'Purview'; if (-not $r -or [string]$r.Status -eq 'Unavailable' -or -not @($r.Tables).Count) { return @() }
+        $lic = Get-AsoPurviewLicence $Tenant; if (-not $lic -or -not $lic.eligible) { return @() }
+        $has = { param($id, $col) $tb = @($r.Tables | Where-Object { $_.Id -eq $id })[0]; if (-not $tb) { return $null }; [bool]@($tb.Rows | Where-Object { [string]$_.$col -match '^(BP|E5-PS)-ALSO' }).Count }
+        $out = @(); $l = & $has 'labels' 'Label'; $dl = & $has 'dlp' 'Policy'; $rt = & $has 'retention' 'Policy'
+        if ($l -eq $false) { $out += 'Sensitivity labels' }
+        if (-not $lic.labelsOnly) { if ($dl -eq $false) { $out += 'DLP policies' }; if ($rt -eq $false) { $out += 'Retention policies' } }
+        $out
+    } catch { @() }
+}
 function Api-BaselineQueue {
     $last = @{}; try { foreach ($e in ([object[]](Get-AsoChangeLog))) { $k = ([string]$e.tenantId).ToLowerInvariant(); if (-not $last.ContainsKey($k)) { $last[$k] = $e.utc } } } catch { }   # newest first: the first hit per customer is its newest change
-    $docs = foreach ($c in @(Get-AsoCustomers)) { [pscustomobject]@{ Tenant = $c; Check = (Get-AsoBaselineCheck $c); LastChangeUtc = $last[([string]$c.TenantId).ToLowerInvariant()] } }
+    $docs = foreach ($c in @(Get-AsoCustomers)) { [pscustomobject]@{ Tenant = $c; Check = (Get-AsoBaselineCheck $c); LastChangeUtc = $last[([string]$c.TenantId).ToLowerInvariant()]; Azure = @(Get-AsoQueueAzure $c); Purview = @(Get-AsoQueuePurview $c) } }
     $q = Get-AsoBaselineQueue @($docs)
     $script:FixQueueSummary = @{ customers = [int]$q.customers; items = [int]$q.items }
-    @{ ok = $true; rows = @($q.rows); customers = $q.customers; items = $q.items; policies = $q.policies; settings = $q.settings; notRead = $q.notRead; notChecked = $q.notChecked }
+    @{ ok = $true; rows = @($q.rows); customers = $q.customers; items = $q.items; policies = $q.policies; settings = $q.settings; azure = $q.azure; purview = $q.purview; notRead = $q.notRead; notChecked = $q.notChecked }
 }
 function Api-BaselineCheck($Body) {
     $t = @(Get-AsoTenantsFromBody $Body); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
@@ -552,6 +569,60 @@ function Add-AsoChangeLogRun([string]$Kind, $Rows, $Job, $Tenant = $null) {
             [void](Add-AsoChangeLogEntry -Kind $Kind -TenantId $g.Name -Customer $name -Account ([string]$who.Account) -Route ([string]$who.Route) -Counts $counts -RestorePoints $rps -StartedUtc $started -Job ([string]$Job.Name))
         }
     } catch { Write-AsoLog "Change log: the entry for '$Kind' could not be written: $($_.Exception.Message)" 'ERROR' }
+}
+# ---- change log for runs that finish outside a job's OnDone (Purview runs write their result to files; the browser may be closed by then) ----
+$script:ChangeLogPending = New-Object System.Collections.ArrayList; $script:ChangeLogPendingTick = Get-Date
+function Add-AsoChangeLogPending([string]$Type, $Tenant, [string]$Kind, [hashtable]$Extra = @{}) {
+    <# Remembers a started Purview change run. Who is signed in is read NOW (the sign-in can be gone when the run ends). One pending run per type and customer. #>
+    try {
+        if (-not $Tenant -or [string]$Tenant.Source -eq 'Demo') { return }
+        $tid = ([string]$Tenant.TenantId).ToLowerInvariant(); $who = Get-AsoWriteActor $Tenant 'Purview'
+        foreach ($x in @($script:ChangeLogPending | Where-Object { $_.Type -eq $Type -and $_.TenantId -eq $tid })) { $script:ChangeLogPending.Remove($x) }
+        [void]$script:ChangeLogPending.Add([pscustomobject]@{ Type = $Type; TenantId = $tid; Customer = [string]$Tenant.DisplayName; Kind = $Kind; Started = (Get-Date); Account = [string]$who.Account; Route = [string]$who.Route; Extra = $Extra })
+    } catch { Write-AsoLog "Change log: the start of '$Kind' could not be noted: $($_.Exception.Message)" 'WARN' }
+}
+function Get-AsoOutcomeCounts($Outcomes) { $c = @{}; foreach ($o in @($Outcomes)) { $k = ([string]$o) -replace '[^A-Za-z]', ''; if ($k -and $k -ne 'WhatIf') { $c[$k] = 1 + [int]$c[$k] } }; $c }
+function Complete-AsoChangeLogPending {
+    <# Called from the tick: writes the change-log entry of every pending Purview run that has finished. A run that never finishes is dropped after 6 hours, with a line in the activity log. #>
+    if (-not $script:ChangeLogPending.Count) { return }
+    foreach ($p in @($script:ChangeLogPending)) {
+        try {
+            $counts = $null
+            if ($p.Type -eq 'pvrun') {
+                $li = Get-AsoPurviewLogInfo 'run' $p.TenantId
+                if ($li.exists -and $li.done) {
+                    $raw = [string](Read-AsoSharedText (Get-AsoPurviewLogFile 'run' $p.TenantId)); $oc = @(); foreach ($ln in @($raw -split "`r?`n")) { if ($ln -like '##ROW##*') { try { $oc += [string](($ln.Substring(7) | ConvertFrom-Json).Outcome) } catch { } } }
+                    $counts = Get-AsoOutcomeCounts $oc; if (-not $counts.Count -and $li.failed) { $counts = @{ Failed = 1 } }
+                    if (-not $counts.Count) { $counts = @{ NothingChanged = 1 } }
+                }
+            } elseif ($p.Type -eq 'pvremove') {
+                $r = $null; if ($p.Extra.ResultFile) { $r = Read-AsoPurviewJson ([string]$p.Extra.ResultFile) $p.Started }
+                if ($null -ne $r) { $counts = Get-AsoOutcomeCounts @($r | Where-Object { $_ } | ForEach-Object { $_.Outcome }); if (-not $counts.Count) { $counts = @{ NothingChanged = 1 } } }
+                else { $li = Get-AsoPurviewLogInfo 'remove' $p.TenantId; if ($li.exists -and $li.done -and ((Get-Date) - $p.Started).TotalSeconds -gt 20) { $counts = @{ Failed = 1 } } }
+            }
+            if ($counts) {
+                $script:ChangeLogPending.Remove($p)
+                [void](Add-AsoChangeLogEntry -Kind $p.Kind -TenantId $p.TenantId -Customer $p.Customer -Account $p.Account -Route $p.Route -Counts $counts -StartedUtc $p.Started.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') -Job $p.Kind)
+            } elseif (((Get-Date) - $p.Started).TotalHours -gt 6) { $script:ChangeLogPending.Remove($p); Write-AsoLog "Change log: '$($p.Kind)' for $($p.Customer) did not finish within 6 hours - no entry was written." 'WARN' }
+        } catch { $script:ChangeLogPending.Remove($p); Write-AsoLog "Change log: the entry for '$($p.Kind)' ($($p.Customer)) could not be written: $($_.Exception.Message)" 'ERROR' }
+    }
+}
+function Add-AsoAzureChangeLog([string]$TenantId, [string]$Kind, [bool]$WhatIf, $State, [hashtable]$Actor) {
+    <# Called when an Azure remediation ('rem') or rollback ('rb') job has ended: one entry with the number of resources per result, read from the run's own result file. Never throws. #>
+    try {
+        if ($WhatIf) { return }
+        $c = Get-AsoCustomer $TenantId; if (-not $c -or $c.Source -eq 'Demo') { return }
+        $since = if ($Kind -eq 'rem') { $script:AzureRemStart[$TenantId] } else { $script:AzureRemStart["$TenantId|rb"] }; if (-not $since) { $since = (Get-Date).AddHours(-3) }
+        $dir = Join-Path (Get-AsoTenantDir $TenantId) 'azure'; $oc = @()
+        $f = Get-ChildItem $dir -Filter $(if ($Kind -eq 'rem') { 'AzureSecurityReview*.json' } else { 'AzureSecurityRollback*.json' }) -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $since.AddSeconds(-2) } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if ($f) { $doc = Read-AsoJson $f.FullName
+            if ($Kind -eq 'rem') { $plan = $script:AzureRemPlan[$TenantId]; $oc = @(@($doc.Results) | Where-Object { $_ -and [string]$_.Category -ne 'Unreviewed' -and (-not $plan -or [string]$_.ControlId -in @($plan.controls)) } | ForEach-Object { [string]$_.NewStatus }) }
+            else { $oc = @(@($doc.Results) | Where-Object { $_ } | ForEach-Object { [string]$_.Outcome }) } }
+        $counts = Get-AsoOutcomeCounts $oc; if (-not $counts.Count) { $counts = @{ Failed = 1 } }
+        if (-not $Actor) { $Actor = Get-AsoWriteActor $c 'Azure' }
+        $kindText = if ($Kind -eq 'rem') { 'Azure remediation' } else { 'Azure rollback' }
+        [void](Add-AsoChangeLogEntry -Kind $kindText -TenantId $TenantId -Customer ([string]$c.DisplayName) -Account ([string]$Actor.Account) -Route ([string]$Actor.Route) -Counts $counts -StartedUtc $since.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') -Job $kindText)
+    } catch { Write-AsoLog "Change log: the Azure entry could not be written: $($_.Exception.Message)" 'ERROR' }
 }
 function Set-AsoPilotDone([string]$Kind, $Rows) {
     # called when a change job has finished: a run that touched exactly one real customer and did not fail completely counts as the pilot
@@ -2522,6 +2593,7 @@ function Start-AsoAzureRunJob($Tenant, [string]$Kind, [hashtable]$RunArgs) {
     $done = [scriptblock]::Create(@"
 param(`$s)
 `$k = '$Kind'; `$tid = '$tid'; `$w = `$$w
+Add-AsoAzureChangeLog `$tid `$k `$w `$s `$null
 if (`$s.Failed) { `$m = [string]`$s.Error; if (`$k -eq 'rem') { if (`$script:AzureRemPlan[`$tid]) { `$script:AzureRemPlan[`$tid].error = `$m } } else { `$script:AzureRbErr[`$tid] = `$m }; return '' }
 if (`$k -eq 'rb' -and -not `$w) { `$rr = @(`$s.Output | Where-Object { `$_ -and `$_.PSObject.Properties['RolledBack'] }) | Select-Object -Last 1; if (`$rr -and -not `$rr.Ok) { `$script:AzureRbErr[`$tid] = 'DONE:' + `$(if (`$rr.Text) { `$rr.Text } else { "`$(`$rr.Failed) item(s) could not be rolled back (`$(`$rr.RolledBack) were). The snapshot is kept, so you can try again." }) } }
 if (-not `$w) { `$c = Get-AsoCustomer `$tid; if (`$c) { Add-AsoAzureAuditTask `$c @() } }
@@ -3242,7 +3314,7 @@ function Api-PurviewRun($Body) {
                 $notes += "$($c.DisplayName): only manual sensitivity labels are covered by its licence ($($lic.guideRow)) - DLP and retention are left out."
             }
         }
-        try { $cmd = New-AsoPurviewNativeDeployCommand -Tenant $c -Options $o1 -WhatIf $what; Add-AsoPurviewConsole $cmd; $queued++; $u = ('/reports/tenants/' + $c.TenantId + '/' + (Split-Path $cmd.Report -Leaf)); if (-not $script:PurviewReports) { $script:PurviewReports = @{} }; $script:PurviewReports[[string]$c.TenantId] = @{ url = $u; path = $cmd.Report; whatIf = $what }; $reports += [pscustomobject]@{ tenantId = $c.TenantId; tenant = $c.DisplayName; url = $u } }
+        try { $cmd = New-AsoPurviewNativeDeployCommand -Tenant $c -Options $o1 -WhatIf $what; Add-AsoPurviewConsole $cmd; $queued++; if (-not $what) { Add-AsoChangeLogPending 'pvrun' $c 'Purview deploy' }; $u = ('/reports/tenants/' + $c.TenantId + '/' + (Split-Path $cmd.Report -Leaf)); if (-not $script:PurviewReports) { $script:PurviewReports = @{} }; $script:PurviewReports[[string]$c.TenantId] = @{ url = $u; path = $cmd.Report; whatIf = $what }; $reports += [pscustomobject]@{ tenantId = $c.TenantId; tenant = $c.DisplayName; url = $u } }
         catch { $notes += "$($c.DisplayName): not started - $($_.Exception.Message)" }   # one customer failing never hides that the others already started
     }
     if (-not $queued -and $notes.Count -and -not @($t | Where-Object { $_.Source -eq 'Demo' }).Count) { return New-AsoErr ($notes -join ' ') }
@@ -3338,7 +3410,7 @@ function Api-PurviewRemove($Body) {
             if (-not $script:PurviewResFile) { $script:PurviewResFile = @{} }; $script:PurviewResFile[[string]$c.TenantId] = $res
             Save-AsoJson -Object @($g.Group | ForEach-Object { @{ kind = $_.kind; name = $_.name; identity = $_.identity; guid = $_.guid; parent = $_.parent } }) -Path $in -Depth 4
             $bk = Join-Path (Get-AsoBackupDir $c) ("purview-deleted-{0}.json" -f (Get-Date).ToString('yyyyMMdd-HHmmss'))
-            Add-AsoPurviewConsole (New-AsoPurviewRemoveCommand -Tenant $c -InFile $in -ResultFile $res -BackupFile $bk -WhatIf $what); $queued++; $names += $c.DisplayName; if (-not $what) { $copies += $bk }
+            Add-AsoPurviewConsole (New-AsoPurviewRemoveCommand -Tenant $c -InFile $in -ResultFile $res -BackupFile $bk -WhatIf $what); $queued++; if (-not $what) { Add-AsoChangeLogPending 'pvremove' $c $(if ($Body.undo) { 'Purview undo' } else { 'Purview removal' }) @{ ResultFile = $res } }; $names += $c.DisplayName; if (-not $what) { $copies += $bk }
         } catch { return New-AsoErr $_.Exception.Message }
     }
     # the JSON copy is the only way back (Undo cannot recreate Purview objects): say where it is

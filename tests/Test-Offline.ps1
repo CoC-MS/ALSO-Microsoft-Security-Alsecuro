@@ -3119,4 +3119,67 @@ $f2G = ($f2Js -match 'function evidenceCard\(\)') -and ($f2Js -match "act\('evid
 Write-Host ("1.4.2: evidence data={0}; pack encoded, local, no account names={1}; route={2}; saved selections cleaned + run-later keys kept={3}; GUI={4}" -f $f2A, $f2B, $f2C, $f2E, $f2G)
 if (-not ($f2A -and $f2B -and $f2C -and $f2E -and $f2G)) { $fail++; Write-Host '1.4.2 check FAILED' }
 
+# ---- 1.5.0: Purview and Azure runs in the change log (previews and demo never), Azure controls and Purview areas in the fix queue (stored results only) ----
+$h0Save = @{}; foreach ($f in 'Write-AsoLog', 'Get-AsoCustomer', 'Get-AsoCustomers', 'Get-AsoPurviewLogInfo', 'Get-AsoPurviewLogFile', 'Read-AsoSharedText', 'Get-AsoTenantDir', 'Get-AsoResult', 'Get-AsoPurviewLicence', 'Get-AsoAzurePlanRows', 'Get-AsoBaselineCheck') { $h0Save[$f] = (Get-Item "function:$f" -ErrorAction SilentlyContinue).ScriptBlock }
+function global:Write-AsoLog { param([string]$Message, [string]$Level = 'INFO') $script:h0Log += "$Level $Message" }; $script:h0Log = @()
+$h0Cl = Get-AsoSubDir 'changelog'; Remove-Item (Join-Path $h0Cl '*') -Force -ErrorAction SilentlyContinue; $h0Tmp = Join-Path (Get-AsoDataDir) 'h0-test'; Remove-Item -LiteralPath $h0Tmp -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Path (Join-Path $h0Tmp 'azure') -Force | Out-Null; $script:h0Dir = $h0Tmp
+$h0T1 = 'a0a0a0a0-1111-1111-1111-111111111111'; $h0T2 = 'a0a0a0a0-2222-2222-2222-222222222222'; $h0P = 'a0a0a0a0-9999-9999-9999-999999999999'
+$h0Pend = $script:ChangeLogPending; $h0Rem = $script:AzureRemStart; $h0Plan = $script:AzureRemPlan
+try {
+    $h0C1 = [pscustomobject]@{ TenantId = $h0T1; DisplayName = 'H0 One'; Via = $h0P; Source = 'GDAP' }; $h0C2 = [pscustomobject]@{ TenantId = $h0T2; DisplayName = 'H0 Two'; Via = ''; Source = 'Direct' }; $h0Demo = [pscustomobject]@{ TenantId = 'a0a0a0a0-3333-3333-3333-333333333333'; DisplayName = 'H0 Demo'; Source = 'Demo' }
+    $script:h0Cust = @($h0C1, $h0C2, $h0Demo); function global:Get-AsoCustomer([string]$TenantId) { @($script:h0Cust | Where-Object { $_.TenantId -ieq $TenantId })[0] }; function global:Get-AsoCustomers { @($script:h0Cust) }
+    $h0St = Get-AsoAuthState; $h0St.Sessions["Ipps|$h0P"] = @{ RefreshToken = 'SECRET-IPPS'; Account = 'pv@partner.example' }; $h0St.Sessions["ArmWrite|$h0T2"] = @{ RefreshToken = 'SECRET-ARM'; Account = 'az@two.example' }
+    $h0W1 = Get-AsoWriteActor $h0C1 'Purview'; $h0W2 = Get-AsoWriteActor $h0C2 'Azure'; $h0W3 = Get-AsoWriteActor $h0C2 'Purview'
+    $h0A = ($h0W1.Account -eq 'pv@partner.example') -and ($h0W1.Route -eq 'GDAP partner sign-in') -and ($h0W2.Account -eq 'az@two.example') -and ($h0W2.Route -eq 'Customer sign-in') -and ($h0W3.Account -eq '')
+    # Purview: a started run is remembered with who was signed in; the entry is written when the run's log says it is done; demo customers are never noted
+    $script:ChangeLogPending = New-Object System.Collections.ArrayList
+    $script:h0Info = @{}; function global:Get-AsoPurviewLogInfo([string]$Kind, [string]$TenantId) { $x = $script:h0Info["$Kind|$TenantId"]; if ($x) { $x } else { [pscustomobject]@{ exists = $false; done = $false; failed = $false; text = '' } } }
+    function global:Get-AsoPurviewLogFile([string]$Kind, [string]$TenantId) { "$Kind|$TenantId" }; $script:h0Raw = @{}; function global:Read-AsoSharedText([string]$File) { [string]$script:h0Raw[$File] }
+    Add-AsoChangeLogPending 'pvrun' $h0C1 'Purview deploy'; Add-AsoChangeLogPending 'pvrun' $h0C1 'Purview deploy'; Add-AsoChangeLogPending 'pvrun' $h0Demo 'Purview deploy'
+    $h0Res = Join-Path $h0Tmp 'result.json'; Add-AsoChangeLogPending 'pvremove' $h0C1 'Purview removal' @{ ResultFile = $h0Res }
+    $h0N0 = $script:ChangeLogPending.Count; $h0St.Sessions.Remove("Ipps|$h0P")   # the sign-in ends before the run does: the name noted at the start is used
+    Complete-AsoChangeLogPending; $h0N1 = ([object[]](Get-AsoChangeLog)).Count
+    $script:h0Info["run|$h0T1"] = [pscustomobject]@{ exists = $true; done = $true; failed = $false; text = '' }
+    $script:h0Raw["run|$h0T1"] = "Connecting`n##ROW##{`"Area`":`"Labels`",`"Name`":`"L1`",`"Outcome`":`"Created`",`"Detail`":`"Bearer SECRET-ROW`"}`n##ROW##{`"Area`":`"DLP`",`"Name`":`"D1`",`"Outcome`":`"Created`"}`n##ROW##{`"Area`":`"DLP`",`"Name`":`"D2`",`"Outcome`":`"Already exists`"}`n##ROW##not json`n##DONE##"
+    Start-Sleep -Milliseconds 1100; Save-AsoJson -Path $h0Res -Depth 4 -Object @([ordered]@{ Type = 'DLP policy'; Name = 'D1'; Outcome = 'Deleted' }, [ordered]@{ Type = 'Label'; Name = 'L1'; Outcome = 'Failed'; Detail = 'in use' })
+    Complete-AsoChangeLogPending; $h0L = [object[]](Get-AsoChangeLog); $h0Run = @($h0L | Where-Object { $_.kind -eq 'Purview deploy' })[0]; $h0Del = @($h0L | Where-Object { $_.kind -eq 'Purview removal' })[0]
+    $h0B1 = ($h0N0 -eq 2) -and ($h0N1 -eq 0) -and ($h0L.Count -eq 2) -and ($script:ChangeLogPending.Count -eq 0) -and ($h0Run.account -eq 'pv@partner.example') -and ($h0Run.route -eq 'GDAP partner sign-in') -and ($h0Run.counts.Created -eq 2) -and ($h0Run.counts.Alreadyexists -eq 1) -and ($h0Del.counts.Deleted -eq 1) -and ($h0Del.counts.Failed -eq 1) -and ($h0Run.tenantId -eq $h0T1)
+    # a failed run without rows is logged as failed; a run that never ends is dropped after 6 hours with a line in the activity log
+    Add-AsoChangeLogPending 'pvrun' $h0C2 'Purview deploy'; $script:h0Info["run|$h0T2"] = [pscustomobject]@{ exists = $true; done = $true; failed = $true; text = 'ERROR: x' }; $script:h0Raw["run|$h0T2"] = "ERROR: x`n##DONE##"; Complete-AsoChangeLogPending
+    $h0F = @(([object[]](Get-AsoChangeLog)) | Where-Object { $_.tenantId -eq $h0T2 })[0]
+    Add-AsoChangeLogPending 'pvremove' $h0C2 'Purview removal' @{ ResultFile = (Join-Path $h0Tmp 'never.json') }; $script:ChangeLogPending[0].Started = (Get-Date).AddHours(-7); Complete-AsoChangeLogPending
+    $h0B2 = ($h0F.counts.Failed -eq 1) -and ($h0F.account -eq '') -and ($script:ChangeLogPending.Count -eq 0) -and (([object[]](Get-AsoChangeLog)).Count -eq 3) -and (@($script:h0Log | Where-Object { $_ -match 'did not finish within 6 hours' }).Count -eq 1)
+    $h0B = $h0B1 -and $h0B2
+    # Azure: one entry per finished remediation / rollback from the run's own result file; never for a preview or a demo customer
+    function global:Get-AsoTenantDir([string]$TenantId) { $script:h0Dir }
+    $script:AzureRemStart = @{ $h0T2 = (Get-Date).AddMinutes(-5); "$h0T2|rb" = (Get-Date).AddMinutes(-2) }; $script:AzureRemPlan = @{ $h0T2 = @{ controls = @('NS-01', 'DP-02'); whatIf = $false } }
+    Save-AsoJson -Path (Join-Path $h0Tmp 'azure/AzureSecurityReview-1.json') -Depth 5 -Object ([ordered]@{ Results = @([ordered]@{ ControlId = 'NS-01'; Category = 'Auto'; NewStatus = 'Remediated' }, [ordered]@{ ControlId = 'NS-01'; Category = 'Auto'; NewStatus = 'Remediated' }, [ordered]@{ ControlId = 'DP-02'; Category = 'Auto'; NewStatus = 'Failed' }, [ordered]@{ ControlId = 'XX-09'; Category = 'Auto'; NewStatus = 'Remediated' }, [ordered]@{ ControlId = 'NS-01'; Category = 'Unreviewed'; NewStatus = 'Open' }) })
+    Save-AsoJson -Path (Join-Path $h0Tmp 'azure/AzureSecurityRollback-1.json') -Depth 5 -Object ([ordered]@{ Results = @([ordered]@{ ControlId = 'NS-01'; Outcome = 'Rolled back' }) })
+    Add-AsoAzureChangeLog $h0T2 'rem' $true $null $null; Add-AsoAzureChangeLog $h0Demo.TenantId 'rem' $false $null $null; $h0Z0 = ([object[]](Get-AsoChangeLog)).Count
+    Add-AsoAzureChangeLog $h0T2 'rem' $false $null $null; Add-AsoAzureChangeLog $h0T2 'rb' $false $null $null; Add-AsoAzureChangeLog $h0T1 'rem' $false $null $null
+    $h0Z = [object[]](Get-AsoChangeLog); $h0Rm = @($h0Z | Where-Object { $_.kind -eq 'Azure remediation' -and $_.tenantId -eq $h0T2 })[0]; $h0Rb = @($h0Z | Where-Object { $_.kind -eq 'Azure rollback' })[0]; $h0Nf = @($h0Z | Where-Object { $_.kind -eq 'Azure remediation' -and $_.tenantId -eq $h0T1 })[0]
+    $h0ApiSrc = Get-Content -Raw (Join-Path $root 'src/Server/Api.ps1'); $h0Txt = [IO.File]::ReadAllText((Get-AsoChangeLogFile))
+    $h0C = ($h0Z0 -eq 3) -and ($h0Z.Count -eq 6) -and ($h0Rm.counts.Remediated -eq 2) -and ($h0Rm.counts.Failed -eq 1) -and ($h0Rm.account -eq 'az@two.example') -and ($h0Rb.counts.Rolledback -eq 1) -and ($h0Nf.counts.Failed -eq 1) -and ($h0Txt -notmatch 'SECRET|Bearer') -and ((Test-AsoChangeLog).ok -eq $true) -and ($h0ApiSrc -match 'Add-AsoAzureChangeLog `\$tid `\$k `\$w `\$s `\$null') -and ($h0ApiSrc -match "Add-AsoChangeLogPending 'pvrun' \`$c 'Purview deploy'") -and ($h0ApiSrc -match "if \(-not \`$what\) \{ Add-AsoChangeLogPending 'pvremove'")
+    # fix queue: Azure = failing controls that can be remediated automatically; Purview = licensed areas without an ALSO object; no result = not in the queue
+    $script:h0Az = @([pscustomobject]@{ tenantId = $h0T1; controlId = 'NS-01'; check = 'NSG'; resources = 3; auto = $true; impact = 'Low' }, [pscustomobject]@{ tenantId = $h0T1; controlId = 'DP-02'; check = 'Keys'; resources = 0; auto = $true; impact = '' }, [pscustomobject]@{ tenantId = $h0T1; controlId = 'IM-03'; check = 'Manual'; resources = 2; auto = $false; impact = '' }, [pscustomobject]@{ tenantId = $h0T1; controlId = 'LT-04'; check = 'Paid plan'; resources = 1; auto = $true; impact = 'Paid' })
+    function global:Get-AsoAzurePlanRows([string[]]$Ids) { @($script:h0Az | Where-Object { $_.tenantId -in $Ids }) }
+    $script:h0Pv = @{ $h0T1 = [pscustomobject]@{ Status = 'OK'; Tables = @([pscustomobject]@{ Id = 'labels'; Rows = @([pscustomobject]@{ Label = 'BP-ALSO-Confidential' }) }, [pscustomobject]@{ Id = 'dlp'; Rows = @([pscustomobject]@{ Policy = 'Own policy' }) }, [pscustomobject]@{ Id = 'retention'; Rows = @() }) }; $h0T2 = [pscustomobject]@{ Status = 'Unavailable'; Tables = @() } }
+    function global:Get-AsoResult([string]$TenantId, [string]$Id) { if ($Id -eq 'Purview') { $script:h0Pv[$TenantId] } }
+    $script:h0Lic = @{ eligible = $true; labelsOnly = $false }; function global:Get-AsoPurviewLicence($Tenant) { [pscustomobject]$script:h0Lic }
+    $h0QA = @(Get-AsoQueueAzure $h0C1); $h0QP = @(Get-AsoQueuePurview $h0C1); $h0QP2 = @(Get-AsoQueuePurview $h0C2); $script:h0Lic.labelsOnly = $true; $h0QP3 = @(Get-AsoQueuePurview $h0C1); $script:h0Lic.eligible = $false; $h0QP4 = @(Get-AsoQueuePurview $h0C1); $script:h0Lic = @{ eligible = $true; labelsOnly = $false }
+    $h0D1 = ($h0QA.Count -eq 2) -and (@($h0QA | ForEach-Object { $_.controlId }) -join ',') -eq 'NS-01,LT-04' -and (($h0QP -join ',') -eq 'DLP policies,Retention policies') -and ($h0QP2.Count -eq 0) -and ($h0QP3.Count -eq 0) -and ($h0QP4.Count -eq 0)
+    function global:Get-AsoBaselineCheck($Tenant) { $null }; $script:FixQueueSummary = $null
+    $h0Q = Invoke-AsoApi -Method 'GET' -Path 'baseline/queue' -Body $null -Query @{}; $h0Row = @($h0Q.rows)[0]
+    $h0D2 = ($h0Q.customers -eq 1) -and ($h0Q.azure -eq 2) -and ($h0Q.purview -eq 2) -and ($h0Q.items -eq 4) -and ($h0Q.policies -eq 0) -and ($h0Q.notChecked -eq 3) -and ($h0Row.name -eq 'H0 One') -and (@($h0Row.items).Count -eq 4) -and (@($h0Row.items | Where-Object { $_.type -eq 'Azure control' -and $_.detail -match 'Paid: asks for a typed confirmation' }).Count -eq 1) -and ($script:FixQueueSummary.items -eq 4)
+    $h0D = $h0D1 -and $h0D2
+} finally {
+    try { $h0St2 = Get-AsoAuthState; foreach ($k in @($h0St2.Sessions.Keys)) { if ([string]$k -match 'a0a0a0a0-') { $h0St2.Sessions.Remove($k) } } } catch { }
+    Remove-Item -LiteralPath $h0Tmp -Recurse -Force -ErrorAction SilentlyContinue; Remove-Item (Join-Path $h0Cl '*') -Force -ErrorAction SilentlyContinue; $script:ChangeLogPending = $h0Pend; $script:AzureRemStart = $h0Rem; $script:AzureRemPlan = $h0Plan; $script:FixQueueSummary = $null
+    foreach ($f in $h0Save.Keys) { if ($h0Save[$f]) { Set-Item "function:global:$f" $h0Save[$f] } else { Remove-Item "function:global:$f" -ErrorAction SilentlyContinue } }
+}
+$h0Js = Get-Content -Raw (Join-Path $root 'src/Web/app.js')
+$h0G = ($h0Js -match "btn\('Fix Azure controls\.\.\.'") -and ($h0Js -match "btn\('Fix Purview baseline\.\.\.'") -and ($h0Js -match "mode: 'purview', lock: true, tenantIds: p\.map") -and ($h0Js -notmatch 'Purview and Azure runs are not in this log yet')
+Write-Host ("1.5.0: who for Purview / Azure={0}; Purview runs logged when finished={1}; Azure runs logged, no previews, no secrets={2}; fix queue Azure + Purview={3}; GUI={4}" -f $h0A, $h0B, $h0C, $h0D, $h0G)
+if (-not ($h0A -and $h0B -and $h0C -and $h0D -and $h0G)) { $fail++; Write-Host '1.5.0 check FAILED' }
+
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }
