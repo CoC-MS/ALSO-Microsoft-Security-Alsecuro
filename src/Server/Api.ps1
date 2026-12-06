@@ -245,6 +245,33 @@ function Invoke-AsoBackupSchedule($Now) {
             if ($ch.Count) { $script:BackupNotice = @{ seq = [int]$script:BackupNotice.seq + 1; text = "Scheduled backup: $($ch.Count) customer(s) were changed outside ALSecuro since their previous backup: $((@($ch | Select-Object -First 5 | ForEach-Object { $_.Tenant }) -join ', '))$(if ($ch.Count -gt 5) { " and $($ch.Count - 5) more" }). See Clone and backup > Backup status." } }
             "Scheduled backup: $(@($o | Where-Object { $_.Ok }).Count) saved$(if ($bad.Count) { ", $($bad.Count) failed" })." })
 }
+function ConvertTo-AsoSavedSelections($List) {
+    <# Saved deployment selections come from the browser: keep only well-formed entries (name, solution ids, tier ids), at most 20. Nothing else is stored. #>
+    $out = New-Object System.Collections.Generic.List[object]; $seen = @{}
+    foreach ($x in @($List)) {
+        if (-not $x -or $out.Count -ge 20) { continue }
+        $name = ''; $sol = $null
+        if ($x -is [System.Collections.IDictionary]) { $name = [string]$x['name']; $sol = $x['sol'] } else { $name = [string]$x.name; $sol = $x.sol }
+        $name = $name.Trim(); if (-not (Test-AsoGroupName $name) -or $seen.ContainsKey($name.ToLowerInvariant())) { continue }
+        $keys = if ($sol -is [System.Collections.IDictionary]) { @($sol.Keys) } elseif ($sol) { @($sol.PSObject.Properties.Name) } else { @() }
+        $clean = [ordered]@{}
+        foreach ($k in $keys) { if ("$k" -notmatch '^[A-Za-z0-9_-]{1,40}$' -or $clean.Count -ge 60) { continue }; $v = if ($sol -is [System.Collections.IDictionary]) { $sol[$k] } else { $sol.$k }; $tier = if ($v -is [System.Collections.IDictionary]) { [string]$v['tier'] } else { [string]$v.tier }; if ($tier -notmatch '^[A-Za-z0-9]{1,12}$') { $tier = 'auto' }; $clean["$k"] = [ordered]@{ on = $true; tier = $tier } }
+        if (-not $clean.Count) { continue }
+        $seen[$name.ToLowerInvariant()] = $true; $out.Add([ordered]@{ name = $name; sol = $clean })
+    }
+    $out.ToArray()
+}
+function Api-EvidencePack($Body) {
+    $t = @(Get-AsoTenantsFromBody $Body); if (-not $t.Count) { return New-AsoErr 'Tick the customers for the evidence pack first.' }
+    if (Test-AsoJobRunning 'Evidence pack') { return New-AsoErr 'An evidence pack is already being created.' }
+    $days = 90; try { if ($Body.days) { $days = [int]$Body.days } } catch { }; if ($days -notin 30, 90, 180, 365) { $days = 90 }
+    [void](Add-AsoWebJob -Name 'Evidence pack' -Arguments @{ Tenants = @($t); Days = $days } -Script {
+            Stop-AsoDemo; Send-AsoMessage "Creating the evidence pack for $(@($AsoArgs.Tenants).Count) customer(s) from the data on this computer"
+            New-AsoEvidencePack -Tenants @($AsoArgs.Tenants) -Days ([int]$AsoArgs.Days)
+        } -OnDone { param($s) $r = @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['Html'] }) | Select-Object -Last 1
+            if ($r) { Write-AsoLog "Evidence pack created: $($r.Html) ($($r.Customers) customer(s))."; "Evidence pack created for $($r.Customers) customer(s) - open it on the Documentation page." } else { 'The evidence pack could not be created - see the activity log.' } })
+    @{ ok = $true; message = "The evidence pack for $($t.Count) customer(s) is being created. It appears in the list when it is ready." }
+}
 function Api-BackupStatus {
     $now = Get-Date; $cfg = Get-AsoBackupSchedule
     $rows = foreach ($c in @(Get-AsoCustomers)) {
@@ -619,8 +646,9 @@ function Invoke-AsoApi {
             return @{ ok = $true; message = "Group '$gn' deleted. The customers are unchanged." }
         }
         'POST uistate' {
-            $allowed = 'theme', 'page', 'selected', 'fields', 'assess', 'alertsFilter', 'dashFilter', 'dashLayout', 'alertFilters', 'scope', 'repFilter', 'sol', 'navTree', 'dashView', 'dashGroups', 'tableCols', 'azFilter', 'custFilter'; $patch = @{}
+            $allowed = 'theme', 'page', 'selected', 'fields', 'assess', 'alertsFilter', 'dashFilter', 'dashLayout', 'alertFilters', 'scope', 'repFilter', 'sol', 'navTree', 'dashView', 'dashGroups', 'tableCols', 'azFilter', 'custFilter', 'lastRun_deploy', 'lastRun_delete', 'solSaved'; $patch = @{}
             foreach ($k in $allowed) { if ($Body.ContainsKey($k)) { $patch[$k] = $Body[$k] } }
+            if ($patch.ContainsKey('solSaved')) { $patch.solSaved = [object[]](ConvertTo-AsoSavedSelections $patch.solSaved) }
             if (($patch | ConvertTo-Json -Depth 8 -Compress).Length -gt 120000) { return New-AsoErr 'State too large.' }
             if ($patch.ContainsKey('theme') -and $patch.theme -notin 'light', 'dark') { $patch.Remove('theme') }
             Set-AsoUiState $patch; return @{ ok = $true }
@@ -833,6 +861,11 @@ function Invoke-AsoApi {
                     foreach ($k in @($o.Keys)) { $v = [string]$o[$k]; if ($v -match '^[=+\-@\t\r]') { $o[$k] = "'" + $v } }; [pscustomobject]$o } | ConvertTo-Csv -NoTypeInformation)
             [IO.File]::WriteAllLines((Join-Path $dir $name), $csv, (New-Object Text.UTF8Encoding($true)))
             return @{ ok = $true; url = "/reports/changes/$name"; message = "Change log exported: $($all.Count) entries." }
+        }
+        'POST evidencepack' { return Api-EvidencePack $Body }
+        'GET evidencepacks' {
+            $dir = Join-Path (Get-AsoSubDir 'reports') 'evidence'
+            return @{ ok = $true; running = (Test-AsoJobRunning 'Evidence pack'); rows = @(Get-ChildItem $dir -File -Filter 'evidence-pack-*.html' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 100 | ForEach-Object { [pscustomobject]@{ name = $_.Name; created = $_.LastWriteTime.ToString('yyyy-MM-dd HH:mm'); sizeKB = [int][math]::Ceiling($_.Length / 1KB); url = "/reports/evidence/$($_.Name)" } }) }
         }
         'GET changereports' {
             $dir = Join-Path (Get-AsoSubDir 'reports') 'changes'

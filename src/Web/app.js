@@ -709,6 +709,22 @@ function backupChanges(tenantId) {
     box.appendChild(el('div', { class: 'mactions' }, [btn('Close', 'primary', function () { ov.remove(); })]));
   });
 }
+function evidenceCard() {
+  // evidence pack: one printable document per run, built from the data on this PC only
+  var box = card([el('h2', { text: 'Evidence pack' }), el('p', { class: 'muted', text: 'One document for audits, cyber-insurance forms and customer reviews. Per customer: licence, baseline status with open and accepted deviations (and the reason you gave), the changes made with ALSecuro and who made them, the backups and their integrity, what changed between the two newest backups outside ALSecuro, emergency access, and whether the change log on this computer is intact. It is built from the data on this computer - nothing is read from Microsoft, nothing is sent anywhere, and it never contains passwords, tokens or policy contents.' })]);
+  var grp = '', timer = null, days = 90;
+  var ct = makeTable({ key: 'tenantId', select: 'multi', search: true, max: 260, columns: [{ k: 'name', l: 'Customer' }, { k: 'domain', l: 'Domain' }, { k: 'plan', l: 'Licence' }], empty: 'No customers yet.' });
+  var made = makeTable({ key: 'name', search: false, max: 200, columns: [{ k: 'created', l: 'Created' }, { k: 'name', l: 'File' }, { k: 'sizeKB', l: 'KB', num: true }, { k: 'url', l: 'Open', render: function (td, r) { td.appendChild(el('a', { href: r.url, target: '_blank', rel: 'noopener noreferrer', text: 'Open (print or save as PDF)' })); } }], empty: 'No evidence pack yet.' });
+  var status = el('span', { class: 'muted', text: '' });
+  function fill() { var g = groupRows().filter(function (x) { return x.id === grp; })[0]; ct.set(customerRows().filter(function (c) { return !g || g.members.indexOf(c.tenantId) >= 0; })); }
+  function loadMade() { return api('GET', 'evidencepacks').then(function (r) { if (!r || r.ok === false) { return; } made.set(r.rows || []); status.textContent = r.running ? 'An evidence pack is being created...' : ''; clearTimeout(timer); if (r.running && box.isConnected) { timer = setTimeout(loadMade, 3000); } }); }
+  var gsel = el('select', { class: 'custfilter' }, [el('option', { value: '', text: 'All customers' })].concat(groupRows().map(function (x) { return el('option', { value: x.id, text: x.name + ' (' + x.members.length + ')' }); }))); gsel.onchange = function () { grp = gsel.value; fill(); };
+  var dsel = el('select', { class: 'custfilter', title: 'How far back changes are listed' }, [[30, 'Changes of the last 30 days'], [90, 'Changes of the last 90 days'], [180, 'Changes of the last 180 days'], [365, 'Changes of the last 365 days']].map(function (x) { var o = el('option', { value: String(x[0]), text: x[1] }); if (x[0] === days) { o.selected = true; } return o; })); dsel.onchange = function () { days = +dsel.value; };
+  box.appendChild(el('div', { class: 'toolbar' }, [gsel, dsel, btn('Create evidence pack', 'primary', function () { var ids = ct.selected(); if (!ids.length) { toast('Tick the customers to include first.', true); return; } act('evidencepack', { tenantIds: ids, days: days }).then(function (r) { if (r && r.ok !== false) { status.textContent = 'An evidence pack is being created...'; clearTimeout(timer); timer = setTimeout(loadMade, 2500); } }); }), btn('Tick all listed', 'sm', function () { ct.setSelected(customerRows().filter(function (c) { var g = groupRows().filter(function (x) { return x.id === grp; })[0]; return !g || g.members.indexOf(c.tenantId) >= 0; }).map(function (c) { return c.tenantId; })); }), status]));
+  box.appendChild(ct.el); box.appendChild(el('h3', { text: 'Created evidence packs' })); box.appendChild(made.el);
+  box.appendChild(el('p', { class: 'muted', text: 'The pack shows the state of the last baseline check and the last backups. Run "Check now" (Deployment, Baseline status) and a backup first when you need current values. Files are in the reports\\evidence folder of the ALSecuro data folder.' }));
+  fill(); loadMade(); return box;
+}
 function changeLogCard() {
   // the change log on this PC: who changed which customer, with a hash chain that shows edits
   var box = card([el('h2', { text: 'Change log' }), el('p', { class: 'muted', text: 'Loading...' })]);
@@ -1835,6 +1851,7 @@ var pageBuilders = {
     cr.appendChild(el('div', { class: 'toolbar' }, [btn('Create change report', 'primary', function () { var ids = ht.selected(); if (!ids.length) { toast('Tick the runs to include first.', true); return; } act('changereport', { ids: ids }).then(function (r) { if (r && r.ok !== false && r.url) { window.open(r.url, '_blank', 'noopener'); loadMade(); } }); }), btn('Tick the last 30 days', 'sm', function () { var lim = Date.now() - 30 * 86400000; ht.setSelected(histRows.filter(function (x) { return new Date(x.whenUtc) >= lim; }).map(function (x) { return x.id; })); })]));
     var histRows = []; cr.appendChild(ht.el); cr.appendChild(el('h3', { text: 'Created reports' })); cr.appendChild(made.el);
     api('GET', 'history').then(function (r) { histRows = (r && r.rows) || []; ht.set(histRows); }); loadMade();
+    m.appendChild(evidenceCard());
     // playbook: the steps for a rollout to many customers, in the order they are done
     var pb = card([el('h2', { text: 'Playbook: roll out the baseline to all customers' })]); m.appendChild(pb);
     pb.appendChild(el('ol', {}, [
@@ -2656,6 +2673,32 @@ function openDeployWizard(opts) {
     if (W.mode === 'auto') { if (!W.autoSol) { W.autoSol = {}; (W.lib || []).forEach(function (r) { W.autoSol[r.family] = W.autoSol[r.family] || { on: false, tier: 'auto' }; }); } return W.autoSol; }
     view.solSel = view.solSel || S.ui.sol || {}; return view.solSel;
   }
+  function savedSelBar() {
+    // saved selections (manual mode): which solutions are ticked and their tier, under a name. Add-ons (break-glass, tenant-wide settings, Purview, Azure) are not part of it - they are ticked per run.
+    var list = (S.ui.solSaved || []).slice(), bar = el('div', { class: 'groupbar' }, [el('span', { class: 'muted', text: 'Saved selections:' })]);
+    var sel = el('select', { class: 'custfilter' }, [el('option', { value: '', text: list.length ? 'Choose...' : 'None saved yet' })].concat(list.map(function (x, i) { return el('option', { value: String(i), text: x.name + ' (' + Object.keys(x.sol || {}).length + ' solution(s))' }); })));
+    function cur() { return sel.value === '' ? null : list[+sel.value]; }
+    bar.appendChild(sel);
+    bar.appendChild(btn('Load', 'sm', function () {
+      var x = cur(); if (!x) { toast('Choose a saved selection first.', true); return; }
+      var known = {}; (W.lib || []).forEach(function (r) { known[r.family] = true; }); var sol = solState(), gone = [];
+      Object.keys(sol).forEach(function (f) { if (sol[f]) { sol[f].on = false; } });
+      Object.keys(x.sol || {}).forEach(function (f) { if (!known[f]) { gone.push(f); return; } sol[f] = { on: true, tier: (x.sol[f] && x.sol[f].tier) || 'auto' }; });
+      saveSol(); draw(); toast('Selection "' + x.name + '" loaded' + (gone.length ? ' - no longer available and left out: ' + gone.join(', ') : '') + '. Nothing is changed until the preview is confirmed.', gone.length > 0);
+    }, { disabled: !list.length }));
+    bar.appendChild(btn('Save current selection...', 'sm', function () {
+      var sol = solState(), keep = {}; Object.keys(sol).forEach(function (f) { if (sol[f] && sol[f].on) { keep[f] = { on: true, tier: sol[f].tier || 'auto' }; } });
+      if (!Object.keys(keep).length) { toast('Tick at least one solution first.', true); return; }
+      modal('Save this selection', 'Name for the ' + Object.keys(keep).length + ' ticked solution(s) and their tier. Add-ons such as break-glass accounts, tenant-wide settings, Purview and Azure are not saved - tick them per run.', { ok: 'Save', input: true, value: (cur() || {}).name || '' }).then(function (name) {
+        if (name === null || name === undefined || name === false) { return; } name = String(name).trim();
+        if (!/^[\p{L}\p{N} _.,&()+#/-]{1,40}$/u.test(name)) { toast('Use 1 to 40 letters, digits, spaces or . , & ( ) + # / - for the name.', true); return; }
+        var rest = list.filter(function (y) { return y.name.toLowerCase() !== name.toLowerCase(); }); if (rest.length >= 20) { toast('At most 20 selections can be saved. Delete one first.', true); return; }
+        rest.push({ name: name, sol: keep }); rest.sort(function (a, b) { return a.name.localeCompare(b.name); }); saveUi({ solSaved: rest }); toast('Selection "' + name + '" saved.'); draw();
+      });
+    }));
+    bar.appendChild(btn('Delete', 'sm ghost', function () { var x = cur(); if (!x) { toast('Choose a saved selection first.', true); return; } modal('Delete the saved selection?', '"' + x.name + '" is removed from the list. Nothing else changes.', { ok: 'Delete' }).then(function (ok) { if (!ok) { return; } saveUi({ solSaved: list.filter(function (y) { return y !== x; }) }); draw(); }); }, { disabled: !list.length }));
+    return bar;
+  }
   function saveSol() { if (W.mode === 'manual') { saveUi({ sol: view.solSel }); } if (W.ccSync) { W.ccSync(); } }
   function syncAddons() {
     var a = W.addon; a.ts = Object.keys(W.tsAreas).some(function (k) { return W.tsAreas[k]; }); a.pv = PV_ITEMS.some(function (x) { return W.pv[x[0]]; });
@@ -2760,6 +2803,7 @@ function openDeployWizard(opts) {
     if (W.mode === 'auto' || W.mode === 'manual') {
       sh.body.appendChild(el('div', { class: 'wzcompare' }, [cc.el]));   // on top: it changes what the check finds, so it is seen before the long list
       W.ccSync();
+      if (W.mode === 'manual') { sh.body.appendChild(savedSelBar()); }
       var treeBox = el('div'); sh.body.appendChild(treeBox);
       if (W.lib) { treeBox.appendChild(deployTree()); } else { treeBox.appendChild(el('p', { class: 'muted', text: 'Loading the list of solutions...' })); api('GET', 'library').then(function (r) { if (!sh.alive() || cur !== 'what') { return; } if (!r || r.ok === false) { treeBox.textContent = ''; treeBox.appendChild(note('The list of solutions could not be loaded: ' + ((r && r.error) || 'no answer from ALSecuro') + '. Go Back and Next to try again.', 'warn')); return; } W.lib = r.rows || []; draw(); }).catch(function (e) { if (!sh.alive() || cur !== 'what') { return; } treeBox.textContent = ''; treeBox.appendChild(note('The list of solutions could not be loaded: ' + ((e && e.message) || 'no answer from ALSecuro') + '. Go Back and Next to try again.', 'warn')); }); }
     }
