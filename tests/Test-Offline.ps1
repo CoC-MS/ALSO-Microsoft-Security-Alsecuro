@@ -246,6 +246,100 @@ $dz = [IO.Compression.ZipFile]::OpenRead($docR.Docx); $de = $dz.GetEntry('word/d
 $dxOk = $true; try { [xml]$null = $dx } catch { $dxOk = $false }
 Write-Host ("Documentation: xml valid={0}, Azure section={1}, Defender section={2}, pct widths={3}, Exchange / MDO={4}, Purview={5}, indicators={6}" -f $dxOk, ($dx -match '>Azure<'), ($dx -match 'Microsoft Defender for Cloud'), ($dx -match 'w:type="pct"'), ($dx -match 'Exchange Online and Defender for Office 365'), ($dx -match '>Microsoft Purview<'), ($dx -match 'Defender for Endpoint custom indicators|>Exchange Online'))
 if (-not $dxOk -or $dx -notmatch '>Azure<' -or $dx -notmatch 'w:type="pct"' -or $dx -notmatch 'Exchange Online and Defender for Office 365' -or $dx -notmatch '>Microsoft Purview<') { Write-Host '  documentation check FAILED' -ForegroundColor Red; $fail++ }
+# Template parts, fixed date, updating contents and long file contents formatting.
+$docXml = '<?xml version="1.0"?>' + ('x' * 1800)
+$docRows = @(ConvertTo-AsoDocFlatRows ([pscustomobject]@{ fileContents = $docXml }))
+$docModel = @{ Title = 'Template & test'; Blocks = @(@{ t = 'table'; cols = @('Setting', 'Value'); rows = @(, @('Profile > File contents', $docXml)) }) }
+$docTest = Join-Path $DataDir 'template-test.docx'
+Save-AsoDocx $docModel $docTest
+$dz = [IO.Compression.ZipFile]::OpenRead($docTest)
+try {
+    $readPart = { param($name) $entry = $dz.GetEntry($name); if (-not $entry) { return '' }; $r = [IO.StreamReader]::new($entry.Open()); try { $r.ReadToEnd() } finally { $r.Dispose() } }
+    $bodyXml = & $readPart 'word/document.xml'; $typesXml = & $readPart '[Content_Types].xml'; $settingsXml = & $readPart 'word/settings.xml'
+    $templateOk = $dz.GetEntry('word/theme/theme1.xml') -and $dz.GetEntry('word/header1.xml') -and $dz.GetEntry('word/footer1.xml') -and $bodyXml.Contains('Template &amp; test') -and $bodyXml.Contains('TOC \h') -and $settingsXml.Contains('updateFields') -and $bodyXml.Contains('tblHeader') -and $bodyXml.Contains('Consolas') -and $bodyXml.Contains('w:val="17"') -and $bodyXml.Contains(('x' * 1800)) -and $bodyXml.Contains('w:w="1500"') -and $bodyXml.Contains('w:w="3500"') -and $bodyXml -notmatch 'w:instr="DATE\b' -and $typesXml.Contains('wordprocessingml.document.main+xml') -and $docRows[0][1] -eq $docXml
+} finally { $dz.Dispose() }
+Write-Host "Documentation template and XML formatting: $([bool]$templateOk)"
+if (-not $templateOk) { Write-Host '  documentation template check FAILED' -ForegroundColor Red; $fail++ }
+$brandModel = @{ Title = 'Brand test'; Blocks = @(@{ t = 'h1'; x = 'Test' }) }
+$brandInput = @{ name = 'Example & Co'; accent = '#123456'; footer = 'Contact & support'; logo = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $root 'assets/also-logo.png'))); template = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $root 'assets/also-documentation.dotx'))) }
+Set-AsoDocBranding $brandInput
+$brandPath = Join-Path $DataDir 'brand-test.docx'; Save-AsoDocx $brandModel $brandPath
+$dz = [IO.Compression.ZipFile]::OpenRead($brandPath)
+try {
+    $readPart = { param($name) $r = [IO.StreamReader]::new($dz.GetEntry($name).Open()); try { $r.ReadToEnd() } finally { $r.Dispose() } }
+    $brandBody = & $readPart 'word/document.xml'; $brandStyle = & $readPart 'word/styles.xml'; $brandFooter = & $readPart 'word/footer1.xml'; $brandFonts = & $readPart 'word/fontTable.xml'; $brandTheme = & $readPart 'word/theme/theme1.xml'
+    $logoStream = $dz.GetEntry('word/media/image1.png').Open(); $logoBytes = [IO.MemoryStream]::new()
+    try { $logoStream.CopyTo($logoBytes); $logoMatches = [Convert]::ToBase64String($logoBytes.ToArray()) -eq $brandInput.logo } finally { $logoStream.Dispose(); $logoBytes.Dispose() }
+    $brandOk = $brandBody.Contains('Example &amp; Co') -and $brandStyle.Contains('123456') -and $brandTheme.Contains('123456') -and $brandFooter.Contains('Contact &amp; support') -and $brandFonts.Contains('Arial') -and $logoMatches
+} finally { $dz.Dispose() }
+$brandHtml = ConvertTo-AsoDocHtml $brandModel
+$brandOk = $brandOk -and $brandHtml.Contains('#123456') -and $brandHtml.Contains('Example &amp; Co') -and $brandHtml.Contains('Contact &amp; support')
+$extraTemplate = Join-Path $DataDir 'extra-image.dotx'
+Copy-Item (Join-Path $root 'assets/also-documentation.dotx') $extraTemplate
+$tz = [IO.Compression.ZipFile]::Open($extraTemplate, [IO.Compression.ZipArchiveMode]::Update)
+try {
+    $readTemplatePart = { param($name) $r = [IO.StreamReader]::new($tz.GetEntry($name).Open()); try { $r.ReadToEnd() } finally { $r.Dispose() } }
+    $writeTemplatePart = { param($name, $value) $old = $tz.GetEntry($name); if ($old) { $old.Delete() }; $w = [IO.StreamWriter]::new($tz.CreateEntry($name).Open()); try { $w.Write($value) } finally { $w.Dispose() } }
+    [xml]$extraDoc = & $readTemplatePart 'word/document.xml'
+    $n = [Xml.XmlNamespaceManager]::new($extraDoc.NameTable); $n.AddNamespace('w', 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'); $n.AddNamespace('wp', 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing'); $n.AddNamespace('a', 'http://schemas.openxmlformats.org/drawingml/2006/main')
+    $extraParagraph = $extraDoc.SelectSingleNode('(//wp:inline)[1]/ancestor::w:p[1]', $n).CloneNode($true)
+    [void]$extraParagraph.SelectSingleNode('.//a:blip', $n).SetAttribute('embed', 'http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'rIdAdditionalImage')
+    $extraExtent = $extraParagraph.SelectSingleNode('.//wp:extent', $n); $extraExtent.SetAttribute('cx', '1234567'); $extraExtent.SetAttribute('cy', '7654321')
+    $body = $extraDoc.SelectSingleNode('/w:document/w:body', $n); [void]$body.InsertBefore($extraParagraph, $body.SelectSingleNode('./w:sectPr', $n))
+    & $writeTemplatePart 'word/document.xml' $extraDoc.OuterXml
+    [xml]$extraRels = & $readTemplatePart 'word/_rels/document.xml.rels'
+    $newRel = $extraRels.CreateElement('Relationship', $extraRels.DocumentElement.NamespaceURI); $newRel.SetAttribute('Id', 'rIdAdditionalImage'); $newRel.SetAttribute('Type', 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image'); $newRel.SetAttribute('Target', 'media/other.png'); [void]$extraRels.DocumentElement.AppendChild($newRel)
+    & $writeTemplatePart 'word/_rels/document.xml.rels' $extraRels.OuterXml
+    $sourceLogo = $tz.GetEntry('word/media/image1.png').Open(); $extraLogo = $tz.CreateEntry('word/media/other.png').Open()
+    try { $sourceLogo.CopyTo($extraLogo) } finally { $sourceLogo.Dispose(); $extraLogo.Dispose() }
+} finally { $tz.Dispose() }
+$brandInput.template = [Convert]::ToBase64String([IO.File]::ReadAllBytes($extraTemplate)); Set-AsoDocBranding $brandInput
+Save-AsoDocx $brandModel $brandPath
+$dz = [IO.Compression.ZipFile]::OpenRead($brandPath)
+try {
+    $r = [IO.StreamReader]::new($dz.GetEntry('word/document.xml').Open()); try { [xml]$extraResult = $r.ReadToEnd() } finally { $r.Dispose() }
+    $extraResultExtent = $extraResult.SelectSingleNode('//*[local-name()="blip" and @*[local-name()="embed"]="rIdAdditionalImage"]/ancestor::*[local-name()="inline"]/*[local-name()="extent"]')
+    $brandOk = $brandOk -and $extraResultExtent.cx -eq '1234567' -and $extraResultExtent.cy -eq '7654321'
+} finally { $dz.Dispose() }
+$badTemplate = Join-Path $DataDir 'bad-settings.dotx'; Copy-Item (Join-Path $root 'assets/also-documentation.dotx') $badTemplate
+$tz = [IO.Compression.ZipFile]::Open($badTemplate, [IO.Compression.ZipArchiveMode]::Update)
+try { $tz.GetEntry('word/settings.xml').Delete(); $w = [IO.StreamWriter]::new($tz.CreateEntry('word/settings.xml').Open()); try { $w.Write('<broken') } finally { $w.Dispose() } } finally { $tz.Dispose() }
+$badTemplateBytes = [IO.File]::ReadAllBytes($badTemplate); $badSettingsRejected = $false
+try { Test-AsoDocTemplate $badTemplateBytes } catch { $badSettingsRejected = $true }
+Set-AsoLocalSetting 'documentationBranding' @{ name = 'Fallback'; accent = 'FF7731'; footer = 'ALSO  |  MICROSOFT SECURITY'; template = [Convert]::ToBase64String($badTemplateBytes) }
+Save-AsoDocx $brandModel $brandPath
+$dz = [IO.Compression.ZipFile]::OpenRead($brandPath)
+try { $r = [IO.StreamReader]::new($dz.GetEntry('word/settings.xml').Open()); try { [xml]$fallbackSettings = $r.ReadToEnd() } finally { $r.Dispose() }; $brandOk = $brandOk -and $badSettingsRejected -and [bool]$fallbackSettings.DocumentElement } finally { $dz.Dispose() }
+$invalidTemplateRejected = $false
+try { Set-AsoDocBranding @{ name = 'Example'; accent = '123456'; footer = 'Contact'; template = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('not a template')) } } catch { $invalidTemplateRejected = $true }
+$invalidLogoRejected = $false
+try { Set-AsoDocBranding @{ name = 'Example'; accent = '123456'; footer = 'Contact'; logo = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('not a PNG')) } } catch { $invalidLogoRejected = $true }
+$brandOk = $brandOk -and $invalidTemplateRejected -and $invalidLogoRejected -and (Get-AsoDocBranding).name -eq 'Fallback'
+Set-AsoLocalSetting 'documentationBranding' @{ name = 'Fallback'; accent = '123456'; footer = 'Contact'; template = 'broken' }
+Save-AsoDocx $brandModel $brandPath
+$dz = [IO.Compression.ZipFile]::OpenRead($brandPath)
+try { $brandOk = $brandOk -and [bool]$dz.GetEntry('word/theme/theme1.xml') } finally { $dz.Dispose() }
+$protectedPath = Join-Path $DataDir 'protected-output.docx'; [IO.File]::WriteAllText($protectedPath, 'existing output')
+Set-AsoLocalSetting 'documentationBranding' @{ name = 'Fallback'; accent = '123456'; footer = 'Contact'; logo = 'broken' }
+$exportFailed = $false
+try { Save-AsoDocx $brandModel $protectedPath } catch { $exportFailed = $true }
+$brandOk = $brandOk -and $exportFailed -and [IO.File]::ReadAllText($protectedPath) -eq 'existing output' -and -not @(Get-ChildItem -LiteralPath $DataDir -Filter 'protected-output.docx.*.stage').Count
+Set-AsoDocBranding @{ reset = $true }
+$brandOk = $brandOk -and (Get-AsoDocBranding).name -eq 'ALSO' -and -not (Get-AsoDocBranding).template -and -not (Get-AsoDocBranding).logo
+$defaultPath = Join-Path $DataDir 'default-brand-test.docx'; Save-AsoDocx $brandModel $defaultPath
+$defaultZip = [IO.Compression.ZipFile]::OpenRead($defaultPath); $templateZip = [IO.Compression.ZipFile]::OpenRead((Join-Path $root 'assets/also-documentation.dotx'))
+try {
+    $partBytes = { param($zip, $name) $stream = $zip.GetEntry($name).Open(); $buffer = [IO.MemoryStream]::new(); try { $stream.CopyTo($buffer); [Convert]::ToBase64String($buffer.ToArray()) } finally { $stream.Dispose(); $buffer.Dispose() } }
+    $defaultLogo = & $partBytes $defaultZip 'word/media/image1.png'; $templateLogo = & $partBytes $templateZip 'word/media/image1.png'
+    foreach ($part in 'word/styles.xml', 'word/theme/theme1.xml', 'word/header1.xml') { $brandOk = $brandOk -and (& $partBytes $defaultZip $part) -eq (& $partBytes $templateZip $part) }
+    $r = [IO.StreamReader]::new($defaultZip.GetEntry('word/document.xml').Open()); try { [xml]$defaultDoc = $r.ReadToEnd() } finally { $r.Dispose() }
+    $r = [IO.StreamReader]::new($templateZip.GetEntry('word/document.xml').Open()); try { [xml]$templateDoc = $r.ReadToEnd() } finally { $r.Dispose() }
+    $defaultExtent = $defaultDoc.SelectSingleNode('//*[local-name()="inline"]/*[local-name()="extent"]'); $templateExtent = $templateDoc.SelectSingleNode('//*[local-name()="inline"]/*[local-name()="extent"]')
+    $coverColors = { param($doc) $n = [Xml.XmlNamespaceManager]::new($doc.NameTable); $n.AddNamespace('w', 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'); @($doc.SelectNodes('/w:document/w:body/w:p[position() <= 7]//@w:fill | /w:document/w:body/w:p[position() <= 7]//@w:color | /w:document/w:body/w:p[position() <= 7]//w:color/@w:val', $n) | ForEach-Object { $_.Value }) -join ',' }
+    $brandOk = $brandOk -and $defaultLogo -eq $templateLogo -and $defaultExtent.cx -eq $templateExtent.cx -and $defaultExtent.cy -eq $templateExtent.cy -and (& $coverColors $defaultDoc) -eq (& $coverColors $templateDoc) -and (Get-AsoDocLogoUri) -eq ('data:image/png;base64,' + $templateLogo) -and $defaultDoc.OuterXml.Contains('Policies, profiles and configuration') -and -not $defaultDoc.OuterXml.Contains('ALSO | Policies')
+} finally { $defaultZip.Dispose(); $templateZip.Dispose() }
+Write-Host "Documentation branding, validation, fallback and reset: $([bool]$brandOk)"
+if (-not $brandOk) { Write-Host '  documentation branding check FAILED' -ForegroundColor Red; $fail++ }
 # ---- documentation: ids that are still GUIDs get replaced by names (groups, apps, filters ...), ID columns are left alone ----
 $gL = @{ Dir = @{ '11111111-2222-3333-4444-555555555555' = 'Finance group' }; Roles = @{}; Locs = @{}; Apps = @{ '66666666-7777-8888-9999-000000000000' = 'Contoso App' }; Filters = @{ 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' = 'Win11 filter' }; Defs = @{}; DefFetched = 0 }
 $gB = @(@{ t = 'kv'; rows = @(, @('Assigned to', 'Group: 11111111-2222-3333-4444-555555555555 (filter include: aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee)')) }, @{ t = 'table'; cols = @('Setting', 'Value'); rows = @(, @('App', '66666666-7777-8888-9999-000000000000')) }, @{ t = 'table'; cols = @('Subscription', 'Subscription ID'); rows = @(, @('Prod', '11111111-2222-3333-4444-555555555555')) })

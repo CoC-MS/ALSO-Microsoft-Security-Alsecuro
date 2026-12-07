@@ -1270,7 +1270,8 @@ function Invoke-AsoApi {
             return @{ ok = $true; message = 'A browser window opens for the sign-in.' }
         }
         'GET diagnostics/api' { return @{ ok = $true; metrics = (Get-AsoApiMetrics) } }   # read-only: counters kept in memory since the app started
-        'GET settings' { return @{ ok = $true; apps = (Get-AsoAppStatus); gdapApps = (Get-AsoGdapAppsView); dataDir = (Get-AsoDataDir); version = (Get-AsoLocalVersion); pwsh = $PSVersionTable.PSVersion.ToString(); config = (Get-AsoConfig).thresholds; notify = (Get-AsoNotifyView); background = (Get-AsoBackgroundView); fixRule = (Get-AsoFixRuleView); readOnly = (Test-AsoReadOnlyMode) } }
+        'GET settings' { $brand = Get-AsoDocBranding; $templateWarning = ''; if ($brand.template) { try { Test-AsoDocTemplate ([Convert]::FromBase64String($brand.template)) } catch { $templateWarning = 'The saved template is unusable; the ALSO default will be used. Choose a valid template or reset it.' } }; return @{ ok = $true; apps = (Get-AsoAppStatus); gdapApps = (Get-AsoGdapAppsView); dataDir = (Get-AsoDataDir); version = (Get-AsoLocalVersion); pwsh = $PSVersionTable.PSVersion.ToString(); config = (Get-AsoConfig).thresholds; notify = (Get-AsoNotifyView); background = (Get-AsoBackgroundView); fixRule = (Get-AsoFixRuleView); readOnly = (Test-AsoReadOnlyMode); branding = @{ name = $brand.name; accent = $brand.accent; footer = $brand.footer; hasLogo = [bool]$brand.logo; hasTemplate = [bool]$brand.template; templateWarning = $templateWarning } } }
+        'POST branding/set' { try { Set-AsoDocBranding $Body; return @{ ok = $true; message = 'Documentation branding saved.' } } catch { return New-AsoErr "Branding was not saved: $($_.Exception.Message)" } }
         'POST readonly/set' { return Api-ReadOnlySet $Body }
         'POST notify/set' { return Api-NotifySet $Body }
         'GET team' { return @{ ok = $true; team = (Get-AsoTeamView) } }

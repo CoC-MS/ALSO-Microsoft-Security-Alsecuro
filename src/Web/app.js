@@ -2351,6 +2351,29 @@ var pageRefresh = {
       if (!view.set) { return; } var ssig = JSON.stringify(r); if (view.setSig === ssig) { return; } view.setSig = ssig; view.set.textContent = '';   // unchanged settings: keep the page
       var ap = r.apps || {}; view.set.appendChild(el('div', { class: 'kv' }, [el('b', { text: 'Version' }), el('span', { text: 'ALSecuro ' + (r.version || '') }), el('b', { text: 'Data folder' }), el('span', { text: r.dataDir }), el('b', { text: 'PowerShell' }), el('span', { text: r.pwsh })]));
       view.set.appendChild(el('div', { class: 'toolbar' }, [btn('Edit thresholds and refresh intervals (config\\app.json)', '', function () { api('POST', 'openconfig', {}).then(handle); }), btn('Quit ALSecuro', 'danger', function () { modal('Quit ALSecuro', 'Stop the local server and close the tool? Running jobs will be cancelled.', { ok: 'Quit' }).then(function (ok) { if (ok) { api('POST', 'quit', {}).then(function () { document.body.textContent = 'ALSecuro has stopped. You can close this tab.'; }); } }); })]));
+      var brand = r.branding || {}, brandName = el('input', { type: 'text', value: brand.name || 'ALSO', maxlength: 120 }), brandColor = el('input', { type: 'color', value: '#' + (brand.accent || 'FF7731') }), brandFooter = el('input', { type: 'text', value: brand.footer || '', maxlength: 200 });
+      var logoFile = el('input', { type: 'file', accept: 'image/png' }), templateFile = el('input', { type: 'file', accept: '.dotx' }), clearLogo = false, clearTemplate = false;
+      var logoStatus = el('span', { text: brand.hasLogo ? 'Custom logo saved' : 'ALSO logo' }), templateStatus = el('span', { text: brand.hasTemplate ? 'Custom template saved' : 'ALSO template' });
+      logoFile.onchange = function () { clearLogo = false; }; templateFile.onchange = function () { clearTemplate = false; };
+      view.set.appendChild(el('h3', { text: 'Documentation branding' }));
+      view.set.appendChild(el('p', { class: 'muted', text: 'Applied to new Word and print/PDF documentation. PNG logos must be at most 2 MB. Optional Word templates must be based on the ALSO template with its cover, contents and styles intact; unsupported templates are rejected without changing your saved selection.' }));
+      if (brand.templateWarning) { view.set.appendChild(note(brand.templateWarning, 'warn')); }
+      view.set.appendChild(el('div', { class: 'kv' }, [
+        el('b', { text: 'Company / display name' }), brandName, el('b', { text: 'Accent colour' }), brandColor, el('b', { text: 'Footer / contact text' }), brandFooter,
+        el('b', { text: 'Logo (PNG)' }), el('span', {}, [logoFile, logoStatus, btn('Use ALSO logo', 'sm', function () { logoFile.value = ''; clearLogo = true; logoStatus.textContent = 'ALSO logo selected'; })]),
+        el('b', { text: 'Advanced Word template (.dotx)' }), el('span', {}, [templateFile, templateStatus, btn('Use ALSO template', 'sm', function () { templateFile.value = ''; clearTemplate = true; templateStatus.textContent = 'ALSO template selected'; })])
+      ]));
+      function brandRead(file, max) { return new Promise(function (resolve, reject) { if (!file) { resolve(null); return; } if (file.size > max) { reject(new Error('File is too large.')); return; } var reader = new FileReader(); reader.onload = function () { resolve(String(reader.result).split(',')[1]); }; reader.onerror = function () { reject(new Error('The selected file could not be read.')); }; reader.readAsDataURL(file); }); }
+      view.set.appendChild(el('div', { class: 'toolbar' }, [
+        btn('Save branding', 'primary', function () {
+          Promise.all([brandRead(logoFile.files[0], 2 * 1024 * 1024), brandRead(templateFile.files[0], 5 * 1024 * 1024)]).then(function (files) {
+            var data = { name: brandName.value, accent: brandColor.value, footer: brandFooter.value };
+            if (files[0] !== null || clearLogo) { data.logo = files[0] || ''; } if (files[1] !== null || clearTemplate) { data.template = files[1] || ''; }
+            return api('POST', 'branding/set', data);
+          }).then(function (result) { handle(result); if (result && result.ok) { view.setSig = ''; pageRefresh.settings(); } }).catch(function (err) { toast(err.message || 'Branding could not be saved.', true); });
+        }),
+        btn('Reset to ALSO default', '', function () { modal('Reset documentation branding?', 'The custom name, colour, footer, logo and template will be removed.', { ok: 'Reset' }).then(function (ok) { if (ok) { api('POST', 'branding/set', { reset: true }).then(function (result) { handle(result); if (result && result.ok) { view.setSig = ''; pageRefresh.settings(); } }); } }); })
+      ]));
       // ALSecuro apps for GDAP customers (opt-in, off by default; direct customers always keep the Microsoft sign-in)
       var ga = r.gdapApps || {};
       view.set.appendChild(el('h3', { text: 'ALSecuro apps for GDAP customers (optional)' }));
