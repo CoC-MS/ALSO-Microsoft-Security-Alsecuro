@@ -898,6 +898,8 @@ function Invoke-AsoCloneApply {
                 $manual = @(@($row.Resource.notes) | Where-Object { [string]$_ -match 'MANUAL ACTION' })   # e.g. encrypted OMA-URI values: never silently treated as restored
                 if ($body.ContainsKey('omaSettings')) { foreach ($oma in @($body['omaSettings'])) { if ($oma -is [System.Collections.IDictionary]) { foreach ($rk in 'isEncrypted', 'secretReferenceValueId', 'isReadOnly') { if ($oma.Contains($rk)) { $oma.Remove($rk) } } } } }
                 $locMsgs = @(); if ($d.Id -eq 'NotificationTemplate' -and $body.ContainsKey('localizedNotificationMessages')) { $locMsgs = @($body['localizedNotificationMessages']); [void]$body.Remove('localizedNotificationMessages') }   # created one by one after the template
+                if ($d.Id -eq 'IntuneSettingsCatalog' -and $body.ContainsKey('settings')) { $body['settings'] = @(Remove-AsoTenantBoundSettings @($body['settings'])) }   # connector onboarding blobs are tenant-bound: Graph refuses the exported ValueState
+                $ntDefaultLocale = $null; if ($d.Id -eq 'NotificationTemplate' -and $row.State -eq 'Missing' -and $locMsgs.Count -and $body.ContainsKey('defaultLocale')) { $ntDefaultLocale = $body['defaultLocale']; [void]$body.Remove('defaultLocale') }   # Graph refuses a default locale before its language text exists: set after the texts
                 if ($d.Id -eq 'EnrollmentConfiguration' -and (Test-AsoDefaultEnrollmentPage -Name $row.Name -Body $body)) {
                     $r.Outcome = 'Skipped'; $r.Detail = 'This is the tenant''s built-in default Enrollment Status Page. It always exists and cannot be created. Change it in Intune > Devices > Enrollment > Windows > Enrollment Status Page > Default if you want these settings.'
                     $results.Add([pscustomobject]$r); continue
@@ -948,7 +950,8 @@ function Invoke-AsoCloneApply {
                         $after = @()
                         if ($null -ne $postApps) { try { [void](Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri "$($d.Create)/$newId/targetApps" -Body @{ apps = $postApps } -Write -Beta:$useBeta) } catch { $after += "the app list could not be set: $(Get-AsoErrText $_)" } }
                         if ($null -ne $gpVals) { try { Set-AsoGpoValues -Tenant $Tenant -ConfigId $newId -Values $gpVals } catch { $after += "the template settings could not be set: $(Get-AsoErrText $_)" } }; if ($d.Id -in 'Group', 'NamedLocation', 'AuthenticationContext') { $createdIds.Add([string]$new.id) }
-                        if ($d.Id -eq 'NotificationTemplate' -and $locMsgs.Count) { $locFail = @(Set-AsoLocalizedMessages -Tenant $Tenant -Path "$($d.Create)/$($new.id)" -Messages $locMsgs -Beta:$useBeta -New); if ($locFail.Count) { $after += "$($locFail.Count) language text(s) failed: $($locFail -join ' | ')" } }
+                        if ($d.Id -eq 'NotificationTemplate' -and $locMsgs.Count) { $locFail = @(Set-AsoLocalizedMessages -Tenant $Tenant -Path "$($d.Create)/$($new.id)" -Messages $locMsgs -Beta:$useBeta -New); if ($locFail.Count) { $after += "$($locFail.Count) language text(s) failed: $($locFail -join ' | ')" }
+                            if ($ntDefaultLocale) { try { [void](Invoke-AsoGraph -Tenant $Tenant -Method PATCH -Uri "$($d.Create)/$($new.id)" -Body @{ defaultLocale = $ntDefaultLocale } -Write -Beta:$useBeta) } catch { $after += "the default language could not be set: $(Get-AsoErrText $_)" } } }
                         if ($d.Id -eq 'NamedLocation') { $targetLoc[[string]$row.Name] = [string]$new.id }
                         if ($d.Id -eq 'AuthStrength' -and $new -and $new.id -and $script:AsStrengthCache -and $script:AsStrengthFor -eq $Tenant.TenantId) { $script:AsStrengthCache[[string]$row.Name] = [string]$new.id }
                         if ($targetMap.ContainsKey($d.Id)) { $targetMap[$d.Id][[string]$row.Name] = [string]$new.id }
@@ -1010,6 +1013,19 @@ function Invoke-AsoCloneApply {
         }
     }
     $results.ToArray()
+}
+
+function Remove-AsoTenantBoundSettings {
+    <# Settings catalog: drops settings that cannot be copied to another tenant (Defender onboarding blob from the connector, encrypted values). #>
+    param($Settings)
+    foreach ($s in @($Settings)) {
+        if ($s -isnot [System.Collections.IDictionary]) { $s; continue }
+        $inst = $s['settingInstance']
+        $id = if ($inst -is [System.Collections.IDictionary]) { [string]$inst['settingDefinitionId'] } else { '' }
+        if ($id -match '(?i)windowsadvancedthreatprotection_(on|off)boarding') { continue }
+        if ($inst -is [System.Collections.IDictionary] -and $inst['simpleSettingValue'] -is [System.Collections.IDictionary] -and [string]$inst['simpleSettingValue']['valueState'] -match '(?i)encrypted') { continue }
+        $s
+    }
 }
 
 function Set-AsoLocalizedMessages {
