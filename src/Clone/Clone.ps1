@@ -1026,14 +1026,26 @@ function Invoke-AsoCloneApply {
 function Remove-AsoTenantBoundSettings {
     <# Settings catalog: drops settings that cannot be copied to another tenant (Defender onboarding blob from the connector, encrypted values). #>
     param($Settings)
+    # An encrypted secret (valueState encryptedValueToken) is a token of the SOURCE tenant: Graph refuses it on create. It is left out, also when nested
+    # as a child (e.g. MDE "Onboarding from connector" under "Auto from connector": the parent choice is kept, Intune fills the connector token itself).
+    $isSecret = { param($i) $i -is [System.Collections.IDictionary] -and $i['simpleSettingValue'] -is [System.Collections.IDictionary] -and [string]$i['simpleSettingValue']['valueState'] -match '(?i)encrypted' }
+    $clean = $null
+    $clean = {
+        param($i)
+        if ($i -isnot [System.Collections.IDictionary]) { return }
+        foreach ($vk in 'choiceSettingValue', 'groupSettingCollectionValue', 'simpleSettingCollectionValue') {
+            $v = $i[$vk]; if ($null -eq $v) { continue }
+            foreach ($one in @($v)) {
+                if ($one -isnot [System.Collections.IDictionary] -or -not $one.Contains('children')) { continue }
+                $one['children'] = @(@($one['children']) | Where-Object { -not (& $isSecret $_) } | ForEach-Object { & $clean $_; $_ })
+            }
+        }
+    }
     foreach ($s in @($Settings)) {
         if ($s -isnot [System.Collections.IDictionary]) { $s; continue }
         $inst = $s['settingInstance']
-        $id = if ($inst -is [System.Collections.IDictionary]) { [string]$inst['settingDefinitionId'] } else { '' }
-        if ($inst -is [System.Collections.IDictionary] -and $inst['simpleSettingValue'] -is [System.Collections.IDictionary] -and $inst['simpleSettingValue'].Contains('valueState')) {
-            if ($id -match '(?i)windowsadvancedthreatprotection_(on|off)boarding(_fromconnector)?$' -and $id -notmatch 'fromconnector') { continue }   # a real onboarding blob (file) is tenant-bound
-            [void]$inst['simpleSettingValue'].Remove('valueState')   # the exported state is read-only; the setting itself (e.g. onboarding from connector) is kept
-        }
+        if (& $isSecret $inst) { continue }
+        & $clean $inst
         $s
     }
 }
