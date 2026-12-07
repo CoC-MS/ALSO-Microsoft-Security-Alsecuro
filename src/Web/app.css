@@ -301,8 +301,33 @@ td .small{font-size:12px;line-height:1.35;margin-top:3px;max-width:260px}
 .ov-stat.bad{border-top-color:var(--bad)}.ov-stat.bad .ov-stat-v{color:var(--bad)}
 .ov-stat.warn{border-top-color:var(--warn)}.ov-stat.warn .ov-stat-v{color:var(--warn)}
 .ov-stat.ok{border-top-color:var(--ok)}.ov-stat.ok .ov-stat-v{color:var(--ok)}
+.ov-stat.na{border-top-color:var(--muted)}.ov-stat.na .ov-stat-v{color:var(--muted)}
 .ov-stat-v{font-size:24px;font-weight:700;line-height:1.1}
 .ov-stat-l{font-size:12px;color:var(--muted);margin-top:3px;font-weight:600}
+.fresh-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:6px;font-size:12.5px}
+.fresh-stale{font-size:11.5px}
+.srcerr-bar{padding:10px 14px;margin-bottom:14px;border-left:4px solid var(--warn)}
+.srcerr-sum{display:flex;align-items:center;gap:10px;cursor:pointer;font-size:13px;list-style:none}
+.srcerr-sum::-webkit-details-marker{display:none}
+.srcerr-list{margin:8px 0 0;padding-left:18px;font-size:12.5px;line-height:1.5}
+.sec-bar-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:16px 0 10px}
+.pillar-card.selected{border-color:var(--accent);background:var(--soft);box-shadow:0 0 0 2px var(--accent)}
+.pillar-card.na{opacity:.82}
+.pillar-num.na{color:var(--muted)}
+.m365-psec{margin:0;padding:0}
+.m365-psec-sum{display:flex;align-items:center;gap:10px;padding:12px 16px;cursor:pointer;list-style:none}
+.m365-psec-sum::-webkit-details-marker{display:none}
+.m365-psec-sum::before{content:'▸';color:var(--muted);font-size:12px;width:12px}
+.m365-psec[open]>.m365-psec-sum::before{content:'▾'}
+.m365-psec-body{padding:10px 14px 14px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:8px;background:var(--panel2)}
+.az-catbar{margin-bottom:8px}
+.fchip.zero-chip{opacity:.68}
+.fchip.zero-chip:hover,.fchip.zero-chip.on{opacity:1}
+.az-matrix tr.dimmed{opacity:.58}
+.az-matrix tr.dimmed:hover{opacity:1}
+.az-matrix tr.zero-row td:first-child strong{color:var(--muted);font-weight:500}
+.az-matrix td.sel-cell{background:var(--soft);font-weight:700}
+#nav a:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .sec-head-grid{display:grid;grid-template-columns:1fr minmax(300px,420px);gap:14px;align-items:center;margin-top:12px}
 .sec-head-grid>.posture-card{grid-column:auto}
 .sec-head-grid>.ov-stats{margin-top:0}

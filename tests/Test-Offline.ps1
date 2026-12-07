@@ -620,12 +620,107 @@ foreach ($secObj in @($docsCfg.controls, $docsCfg.results)) {
     }
 }
 $alBoth = Api-Alerts @{ filter = 'all' }; $alMdcCount = @($alBoth.rows | Where-Object { $_.source -eq 'microsoftDefenderForCloud' }).Count
-Write-Host ("Dashboard redesign: posture={0}; missingCardMetrics={1}; azUnmapped={2}; mdcMap={3}; m365Unmapped={4}; filters={5}; export={6}; detailShape={7}; badDocUrls={8}; mdcAlertsInUnified={9}" -f $psOk, $missingCardMetrics.Count, $azCtrlUnmapped.Count, $mdcMapOk, $m365Unmapped.Count, $fltOk, $expOk, $detOk, $badDocUrls.Count, $alMdcCount)
-if (-not ($psOk -and $missingCardMetrics.Count -eq 0 -and $azCtrlUnmapped.Count -eq 0 -and $mdcMapOk -and $m365Unmapped.Count -eq 0 -and $fltOk -and $expOk -and $detOk -and $badDocUrls.Count -eq 0 -and $alMdcCount -gt 0)) {
+# 8. Simplified config-driven left menu: Workspace first, Security Assessment second (with Vulnerabilities), Assessment Center label, showSubCategories = false
+$navCfg = $dCfg.nav
+$navGrps = @($navCfg.groups)
+$wsItems = @($navGrps[0].items | ForEach-Object { [string]$_.label })
+$saItems = @($navGrps[1].items | ForEach-Object { [string]$_.label })
+$acItem = @($navGrps[0].items | Where-Object { $_.id -eq 'assessment' })[0]
+$apiSt = Get-AsoApiState
+$appJsRaw = Get-Content -Raw (Join-Path $root 'src/Web/app.js')
+$dashJsRaw = Get-Content -Raw (Join-Path $root 'src/Web/dashboard.js')
+$navOk = ($navCfg.showSubCategories -eq $false) -and
+    ($navGrps.Count -ge 3) -and ($navGrps[0].title -eq 'Workspace') -and ($navGrps[1].title -eq 'Security Assessment') -and ($navGrps[2].title -eq 'Changes') -and
+    (($wsItems -join ',') -eq 'Home,Customers,Assessment Center,Documentation') -and
+    (($saItems -join ',') -eq 'Overview,Microsoft 365,Azure,Vulnerabilities,Security Alerts,Reports & History') -and
+    ($acItem -and $acItem.href -eq '#assessment') -and
+    ($null -ne $apiSt.navConfig) -and ($apiSt.navConfig.showSubCategories -eq $false) -and
+    ($appJsRaw -match "\['assessment',\s*'Assessment Center'\]") -and
+    ($appJsRaw -match "heading\('DETECT',\s*'Assessment Center'") -and
+    ($dashJsRaw -match 'function resolveDeepLink') -and ($dashJsRaw -match 'az-catbar')
+# 9. Unified ALSecuro M365 score (same across Overview, M365 posture, Assessment Center & reports; no false 0%; n/a when missing; deduplication; percent scaling; multi-customer mixed availability)
+$secAss = Api-SecAssess
+$custRowsNow = @(Get-AsoCustomerRows)
+$dashHtmlPath = Export-AsoDashboard -SkipTenantPages
+$dashHtmlRaw = Get-Content -Raw $dashHtmlPath
+$dashHtmlJson = if ($dashHtmlRaw -match '(?s)<script type="application/json" id="data">(.*?)</script>') { $Matches[1] | ConvertFrom-Json } else { $null }
+$scoreMatchOk = $true; $assessedDemoCnt = 0; $unassessedNaOk = $true
+foreach ($dc in @($dash.customers)) {
+    $cr0 = @($custRowsNow | Where-Object { $_.tenantId -eq $dc.tenantId })[0]
+    $sr0 = @($secAss.rows | Where-Object { $_.tenantId -eq $dc.tenantId })[0]
+    $hr0 = if ($dashHtmlJson) { @($dashHtmlJson.Customers | Where-Object { $_.Id -eq $dc.tenantId })[0] } else { $null }
+    $pComp0 = if ($dc.m365Posture -and @($dc.m365Posture.Components).Count -ge 1) { $dc.m365Posture.Components[0].Value } else { $null }
+    if ($dc.m365HasData) {
+        $assessedDemoCnt++
+        if ($null -eq $dc.m365Score -or $dc.m365Score -le 0 -or $dc.m365Score -ne $cr0.m365Score -or $dc.m365Score -ne $sr0.m365Score -or $dc.m365Score -ne $sr0.overallPct -or ([math]::Round([double]$dc.m365Score, 1) -ne [double]$pComp0) -or ($hr0 -and $hr0.M365Score -ne $dc.m365Score)) {
+            $scoreMatchOk = $false
+            Write-Host ("  M365 score mismatch for $($dc.name): dash=$($dc.m365Score) rows=$($cr0.m365Score) secAssess=$($sr0.m365Score)/$($sr0.overallPct) postureComp=$pComp0 html=$($hr0.M365Score)") -ForegroundColor Red
+        }
+    } else {
+        # Unassessed customers (like PV Test) must return null (n/a), never 0
+        if ($null -ne $dc.m365Score -or $null -ne $dc.m365PostureScore -or $dc.m365Posture.Status -ne 'na' -or $null -ne $dc.critical -or $null -ne $dc.high) {
+            $unassessedNaOk = $false
+            Write-Host ("  Unassessed customer $($dc.name) returned non-null score/counts: m365=$($dc.m365Score) posture=$($dc.m365PostureScore) crit=$($dc.critical)") -ForegroundColor Red
+        }
+    }
+}
+$scoreMatchOk = $scoreMatchOk -and ($assessedDemoCnt -ge 3) -and $unassessedNaOk
+# Missing data -> n/a (excluded from combined posture), legitimate 0% included, cross-section deduplication, linear vs exponential mode, percent scaling, mixed multi-customer avg
+$m365Empty = Get-AsoM365ScoreFromResults -Results @()
+$m365OnlyFailed = Get-AsoM365ScoreFromResults -Results @([pscustomobject]@{ Id = 'Roles'; Status = 'Failed'; Findings = @() })
+$m365DedupRes = @(
+    [pscustomobject]@{ Id = 'AuthMethods'; Status = 'Completed'; GeneratedUtc = (Get-Date).ToUniversalTime().ToString('o'); Findings = @([pscustomobject]@{ Severity = 'Critical'; Key = 'adminNoMfa'; Title = 'Admins without MFA' }) }
+    [pscustomobject]@{ Id = 'UsersInventory'; Status = 'Completed'; GeneratedUtc = (Get-Date).ToUniversalTime().ToString('o'); Findings = @([pscustomobject]@{ Severity = 'Critical'; Key = 'adminNoMfa'; Title = 'Admins without MFA (dup)' }) }
+    [pscustomobject]@{ Id = 'SecurityAlerts'; Status = 'Completed'; GeneratedUtc = (Get-Date).ToUniversalTime().ToString('o'); Findings = @([pscustomobject]@{ Severity = 'Critical'; Key = 'alert'; Title = 'Open alert' }) }
+    [pscustomobject]@{ Id = 'SecureScore'; Status = 'Completed'; GeneratedUtc = (Get-Date).ToUniversalTime().ToString('o'); Findings = @([pscustomobject]@{ Severity = 'Medium'; Key = 'ss'; Title = 'Low secure score' }) }
+)
+$m365DedupSc = Get-AsoM365ScoreFromResults -Results $m365DedupRes
+$m365Expected1Crit = Get-AsoHealthScoreFromFindings -Findings @([pscustomobject]@{ Severity = 'Critical' })
+$linSc = Get-AsoHealthScoreFromFindings -Findings @(@(1..15) | ForEach-Object { [pscustomobject]@{ Severity = 'Critical' } }) -Mode 'linear'
+$expSc = Get-AsoHealthScoreFromFindings -Findings @(@(1..15) | ForEach-Object { [pscustomobject]@{ Severity = 'Critical' } }) -Mode 'exponential'
+$psLegitZero = Get-AsoPostureScore -Domain 'm365' -AlsecuroScore 0 -ExternalScore 50
+$psMissingA  = Get-AsoPostureScore -Domain 'm365' -AlsecuroScore $null -ExternalScore 50
+$pctFromCm   = ConvertTo-AsoPercentScale -Current 18.08 -Max 40
+$pctFromFrac = ConvertTo-AsoPercentScale -Value 0.452 -UnitFraction
+$pctFromNull = ConvertTo-AsoPercentScale -Value $null
+$mixedRows = @(
+    [pscustomobject]@{ m365Posture = (Get-AsoPostureScore -Domain 'm365' -AlsecuroScore 80 -ExternalScore 60) }
+    [pscustomobject]@{ m365Posture = (Get-AsoPostureScore -Domain 'm365' -AlsecuroScore $null -ExternalScore $null) }
+    [pscustomobject]@{ m365Posture = (Get-AsoPostureScore -Domain 'm365' -AlsecuroScore 40 -ExternalScore $null) }
+)
+$mixedSum = Get-AsoMultiCustomerPostureSummary -CustomerRows $mixedRows -Domain 'm365'
+$scoreEdgeOk = ($null -eq $m365Empty.Score -and -not $m365Empty.HasData) -and
+    ($null -eq $m365OnlyFailed.Score -and -not $m365OnlyFailed.HasData -and $m365OnlyFailed.FailedResults -eq 1) -and
+    ($m365DedupSc.Score -eq $m365Expected1Crit -and $m365DedupSc.DuplicateCount -eq 1) -and
+    ($linSc -eq 0 -and $expSc -gt 0 -and $expSc -lt 50) -and
+    ($psLegitZero.Score -eq 25.0 -and $psLegitZero.Mode -eq 'combined') -and
+    ($psMissingA.Score -eq 50.0 -and $psMissingA.Mode -eq 'single') -and
+    ($pctFromCm -eq 45.2 -and $pctFromFrac -eq 45.2 -and $null -eq $pctFromNull) -and
+    ($mixedSum.Score -eq 55.0 -and $mixedSum.IncludedCount -eq 2 -and $mixedSum.TotalCount -eq 3 -and $mixedSum.AlsecuroAvg -eq 60.0 -and $mixedSum.ExternalAvg -eq 60.0)
+# 10. Azure category bar counts always equal filtered table counts (for both baseline and MDC, with and without secondary severity filter)
+$azCatSyncOk = $true
+foreach ($srcList in @(@($dash.azureFindings), @($dash.mdcRecs))) {
+    $sumCats = 0
+    foreach ($cn in $validAzCats) {
+        $nCat = @(Get-AsoFilteredAzureFindings -Rows $srcList -Categories @($cn)).Count
+        $nDirect = @($srcList | Where-Object { $_.category -eq $cn }).Count
+        if ($nCat -ne $nDirect) { $azCatSyncOk = $false }
+        $sumCats += $nCat
+        $nCatHigh = @(Get-AsoFilteredAzureFindings -Rows $srcList -Categories @($cn) -Severities @('High')).Count
+        $nDirectHigh = @($srcList | Where-Object { $_.category -eq $cn -and $_.severity -eq 'High' }).Count
+        if ($nCatHigh -ne $nDirectHigh) { $azCatSyncOk = $false }
+    }
+    if ($sumCats -ne $srcList.Count) { $azCatSyncOk = $false }
+}
+Write-Host ("Dashboard redesign: posture={0}; missingCardMetrics={1}; azUnmapped={2}; mdcMap={3}; m365Unmapped={4}; filters={5}; export={6}; detailShape={7}; badDocUrls={8}; mdcAlertsInUnified={9}; nav={10}; scoreUnified={11}; scoreEdges={12}; azCatSync={13}" -f $psOk, $missingCardMetrics.Count, $azCtrlUnmapped.Count, $mdcMapOk, $m365Unmapped.Count, $fltOk, $expOk, $detOk, $badDocUrls.Count, $alMdcCount, $navOk, $scoreMatchOk, $scoreEdgeOk, $azCatSyncOk)
+if (-not ($psOk -and $missingCardMetrics.Count -eq 0 -and $azCtrlUnmapped.Count -eq 0 -and $mdcMapOk -and $m365Unmapped.Count -eq 0 -and $fltOk -and $expOk -and $detOk -and $badDocUrls.Count -eq 0 -and $alMdcCount -gt 0 -and $navOk -and $scoreMatchOk -and $scoreEdgeOk -and $azCatSyncOk)) {
     if ($missingCardMetrics.Count) { Write-Host ("  missing card metrics: $($missingCardMetrics -join ', ')") -ForegroundColor Red }
     if ($azCtrlUnmapped.Count) { Write-Host ("  unmapped Azure controls: $($azCtrlUnmapped -join ', ')") -ForegroundColor Red }
     if ($m365Unmapped.Count) { Write-Host ("  unmapped M365 assessments: $($m365Unmapped -join ', ')") -ForegroundColor Red }
     if ($badDocUrls.Count) { Write-Host ("  bad doc URLs: $($badDocUrls -join ', ')") -ForegroundColor Red }
+    if (-not $navOk) { Write-Host "  nav config check failed: ws=$($wsItems -join ',') sa=$($saItems -join ',')" -ForegroundColor Red }
+    if (-not $scoreEdgeOk) { Write-Host "  score edge check failed: empty=$($m365Empty.Score) dedup=$($m365DedupSc.Score)/$m365Expected1Crit lin=$linSc exp=$expSc pct=$pctFromCm/$pctFromFrac mixed=$($mixedSum.Score)/$($mixedSum.IncludedCount)" -ForegroundColor Red }
+    if (-not $azCatSyncOk) { Write-Host "  Azure category count sync check failed" -ForegroundColor Red }
     Write-Host '  Dashboard redesign check FAILED' -ForegroundColor Red; $fail++
 }
 # ---- Re-authentication: role errors collapse, silent Azure never fatal, code exchange before the 'complete' page ----
