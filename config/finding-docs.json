@@ -419,6 +419,19 @@
       "docs": [
         { "label": "Manage and respond to security alerts in Defender for Cloud", "url": "https://learn.microsoft.com/azure/defender-for-cloud/managing-and-responding-alerts" }
       ]
+    },
+    "MdcVuln": {
+      "why": "Known CVEs and unpatched software packages on Azure machines, containers or SQL databases provide direct exploitation paths into cloud workloads.",
+      "docs": [
+        { "label": "Vulnerability management in Microsoft Defender for Cloud", "url": "https://learn.microsoft.com/azure/defender-for-cloud/defender-vulnerability-management-solution" },
+        { "label": "Remediate vulnerability findings on machines", "url": "https://learn.microsoft.com/azure/defender-for-cloud/view-remediate-vulnerability-findings" }
+      ]
+    },
+    "MdcSecret": {
+      "why": "Exposed credentials, keys or tokens on Azure machines, containers or workloads allow lateral movement and unauthorized cloud resource access. ALSecuro never collects, stores or displays secret values.",
+      "docs": [
+        { "label": "Secret scanning in Microsoft Defender for Cloud", "url": "https://learn.microsoft.com/azure/defender-for-cloud/concept-agentless-secret-scanning" }
+      ]
     }
   }
 }

@@ -1,0 +1,188 @@
+{
+  "_comment": "Azure dashboard mappings: friendly resource type labels + category hints, MDC metadata category & recommendation override maps, and MDC classification (Misconfigurations / Vulnerabilities / Secrets) + tab empty-state texts. Edit this file to adjust mappings without changing code.",
+  "subscriptionLevelLabel": "Subscription / tenant level",
+  "resourceTypes": {
+    "subscription": { "label": "Subscription / tenant level", "category": "Governance & Compliance", "subscriptionLevel": true },
+    "microsoft.resources/subscriptions": { "label": "Subscription / tenant level", "category": "Governance & Compliance", "subscriptionLevel": true },
+    "microsoft.management/managementgroups": { "label": "Subscription / tenant level", "category": "Governance & Compliance", "subscriptionLevel": true },
+    "microsoft.authorization/roleassignments": { "label": "Subscription / tenant level", "category": "Identity & Access", "subscriptionLevel": true, "specificCategory": true },
+    "microsoft.authorization/roledefinitions": { "label": "Subscription / tenant level", "category": "Identity & Access", "subscriptionLevel": true, "specificCategory": true },
+    "microsoft.authorization/classicadministrators": { "label": "Subscription / tenant level", "category": "Identity & Access", "subscriptionLevel": true, "specificCategory": true },
+    "microsoft.authorization/locks": { "label": "Subscription / tenant level", "category": "Governance & Compliance", "subscriptionLevel": true },
+    "microsoft.security/pricings": { "label": "Subscription / tenant level", "category": "Defender for Cloud", "subscriptionLevel": true, "specificCategory": true },
+    "microsoft.security/securitycontacts": { "label": "Subscription / tenant level", "category": "Defender for Cloud", "subscriptionLevel": true, "specificCategory": true },
+    "microsoft.security/autoprovisioningsettings": { "label": "Subscription / tenant level", "category": "Defender for Cloud", "subscriptionLevel": true, "specificCategory": true },
+    "microsoft.security/settings": { "label": "Subscription / tenant level", "category": "Defender for Cloud", "subscriptionLevel": true, "specificCategory": true },
+    "microsoft.security/assessments": { "label": "Subscription / tenant level", "category": "Defender for Cloud", "subscriptionLevel": true },
+    "microsoft.insights/activitylogalerts": { "label": "Subscription / tenant level", "category": "Governance & Compliance", "subscriptionLevel": true },
+    "microsoft.insights/diagnosticsettings": { "label": "Subscription / tenant level", "category": "Governance & Compliance", "subscriptionLevel": true },
+
+    "microsoft.managedidentity/userassignedidentities": { "label": "Managed Identities", "category": "Identity & Access" },
+    "microsoft.aad/domainservices": { "label": "Entra Domain Services", "category": "Identity & Access" },
+
+    "microsoft.compute/virtualmachines": { "label": "Virtual Machines", "category": "Compute" },
+    "microsoft.compute/virtualmachinescalesets": { "label": "VM Scale Sets", "category": "Compute" },
+    "microsoft.compute/disks": { "label": "Managed Disks", "category": "Compute" },
+    "microsoft.hybridcompute/machines": { "label": "Azure Arc Machines", "category": "Compute" },
+    "microsoft.web/sites": { "label": "App Services", "category": "Compute" },
+    "microsoft.web/sites/slots": { "label": "App Services", "category": "Compute" },
+    "microsoft.web/serverfarms": { "label": "App Service Plans", "category": "Compute" },
+    "microsoft.containerservice/managedclusters": { "label": "AKS Clusters", "category": "Compute" },
+    "microsoft.containerregistry/registries": { "label": "Container Registries", "category": "Compute" },
+    "microsoft.containerinstance/containergroups": { "label": "Container Instances", "category": "Compute" },
+    "microsoft.app/containerapps": { "label": "Container Apps", "category": "Compute" },
+    "microsoft.logic/workflows": { "label": "Logic Apps", "category": "Compute" },
+    "microsoft.batch/batchaccounts": { "label": "Batch Accounts", "category": "Compute" },
+
+    "microsoft.network/networksecuritygroups": { "label": "Network Security Groups", "category": "Network" },
+    "microsoft.network/virtualnetworks": { "label": "Virtual Networks", "category": "Network" },
+    "microsoft.network/virtualnetworks/subnets": { "label": "Subnets", "category": "Network" },
+    "microsoft.network/publicipaddresses": { "label": "Public IP Addresses", "category": "Network" },
+    "microsoft.network/applicationgateways": { "label": "Application Gateways", "category": "Network" },
+    "microsoft.network/azurefirewalls": { "label": "Azure Firewalls", "category": "Network" },
+    "microsoft.network/loadbalancers": { "label": "Load Balancers", "category": "Network" },
+    "microsoft.network/bastionhosts": { "label": "Azure Bastion", "category": "Network" },
+    "microsoft.network/frontdoors": { "label": "Azure Front Door", "category": "Network" },
+    "microsoft.cdn/profiles": { "label": "Azure Front Door / CDN", "category": "Network" },
+    "microsoft.network/vpngateways": { "label": "VPN Gateways", "category": "Network" },
+    "microsoft.network/virtualnetworkgateways": { "label": "Virtual Network Gateways", "category": "Network" },
+    "microsoft.network/privateendpoints": { "label": "Private Endpoints", "category": "Network" },
+    "microsoft.apimanagement/service": { "label": "API Management", "category": "Network" },
+
+    "microsoft.storage/storageaccounts": { "label": "Storage Accounts", "category": "Storage & Data" },
+    "microsoft.keyvault/vaults": { "label": "Key Vaults", "category": "Storage & Data" },
+    "microsoft.sql/servers": { "label": "SQL Servers", "category": "Storage & Data" },
+    "microsoft.sql/servers/databases": { "label": "SQL Databases", "category": "Storage & Data" },
+    "microsoft.sql/managedinstances": { "label": "SQL Managed Instances", "category": "Storage & Data" },
+    "microsoft.dbforpostgresql/flexibleservers": { "label": "PostgreSQL Servers", "category": "Storage & Data" },
+    "microsoft.dbforpostgresql/servers": { "label": "PostgreSQL Servers", "category": "Storage & Data" },
+    "microsoft.dbformysql/flexibleservers": { "label": "MySQL Servers", "category": "Storage & Data" },
+    "microsoft.dbformysql/servers": { "label": "MySQL Servers", "category": "Storage & Data" },
+    "microsoft.dbformariadb/servers": { "label": "MariaDB Servers", "category": "Storage & Data" },
+    "oss flexible servers": { "label": "PostgreSQL / MySQL Servers", "category": "Storage & Data" },
+    "microsoft.documentdb/databaseaccounts": { "label": "Cosmos DB Accounts", "category": "Storage & Data" },
+    "microsoft.cache/redis": { "label": "Azure Cache for Redis", "category": "Storage & Data" },
+    "microsoft.synapse/workspaces": { "label": "Synapse Workspaces", "category": "Storage & Data" },
+    "microsoft.datafactory/factories": { "label": "Data Factories", "category": "Storage & Data" },
+    "microsoft.databricks/workspaces": { "label": "Azure Databricks", "category": "Storage & Data" },
+    "microsoft.eventhub/namespaces": { "label": "Event Hubs", "category": "Storage & Data" },
+    "microsoft.servicebus/namespaces": { "label": "Service Bus", "category": "Storage & Data" },
+
+    "microsoft.operationalinsights/workspaces": { "label": "Log Analytics Workspaces", "category": "Governance & Compliance" },
+    "microsoft.recoveryservices/vaults": { "label": "Recovery Services Vaults", "category": "Governance & Compliance" },
+    "microsoft.dataprotection/backupvaults": { "label": "Backup Vaults", "category": "Governance & Compliance" },
+    "microsoft.automation/automationaccounts": { "label": "Automation Accounts", "category": "Governance & Compliance" }
+  },
+  "mdcMetadataCategories": {
+    "identityandaccess": "Identity & Access",
+    "identity": "Identity & Access",
+    "compute": "Compute",
+    "appservices": "Compute",
+    "containers": "Compute",
+    "iot": "Compute",
+    "networking": "Network",
+    "network": "Network",
+    "data": "Storage & Data",
+    "storage": "Storage & Data",
+    "database": "Storage & Data",
+    "keyvault": "Storage & Data",
+    "governance": "Governance & Compliance",
+    "monitoring": "Governance & Compliance",
+    "backup": "Governance & Compliance",
+    "logging": "Governance & Compliance",
+    "security": "Defender for Cloud"
+  },
+  "mdcRecommendationOverrides": {
+    "byId": {
+      "4ab6e3c5-74dd-8b35-9ab9-f61b30875b27": "Compute",
+      "1f655fb7-63ca-4980-91a3-56dbc2b715c6": "Compute",
+      "ffff0522-1e88-47fc-8382-2a80ba848f5d": "Compute",
+      "a8a3e133-3484-4577-8c05-5276d21b6067": "Compute",
+      "dbd0cb49-b563-45e7-9724-889e799fa648": "Compute",
+      "21a8cd35-125e-4d13-b82d-2e19b7903394": "Storage & Data",
+      "c34e6f2a-4c3b-4c5c-96bb-0a1d8d4a3a72": "Storage & Data",
+      "aa633080-8b72-40c4-a2d7-d00c03e80bed": "Identity & Access",
+      "94290b00-4d0c-d7b4-7cea-064a9554e681": "Identity & Access",
+      "4fb67663-9ab9-475d-b026-8c544cced439": "Identity & Access",
+      "29e044f7-b310-4b4e-81cb-d47a0b3e7f5a": "Network",
+      "b954148f-4c11-4c38-8221-be76711e194a": "Defender for Cloud",
+      "4f4f78cc-4e4e-4b3b-a4d5-c4c1e8b1c4a2": "Defender for Cloud"
+    },
+    "byTitle": [
+      { "pattern": "\\b(mfa|multi-factor|rbac|owner|guest|classic admin|identity|iam|privileged|active directory|entra|authentication|sign-in)\\b", "category": "Identity & Access" },
+      { "pattern": "\\b(storage|blob|file share|key vault|sql|database|postgres|mysql|cosmos|redis|data lake|synapse|tde|encryption at rest)\\b", "category": "Storage & Data" },
+      { "pattern": "\\b(virtual machine|machines|vm|app service|function app|web app|container|kubernetes|aks|managed disk|disk|endpoint protection|system updates|vulnerability assessment|secrets findings)\\b", "category": "Compute" },
+      { "pattern": "\\b(network|nsg|firewall|subnet|port|ddos|ip address|bastion|tls|ssl|https|vpn|gateway|waf|front door|private endpoint|public network)\\b", "category": "Network" },
+      { "pattern": "\\b(audit|logging|diagnostic|monitor|activity log|retention|lock|policy|compliance|governance|recovery vault|backup|regulatory)\\b", "category": "Governance & Compliance" },
+      { "pattern": "\\b(defender|security contact|threat|alert|pricing|security center|asc)\\b", "category": "Defender for Cloud" }
+    ]
+  },
+  "mdcClassification": {
+    "default": "Misconfigurations",
+    "subAssessmentCategories": {
+      "vulnerability": "Vulnerabilities",
+      "vulnerabilities": "Vulnerabilities",
+      "softwareupdate": "Vulnerabilities",
+      "softwareupdates": "Vulnerabilities",
+      "os": "Vulnerabilities",
+      "containerregistry": "Vulnerabilities",
+      "sql": "Vulnerabilities",
+      "cve": "Vulnerabilities",
+      "secrets": "Secrets",
+      "secret": "Secrets",
+      "secretscanning": "Secrets",
+      "credentials": "Secrets",
+      "misconfiguration": "Misconfigurations",
+      "misconfigurations": "Misconfigurations",
+      "configuration": "Misconfigurations"
+    },
+    "assessedResourceTypes": {
+      "servervulnerabilityassessment": "Vulnerabilities",
+      "servervulnerabilitytvm": "Vulnerabilities",
+      "containerregistryvulnerability": "Vulnerabilities",
+      "sqlservervulnerability": "Vulnerabilities",
+      "endpointvulnerability": "Vulnerabilities",
+      "secretscanning": "Secrets",
+      "serversecretscanning": "Secrets",
+      "containersecretscanning": "Secrets"
+    },
+    "recommendationIds": {
+      "ffff0522-1e88-47fc-8382-2a80ba848f5d": "Vulnerabilities",
+      "dbd0cb49-b563-45e7-9724-889e799fa648": "Vulnerabilities",
+      "21a8cd35-125e-4d13-b82d-2e19b7903394": "Vulnerabilities",
+      "4ab6e3c5-74dd-8b35-9ab9-f61b30875b27": "Vulnerabilities",
+      "f97aa83c-9b63-4f9a-99f6-b22c4398f936": "Vulnerabilities",
+      "a8a3e133-3484-4577-8c05-5276d21b6067": "Secrets",
+      "e3de1cc0-f4dd-3b34-e496-8b5381ba2d70": "Secrets"
+    },
+    "titlePatterns": [
+      { "pattern": "\\bsecrets?\\s+(findings|scanning|detected|exposed)\\b|\\bhardcoded\\s+(secret|credential|password|key)\\b|\\bexposed\\s+(secret|sas token|storage account key|api key|credential|token)\\b", "kind": "Secrets" },
+      { "pattern": "\\bvulnerability\\s+findings\\s+(should\\s+be\\s+)?resolved\\b|\\bvulnerabilities\\s+(in|on|should\\s+be\\s+remediated|found)\\b|\\bsystem\\s+updates\\s+should\\s+be\\s+installed\\b|\\bcve-\\d{4}-\\d+\\b|^update\\s+[a-z0-9._-]+\\b|\\bsecurity\\s+patches\\b", "kind": "Vulnerabilities" }
+    ]
+  },
+  "mdcTabs": [
+    {
+      "id": "All",
+      "label": "All",
+      "emptyNoMdc": "Not available for this customer: Microsoft Defender for Cloud is not enabled or has no data yet.",
+      "emptyNone": "No Defender for Cloud recommendations match the current filters."
+    },
+    {
+      "id": "Misconfigurations",
+      "label": "Misconfigurations",
+      "emptyNoData": "No Defender for Cloud misconfiguration recommendations were reported for the selected customer(s)."
+    },
+    {
+      "id": "Vulnerabilities",
+      "label": "Vulnerabilities",
+      "emptyNotCollected": "Not collected yet: run a fresh Azure baseline assessment to collect Defender for Cloud vulnerability sub-assessments.",
+      "emptyNoData": "Not available for this customer: vulnerability assessment is not enabled or no vulnerability findings were received yet."
+    },
+    {
+      "id": "Secrets",
+      "label": "Secrets",
+      "emptyNotCollected": "Not collected yet: run a fresh Azure baseline assessment to collect Defender for Cloud secret scanning findings.",
+      "emptyNoData": "Not available for this customer: secret scanning is not enabled or no secret findings were received yet."
+    }
+  ]
+}

@@ -16,3 +16,10 @@ Without the environment variable the toolkit behaves exactly as before. ALSecuro
 (`Update-AsoAzRenewFiles`, `Invoke-AsoTick`) and removes it afterwards. The file never contains a refresh token.
 
 `dist/Invoke-AzureSecurityAudit.Standalone.ps1` is not started by ALSecuro and is left unpatched.
+
+## lib/DefenderInsights.ps1 - MDC metadata categories, statuses & sub-assessments (Vulnerabilities / Secrets)
+Uses the existing read-only Azure Resource Graph ARM token (no new permissions required):
+
+- Section 3 (`microsoft.security/assessments`): also projects `properties.metadata.categories`, `description`, and `remediationDescription`, and retains `Status` (`Unhealthy`, `Healthy`, `NotApplicable`) so the Azure dashboard can map recommendations accurately and offer portal-style Status filtering.
+- Section 3b (`microsoft.security/assessments/subassessments`): read-only query for Defender for Cloud vulnerability and secret-scanning sub-assessments (`SubAssessmentsCollected`, `SubAssessments`). Explicitly omits secret values and code snippets — only safe metadata (`SecretType`, `SecretLocation`, CVE IDs, software/product, installed/fixed version, CVSS) is projected.
+

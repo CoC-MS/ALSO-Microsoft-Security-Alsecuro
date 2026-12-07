@@ -8,11 +8,12 @@
 function ConvertTo-InsightSeverityRank {
     param([string]$Severity)
     switch -Regex ($Severity) {
-        '^High$'          { return 0 }
-        '^Medium$'        { return 1 }
-        '^Low$'           { return 2 }
-        '^Informational$' { return 3 }
-        default           { return 4 }
+        '^Critical$'      { return 0 }
+        '^High$'          { return 1 }
+        '^Medium$'        { return 2 }
+        '^Low$'           { return 3 }
+        '^Informational$' { return 4 }
+        default           { return 5 }
     }
 }
 
@@ -111,6 +112,7 @@ securityresources
     }
 
     # 3. Recommendations (assessments), aggregated per recommendation
+    # ALSECURO PATCH: also project metadata.categories, description, remediationDescription and preserve Healthy/NotApplicable status rows for portal-parity filtering
     $recs = @()
     $recsOk = $false
     $recSummary = [PSCustomObject]@{ Definitions = 0; Unhealthy = 0; Healthy = 0; NotApplicable = 0; UnhealthyResources = 0; High = 0; Medium = 0; Low = 0 }
@@ -122,38 +124,125 @@ securityresources
          displayName = tostring(coalesce(properties.displayName, properties.metadata.displayName, name)),
          severity = tostring(properties.metadata.severity),
          assessmentType = tostring(properties.metadata.assessmentType),
+         metaCats = properties.metadata.categories,
+         metaDesc = tostring(properties.metadata.description),
+         metaRem = tostring(properties.metadata.remediationDescription),
          resId = tostring(coalesce(properties.resourceDetails.Id, properties.resourceDetails.id))
 | summarize unhealthy = countif(statusCode == 'Unhealthy'),
             healthy = countif(statusCode == 'Healthy'),
             notApplicable = countif(statusCode == 'NotApplicable'),
-            affected = make_set_if(resId, statusCode == 'Unhealthy', $MaxAffectedResources)
+            affected = make_set_if(resId, statusCode == 'Unhealthy', $MaxAffectedResources),
+            anyRes = make_set_if(resId, isnotempty(resId), 5),
+            categories = take_any(metaCats),
+            description = take_any(metaDesc),
+            remediation = take_any(metaRem)
   by name, displayName, severity, assessmentType
 "@)
         $recsOk = $true
         $recSummary.Definitions = $rows.Count
         $recList = New-Object System.Collections.Generic.List[object]
+        $otherList = New-Object System.Collections.Generic.List[object]
         foreach ($r in $rows) {
             $u = [int]$r.unhealthy
-            $recSummary.Healthy += [int]$r.healthy
-            $recSummary.NotApplicable += [int]$r.notApplicable
-            if ($u -le 0) { continue }
-            $recSummary.Unhealthy++
-            $recSummary.UnhealthyResources += $u
-            switch -Regex ([string]$r.severity) { '^High$' { $recSummary.High++ } '^Medium$' { $recSummary.Medium++ } '^Low$' { $recSummary.Low++ } }
-            $recList.Add([PSCustomObject]@{
-                RecommendationId   = [string]$r.name
-                Recommendation     = [string]$r.displayName
-                Severity           = if ($r.severity) { [string]$r.severity } else { 'Unknown' }
-                AssessmentType     = [string]$r.assessmentType
-                UnhealthyResources = $u
-                HealthyResources   = [int]$r.healthy
-                NotApplicableResources = [int]$r.notApplicable
-                AffectedResources  = @($r.affected | Where-Object { $_ })
-            })
+            $h = [int]$r.healthy
+            $na = [int]$r.notApplicable
+            $recSummary.Healthy += $h
+            $recSummary.NotApplicable += $na
+            $cats = @($r.categories | Where-Object { $_ } | ForEach-Object { [string]$_ })
+            $affList = @($r.affected | Where-Object { $_ })
+            if (-not $affList.Count -and $r.anyRes) { $affList = @($r.anyRes | Where-Object { $_ }) }
+            $status = if ($u -gt 0) { 'Unhealthy' } elseif ($h -gt 0) { 'Healthy' } else { 'NotApplicable' }
+            $itemObj = [PSCustomObject]@{
+                RecommendationId       = [string]$r.name
+                Recommendation         = [string]$r.displayName
+                Severity               = if ($r.severity) { [string]$r.severity } else { 'Unknown' }
+                Status                 = $status
+                AssessmentType         = [string]$r.assessmentType
+                MetadataCategories     = $cats
+                Description            = [string]$r.description
+                Remediation            = [string]$r.remediation
+                UnhealthyResources     = $u
+                HealthyResources       = $h
+                NotApplicableResources = $na
+                AffectedResources      = $affList
+            }
+            if ($u -gt 0) {
+                $recSummary.Unhealthy++
+                $recSummary.UnhealthyResources += $u
+                switch -Regex ([string]$r.severity) { '^High$' { $recSummary.High++ } '^Medium$' { $recSummary.Medium++ } '^Low$' { $recSummary.Low++ } }
+                $recList.Add($itemObj)
+            } else {
+                $otherList.Add($itemObj)
+            }
         }
-        $recs = @($recList | Sort-Object -Property @{ Expression = { ConvertTo-InsightSeverityRank $_.Severity } }, @{ Expression = 'UnhealthyResources'; Descending = $true }, Recommendation)
+        $sortedUnhealthy = @($recList | Sort-Object -Property @{ Expression = { ConvertTo-InsightSeverityRank $_.Severity } }, @{ Expression = 'UnhealthyResources'; Descending = $true }, Recommendation)
+        $sortedOther = @($otherList | Sort-Object -Property Status, @{ Expression = { ConvertTo-InsightSeverityRank $_.Severity } }, Recommendation | Select-Object -First 200)
+        $recs = @($sortedUnhealthy + $sortedOther)
     } catch {
         $problems.Add("Recommendations: $($_.Exception.Message)")
+    }
+
+    # 3b. Sub-assessments (vulnerabilities & secrets) - read-only ARG query
+    # ALSECURO PATCH: collects Defender for Cloud vulnerability and secret-scanning sub-assessments using the same read-only ARM token.
+    # Never queries, stores, logs or returns secret values or matched content snippets.
+    $subAssessments = @()
+    $subOk = $false
+    try {
+        $subRows = @(Invoke-InsightArgQuery -SubscriptionId $subLiteral -Query @"
+securityresources
+| where type == 'microsoft.security/assessments/subassessments'
+| extend statusCode = tostring(properties.status.code),
+         severity = tostring(coalesce(properties.status.severity, properties.metadata.severity)),
+         displayName = tostring(coalesce(properties.displayName, name)),
+         subCat = tostring(properties.category),
+         parentAssessmentId = extract('/assessments/([^/]+)/subAssessments/', 1, id),
+         resId = tostring(coalesce(properties.resourceDetails.Id, properties.resourceDetails.id)),
+         assessedType = tostring(properties.additionalData.assessedResourceType),
+         desc = tostring(properties.description),
+         rem = tostring(properties.remediation),
+         imp = tostring(properties.impact),
+         swName = tostring(coalesce(properties.additionalData.softwareName, properties.additionalData.data.SoftwareName, properties.additionalData.vendorName)),
+         swVer = tostring(coalesce(properties.additionalData.softwareVersion, properties.additionalData.data.SoftwareVersion)),
+         fixVer = tostring(coalesce(properties.additionalData.fixedVersion, properties.additionalData.data.FixedVersion)),
+         cvss = todouble(coalesce(properties.additionalData.cvss.['3.1'].base, properties.additionalData.cvss.['3.0'].base, properties.additionalData.cvss.['2.0'].base, properties.additionalData.data.CvssScore)),
+         cves = properties.additionalData.cve,
+         secType = tostring(coalesce(properties.additionalData.secretType, properties.additionalData.ruleName, properties.additionalData.data.SecretType)),
+         secLoc = tostring(coalesce(properties.additionalData.filePath, properties.additionalData.location, properties.additionalData.data.Location))
+| project name, parentAssessmentId, displayName, subCat, statusCode, severity, resId, assessedType, desc, rem, imp, swName, swVer, fixVer, cvss, cves, secType, secLoc
+| take 1000
+"@)
+        $subOk = $true
+        $subList = New-Object System.Collections.Generic.List[object]
+        foreach ($sr in $subRows) {
+            $cveIds = New-Object System.Collections.Generic.List[string]
+            foreach ($cv in @($sr.cves)) {
+                $ct = if ($cv -is [string]) { $cv } elseif ($cv -and $cv.PSObject.Properties['title']) { [string]$cv.title } else { '' }
+                if ($ct -match 'CVE-\d{4}-\d+') { $cveIds.Add($Matches[0]) }
+            }
+            $subList.Add([PSCustomObject]@{
+                SubAssessmentId        = [string]$sr.name
+                ParentRecommendationId = [string]$sr.parentAssessmentId
+                Title                  = [string]$sr.displayName
+                SubAssessmentCategory  = [string]$sr.subCat
+                AssessedResourceType   = [string]$sr.assessedType
+                Status                 = if ($sr.statusCode) { [string]$sr.statusCode } else { 'Unhealthy' }
+                Severity               = if ($sr.severity) { [string]$sr.severity } else { 'Medium' }
+                ResourceId             = [string]$sr.resId
+                Description            = [string]$sr.desc
+                Remediation            = [string]$sr.rem
+                Impact                 = [string]$sr.imp
+                Product                = [string]$sr.swName
+                InstalledVersion       = [string]$sr.swVer
+                FixedVersion           = [string]$sr.fixVer
+                CvssScore              = $(if ($null -ne $sr.cvss -and [string]$sr.cvss -ne '' -and [double]$sr.cvss -gt 0) { [math]::Round([double]$sr.cvss, 1) } else { $null })
+                CveIds                 = @($cveIds | Select-Object -Unique)
+                SecretType             = [string]$sr.secType
+                SecretLocation         = [string]$sr.secLoc
+            })
+        }
+        $subAssessments = @($subList | Sort-Object -Property @{ Expression = { ConvertTo-InsightSeverityRank $_.Severity } }, Title)
+    } catch {
+        $problems.Add("Sub-assessments: $($_.Exception.Message)")
     }
 
     # 4. Security alerts
@@ -201,8 +290,8 @@ securityresources
     }
 
     # 5. Applicability
-    $hasData = $score.Available -or ($recSummary.Definitions -gt 0) -or ($alertSummary.Total -gt 0)
-    $anyQueryWorked = $plansOk -or $recsOk -or $alertsOk -or $score.Available
+    $hasData = $score.Available -or ($recSummary.Definitions -gt 0) -or ($alertSummary.Total -gt 0) -or ($subAssessments.Count -gt 0)
+    $anyQueryWorked = $plansOk -or $recsOk -or $alertsOk -or $subOk -or $score.Available
     if ($enabledPlans.Count -gt 0 -or $hasData) {
         $status = 'Active'
         $tier = if ($enabledPlans.Count -gt 0) { "Defender plans enabled ($($enabledPlans.Count))" } else { 'Free tier (foundational posture only)' }
@@ -218,17 +307,19 @@ securityresources
     }
 
     return [PSCustomObject]@{
-        SubscriptionId        = $SubscriptionId
-        SubscriptionName      = $SubscriptionName
-        Status                = $status
-        Tier                  = $tier
-        StatusDetail          = $detail
-        EnabledPlans          = @($enabledPlans)
-        SecureScore           = $score
-        SecureScoreControls   = @($scoreControls)
-        RecommendationSummary = $recSummary
-        Recommendations       = @($recs)
-        AlertSummary          = $alertSummary
-        Alerts                = @($alerts)
+        SubscriptionId          = $SubscriptionId
+        SubscriptionName        = $SubscriptionName
+        Status                  = $status
+        Tier                    = $tier
+        StatusDetail            = $detail
+        EnabledPlans            = @($enabledPlans)
+        SecureScore             = $score
+        SecureScoreControls     = @($scoreControls)
+        RecommendationSummary   = $recSummary
+        Recommendations         = @($recs)
+        SubAssessmentsCollected = $subOk
+        SubAssessments          = @($subAssessments)
+        AlertSummary            = $alertSummary
+        Alerts                  = @($alerts)
     }
 }

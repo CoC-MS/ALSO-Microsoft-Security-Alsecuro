@@ -136,7 +136,10 @@
     }
     if (sec === 'azure') {
       var q = 'view=azure';
-      if (dv.azTab === 'mdcrecs') { q += '&tab=mdcrecs'; }
+      if (dv.azTab === 'mdcrecs') {
+        q += '&tab=mdcrecs';
+        if (dv.mdcClass && dv.mdcClass !== 'All') { q += '&mdc=' + encodeURIComponent(dv.mdcClass); }
+      }
       if (dv.sub) { q += '&sub=' + encodeURIComponent(dv.sub); }
       return '#dashboard?' + q;
     }
@@ -261,11 +264,16 @@
   function azFilterState() {
     var f = C.S.ui.azFilter;
     if (!f || typeof f !== 'object') { f = {}; }
+    var validMdc = ['All', 'Misconfigurations', 'Vulnerabilities', 'Secrets'];
+    var mc = validMdc.indexOf(esc(f.mdcClass)) >= 0 ? esc(f.mdcClass) : 'All';
     return {
       categories: Array.isArray(f.categories) ? f.categories.slice() : [],
       severities: Array.isArray(f.severities) ? f.severities.slice() : [],
       subscriptions: Array.isArray(f.subscriptions) ? f.subscriptions.slice() : [],
       resourceTypes: Array.isArray(f.resourceTypes) ? f.resourceTypes.slice() : [],
+      statuses: Array.isArray(f.statuses) ? f.statuses.slice() : [],
+      mdcClass: mc,
+      allFlags: (f.allFlags && typeof f.allFlags === 'object' && !Array.isArray(f.allFlags)) ? Object.assign({}, f.allFlags) : {},
       recId: esc(f.recId || ''),
       q: esc(f.q || '')
     };
@@ -1164,7 +1172,7 @@
       D.customers = names.map(function (n) { return idByName[n]; }).filter(Boolean);
       C.saveUi({ dashFilter: D });
       rerender();
-    }, 'All customers');
+    }, 'All customers', { key: 'dash-customers' });
   }
 
   function openSecurityAlerts(sourceLabel) {
@@ -1571,6 +1579,14 @@
     var mdcAlertsCount = computeSum(rows, 'mdcAlerts');
     var anyBaseline = rows.some(function (c) { return !!c.azHasBaseline; });
     var anyMdc = rows.some(function (c) { return !!c.azHasMdc; });
+    var anyMdcSubCollected = rows.some(function (c) { return !!c.azMdcSubCollected; });
+    var azMappings = (r && r.azureMappings) || {};
+    var mdcTabDefs = (azMappings.mdcTabs && azMappings.mdcTabs.length) ? azMappings.mdcTabs : [
+      { id: 'All', label: 'All', emptyNoMdc: 'Not available for this customer: Microsoft Defender for Cloud is not enabled or has no data yet.', emptyNone: 'No Defender for Cloud recommendations match the current filters.' },
+      { id: 'Misconfigurations', label: 'Misconfigurations', emptyNoData: 'No Defender for Cloud misconfiguration recommendations were reported for the selected customer(s).' },
+      { id: 'Vulnerabilities', label: 'Vulnerabilities', emptyNotCollected: 'Not collected yet: run a fresh Azure baseline assessment to collect Defender for Cloud vulnerability sub-assessments.', emptyNoData: 'Not available for this customer: vulnerability assessment is not enabled or no vulnerability findings were received yet.' },
+      { id: 'Secrets', label: 'Secrets', emptyNotCollected: 'Not collected yet: run a fresh Azure baseline assessment to collect Defender for Cloud secret scanning findings.', emptyNoData: 'Not available for this customer: secret scanning is not enabled or no secret findings were received yet.' }
+    ];
 
     // Sub-category evaluation stats (so areas with 0 resources show N/A in baseline summary)
     var subEval = {};
@@ -1580,9 +1596,11 @@
       Object.keys(ss).forEach(function (k) { subEval[k] = (subEval[k] || 0) + Number((ss[k] && ss[k].evaluated) || 0); });
     });
 
+    // Header Critical / High totals count open/unhealthy findings only (Healthy / Not applicable MDC items never inflate open findings)
+    var mdcUnhealthyAll = mdcAll.filter(function (x) { return esc(x.rawStatus || x.status).toLowerCase() === 'unhealthy'; });
     var anyAzureData = anyBaseline || anyMdc;
-    var critTotal = anyAzureData ? (baseAll.filter(function (x) { return esc(x.severity).toLowerCase() === 'critical'; }).length + mdcAll.filter(function (x) { return esc(x.severity).toLowerCase() === 'critical'; }).length) : null;
-    var highTotal = anyAzureData ? (baseAll.filter(function (x) { return esc(x.severity).toLowerCase() === 'high'; }).length + mdcAll.filter(function (x) { return esc(x.severity).toLowerCase() === 'high'; }).length) : null;
+    var critTotal = anyAzureData ? (baseAll.filter(function (x) { return esc(x.severity).toLowerCase() === 'critical'; }).length + mdcUnhealthyAll.filter(function (x) { return esc(x.severity).toLowerCase() === 'critical'; }).length) : null;
+    var highTotal = anyAzureData ? (baseAll.filter(function (x) { return esc(x.severity).toLowerCase() === 'high'; }).length + mdcUnhealthyAll.filter(function (x) { return esc(x.severity).toLowerCase() === 'high'; }).length) : null;
 
     // Header card with Azure posture score + info popover + Critical/High + Defender for Cloud Alerts link
     var postureCard = renderPostureCard({ id: 'postureAzure', title: 'Azure', domain: 'azure', size: 'medium' }, r, rows, true, tids);
@@ -1606,8 +1624,8 @@
       ]),
       el('div', { class: 'sec-head-grid' }, [
         el('div', { class: 'ov-stats' }, [
-          makeStatBtn('Critical findings', critTotal, critTotal ? 'bad' : 'ok', function () { var f = azFilterState(); f.severities = ['Critical']; saveAzFilter(f); drawAzureBody(); }, 'No Azure assessment data yet'),
-          makeStatBtn('High findings', highTotal, highTotal ? 'warn' : 'ok', function () { var f = azFilterState(); f.severities = ['High']; saveAzFilter(f); drawAzureBody(); }, 'No Azure assessment data yet'),
+          makeStatBtn('Critical findings', critTotal, critTotal ? 'bad' : 'ok', function () { var f = azFilterState(); f.severities = ['Critical']; f.allFlags.severities = false; saveAzFilter(f); drawAzureBody(); }, 'No Azure assessment data yet'),
+          makeStatBtn('High findings', highTotal, highTotal ? 'warn' : 'ok', function () { var f = azFilterState(); f.severities = ['High']; f.allFlags.severities = false; saveAzFilter(f); drawAzureBody(); }, 'No Azure assessment data yet'),
           mdcAlertLink
         ]),
         postureCard
@@ -1633,9 +1651,10 @@
 
     function syncAzUrlAndState(F, pushHistory) {
       saveAzFilter(F);
-      var singleCat = (F.categories && F.categories.length === 1) ? F.categories[0] : '';
+      var singleCat = (!F.allFlags.categories && F.categories && F.categories.length === 1) ? F.categories[0] : '';
       dv.sub = singleCat;
       dv.azTab = tab;
+      dv.mdcClass = F.mdcClass || 'All';
       C.S.ui.dashView = dv;
       var D0 = C.S.ui.dashFilter || { cat: 'Azure', sub: '', customers: [] };
       D0.cat = 'Azure'; D0.sub = singleCat;
@@ -1669,35 +1688,69 @@
       segWrap.appendChild(t1); segWrap.appendChild(t2);
     }
 
-    function applyAzFilters(list, F) {
+    function buildUniverse(list) {
+      var u = { category: AZ_CATS.slice(), severity: [], subscription: [], resourceType: [], status: [] };
+      var seen = { severity: {}, subscription: {}, resourceType: {}, status: {} };
+      list.forEach(function (x) {
+        ['severity', 'subscription', 'resourceType', 'status'].forEach(function (k) {
+          var v = esc(x[k]); if (v && !seen[k][v]) { seen[k][v] = 1; u[k].push(v); }
+        });
+      });
+      return u;
+    }
+
+    function isFacetFiltering(F, prop, univKey, universe) {
+      var arr = F[prop] || [];
+      if (!arr.length || (F.allFlags && F.allFlags[prop])) { return false; }
+      var u = universe && universe[univKey];
+      if (u && u.length > 0 && u.every(function (v) { return arr.indexOf(v) >= 0; })) { return false; }
+      return true;
+    }
+
+    function applyAzFilters(list, F, skipKey, universe) {
+      var useMdcClass = (tab === 'mdcrecs' && skipKey !== 'mdcClass' && F.mdcClass && F.mdcClass !== 'All');
+      var useCat = (skipKey !== 'category') && isFacetFiltering(F, 'categories', 'category', universe);
+      var useSev = (skipKey !== 'severity') && isFacetFiltering(F, 'severities', 'severity', universe);
+      var useSub = (skipKey !== 'subscription') && isFacetFiltering(F, 'subscriptions', 'subscription', universe);
+      var useRt  = (skipKey !== 'resourceType') && isFacetFiltering(F, 'resourceTypes', 'resourceType', universe);
+      var useSt  = (tab === 'mdcrecs' && skipKey !== 'status') && isFacetFiltering(F, 'statuses', 'status', universe);
+      var sevLow = useSev ? F.severities.map(function (s) { return s.toLowerCase(); }) : null;
+      var stLow  = useSt ? F.statuses.map(function (s) { return s.toLowerCase(); }) : null;
       return list.filter(function (x) {
-        if (F.categories.length && F.categories.indexOf(x.category) < 0) { return false; }
-        if (F.severities.length && F.severities.map(function (s) { return s.toLowerCase(); }).indexOf(esc(x.severity).toLowerCase()) < 0) { return false; }
-        if (F.subscriptions.length && F.subscriptions.indexOf(x.subscription) < 0) { return false; }
-        if (F.resourceTypes.length && F.resourceTypes.indexOf(x.resourceType) < 0) { return false; }
+        if (useMdcClass && esc(x.mdcClass || 'Misconfigurations') !== F.mdcClass) { return false; }
+        if (useCat && F.categories.indexOf(x.category) < 0) { return false; }
+        if (useSev && sevLow.indexOf(esc(x.severity).toLowerCase()) < 0) { return false; }
+        if (useSub && F.subscriptions.indexOf(x.subscription) < 0) { return false; }
+        if (useRt && F.resourceTypes.indexOf(x.resourceType) < 0) { return false; }
+        if (useSt && stLow.indexOf(esc(x.status).toLowerCase()) < 0) { return false; }
         if (F.recId) {
           var rq = F.recId.toLowerCase();
-          if ((esc(x.controlId) + ' ' + esc(x.title)).toLowerCase().indexOf(rq) < 0) { return false; }
+          var cves = Array.isArray(x.cveIds) ? x.cveIds.join(' ') : '';
+          if ((esc(x.controlId) + ' ' + esc(x.title) + ' ' + cves).toLowerCase().indexOf(rq) < 0) { return false; }
         }
         if (F.q) {
           var qq = F.q.toLowerCase();
-          var hay = (esc(x.tenant) + ' ' + esc(x.severity) + ' ' + esc(x.title) + ' ' + esc(x.controlId) + ' ' + esc(x.category) + ' ' + esc(x.subscription) + ' ' + esc(x.resource) + ' ' + esc(x.resourceType) + ' ' + esc(x.resourceId) + ' ' + esc(x.current) + ' ' + esc(x.expected)).toLowerCase();
+          var cves2 = Array.isArray(x.cveIds) ? x.cveIds.join(' ') : '';
+          var hay = (esc(x.tenant) + ' ' + esc(x.severity) + ' ' + esc(x.title) + ' ' + esc(x.controlId) + ' ' + esc(x.category) + ' ' + esc(x.mdcClass) + ' ' + esc(x.status) + ' ' + esc(x.subscription) + ' ' + esc(x.resource) + ' ' + esc(x.resourceType) + ' ' + esc(x.resourceId) + ' ' + esc(x.current) + ' ' + esc(x.expected) + ' ' + esc(x.product) + ' ' + cves2 + ' ' + esc(x.secretType) + ' ' + esc(x.secretLocation)).toLowerCase();
           if (hay.indexOf(qq) < 0) { return false; }
         }
         return true;
       });
     }
 
-    function downloadExport(fmt, F) {
+    function downloadExport(fmt, F, universe) {
+      var activeArr = function (prop, uKey) { return isFacetFiltering(F, prop, uKey, universe) ? F[prop] : []; };
       var payload = {
         format: fmt,
         source: tab === 'mdcrecs' ? 'mdcrec' : 'baseline',
         filters: {
           tenants: tids || [],
-          categories: F.categories,
-          severities: F.severities,
-          subscriptions: F.subscriptions,
-          resourceTypes: F.resourceTypes,
+          categories: activeArr('categories', 'category'),
+          severities: activeArr('severities', 'severity'),
+          subscriptions: activeArr('subscriptions', 'subscription'),
+          resourceTypes: activeArr('resourceTypes', 'resourceType'),
+          mdcClasses: (tab === 'mdcrecs' && F.mdcClass && F.mdcClass !== 'All') ? [F.mdcClass] : [],
+          statuses: tab === 'mdcrecs' ? activeArr('statuses', 'status') : [],
           recId: F.recId,
           q: F.q
         }
@@ -1722,23 +1775,109 @@
     }
 
     function drawAzureBody() {
+      var openFacetSt = C.captureFacetOpen ? C.captureFacetOpen(bodyHost) : null;
       bodyHost.textContent = '';
       var srcRows = tab === 'mdcrecs' ? mdcAll : baseAll;
       var hasSource = tab === 'mdcrecs' ? anyMdc : anyBaseline;
       var F = azFilterState();
+      var universe = buildUniverse(srcRows);
 
-      // Synchronized slices so category bar, severity chips, matrix and filtered table always agree
-      var baseForCats = applyAzFilters(srcRows, Object.assign({}, F, { categories: [] }));
-      var baseForSev = applyAzFilters(srcRows, Object.assign({}, F, { severities: [] }));
-      var baseForMat = applyAzFilters(srcRows, Object.assign({}, F, { categories: [], severities: [] }));
+      // Synchronized slices (single filter function for MDC tabs, category bar, severity chips, matrix, dropdown facets & table)
+      var baseForMdcStrip = tab === 'mdcrecs' ? applyAzFilters(srcRows, F, 'mdcClass', universe) : srcRows;
+      var baseForCats = applyAzFilters(srcRows, F, 'category', universe);
+      var baseForSev = applyAzFilters(srcRows, F, 'severity', universe);
+      var baseForMat = applyAzFilters(srcRows, Object.assign({}, F, { categories: [], severities: [], allFlags: Object.assign({}, F.allFlags, { categories: false, severities: false }) }), null, universe);
+
+      // 0. MDC secondary tab strip (All / Misconfigurations / Vulnerabilities / Secrets) + portal severity summary bar (MDC tab only)
+      var curMdcTabDef = mdcTabDefs.filter(function (t) { return t.id === (F.mdcClass || 'All'); })[0] || mdcTabDefs[0];
+      if (tab === 'mdcrecs') {
+        var mdcCounts = { All: baseForMdcStrip.length, Misconfigurations: 0, Vulnerabilities: 0, Secrets: 0 };
+        var mdcRawCounts = { All: srcRows.length, Misconfigurations: 0, Vulnerabilities: 0, Secrets: 0 };
+        baseForMdcStrip.forEach(function (x) {
+          var k = esc(x.mdcClass || 'Misconfigurations');
+          if (k in mdcCounts) { mdcCounts[k]++; }
+        });
+        srcRows.forEach(function (x) {
+          var k = esc(x.mdcClass || 'Misconfigurations');
+          if (k in mdcRawCounts) { mdcRawCounts[k]++; }
+        });
+
+        var mdcStrip = el('div', { class: 'ptabs mdc-subtabs', role: 'tablist', 'aria-label': 'Defender for Cloud categories' });
+        mdcTabDefs.forEach(function (td) {
+          var on = (F.mdcClass || 'All') === td.id;
+          var cnt = mdcCounts[td.id] || 0;
+          var btnTab = el('button', {
+            type: 'button', role: 'tab', 'aria-selected': on ? 'true' : 'false',
+            class: 'ptab' + (on ? ' on' : '') + (!hasSource || (cnt === 0 && td.id !== 'All') ? ' mdc-empty-tab' : ''),
+            'data-mdctab': td.id
+          }, [
+            document.createTextNode(td.label + ' '),
+            el('span', { class: 'tcnt', text: hasSource ? String(cnt) : '0' })
+          ]);
+          btnTab.onclick = function () {
+            F.mdcClass = td.id;
+            pageState.page = 0;
+            if (!syncAzUrlAndState(F, true)) { drawAzureBody(); }
+          };
+          mdcStrip.appendChild(btnTab);
+        });
+        bodyHost.appendChild(mdcStrip);
+
+        // Portal-style Critical count + High/Medium/Low severity summary bar for active MDC strip
+        if (hasSource) {
+          var sCrit = 0, sHigh = 0, sMed = 0, sLow = 0;
+          baseForSev.forEach(function (x) {
+            var sv = esc(x.severity).toLowerCase();
+            if (sv === 'critical') { sCrit++; }
+            else if (sv === 'high') { sHigh++; }
+            else if (sv === 'medium') { sMed++; }
+            else if (sv === 'low') { sLow++; }
+          });
+          var barTot = Math.max(1, sHigh + sMed + sLow);
+          var sevBarVisual = el('div', { class: 'mdc-sev-bar', 'aria-hidden': 'true' }, [
+            sHigh ? el('span', { class: 'mdc-sb-high', style: 'width:' + Math.round(100 * sHigh / barTot) + '%' }) : null,
+            sMed ? el('span', { class: 'mdc-sb-med', style: 'width:' + Math.round(100 * sMed / barTot) + '%' }) : null,
+            sLow ? el('span', { class: 'mdc-sb-low', style: 'width:' + Math.round(100 * sLow / barTot) + '%' }) : null
+          ]);
+          var critBox = el('button', { type: 'button', class: 'mdc-crit-box' + (sCrit ? ' has-crit' : ''), title: 'Click to filter Critical findings' }, [
+            el('span', { class: 'mdc-crit-lbl', text: 'Critical' }),
+            el('strong', { class: 'mdc-crit-val', text: String(sCrit) })
+          ]);
+          critBox.onclick = function () { F.severities = (F.severities.length === 1 && F.severities[0] === 'Critical') ? [] : ['Critical']; F.allFlags.severities = false; pageState.page = 0; saveAzFilter(F); drawAzureBody(); };
+          var sevSummaryCard = el('div', { class: 'card mdc-sev-summary' }, [
+            critBox,
+            el('div', { class: 'mdc-sev-right' }, [
+              el('div', { class: 'mdc-sev-counts' }, [
+                el('span', { class: 'mdc-sc-item' }, [el('span', { class: 'mdc-dot high' }), el('b', { text: String(sHigh) }), document.createTextNode(' High')]),
+                el('span', { class: 'mdc-sc-item' }, [el('span', { class: 'mdc-dot med' }), el('b', { text: String(sMed) }), document.createTextNode(' Medium')]),
+                el('span', { class: 'mdc-sc-item' }, [el('span', { class: 'mdc-dot low' }), el('b', { text: String(sLow) }), document.createTextNode(' Low')])
+              ]),
+              sevBarVisual
+            ])
+          ]);
+          bodyHost.appendChild(sevSummaryCard);
+        }
+
+        // Honest explanation when MDC is disabled OR active secondary tab has zero collected/available findings
+        var activeTabRaw = mdcRawCounts[F.mdcClass || 'All'] || 0;
+        if (!hasSource) {
+          bodyHost.appendChild(note(curMdcTabDef.emptyNoMdc || 'Not available for this customer: Microsoft Defender for Cloud is not enabled or has no data yet.', 'warn'));
+        } else if (activeTabRaw === 0 && F.mdcClass && F.mdcClass !== 'All') {
+          var expMsg = (!anyMdcSubCollected && (F.mdcClass === 'Vulnerabilities' || F.mdcClass === 'Secrets'))
+            ? (curMdcTabDef.emptyNotCollected || ('Not collected yet for ' + F.mdcClass + '.'))
+            : (curMdcTabDef.emptyNoData || ('Not available for this customer: no ' + F.mdcClass.toLowerCase() + ' data received yet.'));
+          bodyHost.appendChild(note(expMsg, ''));
+        }
+      }
 
       // 1. Category bar above findings (All + 6 Azure categories; zero-count shown muted for layout stability)
       var catCounts = {};
       AZ_CATS.forEach(function (c) { catCounts[c] = 0; });
       baseForCats.forEach(function (x) { if (x.category in catCounts) { catCounts[x.category]++; } });
+      var catFiltering = isFacetFiltering(F, 'categories', 'category', universe);
       var catBar = el('div', { class: 'chipbar az-catbar', role: 'toolbar', 'aria-label': 'Filter by Azure category' });
       var mkCatChip = function (label, key, n) {
-        var on = key ? (F.categories.indexOf(key) >= 0) : (!F.categories.length);
+        var on = key ? (catFiltering && F.categories.indexOf(key) >= 0) : (!catFiltering);
         var zeroMuted = hasSource && n === 0 && !!key;
         var b = el('button', {
           type: 'button',
@@ -1748,7 +1887,8 @@
           title: !hasSource ? 'No data available for this tab yet' : (label + ': ' + n + ' finding(s)')
         }, [el('span', { text: label }), el('b', { text: hasSource ? String(n) : 'n/a' })]);
         b.onclick = function () {
-          F.categories = key ? ((F.categories.length === 1 && F.categories[0] === key) ? [] : [key]) : [];
+          F.allFlags.categories = false;
+          F.categories = key ? ((catFiltering && F.categories.length === 1 && F.categories[0] === key) ? [] : [key]) : [];
           pageState.page = 0;
           if (!syncAzUrlAndState(F, true)) { drawAzureBody(); }
         };
@@ -1764,11 +1904,12 @@
         var k = esc(x.severity);
         if (k in sevCounts) { sevCounts[k]++; }
       });
+      var sevFiltering = isFacetFiltering(F, 'severities', 'severity', universe);
       var sevBar = el('div', { class: 'chipbar', role: 'toolbar', 'aria-label': 'Filter by severity' });
       var mkSevChip = function (label, key, n, cls) {
-        var on = key ? (F.severities.length === 1 && F.severities[0] === key) : (!F.severities.length);
+        var on = key ? (sevFiltering && F.severities.length === 1 && F.severities[0] === key) : (!sevFiltering);
         var b = el('button', { type: 'button', class: 'fchip' + (on ? ' on' : '') + (cls ? ' ' + cls : '') + (!hasSource ? ' zero-chip' : ''), 'aria-pressed': on ? 'true' : 'false' }, [el('span', { text: label }), el('b', { text: hasSource ? String(n) : 'n/a' })]);
-        b.onclick = function () { F.severities = key ? (on ? [] : [key]) : []; pageState.page = 0; saveAzFilter(F); drawAzureBody(); };
+        b.onclick = function () { F.allFlags.severities = false; F.severities = key ? (on ? [] : [key]) : []; pageState.page = 0; saveAzFilter(F); drawAzureBody(); };
         sevBar.appendChild(b);
       };
       mkSevChip('All findings', '', baseForSev.length, '');
@@ -1787,7 +1928,6 @@
       var mt = el('table', { class: 'az-matrix' });
       mt.appendChild(el('thead', {}, [el('tr', {}, ['Category', 'Critical', 'High', 'Medium', 'Low', 'Total'].map(function (h, i) { return el('th', { class: i > 0 ? 'num' : '', text: h }); }))]));
       var mtb = el('tbody');
-      var hasCatFilter = F.categories.length > 0;
       AZ_CATS.forEach(function (catName) {
         var inCat = baseForMat.filter(function (x) { return x.category === catName; });
         var cC = inCat.filter(function (x) { return x.severity === 'Critical'; }).length;
@@ -1795,21 +1935,23 @@
         var cM = inCat.filter(function (x) { return x.severity === 'Medium'; }).length;
         var cL = inCat.filter(function (x) { return x.severity === 'Low'; }).length;
         var isNa = !hasSource || (tab === 'baseline' && anyBaseline && (subEval[catName] || 0) === 0 && inCat.length === 0);
-        var isSelRow = F.categories.indexOf(catName) >= 0;
-        var tr = el('tr', { class: (isSelRow ? 'sel' : (hasCatFilter ? 'dimmed' : '')) + (inCat.length === 0 ? ' zero-row' : ''), 'data-mcat': catName });
+        var isSelRow = catFiltering && F.categories.indexOf(catName) >= 0;
+        var tr = el('tr', { class: (isSelRow ? 'sel' : (catFiltering ? 'dimmed' : '')) + (inCat.length === 0 ? ' zero-row' : ''), 'data-mcat': catName });
         var catTd = el('td', { class: 'clickcell' }, [el('strong', { text: catName }), isNa ? el('span', { class: 'badge', style: 'margin-left:8px', text: 'N/A' }) : null]);
         catTd.onclick = function () {
-          F.categories = (F.categories.length === 1 && F.categories[0] === catName) ? [] : [catName];
+          F.allFlags.categories = false; F.allFlags.severities = false;
+          F.categories = (catFiltering && F.categories.length === 1 && F.categories[0] === catName) ? [] : [catName];
           F.severities = [];
           pageState.page = 0;
           if (!syncAzUrlAndState(F, true)) { drawAzureBody(); }
         };
         tr.appendChild(catTd);
         [[cC, 'Critical', 'hotc'], [cH, 'High', 'hoth'], [cM, 'Medium', ''], [cL, 'Low', ''], [inCat.length, '', '']].forEach(function (cell) {
-          var td = el('td', { class: 'num clickcell' + (cell[1] && F.severities.indexOf(cell[1]) >= 0 && (!hasCatFilter || isSelRow) ? ' sel-cell' : '') });
+          var td = el('td', { class: 'num clickcell' + (cell[1] && sevFiltering && F.severities.indexOf(cell[1]) >= 0 && (!catFiltering || isSelRow) ? ' sel-cell' : '') });
           if (!hasSource || (isNa && !cell[1])) { td.appendChild(el('span', { class: 'muted', text: !hasSource ? 'n/a' : 'N/A' })); }
           else { td.appendChild(el('span', { class: cell[0] > 0 && cell[2] ? cell[2] : (cell[0] === 0 ? 'zero' : ''), text: String(cell[0]) })); }
           td.onclick = function () {
+            F.allFlags.categories = false; F.allFlags.severities = false;
             F.categories = [catName];
             F.severities = cell[1] ? [cell[1]] : [];
             pageState.page = 0;
@@ -1823,39 +1965,72 @@
       matCard.appendChild(el('div', { class: 'tw', style: 'min-height:0;max-height:none' }, [mt]));
       bodyHost.appendChild(matCard);
 
-      // Multi-facet AND filter bar
+      // 4. Multi-facet AND filter bar with standard faceted counts (skipKey = this facet so option counts == matching table rows!)
       var facetVals = function (key) {
         var m = {};
         if (key === 'category') { AZ_CATS.forEach(function (c) { m[c] = 0; }); }
-        srcRows.forEach(function (x) { var v = esc(x[key]); if (v) { m[v] = (m[v] || 0) + 1; } });
+        var slice = applyAzFilters(srcRows, F, key, universe);
+        slice.forEach(function (x) { var v = esc(x[key]); if (v) { m[v] = (m[v] || 0) + 1; } });
         return m;
       };
       var fBar = el('div', { class: 'card afbar' });
       var line1 = el('div', { class: 'facets' });
-      line1.appendChild(C.facetPicker('Category', facetVals('category'), F.categories, function (v) { F.categories = v; pageState.page = 0; if (!syncAzUrlAndState(F, true)) { drawAzureBody(); } }));
-      line1.appendChild(C.facetPicker('Severity', facetVals('severity'), F.severities, function (v) { F.severities = v; pageState.page = 0; saveAzFilter(F); drawAzureBody(); }));
-      line1.appendChild(C.facetPicker('Subscription', facetVals('subscription'), F.subscriptions, function (v) { F.subscriptions = v; pageState.page = 0; saveAzFilter(F); drawAzureBody(); }));
-      line1.appendChild(C.facetPicker('Resource type', facetVals('resourceType'), F.resourceTypes, function (v) { F.resourceTypes = v; pageState.page = 0; saveAzFilter(F); drawAzureBody(); }));
-      var recInp = el('input', { type: 'text', placeholder: tab === 'mdcrecs' ? 'Recommendation ID...' : 'Control ID (e.g. NET-01)...', value: F.recId, style: 'min-width:170px' });
+      line1.appendChild(C.facetPicker('Category', facetVals('category'), F.categories, function (v, meta) {
+        F.categories = v; F.allFlags.categories = !!(meta && meta.allSelected); pageState.page = 0;
+        if (!syncAzUrlAndState(F, true)) { drawAzureBody(); }
+      }, null, { key: 'az-category', allSelected: !!F.allFlags.categories, showSearch: true }));
+      line1.appendChild(C.facetPicker('Severity', facetVals('severity'), F.severities, function (v, meta) {
+        F.severities = v; F.allFlags.severities = !!(meta && meta.allSelected); pageState.page = 0; saveAzFilter(F); drawAzureBody();
+      }, null, { key: 'az-severity', allSelected: !!F.allFlags.severities, showSearch: true }));
+      line1.appendChild(C.facetPicker('Subscription', facetVals('subscription'), F.subscriptions, function (v, meta) {
+        F.subscriptions = v; F.allFlags.subscriptions = !!(meta && meta.allSelected); pageState.page = 0; saveAzFilter(F); drawAzureBody();
+      }, null, { key: 'az-subscription', allSelected: !!F.allFlags.subscriptions, showSearch: true }));
+      line1.appendChild(C.facetPicker('Resource type', facetVals('resourceType'), F.resourceTypes, function (v, meta) {
+        F.resourceTypes = v; F.allFlags.resourceTypes = !!(meta && meta.allSelected); pageState.page = 0; saveAzFilter(F); drawAzureBody();
+      }, null, { key: 'az-resourceType', allSelected: !!F.allFlags.resourceTypes, showSearch: true }));
+      if (tab === 'mdcrecs') {
+        line1.appendChild(C.facetPicker('Status', facetVals('status'), F.statuses, function (v, meta) {
+          F.statuses = v; F.allFlags.statuses = !!(meta && meta.allSelected); pageState.page = 0; saveAzFilter(F); drawAzureBody();
+        }, null, { key: 'az-status', allSelected: !!F.allFlags.statuses }));
+      }
+      var recInp = el('input', { type: 'text', placeholder: tab === 'mdcrecs' ? 'Recommendation / CVE ID...' : 'Control ID (e.g. NET-01)...', value: F.recId, style: 'min-width:170px' });
       recInp.onchange = function () { F.recId = recInp.value.trim(); pageState.page = 0; saveAzFilter(F); drawAzureBody(); };
-      var qInp = el('input', { type: 'text', placeholder: 'Search findings, resource, state...', value: F.q, style: 'min-width:210px;flex:1' });
+      var qInp = el('input', { type: 'text', placeholder: tab === 'mdcrecs' ? 'Search by title / resource...' : 'Search findings, resource, state...', value: F.q, style: 'min-width:210px;flex:1' });
       qInp.onchange = function () { F.q = qInp.value.trim(); pageState.page = 0; saveAzFilter(F); drawAzureBody(); };
       line1.appendChild(recInp); line1.appendChild(qInp);
       fBar.appendChild(line1);
 
-      // Removable active filter chips
+      // Removable active filter chips (never create one chip per item when everything is selected)
       var chips = el('div', { class: 'chips' }); var anyF = false;
-      [['Category', 'categories'], ['Severity', 'severities'], ['Subscription', 'subscriptions'], ['Resource type', 'resourceTypes']].forEach(function (pair) {
-        (F[pair[1]] || []).forEach(function (val) {
+      var chipSpecs = [
+        ['Category', 'categories', 'category'],
+        ['Severity', 'severities', 'severity'],
+        ['Subscription', 'subscriptions', 'subscription'],
+        ['Resource type', 'resourceTypes', 'resourceType']
+      ];
+      if (tab === 'mdcrecs') { chipSpecs.push(['Status', 'statuses', 'status']); }
+      chipSpecs.forEach(function (spec) {
+        if (!isFacetFiltering(F, spec[1], spec[2], universe)) { return; }
+        (F[spec[1]] || []).forEach(function (val) {
           anyF = true;
-          chips.appendChild(el('span', { class: 'chip' }, [document.createTextNode(pair[0] + ': ' + val + ' '), el('b', { text: '×', onclick: function () { F[pair[1]] = F[pair[1]].filter(function (x) { return x !== val; }); pageState.page = 0; if (pair[1] === 'categories') { if (!syncAzUrlAndState(F, true)) { drawAzureBody(); } } else { saveAzFilter(F); drawAzureBody(); } } })]));
+          chips.appendChild(el('span', { class: 'chip' }, [document.createTextNode(spec[0] + ': ' + val + ' '), el('b', { text: '×', onclick: function () {
+            F[spec[1]] = F[spec[1]].filter(function (x) { return x !== val; });
+            F.allFlags[spec[1]] = false;
+            pageState.page = 0;
+            if (spec[1] === 'categories') { if (!syncAzUrlAndState(F, true)) { drawAzureBody(); } }
+            else { saveAzFilter(F); drawAzureBody(); }
+          } })]));
         });
       });
+      if (tab === 'mdcrecs' && F.mdcClass && F.mdcClass !== 'All') {
+        anyF = true;
+        chips.appendChild(el('span', { class: 'chip' }, [document.createTextNode('MDC: ' + F.mdcClass + ' '), el('b', { text: '×', onclick: function () { F.mdcClass = 'All'; pageState.page = 0; if (!syncAzUrlAndState(F, true)) { drawAzureBody(); } } })]));
+      }
       if (F.recId) { anyF = true; chips.appendChild(el('span', { class: 'chip' }, [document.createTextNode('ID: ' + F.recId + ' '), el('b', { text: '×', onclick: function () { F.recId = ''; pageState.page = 0; saveAzFilter(F); drawAzureBody(); } })])); }
       if (F.q) { anyF = true; chips.appendChild(el('span', { class: 'chip' }, [document.createTextNode('Search: ' + F.q + ' '), el('b', { text: '×', onclick: function () { F.q = ''; pageState.page = 0; saveAzFilter(F); drawAzureBody(); } })])); }
       if (anyF) {
         chips.appendChild(btn('Clear filters', 'sm', function () {
-          var emptyF = { categories: [], severities: [], subscriptions: [], resourceTypes: [], recId: '', q: '' };
+          var emptyF = { categories: [], severities: [], subscriptions: [], resourceTypes: [], statuses: [], mdcClass: 'All', allFlags: {}, recId: '', q: '' };
           pageState.page = 0;
           if (!syncAzUrlAndState(emptyF, true)) { drawAzureBody(); }
         }));
@@ -1863,8 +2038,8 @@
       }
       bodyHost.appendChild(fBar);
 
-      // Filtered & sorted rows
-      var filtered = applyAzFilters(srcRows, F);
+      // Filtered & sorted rows (same applyAzFilters function!)
+      var filtered = applyAzFilters(srcRows, F, null, universe);
       filtered.sort(function (a, b) {
         var k = pageState.sort, d = pageState.dir;
         if (k === 'severity') { var sr = sevRank(a.severity) - sevRank(b.severity); if (sr !== 0) { return sr * d; } }
@@ -1875,24 +2050,37 @@
         return esc(x).localeCompare(esc(y)) * d;
       });
 
-      // Column visibility picker (remembered per user in S.ui.tableCols)
+      // Column visibility picker (remembered per user per tab in S.ui.tableCols)
       var multiCust = rows.length > 1;
-      var allCols = (multiCust ? [{ k: 'tenant', l: 'Customer' }] : []).concat([
-        { k: 'severity', l: 'Severity', t: 'badge' },
-        { k: 'title', l: 'Finding' },
-        { k: 'category', l: 'Category' },
-        { k: 'subscription', l: 'Subscription' },
-        { k: 'resource', l: 'Resource' },
-        { k: 'current', l: 'Current state' },
-        { k: 'expected', l: 'Recommendation' }
-      ]);
+      var colStoreKey = tab === 'mdcrecs' ? 'azureMdc' : 'azure';
+      var allCols = tab === 'mdcrecs'
+        ? (multiCust ? [{ k: 'tenant', l: 'Customer' }] : []).concat([
+            { k: 'severity', l: 'Risk level', t: 'badge' },
+            { k: 'title', l: 'Title', t: 'mdcTitle' },
+            { k: 'mdcClass', l: 'MDC category', t: 'badge' },
+            { k: 'status', l: 'Status', t: 'badge' },
+            { k: 'category', l: 'Category' },
+            { k: 'subscription', l: 'Subscription' },
+            { k: 'resource', l: 'Resource' },
+            { k: 'resourceType', l: 'Resource type' }
+          ])
+        : (multiCust ? [{ k: 'tenant', l: 'Customer' }] : []).concat([
+            { k: 'severity', l: 'Severity', t: 'badge' },
+            { k: 'title', l: 'Finding' },
+            { k: 'category', l: 'Category' },
+            { k: 'subscription', l: 'Subscription' },
+            { k: 'resource', l: 'Resource' },
+            { k: 'resourceType', l: 'Resource type' },
+            { k: 'current', l: 'Current state' },
+            { k: 'expected', l: 'Recommendation' }
+          ]);
       var colStore = tableColsState();
-      var hiddenCols = Array.isArray(colStore.azure) ? colStore.azure : [];
+      var hiddenCols = Array.isArray(colStore[colStoreKey]) ? colStore[colStoreKey] : [];
       var visCols = allCols.filter(function (c) { return hiddenCols.indexOf(c.k) < 0; });
 
       // Table card with Export CSV / Export Excel / Columns picker + Paging
       var tblCard = el('div', { class: 'card flush az-ftbl' });
-      var colDet = el('details', { class: 'facet' });
+      var colDet = el('details', { class: 'facet', 'data-fkey': 'az-columns' });
       colDet.appendChild(el('summary', { text: 'Columns (' + visCols.length + '/' + allCols.length + ')' }));
       var colList = el('div', { class: 'facetlist' });
       allCols.forEach(function (c) {
@@ -1902,7 +2090,7 @@
           var ix = next.indexOf(c.k);
           if (cb.checked && ix >= 0) { next.splice(ix, 1); }
           else if (!cb.checked && ix < 0 && visCols.length > 1) { next.push(c.k); }
-          colStore.azure = next; C.S.ui.tableCols = colStore; C.saveUi({ tableCols: colStore });
+          colStore[colStoreKey] = next; C.S.ui.tableCols = colStore; C.saveUi({ tableCols: colStore });
           drawAzureBody();
         };
         colList.appendChild(el('label', { class: 'facetopt' }, [cb, el('span', { text: c.l })]));
@@ -1918,13 +2106,18 @@
         el('strong', { text: filtered.length + ' of ' + srcRows.length + ' finding' + (srcRows.length === 1 ? '' : 's') }),
         el('span', { class: 'spacer' }),
         colDet,
-        btn('Export CSV', 'sm', function () { downloadExport('csv', F); }),
-        btn('Export Excel (.xlsx)', 'sm', function () { downloadExport('xlsx', F); })
+        btn('Export CSV', 'sm', function () { downloadExport('csv', F, universe); }),
+        btn('Export Excel (.xlsx)', 'sm', function () { downloadExport('xlsx', F, universe); })
       ]);
       tblCard.appendChild(topBar);
 
       if (!filtered.length) {
-        tblCard.appendChild(el('div', { class: 'empty', text: !hasSource ? 'No resources to evaluate - N/A.' : 'No findings match the current filters.' }));
+        var emptyTxt = !hasSource
+          ? (tab === 'mdcrecs' ? (curMdcTabDef.emptyNoMdc || 'Not available for this customer: Defender for Cloud is not enabled.') : 'No resources to evaluate - N/A.')
+          : (tab === 'mdcrecs' && F.mdcClass && F.mdcClass !== 'All' && srcRows.filter(function (x) { return esc(x.mdcClass || 'Misconfigurations') === F.mdcClass; }).length === 0
+              ? (!anyMdcSubCollected && (F.mdcClass === 'Vulnerabilities' || F.mdcClass === 'Secrets') ? (curMdcTabDef.emptyNotCollected || 'Not collected yet.') : (curMdcTabDef.emptyNoData || 'No data available for this category.'))
+              : 'No findings match the current filters.');
+        tblCard.appendChild(el('div', { class: 'empty', text: emptyTxt }));
       } else {
         var tw = el('div', { class: 'tw az-tw' });
         var table = el('table', { class: 'az-table' });
@@ -1944,6 +2137,24 @@
             var v = esc(row[c.k]);
             var td = el('td', { title: v });
             if (c.t === 'badge') { td.appendChild(el('span', { class: C.badgeClass(v), text: v })); }
+            else if (c.t === 'mdcTitle') {
+              var box = el('div', { class: 'mdc-title-cell' }, [el('span', { class: 'trunc', text: v })]);
+              if (row.mdcClass === 'Vulnerabilities') {
+                var metaBits = [];
+                if (row.product) { metaBits.push(row.product + (row.installedVersion ? ' ' + row.installedVersion : '')); }
+                var rowCves = Array.isArray(row.cveIds) ? row.cveIds : (row.cveIds ? [row.cveIds] : []);
+                if (rowCves.length) { metaBits.push(rowCves.slice(0, 2).join(', ')); }
+                var subRow = el('div', { class: 'mdc-title-meta' });
+                if (row.fixedVersion) { subRow.appendChild(el('span', { class: 'badge mdc-newver', text: 'New version: ' + row.fixedVersion })); }
+                if (metaBits.length) { subRow.appendChild(el('span', { class: 'muted', text: metaBits.join(' · ') })); }
+                if (subRow.childNodes.length) { box.appendChild(subRow); }
+              } else if (row.mdcClass === 'Secrets' && row.secretType) {
+                box.appendChild(el('div', { class: 'mdc-title-meta' }, [
+                  el('span', { class: 'muted', text: row.secretType + (row.secretLocation ? ' · ' + row.secretLocation : '') })
+                ]));
+              }
+              td.appendChild(box);
+            }
             else { td.appendChild(el('span', { class: 'trunc', text: v })); }
             tr.appendChild(td);
           });
@@ -1973,6 +2184,7 @@
         }
       }
       bodyHost.appendChild(tblCard);
+      if (C.restoreFacetOpen && openFacetSt) { C.restoreFacetOpen(bodyHost, openFacetSt); }
     }
 
     root.appendChild(segWrap);
@@ -2084,6 +2296,39 @@
         ]));
       }
 
+      // Section 2b: Vulnerability metadata (CVEs, product, installed/fixed version, CVSS)
+      var toArr = function (v) { return Array.isArray(v) ? v : (v ? [v] : []); };
+      var vm = f.vulnMeta;
+      var vmCves = vm ? toArr(vm.cveIds) : [];
+      if (vm && (vm.product || vm.fixedVersion || vm.installedVersion || vmCves.length || (vm.cvss !== null && vm.cvss !== undefined))) {
+        var vs = el('section', { class: 'fp-sec' }, [el('h4', { text: 'Vulnerability details' })]);
+        if (vmCves.length) {
+          var cveRow = el('div', { class: 'fp-badges' });
+          vmCves.forEach(function (cv) { cveRow.appendChild(el('code', { class: 'fp-id', text: String(cv) })); });
+          vs.appendChild(cveRow);
+        }
+        if (vm.product) { vs.appendChild(el('div', { class: 'fp-line' }, [el('b', { text: 'Product / software: ' }), document.createTextNode(vm.product)])); }
+        if (vm.installedVersion) { vs.appendChild(el('div', { class: 'fp-line' }, [el('b', { text: 'Installed version: ' }), document.createTextNode(vm.installedVersion)])); }
+        if (vm.fixedVersion) {
+          vs.appendChild(el('div', { class: 'fp-line' }, [
+            el('b', { text: 'Fixed version: ' }),
+            el('span', { class: 'badge mdc-newver', text: 'New version: ' + vm.fixedVersion })
+          ]));
+        }
+        if (vm.cvss !== null && vm.cvss !== undefined) { vs.appendChild(el('div', { class: 'fp-line' }, [el('b', { text: 'CVSS score: ' }), document.createTextNode(String(vm.cvss))])); }
+        body.appendChild(vs);
+      }
+
+      // Section 2c: Secret scanning metadata (type & location only; NEVER secret values)
+      var sm = f.secretMeta;
+      if (sm && (sm.secretType || sm.location)) {
+        var ss = el('section', { class: 'fp-sec' }, [el('h4', { text: 'Secret finding details' })]);
+        if (sm.secretType) { ss.appendChild(el('div', { class: 'fp-line' }, [el('b', { text: 'Secret type: ' }), document.createTextNode(sm.secretType)])); }
+        if (sm.location) { ss.appendChild(el('div', { class: 'fp-line' }, [el('b', { text: 'Location: ' }), el('code', { class: 'fp-id', text: sm.location })])); }
+        ss.appendChild(el('p', { class: 'muted', style: 'margin-top:6px;font-size:12px', text: 'Secret values are never collected, stored, or displayed by ALSecuro.' }));
+        body.appendChild(ss);
+      }
+
       // Section 3: Affected resource (with Copy Resource ID & Show all)
       var res = f.resource || {};
       var hasRes = res.name || res.resourceId || res.resourceType || res.resourceGroup || (res.affected && res.affected.length);
@@ -2101,7 +2346,7 @@
             el('code', { class: 'fp-rid', text: res.resourceId })
           ]));
         }
-        var aff = res.affected || [];
+        var aff = toArr(res.affected);
         if (aff.length) {
           var showAll = false;
           var affWrap = el('div', { class: 'fp-aff' });
@@ -2204,12 +2449,14 @@
       if (PANEL.activeKey !== (item.id || null)) { return; }
       if (res && res.ok !== false && res.finding) { renderDetail(res.finding); }
       else {
-        // Fallback cleanly to the row's own known data (never invent values)
+        // Fallback cleanly to the row's own known data (never invent values, never display secret values)
         renderDetail({
-          source: item.source, title: item.title, severity: item.severity, controlId: item.controlId,
+          source: item.source, mdcClass: item.mdcClass || '', title: item.title, severity: item.severity, controlId: item.controlId,
           customer: item.tenant, subscription: item.subscription, status: item.status || 'Active',
           description: item.description || '',
           resource: { name: item.resource || '', resourceId: item.resourceId || '', resourceType: item.resourceType || '', resourceGroup: item.resourceGroup || '', affected: item.affectedResources || [] },
+          vulnMeta: item.mdcClass === 'Vulnerabilities' ? { cveIds: item.cveIds || [], product: item.product || '', installedVersion: item.installedVersion || '', fixedVersion: item.fixedVersion || '', cvss: item.cvss } : null,
+          secretMeta: item.mdcClass === 'Secrets' ? { secretType: item.secretType || '', location: item.secretLocation || '', valueNeverStored: true } : null,
           config: { current: item.current || '', expected: item.expected || '' },
           why: '', remediation: { instructions: item.hint || '', steps: [], portalLinks: [] }, docs: []
         });
@@ -2232,9 +2479,11 @@
     var r = v.dlast; if (!r || !v.dashRoot) { return; }
     try {
       var D = v.DF = C.S.ui.dashFilter || { cat: '', sub: '', customers: [] };
-      D.customers = (D.customers || []).filter(function (id) { return (r.customers || []).some(function (c) { return c.tenantId === id; }); });
-      var rows = computeCustomerScope(r, D);
-      var tids = D.customers.length ? D.customers : null;
+      var allCustIds = (r.customers || []).map(function (c) { return c.tenantId; });
+      D.customers = (D.customers || []).filter(function (id) { return allCustIds.indexOf(id) >= 0; });
+      var allCustSelected = allCustIds.length > 0 && D.customers.length >= allCustIds.length;
+      var rows = allCustSelected ? (r.customers || []) : computeCustomerScope(r, D);
+      var tids = (D.customers.length && !allCustSelected) ? D.customers : null;
       var L = migrateLayout();
       var catData = buildCardCatalogue(r, L);
       if (!L.seen) { L.seen = catData.list.map(function (c) { return c.id; }); C.saveUi({ dashLayout: L }); catData.list.forEach(function (c) { c.isNew = false; }); }
@@ -2318,7 +2567,11 @@
         var pil = a.pillar ? (normalizePillarId(a.pillar) || a.pillar) : '';
         var azSub = a.sub ? (normalizeAzureCat(a.sub) || a.sub) : (a.category ? (normalizeAzureCat(a.category) || a.category) : '');
         var azTab = a.tab === 'mdcrecs' ? 'mdcrecs' : 'baseline';
-        setDashView({ section: a.view, pillar: pil, sub: azSub, azTab: azTab }, false);
+        var mdcCls = ['All', 'Misconfigurations', 'Vulnerabilities', 'Secrets'].indexOf(a.mdc || '') >= 0 ? a.mdc : 'All';
+        if (a.view === 'azure' && azTab === 'mdcrecs') {
+          var afm = azFilterState(); afm.mdcClass = mdcCls; saveAzFilter(afm);
+        }
+        setDashView({ section: a.view, pillar: pil, sub: azSub, azTab: azTab, mdcClass: mdcCls }, false);
       }
     }
   };
