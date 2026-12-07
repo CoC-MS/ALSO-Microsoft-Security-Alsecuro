@@ -179,7 +179,7 @@ function Import-AsoAzureReport {
     $doc = Read-AsoJson $file.FullName; $sum = $doc.Summary
     $res = New-AsoResult -Id 'AzureBaseline' -Title 'ALSO Azure security baseline (47 controls)' -Tenant $Tenant
     $res.GeneratedUtc = $file.LastWriteTimeUtc.ToString('yyyy-MM-ddTHH:mm:ssZ')
-    $res | Add-Member -NotePropertyName ImportVersion -NotePropertyValue 3 -Force
+    $res | Add-Member -NotePropertyName ImportVersion -NotePropertyValue 4 -Force
     $res | Add-Member -NotePropertyName SourceAuditFile -NotePropertyValue $file.Name -Force
     $hasEvalProp = $sum -and $sum.PSObject.Properties['Evaluated']
     $evalCount = if ($hasEvalProp) { [int]$sum.Evaluated } else { [int]$sum.Compliant + [int]$sum.NonCompliant + [int]$sum.RiskAccepted + [int]$sum.FalsePositive }
@@ -208,18 +208,16 @@ function Import-AsoAzureReport {
     if ($mdc.Count) {
         $scoredSubs = @($mdc | Where-Object { $_.SecureScore -and $_.SecureScore.Available })
         $avg = $null
-        if ($scoredSubs.Count -eq 1 -and $null -ne $scoredSubs[0].SecureScore.Percentage) {
-            $avg = [math]::Round([double]$scoredSubs[0].SecureScore.Percentage, 1)
-        } elseif ($scoredSubs.Count -gt 0) {
+        if ($scoredSubs.Count -gt 0) {
             $sumCur = 0.0; $sumMax = 0.0
             foreach ($s in $scoredSubs) {
-                if ($null -ne $s.SecureScore.Max -and [double]$s.SecureScore.Max -gt 0) {
+                if ($null -ne $s.SecureScore.Max -and [double]$s.SecureScore.Max -gt 0 -and $null -ne $s.SecureScore.Current) {
                     $sumCur += [double]$s.SecureScore.Current; $sumMax += [double]$s.SecureScore.Max
                 }
             }
-            if ($sumMax -gt 0) { $avg = [math]::Round(100.0 * $sumCur / $sumMax, 1) }
+            if ($sumMax -gt 0) { $avg = ConvertTo-AsoPercentScale -Current $sumCur -Max $sumMax }
             else {
-                $pcts = @($scoredSubs | Where-Object { $null -ne $_.SecureScore.Percentage } | ForEach-Object { [double]$_.SecureScore.Percentage })
+                $pcts = @($scoredSubs | Where-Object { $null -ne $_.SecureScore.Percentage } | ForEach-Object { ConvertTo-AsoPercentScale -Value $_.SecureScore.Percentage } | Where-Object { $null -ne $_ })
                 if ($pcts.Count) { $avg = [math]::Round(($pcts | Measure-Object -Average).Average, 1) }
             }
         }

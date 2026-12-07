@@ -186,9 +186,8 @@ $Script
 }
 
 function Get-AsoHealthScore($Findings) {
-    $w = @{ Critical = 8; High = 3; Medium = 1; Low = 0.25; Info = 0 }
-    $pen = 0.0; foreach ($f in $Findings) { $pen += $w[[string]$f.Severity] }
-    [int][math]::Max(0, [math]::Round(100 - $pen))
+    # Single source of truth in src/Core/Posture.ps1 (config-driven penalties and scoring curve)
+    Get-AsoHealthScoreFromFindings -Findings $Findings
 }
 
 function Get-AsoReportPortalLinks {
@@ -374,9 +373,11 @@ function Export-AsoDashboard {
         }
         if ($results.Count -and -not $SkipTenantPages) { Export-AsoCustomerOverview -Customer $c -Results $results -Path (Join-Path $tdir 'index.html') }
         $sev = @{ Critical = 0; High = 0; Medium = 0; Low = 0 }; foreach ($f in $allF) { if ($sev.ContainsKey([string]$f.Severity)) { $sev[[string]$f.Severity]++ } }
+        $m365Sc = Get-AsoM365ScoreFromResults -Results $results
+        $rowScore = if ($m365Sc.HasData) { $m365Sc.Score } elseif (@($results | Where-Object { [string]$_.Status -notin 'Failed', 'Unavailable' }).Count) { Get-AsoHealthScore $allF } else { $null }
         $rows.Add([pscustomobject]@{
-                Id = $c.TenantId; Name = $c.DisplayName; Domain = $c.DefaultDomain; Source = $c.Source; Tags = @($c.Tags); Assessed = [bool]$results.Count; Latest = $latest
-                Score = if ($results.Count) { Get-AsoHealthScore $allF } else { $null }; Critical = $sev.Critical; High = $sev.High; Medium = $sev.Medium; Low = $sev.Low
+                Id = $c.TenantId; Name = $c.DisplayName; Domain = $c.DefaultDomain; Source = $c.Source; Tags = @($c.Tags); Assessed = ($null -ne $rowScore); Latest = $latest
+                Score = $rowScore; M365Score = $m365Sc.Score; Critical = $sev.Critical; High = $sev.High; Medium = $sev.Medium; Low = $sev.Low
                 Cells = $cells; Href = $(if ($results.Count) { "tenants/$($c.TenantId)/index.html" } else { '' })
             })
     }

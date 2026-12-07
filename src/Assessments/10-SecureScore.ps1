@@ -6,11 +6,17 @@ function Invoke-AsoSecureScoreAssessment {
     $ctx = @{ scores = @(); profiles = @() }
     Add-AsoSafe $res 'Secure Score' { $ctx.scores = @(Invoke-AsoGraph -Tenant $Tenant -Uri '/security/secureScores?$top=30' -NoPaging) }
     Add-AsoSafe $res 'Secure Score actions' { $ctx.profiles = @(Invoke-AsoGraph -Tenant $Tenant -Uri '/security/secureScoreControlProfiles') }
-    if (-not $ctx.scores.Count) { $res.Notes.Add('No Microsoft Secure Score data returned for this tenant (needs a Defender / Microsoft 365 security licence and the SecurityEvents.Read.All permission).'); if ($res.Status -eq 'Completed') { $res.Status = 'Partial' }; return $res }
+    if (-not $ctx.scores.Count) {
+        $res.Notes.Add('No Microsoft Secure Score data returned for this tenant (needs a Defender / Microsoft 365 security licence and the SecurityEvents.Read.All permission).')
+        # If the Secure Score fetch itself failed (transient / permission error), mark Failed so Save-AsoResult preserves the last good score instead of wiping it out.
+        if ($res.PSObject.Properties['_Sections'] -and [int]$res._Sections.failed -gt 0) { $res.Status = 'Failed' }
+        elseif ($res.Status -eq 'Completed') { $res.Status = 'Unavailable' }
+        return $res
+    }
 
     $sorted = @($ctx.scores | Sort-Object { [datetime]$_.createdDateTime } -Descending)
     $cur = $sorted[0]; $max = [double]$cur.maxScore; $score = [double]$cur.currentScore
-    $pct = if ($max -gt 0) { [math]::Round(100 * $score / $max, 2) } else { $null }
+    $pct = if ($max -gt 0) { ConvertTo-AsoPercentScale -Current $score -Max $max } else { $null }
     $old = @($sorted | Where-Object { ([datetime]$_.createdDateTime) -le ([datetime]$cur.createdDateTime).AddDays(-28) } | Select-Object -First 1)[0]
     $change = if ($old -and [double]$old.maxScore -gt 0) { [math]::Round($pct - (100 * [double]$old.currentScore / [double]$old.maxScore), 2) } else { $null }
     $cmp = @{}; foreach ($c in @($cur.averageComparativeScores)) { $cmp[[string]$c.basis] = [double]$c.averageScore }

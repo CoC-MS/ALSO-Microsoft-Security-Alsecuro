@@ -1,5 +1,45 @@
 {
-  "_comment": "Dashboard configuration: Security Posture Score weights & info texts, Microsoft 365 pillar sub-category groups, and customizable card catalogue. Edit this file or config/report-categories.json to add cards without changing JS.",
+  "_comment": "Dashboard configuration: navigation layout, Security Posture Score weights/curve & info texts, Microsoft 365 pillar sub-category groups, and customizable card catalogue. Edit this file or config/report-categories.json to adjust navigation or add cards without changing JS.",
+  "nav": {
+    "showSubCategories": false,
+    "groups": [
+      {
+        "id": "workspace",
+        "title": "Workspace",
+        "items": [
+          { "id": "home", "label": "Home", "icon": "home", "href": "#home" },
+          { "id": "customers", "label": "Customers", "icon": "customers", "href": "#customers" },
+          { "id": "assessment", "label": "Assessment Center", "icon": "assessment", "href": "#assessment" },
+          { "id": "docs", "label": "Documentation", "icon": "docs", "href": "#docs" }
+        ]
+      },
+      {
+        "id": "security-assessment",
+        "title": "Security Assessment",
+        "items": [
+          { "id": "dashboard:overview", "page": "dashboard", "dv": "overview", "label": "Overview", "icon": "dashboard", "href": "#dashboard?view=overview" },
+          { "id": "dashboard:m365", "page": "dashboard", "dv": "m365", "branch": "m365", "label": "Microsoft 365", "icon": "m365", "href": "#dashboard?view=m365" },
+          { "id": "dashboard:azure", "page": "dashboard", "dv": "azure", "branch": "azure", "label": "Azure", "icon": "azure", "href": "#dashboard?view=azure" },
+          { "id": "vulns", "label": "Vulnerabilities", "icon": "vulns", "href": "#vulns" },
+          { "id": "alerts", "label": "Security Alerts", "icon": "alerts", "href": "#alerts" },
+          { "id": "reports", "label": "Reports & History", "icon": "reports", "href": "#reports" }
+        ]
+      },
+      {
+        "id": "changes",
+        "title": "Changes",
+        "items": [
+          { "id": "packages", "label": "Remediation / Deployment", "icon": "packages", "href": "#packages" },
+          { "id": "clone", "label": "Clone & Backup", "icon": "clone", "href": "#clone" },
+          { "id": "undo", "label": "Undo / Delete", "icon": "undo", "href": "#undo" }
+        ]
+      }
+    ],
+    "footer": [
+      { "id": "settings", "label": "Settings", "icon": "settings", "href": "#settings", "low": true },
+      { "id": "security", "label": "Security info", "icon": "security", "href": "#security" }
+    ]
+  },
   "posture": {
     "weights": {
       "m365": {
@@ -10,6 +50,12 @@
         "alsecuro": 0.5,
         "defenderForCloud": 0.5
       }
+    },
+    "scoring": {
+      "mode": "exponential",
+      "decayScale": 100,
+      "deduplicateCrossSection": true,
+      "legacyNote": "Legacy linear mode (mode='linear'): max(0, round(100 - penalty)). Exponential mode (default): round(100 * exp(-penalty / decayScale)), which behaves nearly identically to linear for few findings while avoiding a false 0% floor across 16 M365 assessment sections."
     },
     "findingPenalties": {
       "Critical": 8,
@@ -25,38 +71,38 @@
     "info": {
       "m365Posture": {
         "title": "Microsoft 365 Security Posture Score",
-        "source": "Combines ALSecuro Score M365 and Microsoft Secure Score (Microsoft Graph).",
-        "formula": "Equal weight (50% ALSecuro Score M365 + 50% Microsoft Secure Score) when both sources exist. ALSecuro Score M365 = max(0, 100 - (8 x Critical + 3 x High + 1 x Medium + 0.25 x Low)) across M365 assessment findings (Roles, Auth Methods, Conditional Access, Devices, Vulnerabilities, Apps, Sites & Groups, Exchange, Purview, Defender, Tenant Settings, Guests, Users, Drift Watch). Microsoft Secure Score = current points / max points (%).",
-        "missing": "If only one source is available for a customer, that source is used at 100% weight and noted next to the score. If neither source exists, 'n/a' is shown (never 0). Across multiple customers, the average includes only customers with data."
+        "source": "Combines ALSecuro Score M365 (M365 assessments only, deduplicated across overlapping checks) and Microsoft Secure Score (Microsoft Graph).",
+        "formula": "Equal weight (50% ALSecuro Score M365 + 50% Microsoft Secure Score) when both sources exist. ALSecuro Score M365 = round(100 x exp(-penalty / 100)), where penalty = 8 x Critical + 3 x High + 1 x Medium + 0.25 x Low across completed M365 assessments (excluding Defender Alerts, Secure Score itself, Licensing and Azure). Microsoft Secure Score = current points / max points (%).",
+        "missing": "If only one source is available for a customer, that source is used at 100% weight and noted next to the score. If neither source exists or an assessment failed with no prior data, 'n/a' is shown (never 0). Across multiple customers, the average includes only customers with data."
       },
       "azurePosture": {
         "title": "Azure Security Posture Score",
         "source": "Combines ALSecuro Score Cloud (ALSO Azure baseline findings) and Microsoft Defender for Cloud Secure Score (when applicable).",
-        "formula": "Equal weight (50% ALSecuro Score Cloud + 50% Microsoft Defender for Cloud Secure Score) when both sources exist. ALSecuro Score Cloud = max(0, 100 - (8 x Critical + 3 x High + 1 x Medium + 0.25 x Low)) across failing ALSO Azure baseline controls. Microsoft Defender for Cloud Secure Score = sum(current points) / sum(max points) (%) across active subscriptions.",
+        "formula": "Equal weight (50% ALSecuro Score Cloud + 50% Microsoft Defender for Cloud Secure Score) when both sources exist. ALSecuro Score Cloud = round(100 x exp(-penalty / 100)), where penalty = 8 x Critical + 3 x High + 1 x Medium + 0.25 x Low across failing ALSO Azure baseline controls. Microsoft Defender for Cloud Secure Score = sum(current points) / sum(max points) (%) across active subscriptions.",
         "missing": "If Defender for Cloud is not enabled or reports no score, ALSecuro Score Cloud is used alone (100% weight) and noted transparently. If a customer has no Azure assessment data, 'n/a' is shown (never 0). Across multiple customers, the average includes only customers with data."
       },
       "secureScore": {
         "title": "Microsoft Secure Score",
         "source": "Microsoft Graph Security API (/security/secureScores).",
-        "formula": "Current achieved points divided by maximum possible points, expressed as a percentage.",
+        "formula": "Current achieved points divided by maximum possible points, expressed as a percentage (0-100%, 1 decimal).",
         "missing": "Shows 'n/a' when the customer has not been assessed or SecurityEvents.Read.All was not granted."
       },
       "mdcSecureScore": {
         "title": "Cloud Secure Score (Defender for Cloud)",
         "source": "Microsoft Defender for Cloud secure score collected via Azure Resource Graph.",
-        "formula": "Single subscription: exact Defender for Cloud percentage. Multiple subscriptions: sum(current points) / sum(max points) x 100.",
+        "formula": "sum(current points) / sum(max points) x 100 (%) across active subscriptions with Defender for Cloud enabled.",
         "missing": "Shows 'n/a' when the customer has no Azure subscriptions or Defender for Cloud is not enabled."
       },
       "m365Score": {
         "title": "ALSecuro Score M365",
-        "source": "ALSecuro Microsoft 365 assessments.",
-        "formula": "max(0, 100 - (8 x Critical + 3 x High + 1 x Medium + 0.25 x Low)) across all Microsoft 365 findings for the customer.",
-        "missing": "Shows 'n/a' when Microsoft 365 assessments have not run yet."
+        "source": "ALSecuro Microsoft 365 assessments (Roles, Auth Methods, Conditional Access, Devices, Vulnerabilities, Apps, Sites & Groups, Exchange, Purview, Defender, Tenant Settings, Guests, Users, Inactive Users, Intune Config, Drift Watch).",
+        "formula": "round(100 x exp(-penalty / 100)) with penalty = 8 x Critical + 3 x High + 1 x Medium + 0.25 x Low (deduplicated across overlapping checks; excludes Security Alerts, Secure Score and Azure). Identical across Overview, Microsoft 365, Assessment Center and reports. Legacy linear mode (max(0, 100 - penalty)) can be selected in config/dashboard-cards.json.",
+        "missing": "Shows 'n/a' when Microsoft 365 assessments have not run yet or failed with no prior data."
       },
       "azureScore": {
         "title": "ALSecuro Score Cloud",
         "source": "ALSO Azure security baseline findings (47 controls).",
-        "formula": "max(0, 100 - (8 x Critical + 3 x High + 1 x Medium + 0.25 x Low)) across failing ALSO Azure baseline controls.",
+        "formula": "round(100 x exp(-penalty / 100)) with penalty = 8 x Critical + 3 x High + 1 x Medium + 0.25 x Low across failing ALSO Azure baseline controls. Legacy linear mode can be selected in config/dashboard-cards.json.",
         "missing": "Shows 'n/a' when the customer has no Azure baseline results."
       },
       "azureRawScore": {

@@ -214,7 +214,10 @@ function Set-AsoUiState($Patch) {
     Invoke-AsoNamedLock 'ui-state' {
         $f = Join-Path (Get-AsoDataDir) 'ui-state.json'; $h = [ordered]@{}
         $o = Read-AsoJson $f; if ($o) { foreach ($p in $o.PSObject.Properties) { $h[$p.Name] = $p.Value } }
-        foreach ($k in $Patch.Keys) { $h[[string]$k] = $Patch[$k] }
+        foreach ($k in $Patch.Keys) {
+            if ($null -eq $Patch[$k]) { if ($h.Contains([string]$k)) { $h.Remove([string]$k) } }
+            else { $h[[string]$k] = $Patch[$k] }
+        }
         Save-AsoJson -Object $h -Path $f -Depth 6
     }
 }

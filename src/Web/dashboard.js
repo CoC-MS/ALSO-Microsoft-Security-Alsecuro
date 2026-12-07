@@ -15,6 +15,83 @@
     { id: 'Data', title: 'Data', icon: 'mail' },
     { id: 'Apps', title: 'Applications', icon: 'app' }
   ];
+  var DEFAULT_NAV = {
+    showSubCategories: false,
+    groups: [
+      {
+        id: 'workspace', title: 'Workspace',
+        items: [
+          { id: 'home', label: 'Home', icon: 'home', href: '#home' },
+          { id: 'customers', label: 'Customers', icon: 'customers', href: '#customers' },
+          { id: 'assessment', label: 'Assessment Center', icon: 'assessment', href: '#assessment' },
+          { id: 'docs', label: 'Documentation', icon: 'docs', href: '#docs' }
+        ]
+      },
+      {
+        id: 'security-assessment', title: 'Security Assessment',
+        items: [
+          { id: 'dashboard:overview', page: 'dashboard', dv: 'overview', label: 'Overview', icon: 'dashboard', href: '#dashboard?view=overview' },
+          { id: 'dashboard:m365', page: 'dashboard', dv: 'm365', branch: 'm365', label: 'Microsoft 365', icon: 'm365', href: '#dashboard?view=m365' },
+          { id: 'dashboard:azure', page: 'dashboard', dv: 'azure', branch: 'azure', label: 'Azure', icon: 'azure', href: '#dashboard?view=azure' },
+          { id: 'vulns', label: 'Vulnerabilities', icon: 'vulns', href: '#vulns' },
+          { id: 'alerts', label: 'Security Alerts', icon: 'alerts', href: '#alerts' },
+          { id: 'reports', label: 'Reports & History', icon: 'reports', href: '#reports' }
+        ]
+      },
+      {
+        id: 'changes', title: 'Changes',
+        items: [
+          { id: 'packages', label: 'Remediation / Deployment', icon: 'packages', href: '#packages' },
+          { id: 'clone', label: 'Clone & Backup', icon: 'clone', href: '#clone' },
+          { id: 'undo', label: 'Undo / Delete', icon: 'undo', href: '#undo' }
+        ]
+      }
+    ],
+    footer: [
+      { id: 'settings', label: 'Settings', icon: 'settings', href: '#settings', low: true },
+      { id: 'security', label: 'Security info', icon: 'security', href: '#security' }
+    ]
+  };
+  var navTreeMigrated = false;
+
+  function normalizePillarId(raw) {
+    var s = esc(raw).trim().toLowerCase();
+    if (!s) { return ''; }
+    if (s === 'identity') { return 'Identity'; }
+    if (s === 'devices' || s === 'device') { return 'Devices'; }
+    if (s === 'data') { return 'Data'; }
+    if (s === 'apps' || s === 'applications' || s === 'application') { return 'Apps'; }
+    return '';
+  }
+
+  function normalizeAzureCat(raw) {
+    var s = esc(raw).trim().toLowerCase();
+    if (!s) { return ''; }
+    for (var i = 0; i < AZ_CATS.length; i++) {
+      if (AZ_CATS[i].toLowerCase() === s) { return AZ_CATS[i]; }
+    }
+    var aliases = {
+      'identity': 'Identity & Access', 'access': 'Identity & Access', 'access & identity': 'Identity & Access', 'iam': 'Identity & Access',
+      'compute': 'Compute', 'app service': 'Compute', 'aks': 'Compute',
+      'network': 'Network', 'networking': 'Network', 'infrastructure & networking': 'Network',
+      'storage': 'Storage & Data', 'databases': 'Storage & Data', 'key vault': 'Storage & Data', 'sql': 'Storage & Data',
+      'governance': 'Governance & Compliance', 'logging & auditing': 'Governance & Compliance', 'resilience & recovery': 'Governance & Compliance',
+      'defender': 'Defender for Cloud', 'mdc': 'Defender for Cloud'
+    };
+    return aliases[s] || '';
+  }
+
+  function getNavConfig() {
+    var v = C && C.getView ? C.getView() : null;
+    var fromDash = v && v.dlast && v.dlast.dashboardConfig && v.dlast.dashboardConfig.nav;
+    var fromState = C && C.S && C.S.state && C.S.state.navConfig;
+    return fromDash || fromState || DEFAULT_NAV;
+  }
+
+  function getThresholds(r) {
+    var th = r && r.dashboardConfig && r.dashboardConfig.posture && r.dashboardConfig.posture.thresholds;
+    return { good: (th && th.good !== undefined) ? Number(th.good) : 70, warn: (th && th.warn !== undefined) ? Number(th.warn) : 50 };
+  }
 
   function $(s, r) { return (r || document).querySelector(s); }
   function el(t, a, k) { return C.el(t, a, k); }
@@ -44,17 +121,49 @@
     return span;
   }
 
-  /* ---------- state helpers (remembered via S.ui + saveUi) ---------- */
+  /* ---------- state helpers (remembered via S.ui + saveUi + URL hash) ---------- */
   function dashViewState() {
     var v = C.S.ui.dashView;
     if (!v || typeof v !== 'object') { v = { section: 'overview', pillar: '', sub: '', azTab: 'baseline' }; }
     if (!v.section) { v.section = 'overview'; }
     return v;
   }
+
+  function buildDashHash(dv) {
+    var sec = (dv && dv.section) || 'overview';
+    if (sec === 'm365') {
+      return '#dashboard?view=m365' + (dv.pillar ? '&pillar=' + encodeURIComponent(dv.pillar) : '');
+    }
+    if (sec === 'azure') {
+      var q = 'view=azure';
+      if (dv.azTab === 'mdcrecs') { q += '&tab=mdcrecs'; }
+      if (dv.sub) { q += '&sub=' + encodeURIComponent(dv.sub); }
+      return '#dashboard?' + q;
+    }
+    return '#dashboard?view=overview';
+  }
+
+  function pageTitle() {
+    var dv = dashViewState();
+    if (dv.section === 'm365') {
+      if (dv.pillar) {
+        var lbl = dv.pillar === 'Apps' ? 'Applications' : dv.pillar;
+        return 'Microsoft 365: ' + lbl;
+      }
+      return 'Microsoft 365 Security';
+    }
+    if (dv.section === 'azure') {
+      return dv.sub ? ('Azure: ' + dv.sub) : 'Azure Security';
+    }
+    return 'Security Overview';
+  }
+
   function setDashView(patch, pushHash) {
     var cur = Object.assign({ section: 'overview', pillar: '', sub: '', azTab: 'baseline' }, dashViewState(), patch || {});
+    if (cur.pillar) { cur.pillar = normalizePillarId(cur.pillar) || cur.pillar; }
+    if (cur.sub) { cur.sub = normalizeAzureCat(cur.sub) || cur.sub; }
     C.S.ui.dashView = cur;
-    // keep dashFilter in sync with navigation tree
+    // keep dashFilter in sync with navigation
     var D = C.S.ui.dashFilter || { cat: '', sub: '', customers: [] };
     if (cur.section === 'm365') { D.cat = 'M365'; D.sub = cur.pillar || ''; }
     else if (cur.section === 'azure') { D.cat = 'Azure'; D.sub = cur.sub || ''; }
@@ -69,10 +178,75 @@
     }
     syncNavActive();
     if (pushHash !== false) {
-      if (C.S.page !== 'dashboard') { location.hash = '#dashboard'; return; }
+      var targetHash = buildDashHash(cur);
+      if (C.S.page !== 'dashboard' || location.hash !== targetHash) {
+        location.hash = targetHash;
+        return;
+      }
+      if (C.setAlertTitle) { C.S.pageTitle = pageTitle() + ' - ALSecuro'; C.setAlertTitle(); }
       window.scrollTo(0, 0);
       drawDashboard();
     }
+  }
+
+  function resolveDeepLink(page, query) {
+    var rawP = esc(page).trim();
+    var pLow = rawP.toLowerCase();
+    // 1. Legacy direct hashes like #m365, #m365/Identity, #m365:Devices, #azure/Compute, #Identity, #Compute, #Storage%20%26%20Data
+    var decoded = rawP;
+    try { decoded = decodeURIComponent(rawP); } catch (e) { }
+    var dLow = decoded.toLowerCase();
+
+    if (pLow === 'm365' || dLow.indexOf('m365/') === 0 || dLow.indexOf('m365:') === 0) {
+      var tailM = decoded.indexOf('/') >= 0 ? decoded.slice(decoded.indexOf('/') + 1) : (decoded.indexOf(':') >= 0 ? decoded.slice(decoded.indexOf(':') + 1) : '');
+      var pil = normalizePillarId(tailM);
+      var qM = 'view=m365' + (pil ? '&pillar=' + encodeURIComponent(pil) : '');
+      return { page: 'dashboard', query: qM, canonicalHash: '#dashboard?' + qM };
+    }
+    if (pLow === 'azure' || dLow.indexOf('azure/') === 0 || dLow.indexOf('azure:') === 0) {
+      var tailA = decoded.indexOf('/') >= 0 ? decoded.slice(decoded.indexOf('/') + 1) : (decoded.indexOf(':') >= 0 ? decoded.slice(decoded.indexOf(':') + 1) : '');
+      var catA = normalizeAzureCat(tailA);
+      var qA = 'view=azure' + (catA ? '&sub=' + encodeURIComponent(catA) : '');
+      return { page: 'dashboard', query: qA, canonicalHash: '#dashboard?' + qA };
+    }
+    if (pLow === 'overview') {
+      return { page: 'dashboard', query: 'view=overview', canonicalHash: '#dashboard?view=overview' };
+    }
+    // Bare category deep link (e.g. #Identity, #Devices, #Applications, #Compute, #Network, #Storage%20%26%20Data)
+    var barePillar = normalizePillarId(decoded);
+    if (barePillar) {
+      var qBP = 'view=m365&pillar=' + encodeURIComponent(barePillar);
+      return { page: 'dashboard', query: qBP, canonicalHash: '#dashboard?' + qBP };
+    }
+    var bareAz = normalizeAzureCat(decoded);
+    if (bareAz) {
+      var qBA = 'view=azure&sub=' + encodeURIComponent(bareAz);
+      return { page: 'dashboard', query: qBA, canonicalHash: '#dashboard?' + qBA };
+    }
+    // 2. Legacy dashboard query params like #dashboard?cat=M365&sub=Identity or #dashboard?cat=Azure&sub=Compute or #dashboard?view=azure&category=Compute
+    if (pLow === 'dashboard' && query) {
+      var a = {};
+      query.split('&').forEach(function (kv) { var i = kv.indexOf('='); if (i > 0) { a[decodeURIComponent(kv.slice(0, i))] = decodeURIComponent(kv.slice(i + 1)); } });
+      if (!a.view && a.cat) {
+        var cLow = esc(a.cat).toLowerCase();
+        if (cLow === 'm365' || cLow === 'microsoft 365') {
+          var p2 = normalizePillarId(a.sub || a.pillar || '');
+          var q2 = 'view=m365' + (p2 ? '&pillar=' + encodeURIComponent(p2) : '');
+          return { page: 'dashboard', query: q2, canonicalHash: '#dashboard?' + q2 };
+        }
+        if (cLow === 'azure') {
+          var s2 = normalizeAzureCat(a.sub || a.category || '');
+          var q3 = 'view=azure' + (a.tab === 'mdcrecs' ? '&tab=mdcrecs' : '') + (s2 ? '&sub=' + encodeURIComponent(s2) : '');
+          return { page: 'dashboard', query: q3, canonicalHash: '#dashboard?' + q3 };
+        }
+      }
+      if (a.view === 'azure' && a.category && !a.sub) {
+        var s3 = normalizeAzureCat(a.category);
+        var q4 = 'view=azure' + (a.tab === 'mdcrecs' ? '&tab=mdcrecs' : '') + (s3 ? '&sub=' + encodeURIComponent(s3) : '');
+        return { page: 'dashboard', query: q4, canonicalHash: '#dashboard?' + q4 };
+      }
+    }
+    return null;
   }
   function navTreeState() {
     var t = C.S.ui.navTree;
@@ -199,8 +373,28 @@
     return any ? n : null;
   }
 
-  function computePostureAggregate(rows, domain) {
+  function computePostureAggregate(rows, domain, r, tids) {
     var prop = domain === 'm365' ? 'm365Posture' : 'azurePosture';
+    var th = getThresholds(r);
+    // Single source of truth: reuse server-computed multi-customer summary directly when viewing all customers
+    var srv = (!tids || !tids.length) && r && r.totals && r.totals[prop];
+    if (srv && srv.AlsecuroAvg !== undefined) {
+      return {
+        domain: domain,
+        score: srv.Score === undefined ? null : srv.Score,
+        status: srv.Status || scoreCls(srv.Score, th.good, th.warn),
+        statusLabel: srv.StatusLabel || (srv.Score === null || srv.Score === undefined ? 'No data' : (srv.Score >= th.good ? 'Good' : 'Needs attention')),
+        included: Number(srv.IncludedCount || 0),
+        total: Number(srv.TotalCount || rows.length),
+        alsecuroAvg: srv.AlsecuroAvg === undefined ? null : srv.AlsecuroAvg,
+        alsecuroCount: Number(srv.AlsecuroCount || 0),
+        externalAvg: srv.ExternalAvg === undefined ? null : srv.ExternalAvg,
+        externalCount: Number(srv.ExternalCount || 0),
+        singleOnly: Number(srv.SingleOnlyCount || 0),
+        noMdcCount: Number(srv.NoMdcCount || 0)
+      };
+    }
+    // Filtered subset: aggregate server-computed per-customer posture objects (only customers with data)
     var scores = [], compA = [], compE = [], singleOnly = 0, noMdc = 0;
     rows.forEach(function (c) {
       var p = c[prop];
@@ -217,8 +411,8 @@
     return {
       domain: domain,
       score: score,
-      status: scoreCls(score),
-      statusLabel: score === null ? 'No data' : (score >= 70 ? 'Good' : 'Needs attention'),
+      status: scoreCls(score, th.good, th.warn),
+      statusLabel: score === null ? 'No data' : (score >= th.good ? 'Good' : 'Needs attention'),
       included: scores.length,
       total: rows.length,
       alsecuroAvg: avg(compA),
@@ -231,13 +425,16 @@
   }
 
   function computeCardPreview(card, r, rows) {
+    var th = getThresholds(r);
     if (card.kind === 'posture') {
-      var pa = computePostureAggregate(rows, card.domain);
+      var pa = computePostureAggregate(rows, card.domain, r, null);
       return { text: pa.score === null ? 'n/a' : pa.score + '%', cls: pa.status, raw: pa.score };
     }
     if (card.kind === 'priority') {
-      var crit = computeSum(rows, 'critical') || 0, high = computeSum(rows, 'high') || 0;
-      return { text: (crit + high) + ' items', cls: crit ? 'bad' : (high ? 'warn' : 'ok'), raw: crit + high };
+      var crit = computeSum(rows, 'critical'), high = computeSum(rows, 'high');
+      if (crit === null && high === null) { return { text: 'n/a', cls: 'na', raw: null }; }
+      var tot = (crit || 0) + (high || 0);
+      return { text: tot + ' items', cls: crit ? 'bad' : (high ? 'warn' : 'ok'), raw: tot };
     }
     var scope = card.isCustom ? computeCustomerScope(r, C.getView().DF, card.customerScope) : rows;
     if (card.isCustom && card.severityFilter && card.severityFilter !== 'All' && (card.metric === 'azureNc' || card.metric === 'mdcRecs' || card.metric === 'm365Critical' || card.metric === 'm365High')) {
@@ -251,32 +448,42 @@
     if (f === '@customers') { return { text: String(scope.length), cls: 'info', raw: scope.length }; }
     if (card.agg === 'avg' || f === 'secureScore' || f === 'mdcSecureScore' || f === 'm365Score' || f === 'azureScore' || f === 'azureRawScore') {
       var m = computeMean(scope, f);
-      return { text: m.value === null ? 'n/a' : m.value + '%', cls: scoreCls(m.value), raw: m.value, count: m.count, total: m.total };
+      return { text: m.value === null ? 'n/a' : m.value + '%', cls: scoreCls(m.value, th.good, th.warn), raw: m.value, count: m.count, total: m.total };
     }
     var s = computeSum(scope, f);
     return { text: s === null ? 'n/a' : String(s), cls: s === null ? 'na' : (s ? (card.sev || 'warn') : 'ok'), raw: s };
   }
 
-  /* ---------- Security Assessment collapsible sidebar tree ---------- */
+  /* ---------- Config-driven Left Navigation ---------- */
   function buildNav() {
     var nav = $('#nav'); if (!nav) { return; }
     nav.textContent = '';
+    var navCfg = getNavConfig();
+    var showSubs = !!navCfg.showSubCategories;
+
+    // Silently clean up obsolete saved navTree state when sub-categories are hidden
+    if (!showSubs && !navTreeMigrated && C && C.S && C.S.ui && C.S.ui.navTree) {
+      navTreeMigrated = true;
+      delete C.S.ui.navTree;
+      try { C.saveUi({ navTree: null }); } catch (e) { }
+    }
+
     var tree = navTreeState();
-    var r = C.getView().dlast || {};
+    var r = (C.getView && C.getView().dlast) || {};
     var cfg = (r && r.dashboardConfig) || {};
     var m365Pillars = (cfg.m365Pillars && cfg.m365Pillars.length) ? cfg.m365Pillars : M365_PILLARS_FALLBACK;
     var azCatObj = ((r.categories || []).filter(function (x) { return x.id === 'Azure'; })[0]);
     var azSubs = (azCatObj && azCatObj.subs && azCatObj.subs.length) ? azCatObj.subs : AZ_CATS.map(function (x) { return { id: x, title: x }; });
 
-    nav.appendChild(el('div', { class: 'navgrp', text: 'Security Assessment' }));
-
-    function makeTreeLink(label, iconName, attrs, onClick) {
-      var a = el('a', Object.assign({ href: attrs.href || '#dashboard', title: label }, attrs));
+    function makeNavLink(label, iconName, attrs, onClick) {
+      var a = el('a', Object.assign({ href: attrs.href || '#dashboard', title: label, 'aria-label': label }, attrs));
       if (iconName) {
         if (C.NAVICON && C.NAVICON[iconName]) {
           a.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true">' + C.NAVICON[iconName] + '</svg>';
         } else {
-          a.appendChild(svgIcon(iconName));
+          var ico = svgIcon(iconName);
+          var svg = ico && ico.querySelector('svg');
+          if (svg) { a.appendChild(svg); }
         }
       }
       a.appendChild(el('span', { text: label }));
@@ -284,18 +491,12 @@
       return a;
     }
 
-    // 1. Overview
-    nav.appendChild(makeTreeLink('Overview', 'dashboard', { 'data-p': 'dashboard', 'data-dv': 'overview', class: 'nav-item' }, function () {
-      setDashView({ section: 'overview', pillar: '', sub: '' });
-    }));
-
-    // 2. Microsoft 365 expandable tree branch
-    function buildBranch(key, title, iconKey, children, onHeadClick) {
+    function buildBranch(key, title, iconKey, href, children, onHeadClick) {
       var wrap = el('div', { class: 'navbranch' });
       var open = tree[key] !== false;
       var row = el('div', { class: 'navbranch-row' });
       var chev = el('button', { type: 'button', class: 'navchev', 'aria-expanded': open ? 'true' : 'false', 'aria-label': 'Toggle ' + title, text: open ? '▾' : '▸' });
-      var head = makeTreeLink(title, iconKey, { 'data-p': 'dashboard', 'data-dv': key, class: 'nav-item navbranch-link' }, onHeadClick);
+      var head = makeNavLink(title, iconKey, { href: href, 'data-p': 'dashboard', 'data-dv': key, class: 'nav-item navbranch-link' }, onHeadClick);
       var kids = el('div', { class: 'navkids' + (open ? '' : ' hidden') });
       children.forEach(function (ch) { kids.appendChild(ch); });
       chev.onclick = function (e) {
@@ -311,50 +512,75 @@
       return wrap;
     }
 
-    var m365Kids = m365Pillars.map(function (p) {
-      return makeTreeLink(p.title, null, { 'data-p': 'dashboard', 'data-dv': 'm365:' + p.id, class: 'navsub' }, function () {
-        setDashView({ section: 'm365', pillar: p.id, sub: '' });
+    function renderItem(item) {
+      var page = item.page || item.id;
+      var href = item.href || ('#' + page);
+      if (page === 'dashboard') {
+        var dvKey = item.dv || 'overview';
+        var onDashClick = function () {
+          if (dvKey === 'm365') { setDashView({ section: 'm365', pillar: '', sub: '' }); }
+          else if (dvKey === 'azure') { setDashView({ section: 'azure', pillar: '', sub: '' }); }
+          else { setDashView({ section: 'overview', pillar: '', sub: '' }); }
+        };
+        if (showSubs && item.branch === 'm365') {
+          var m365Kids = m365Pillars.map(function (p) {
+            return makeNavLink(p.title, null, { href: '#dashboard?view=m365&pillar=' + encodeURIComponent(p.id), 'data-p': 'dashboard', 'data-dv': 'm365:' + p.id, class: 'navsub' }, function () {
+              setDashView({ section: 'm365', pillar: p.id, sub: '' });
+            });
+          });
+          return buildBranch('m365', item.label, item.icon || 'm365', href, m365Kids, onDashClick);
+        }
+        if (showSubs && item.branch === 'azure') {
+          var azKids = azSubs.map(function (s) {
+            return makeNavLink(s.title, null, { href: '#dashboard?view=azure&sub=' + encodeURIComponent(s.id), 'data-p': 'dashboard', 'data-dv': 'azure:' + s.id, class: 'navsub' }, function () {
+              setDashView({ section: 'azure', pillar: '', sub: s.id });
+            });
+          });
+          return buildBranch('azure', item.label, item.icon || 'azure', href, azKids, onDashClick);
+        }
+        return makeNavLink(item.label, item.icon || 'dashboard', { href: href, 'data-p': 'dashboard', 'data-dv': dvKey, class: 'nav-item' }, onDashClick);
+      }
+      var cls = 'nav-item' + (item.low ? ' navlow' : '');
+      return makeNavLink(item.label, item.icon || page, { href: href, 'data-p': page, class: cls });
+    }
+
+    (navCfg.groups || DEFAULT_NAV.groups).forEach(function (grp) {
+      nav.appendChild(el('div', { class: 'navgrp', 'aria-hidden': 'true', text: grp.title }));
+      (grp.items || []).forEach(function (item) {
+        nav.appendChild(renderItem(item));
       });
     });
-    nav.appendChild(buildBranch('m365', 'Microsoft 365', 'm365', m365Kids, function () {
-      setDashView({ section: 'm365', pillar: '', sub: '' });
-    }));
 
-    var azKids = azSubs.map(function (s) {
-      return makeTreeLink(s.title, null, { 'data-p': 'dashboard', 'data-dv': 'azure:' + s.id, class: 'navsub' }, function () {
-        setDashView({ section: 'azure', pillar: '', sub: s.id });
-      });
+    (navCfg.footer || DEFAULT_NAV.footer).forEach(function (item) {
+      nav.appendChild(renderItem(item));
     });
-    nav.appendChild(buildBranch('azure', 'Azure', 'azure', azKids, function () {
-      setDashView({ section: 'azure', pillar: '', sub: '' });
-    }));
 
-    // 4. Security Alerts + 5. Reports & History
-    nav.appendChild(makeTreeLink('Security Alerts', 'alerts', { href: '#alerts', 'data-p': 'alerts', class: 'nav-item' }));
-    nav.appendChild(makeTreeLink('Reports & History', 'reports', { href: '#reports', 'data-p': 'reports', class: 'nav-item' }));
-
-    // Existing workspace pages kept reachable cleanly
-    var OTHER = [
-      ['Workspace', [['home', 'Home'], ['customers', 'Customers'], ['assessment', 'Assessment'], ['vulns', 'Vulnerabilities'], ['docs', 'Documentation']]],
-      ['Changes', [['packages', 'Remediation / Deployment'], ['clone', 'Clone & Backup'], ['undo', 'Undo / Delete']]]
-    ];
-    OTHER.forEach(function (grp) {
-      nav.appendChild(el('div', { class: 'navgrp', text: grp[0] }));
-      grp[1].forEach(function (p) {
-        nav.appendChild(makeTreeLink(p[1], p[0], { href: '#' + p[0], 'data-p': p[0], class: 'nav-item' }));
+    // Keyboard navigation (ArrowUp / ArrowDown / Home / End) across visible menu links
+    if (!nav._kbdWired) {
+      nav._kbdWired = true;
+      nav.addEventListener('keydown', function (e) {
+        if (['ArrowDown', 'ArrowUp', 'Home', 'End'].indexOf(e.key) < 0) { return; }
+        var links = Array.prototype.filter.call(nav.querySelectorAll('a'), function (a) { return a.offsetParent !== null; });
+        var idx = links.indexOf(document.activeElement);
+        if (idx < 0 || !links.length) { return; }
+        e.preventDefault();
+        var nextIdx = e.key === 'ArrowDown' ? (idx + 1) % links.length
+          : e.key === 'ArrowUp' ? (idx - 1 + links.length) % links.length
+          : e.key === 'Home' ? 0 : links.length - 1;
+        links[nextIdx].focus();
       });
-    });
-    var setA = makeTreeLink('Settings', 'settings', { href: '#settings', 'data-p': 'settings', class: 'nav-item navlow' });
-    var secA = makeTreeLink('Security info', 'security', { href: '#security', 'data-p': 'security', class: 'nav-item' });
-    nav.appendChild(setA); nav.appendChild(secA);
+    }
+
     syncNavActive();
+    if (C && C.updateChrome && C.S && C.S.state) { try { C.updateChrome(); } catch (e) { } }
   }
 
   function syncNavActive() {
     var p = C.S.page;
     var dv = dashViewState();
-    var targetDv = dv.section === 'm365' ? (dv.pillar ? 'm365:' + dv.pillar : 'm365')
-      : dv.section === 'azure' ? (dv.sub ? 'azure:' + dv.sub : 'azure') : 'overview';
+    var showSubs = !!getNavConfig().showSubCategories;
+    var targetDv = dv.section === 'm365' ? (showSubs && dv.pillar ? 'm365:' + dv.pillar : 'm365')
+      : dv.section === 'azure' ? (showSubs && dv.sub ? 'azure:' + dv.sub : 'azure') : 'overview';
     Array.prototype.forEach.call(document.querySelectorAll('#nav a'), function (a) {
       var dp = a.getAttribute('data-p');
       var adv = a.getAttribute('data-dv');
@@ -362,6 +588,78 @@
       a.classList.toggle('on', on);
       if (on) { a.setAttribute('aria-current', 'page'); } else { a.removeAttribute('aria-current'); }
     });
+  }
+
+  /* ---------- Data Freshness & Fetch Errors helpers ---------- */
+  function latestFreshUtc(rows, prop) {
+    var best = '';
+    (rows || []).forEach(function (c) {
+      var u = c && c.freshness && c.freshness[prop];
+      if (u && (!best || String(u) > best)) { best = String(u); }
+    });
+    return best;
+  }
+
+  function renderFreshnessBar(r, rows, scope) {
+    var parts = [];
+    var addSrc = function (label, prop, emptyLabel) {
+      var u = latestFreshUtc(rows, prop);
+      parts.push(label + ': ' + (u ? C.fmtLocal(u) : (emptyLabel || 'n/a')));
+    };
+    if (scope === 'overview') {
+      addSrc('M365', 'm365Utc', 'not assessed');
+      addSrc('Secure Score', 'secureScoreUtc', 'n/a');
+      addSrc('Azure', 'azureUtc', 'n/a');
+      addSrc('Defender for Cloud', 'mdcUtc', 'n/a');
+    } else if (scope === 'm365') {
+      addSrc('M365 assessment', 'm365Utc', 'not assessed yet');
+      addSrc('Microsoft Secure Score', 'secureScoreUtc', 'n/a');
+      addSrc('Alerts', 'alertsUtc', 'n/a');
+    } else if (scope === 'azure') {
+      addSrc('Azure baseline', 'azureUtc', 'not assessed yet');
+      addSrc('Defender for Cloud', 'mdcUtc', 'n/a');
+    }
+    var staleN = (rows || []).filter(function (c) { return !!c.stale; }).length;
+    var bar = el('div', { class: 'fresh-bar muted' });
+    bar.appendChild(el('span', { text: 'Last updated — ' + parts.join(' · ') }));
+    if (staleN > 0) {
+      var hrs = (r && r.staleHours) || ((r && r.refreshHours ? r.refreshHours * 1.5 : 9));
+      bar.appendChild(el('span', { class: 'badge b-warn fresh-stale', title: staleN + ' customer(s) have data older than ' + hrs + ' hours', text: 'Stale (' + staleN + ' > ' + hrs + 'h)' }));
+    }
+    return bar;
+  }
+
+  function collectSourceErrors(rows, scope) {
+    var list = [];
+    (rows || []).forEach(function (c) {
+      (c.sourceErrors || []).forEach(function (se) {
+        if (!se || !se.message) { return; }
+        var isAz = se.id === 'Azure' || se.id === 'AzureBaseline';
+        if (scope === 'azure' && !isAz) { return; }
+        if (scope === 'm365' && isAz) { return; }
+        list.push({ tenant: c.name, source: se.source || se.id || 'Source', message: se.message, utc: se.utc || '', keptPrevious: !!se.keptPrevious });
+      });
+    });
+    return list;
+  }
+
+  function renderSourceErrors(rows, scope) {
+    var errs = collectSourceErrors(rows, scope);
+    if (!errs.length) { return null; }
+    var det = el('details', { class: 'card srcerr-bar' });
+    det.appendChild(el('summary', { class: 'srcerr-sum' }, [
+      el('span', { class: 'badge b-warn', text: errs.length + ' fetch issue' + (errs.length === 1 ? '' : 's') }),
+      el('span', { text: 'Some sources could not refresh cleanly (previous good data kept where available; missing data shown as n/a).' })
+    ]));
+    var ul = el('ul', { class: 'srcerr-list' });
+    errs.slice(0, 20).forEach(function (e) {
+      ul.appendChild(el('li', {}, [
+        el('strong', { text: e.tenant + ' — ' + e.source + ': ' }),
+        document.createTextNode(e.message + (e.keptPrevious ? ' (previous good data kept)' : ''))
+      ]));
+    });
+    det.appendChild(ul);
+    return det;
   }
 
   /* ---------- Score Info Popover ---------- */
@@ -375,7 +673,7 @@
     if (e.key === 'Escape' && POPOVER) { closePopover(); }
   });
 
-  function makeInfoButton(infoKey, r, extraLines) {
+  function makeInfoButton(infoKey, r, extraLines, refreshedUtc) {
     var b = el('button', { type: 'button', class: 'info-btn', title: 'How this score is calculated', 'aria-label': 'Score calculation details' }, [svgIcon('info')]);
     b.onclick = function (e) {
       e.stopPropagation();
@@ -394,7 +692,8 @@
       if (info.formula) { pop.appendChild(el('p', {}, [el('b', { text: 'Calculation: ' }), document.createTextNode(info.formula)])); }
       if (info.missing) { pop.appendChild(el('p', {}, [el('b', { text: 'Missing data: ' }), document.createTextNode(info.missing)])); }
       (extraLines || []).forEach(function (ln) { if (ln) { pop.appendChild(el('p', { class: 'muted', text: ln })); } });
-      if (r && r.generatedUtc) { pop.appendChild(el('p', { class: 'muted spop-ts', text: 'Last refreshed: ' + C.fmtLocal(r.generatedUtc) })); }
+      var ts = refreshedUtc || (r && r.generatedUtc);
+      if (ts) { pop.appendChild(el('p', { class: 'muted spop-ts', text: 'Last refreshed: ' + C.fmtLocal(ts) })); }
       document.body.appendChild(pop);
       var rect = b.getBoundingClientRect();
       var top = rect.bottom + 8 + window.scrollY;
@@ -407,16 +706,22 @@
   }
 
   /* ---------- Posture Card component ---------- */
-  function renderPostureCard(card, r, rows, compact) {
-    var pa = computePostureAggregate(rows, card.domain);
+  function renderPostureCard(card, r, rows, compact, tids) {
+    var pa = computePostureAggregate(rows, card.domain, r, tids);
     var isM365 = card.domain === 'm365';
     var infoKey = isM365 ? 'm365Posture' : 'azurePosture';
+    var srcUtc = isM365
+      ? (latestFreshUtc(rows, 'm365Utc') || latestFreshUtc(rows, 'secureScoreUtc'))
+      : (latestFreshUtc(rows, 'azureUtc') || latestFreshUtc(rows, 'mdcUtc'));
     var extra = [
       'Customers included: ' + pa.included + ' of ' + pa.total + ' selected customer(s) have data.',
       isM365
         ? ('Components: ALSecuro Score M365 = ' + (pa.alsecuroAvg === null ? 'n/a' : pa.alsecuroAvg + '%') + ' · Microsoft Secure Score = ' + (pa.externalAvg === null ? 'n/a' : pa.externalAvg + '%'))
         : ('Components: ALSecuro Score Cloud = ' + (pa.alsecuroAvg === null ? 'n/a' : pa.alsecuroAvg + '%') + ' · Defender for Cloud = ' + (pa.externalAvg === null ? 'n/a (not applicable / no data)' : pa.externalAvg + '%'))
     ];
+    if (isM365 && pa.singleOnly > 0 && pa.included > 0) {
+      extra.push(pa.singleOnly + ' customer(s) had only one M365 score source available and used it at 100% weight.');
+    }
     if (!isM365 && pa.noMdcCount > 0 && pa.included > 0) {
       extra.push('Defender for Cloud had no score for ' + pa.noMdcCount + ' customer(s); those use ALSecuro Score Cloud alone (100% weight).');
     }
@@ -437,7 +742,16 @@
       compLine.appendChild(el('span', { text: pa.externalAvg === null ? 'Defender for Cloud: n/a (ALSecuro only)' : 'Defender for Cloud: ' + pa.externalAvg + '%' }));
     }
 
-    var infoBtn = makeInfoButton(infoKey, r, extra);
+    var covText = pa.included === 0
+      ? (isM365 ? 'Not assessed yet' : 'No Azure assessment data yet')
+      : (pa.total > 1 ? ('Average across ' + pa.included + ' of ' + pa.total + ' customer(s) with data') : '1 customer assessed');
+    if (pa.included > 0 && pa.singleOnly === pa.included) {
+      covText += isM365
+        ? (pa.alsecuroAvg === null ? ' · Secure Score only' : ' · ALSecuro only')
+        : (pa.externalAvg === null ? ' · ALSecuro only' : ' · Defender for Cloud only');
+    }
+
+    var infoBtn = makeInfoButton(infoKey, r, extra, srcUtc);
     var head = el('div', { class: 'posture-head' }, [
       el('div', { class: 'posture-title' }, [svgIcon(isM365 ? 'm365' : 'azure'), el('span', { text: card.title })]),
       el('div', { class: 'posture-right' }, [
@@ -450,7 +764,7 @@
       el('div', { class: 'posture-meta' }, [
         el('div', { class: 'posture-cap', text: 'Security posture score' }),
         compLine,
-        el('div', { class: 'muted posture-cov', text: pa.total > 1 ? ('Average across ' + pa.included + ' of ' + pa.total + ' customer(s) with data') : (pa.included ? '1 customer assessed' : 'No assessment data yet') })
+        el('div', { class: 'muted posture-cov', text: covText })
       ])
     ]);
     var node = el('div', { class: 'card posture-card' + (compact ? ' compact' : '') + ' dcard-' + (card.size || 'medium'), tabindex: compact ? '-1' : '0', role: compact ? null : 'button' }, [head, body]);
@@ -466,31 +780,35 @@
   function renderPriorityCard(card, r, rows, tids) {
     var allCust = C.withStatus(C.customerRows());
     var scopedCust = tids ? allCust.filter(function (c) { return tids.indexOf(c.tenantId) >= 0; }) : allCust;
-    var critN = computeSum(rows, 'critical') || 0;
-    var highN = computeSum(rows, 'high') || 0;
+    var critN = computeSum(rows, 'critical');
+    var highN = computeSum(rows, 'high');
     var staleN = scopedCust.filter(C.isStaleRow).length;
     var connN = scopedCust.filter(function (c) { return c.statusKey === 'conn'; }).length;
+    var srcErrs = collectSourceErrors(rows, 'overview');
     var jobs = (C.S.state && C.S.state.jobs) || [];
     var since = Date.now() - 864e5;
     var failedJobs = jobs.filter(function (j) { var t = Date.parse(j.finished || j.started || ''); return j.finished && C.jobBad(j) && (isNaN(t) || t >= since); });
 
     var items = [
-      { label: 'Critical findings', sub: 'Highest-impact security findings across selected customers', count: critN, cls: critN ? 'b-bad' : 'b-ok', go: function () { openPriorityFindings('Critical', r, tids); } },
-      { label: 'High findings', sub: 'High-severity security issues requiring remediation', count: highN, cls: highN ? 'b-warn' : 'b-ok', go: function () { openPriorityFindings('High', r, tids); } },
-      { label: 'Outdated assessments', sub: 'Never assessed, last refresh failed, or stale data', count: staleN, cls: staleN ? 'b-warn' : 'b-ok', go: function () { C.setCustFilter('stale'); } }
+      { label: 'Critical findings', sub: critN === null ? 'Not assessed yet' : 'Highest-impact security findings across selected customers', count: critN === null ? 'n/a' : String(critN), cls: critN === null ? '' : (critN ? 'b-bad' : 'b-ok'), go: function () { openPriorityFindings('Critical', r, tids); } },
+      { label: 'High findings', sub: highN === null ? 'Not assessed yet' : 'High-severity security issues requiring remediation', count: highN === null ? 'n/a' : String(highN), cls: highN === null ? '' : (highN ? 'b-warn' : 'b-ok'), go: function () { openPriorityFindings('High', r, tids); } },
+      { label: 'Outdated assessments', sub: 'Never assessed, last refresh failed, or stale data', count: String(staleN), cls: staleN ? 'b-warn' : 'b-ok', go: function () { C.setCustFilter('stale'); } }
     ];
+    if (srcErrs.length) {
+      items.push({ label: 'Data fetch errors', sub: srcErrs.slice(0, 2).map(function (e) { return e.tenant + ' (' + e.source + ')'; }).join(', '), count: String(srcErrs.length), cls: 'b-warn', go: function () { location.hash = '#assessment'; } });
+    }
     if (scopedCust.length) {
-      items.push({ label: 'Connection issues', sub: 'Sign-in, GDAP or approval needed before data can refresh', count: connN, cls: connN ? 'b-bad' : 'b-ok', go: function () { C.setCustFilter('conn'); } });
+      items.push({ label: 'Connection issues', sub: 'Sign-in, GDAP or approval needed before data can refresh', count: String(connN), cls: connN ? 'b-bad' : 'b-ok', go: function () { C.setCustFilter('conn'); } });
     }
     if (jobs.length || failedJobs.length) {
-      items.push({ label: 'Failed operations (24 h)', sub: failedJobs.length ? failedJobs.slice(0, 2).map(function (j) { return j.name; }).join(', ') : 'No failed jobs in the last 24 hours', count: failedJobs.length, cls: failedJobs.length ? 'b-warn' : 'b-ok', go: function () { location.hash = '#settings'; } });
+      items.push({ label: 'Failed operations (24 h)', sub: failedJobs.length ? failedJobs.slice(0, 2).map(function (j) { return j.name; }).join(', ') : 'No failed jobs in the last 24 hours', count: String(failedJobs.length), cls: failedJobs.length ? 'b-warn' : 'b-ok', go: function () { location.hash = '#settings'; } });
     }
 
     var list = el('div', { class: 'prio-list' });
     items.forEach(function (it) {
       var row = el('button', { type: 'button', class: 'prio-row' }, [
         el('div', { class: 'prio-main' }, [el('strong', { text: it.label }), el('span', { class: 'muted', text: it.sub })]),
-        el('span', { class: 'badge ' + it.cls, text: String(it.count) }),
+        el('span', { class: 'badge ' + it.cls, text: it.count }),
         el('span', { class: 'prio-arr', 'aria-hidden': 'true', text: '→' })
       ]);
       row.onclick = it.go;
@@ -570,10 +888,21 @@
     var go = function () {
       if (card.action === 'nav:m365') { setDashView({ section: 'm365', pillar: '', sub: '' }); return; }
       if (card.action === 'nav:azure') { setDashView({ section: 'azure', pillar: '', sub: '' }); return; }
+      if (card.id === 'm365ScoreAvg') { setDashView({ section: 'm365', pillar: '', sub: '' }); return; }
       if (card.id === 'cloudScoreAvg' || card.id === 'azureRawScoreAvg' || card.id === 'azureFindings') { setDashView({ section: 'azure', sub: '', azTab: 'baseline' }); return; }
       if (card.id === 'mdcSecureScoreAvg' || card.id === 'mdcRecs') { setDashView({ section: 'azure', sub: '', azTab: 'mdcrecs' }); return; }
       if (card.id === 'mdcAlerts') { openSecurityAlerts('Microsoft Defender for Cloud'); return; }
       var drill = card.drill || ('cat:' + (card.cat || 'M365') + '|' + (card.sub || ''));
+      if (/^cat:M365\|/i.test(drill)) {
+        var pil = normalizePillarId(drill.split('|')[1] || '');
+        setDashView({ section: 'm365', pillar: pil, sub: '' });
+        return;
+      }
+      if (/^cat:Azure\|/i.test(drill)) {
+        var azc = normalizeAzureCat(drill.split('|')[1] || '');
+        setDashView({ section: 'azure', sub: azc, azTab: 'baseline' });
+        return;
+      }
       C.dashDetail(card.title || card.label, C.dashAction(drill), tids, 'cat:' + (card.cat || 'M365') + '|' + (card.sub || ''));
     };
     node.onclick = function (e) { if (e.target.closest('.info-btn')) { return; } go(); };
@@ -852,12 +1181,12 @@
     var allCust = C.withStatus(C.customerRows());
     var scopedCust = tids ? allCust.filter(function (c) { return tids.indexOf(c.tenantId) >= 0; }) : allCust;
     var connIssues = scopedCust.filter(function (c) { return c.statusKey === 'conn'; }).length;
-    var critN = computeSum(rows, 'critical') || 0;
-    var highN = computeSum(rows, 'high') || 0;
-    var xdrAlerts = computeSum(rows, 'alertsHigh') || 0;
-    var mdcAlerts = computeSum(rows, 'mdcAlerts') || 0;
-    var totalAlerts = xdrAlerts + mdcAlerts;
-    var updatedTxt = r.generatedUtc ? C.fmtLocal(r.generatedUtc) : (r.generated || 'now');
+    var critN = computeSum(rows, 'critical');
+    var highN = computeSum(rows, 'high');
+    var xdrAlerts = computeSum(rows, 'alertsHigh');
+    var mdcAlerts = computeSum(rows, 'mdcAlerts');
+    var hasAlerts = xdrAlerts !== null || mdcAlerts !== null;
+    var totalAlerts = hasAlerts ? ((xdrAlerts || 0) + (mdcAlerts || 0)) : null;
 
     // Security overview header card
     var connBadge = el('button', { type: 'button', class: 'badge ov-conn ' + (connIssues ? 'b-bad' : 'b-ok'), text: connIssues ? (connIssues + ' connection issue' + (connIssues === 1 ? '' : 's')) : 'Connected' });
@@ -872,9 +1201,10 @@
       btn('Reports folder', 'sm', function () { C.api('POST', 'openfolder', { what: 'reports' }); })
     ]);
 
-    function kpiPill(label, val, cls, onClick) {
-      var b = el('button', { type: 'button', class: 'ov-stat ' + (cls || '') }, [
-        el('span', { class: 'ov-stat-v', text: String(val) }),
+    function kpiPill(label, val, cls, onClick, reason) {
+      var isNa = val === null || val === undefined;
+      var b = el('button', { type: 'button', class: 'ov-stat ' + (isNa ? 'na' : (cls || '')), title: isNa ? (reason || 'Not assessed yet') : label }, [
+        el('span', { class: 'ov-stat-v', text: isNa ? 'n/a' : String(val) }),
         el('span', { class: 'ov-stat-l', text: label })
       ]);
       b.onclick = onClick;
@@ -883,22 +1213,25 @@
 
     var statsRow = el('div', { class: 'ov-stats' }, [
       kpiPill('Customers', rows.length, 'info', function () { var t = $('#dash-cust-wrap'); if (t) { t.open = true; t.scrollIntoView({ behavior: 'smooth' }); } }),
-      kpiPill('Critical findings', critN, critN ? 'bad' : 'ok', function () { openPriorityFindings('Critical', r, tids); }),
-      kpiPill('High findings', highN, highN ? 'warn' : 'ok', function () { openPriorityFindings('High', r, tids); }),
-      kpiPill('Security alerts', totalAlerts, totalAlerts ? 'bad' : 'ok', function () { location.hash = '#alerts'; })
+      kpiPill('Critical findings', critN, critN ? 'bad' : 'ok', function () { openPriorityFindings('Critical', r, tids); }, 'Not assessed yet'),
+      kpiPill('High findings', highN, highN ? 'warn' : 'ok', function () { openPriorityFindings('High', r, tids); }, 'Not assessed yet'),
+      kpiPill('Security alerts', totalAlerts, totalAlerts ? 'bad' : 'ok', function () { location.hash = '#alerts'; }, 'No alert data yet')
     ]);
 
     var headerCard = el('div', { class: 'card ov-header' }, [
       el('div', { class: 'ov-head-top' }, [
         el('div', {}, [
           el('div', { class: 'ov-title-row' }, [el('h1', { text: 'Security overview' }), connBadge]),
-          el('p', { class: 'muted ov-sub', text: 'Customer security posture | Last updated: ' + updatedTxt })
+          renderFreshnessBar(r, rows, 'overview')
         ]),
         actions
       ]),
       statsRow
     ]);
     root.appendChild(headerCard);
+
+    var errBanner = renderSourceErrors(rows, 'overview');
+    if (errBanner) { root.appendChild(errBanner); }
 
     if (!rows.length) {
       root.appendChild(note('No customers yet - add customers on the Customers page (GDAP partner sign-in or direct sign-in), or load the demo customers.'));
@@ -913,7 +1246,7 @@
     } else {
       cards.forEach(function (card) {
         var elCard = null;
-        if (card.kind === 'posture') { elCard = renderPostureCard(card, r, rows, false); }
+        if (card.kind === 'posture') { elCard = renderPostureCard(card, r, rows, false, tids); }
         else if (card.kind === 'priority') { elCard = renderPriorityCard(card, r, rows, tids); }
         else { elCard = renderMetricCard(card, r, rows, tids, 'Overview'); }
         attachDragReorder(elCard, card.id, 'Overview');
@@ -930,15 +1263,18 @@
     // Compact collapsible Customer posture matrix
     var custDet = el('details', { class: 'card ov-cust-det', id: 'dash-cust-wrap' });
     custDet.appendChild(el('summary', { text: 'Customers - highest risk first (' + rows.length + ')' }));
+    var fmtPct = function (field) { return function (td, row) { var v = row[field]; if (v === null || v === undefined || v === '') { td.appendChild(el('span', { class: 'muted', text: 'n/a' })); } else { td.textContent = v + '%'; } }; };
+    var fmtNum = function (field) { return function (td, row) { var v = row[field]; if (v === null || v === undefined || v === '') { td.appendChild(el('span', { class: 'muted', text: 'n/a' })); } else { td.textContent = String(v); } }; };
     var custCols = [
       { k: 'name', l: 'Customer' },
-      { k: 'm365PostureScore', l: 'M365 Posture %', num: true, render: function (td, row) { var v = row.m365PostureScore; td.textContent = v === null || v === undefined ? 'n/a' : v + '%'; } },
-      { k: 'azurePostureScore', l: 'Azure Posture %', num: true, render: function (td, row) { var v = row.azurePostureScore; td.textContent = v === null || v === undefined ? 'n/a' : v + '%'; } },
-      { k: 'secureScore', l: 'Microsoft Secure Score %', num: true, render: function (td, row) { var v = row.secureScore; td.textContent = v === null || v === undefined ? 'n/a' : Math.round(v) + '%'; } },
-      { k: 'mdcSecureScore', l: 'Cloud Secure Score %', num: true, render: function (td, row) { var v = row.mdcSecureScore; td.textContent = v === null || v === undefined ? 'n/a' : v + '%'; } },
-      { k: 'critical', l: 'Critical', num: true },
-      { k: 'high', l: 'High', num: true },
-      { k: 'alertsHigh', l: 'High alerts', num: true },
+      { k: 'm365PostureScore', l: 'M365 Posture %', num: true, render: fmtPct('m365PostureScore') },
+      { k: 'm365Score', l: 'ALSecuro M365 %', num: true, render: fmtPct('m365Score') },
+      { k: 'secureScore', l: 'Microsoft Secure Score %', num: true, render: fmtPct('secureScore') },
+      { k: 'azurePostureScore', l: 'Azure Posture %', num: true, render: fmtPct('azurePostureScore') },
+      { k: 'mdcSecureScore', l: 'Cloud Secure Score %', num: true, render: fmtPct('mdcSecureScore') },
+      { k: 'critical', l: 'Critical', num: true, render: fmtNum('critical') },
+      { k: 'high', l: 'High', num: true, render: fmtNum('high') },
+      { k: 'alertsHigh', l: 'High alerts', num: true, render: fmtNum('alertsHigh') },
       { k: 'ageMinutes', l: 'Updated', f: C.ageText },
       { k: 'tenantId', l: 'Report', render: C.reportCell }
     ];
@@ -948,139 +1284,118 @@
     root.appendChild(custDet);
   }
 
-  /* ---------- 2. MICROSOFT 365 SECTION (2x2 Pillars + Numbered Collapsible Groups) ---------- */
+  /* ---------- 2. MICROSOFT 365 SECTION (Interactive 2x2 Pillars + Numbered Collapsible Groups) ---------- */
   function renderM365Section(root, r, rows, tids, L, catData, D, dv) {
     var cfg = (r && r.dashboardConfig) || {};
     var pillars = (cfg.m365Pillars && cfg.m365Pillars.length) ? cfg.m365Pillars : M365_PILLARS_FALLBACK;
     var inScope = function (id) { return !tids || tids.indexOf(id) >= 0; };
     var allM365 = (r.allM365Findings || []).filter(function (f) { return inScope(f.tenantId); });
-    var critN = computeSum(rows, 'm365Critical') || 0;
-    var highN = computeSum(rows, 'm365High') || 0;
-    var openAlerts = computeSum(rows, 'alertsHigh') || 0;
+    var anyM365Data = rows.some(function (c) { return !!c.m365HasData; });
+    var critN = computeSum(rows, 'm365Critical');
+    var highN = computeSum(rows, 'm365High');
+    var openAlerts = computeSum(rows, 'alertsHigh');
 
-    // Aggregate pillar & group finding stats from filtered findings
+    // Aggregate pillar & group finding stats + hasData flags from scoped customers
     var pStats = {}, gStats = {};
     pillars.forEach(function (p) {
-      pStats[p.id] = { total: 0, critical: 0, high: 0, medium: 0, low: 0 };
-      (p.groups || []).forEach(function (g) { gStats[g.id] = { total: 0, critical: 0, high: 0, medium: 0, low: 0 }; });
+      var pHas = rows.some(function (c) { return c.m365Pillars && c.m365Pillars[p.id] && c.m365Pillars[p.id].hasData; });
+      pStats[p.id] = { total: 0, critical: 0, high: 0, medium: 0, low: 0, hasData: pHas };
+      (p.groups || []).forEach(function (g) {
+        var gHas = rows.some(function (c) { return c.m365Groups && c.m365Groups[g.id] && c.m365Groups[g.id].hasData; });
+        gStats[g.id] = { total: 0, critical: 0, high: 0, medium: 0, low: 0, hasData: gHas };
+      });
     });
     allM365.forEach(function (f) {
       var sv = esc(f.severity).toLowerCase();
-      if (pStats[f.sub]) { pStats[f.sub].total++; if (sv in pStats[f.sub]) { pStats[f.sub][sv]++; } }
-      if (f.groupId && gStats[f.groupId]) { gStats[f.groupId].total++; if (sv in gStats[f.groupId]) { gStats[f.groupId][sv]++; } }
+      if (pStats[f.sub]) { pStats[f.sub].hasData = true; pStats[f.sub].total++; if (sv in pStats[f.sub]) { pStats[f.sub][sv]++; } }
+      if (f.groupId && gStats[f.groupId]) { gStats[f.groupId].hasData = true; gStats[f.groupId].total++; if (sv in gStats[f.groupId]) { gStats[f.groupId][sv]++; } }
     });
 
-    if (!dv.pillar) {
-      // M365 Overview: Header + posture score + 2x2 Security Pillars grid
-      var postureCard = renderPostureCard({ id: 'postureM365', title: 'Microsoft 365', domain: 'm365', size: 'medium' }, r, rows, true);
-      var header = el('div', { class: 'card sec-header' }, [
-        el('div', { class: 'ov-head-top' }, [
-          el('div', {}, [
-            el('div', { class: 'ov-title-row' }, [el('h1', { text: 'Microsoft 365 Security' }), el('span', { class: 'badge', text: 'Assessment overview' })]),
-            el('p', { class: 'muted ov-sub', text: 'Select a security pillar below to inspect numbered check groups and individual findings.' })
-          ]),
-          el('div', { class: 'toolbar' }, [
-            makeCompactCustPicker(r, D, drawDashboard),
-            btn('+ Add card', 'sm primary', function () { openCardCatalogue('M365', r, rows); }),
-            btn('Customize', 'sm', function () { openCardCatalogue('M365', r, rows); })
-          ])
-        ]),
-        el('div', { class: 'sec-head-grid' }, [
-          el('div', { class: 'ov-stats' }, [
-            makeStatBtn('Critical findings', critN, critN ? 'bad' : 'ok', function () { showM365FindingsTable(root, allM365.filter(function (x) { return esc(x.severity).toLowerCase() === 'critical'; }), 'Critical Microsoft 365 findings'); }),
-            makeStatBtn('High findings', highN, highN ? 'warn' : 'ok', function () { showM365FindingsTable(root, allM365.filter(function (x) { return esc(x.severity).toLowerCase() === 'high'; }), 'High Microsoft 365 findings'); }),
-            makeStatBtn('Open alerts', openAlerts, openAlerts ? 'bad' : 'ok', function () { location.hash = '#alerts'; })
-          ]),
-          postureCard
-        ])
-      ]);
-      root.appendChild(header);
+    var selPillarId = normalizePillarId(dv.pillar || '');
+    var selPillarObj = selPillarId ? (pillars.filter(function (x) { return x.id === selPillarId; })[0] || null) : null;
 
-      root.appendChild(el('h2', { class: 'sec-subh', text: 'Security pillars' }));
-      var grid = el('div', { class: 'pillar-grid' });
-      pillars.forEach(function (p) {
-        var st = pStats[p.id] || { total: 0, critical: 0, high: 0, medium: 0, low: 0 };
-        var needsAttn = st.critical > 0 || st.high > 0;
-        var badgeText = needsAttn ? 'Needs attention' : (st.total > 0 ? 'Review' : 'Good');
-        var badgeCls = needsAttn ? 'b-bad' : (st.total > 0 ? 'b-warn' : 'b-ok');
-        var pCard = el('div', { class: 'card pillar-card', tabindex: '0', role: 'button' }, [
-          el('div', { class: 'pillar-top' }, [
-            el('div', { class: 'pillar-name' }, [svgIcon(p.icon || 'shield'), el('h3', { text: p.title })]),
-            el('span', { class: 'badge ' + badgeCls, text: badgeText })
-          ]),
-          el('div', { class: 'pillar-count-row' }, [
-            el('span', { class: 'pillar-num ' + (needsAttn ? 'bad' : st.total ? 'warn' : 'ok'), text: String(st.total) }),
-            el('span', { class: 'pillar-lbl', text: 'Security findings' })
-          ]),
-          el('p', { class: 'muted pillar-desc', text: p.description || '' }),
-          el('div', { class: 'pillar-foot' }, [
-            el('span', { class: 'muted', text: st.critical + ' critical · ' + st.high + ' high · ' + (st.medium + st.low) + ' med/low' }),
-            el('span', { class: 'pillar-go', text: 'Open pillar →' })
-          ])
-        ]);
-        var go = function () { setDashView({ section: 'm365', pillar: p.id, sub: '' }); };
-        pCard.onclick = go;
-        pCard.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } };
-        grid.appendChild(pCard);
-      });
-      root.appendChild(grid);
-
-      // Any user-added M365 section cards
-      var extraM365 = getSectionCards('M365', r, L, catData);
-      if (extraM365.length) {
-        root.appendChild(el('h2', { class: 'sec-subh', text: 'Pinned Microsoft 365 cards' }));
-        var ec = el('div', { class: 'dcanvas' });
-        extraM365.forEach(function (c) { ec.appendChild(renderMetricCard(c, r, rows, tids, 'M365')); });
-        root.appendChild(ec);
-      }
-
-      var det = el('div', { class: 'card detail' }); C.getView().ddetail = det; root.appendChild(det);
-      return;
-    }
-
-    // M365 Pillar detail view with numbered, collapsible sub-category groups
-    var pillarObj = pillars.filter(function (x) { return x.id === dv.pillar; })[0] || pillars[0];
-    var pFindings = allM365.filter(function (f) { return f.sub === pillarObj.id; });
-    var gExp = groupExpandState();
-    var groups = pillarObj.groups || [];
-    var groupDetailsEls = [];
-
-    var bread = el('div', { class: 'breadcrumb' }, [
-      btn('← Microsoft 365 Security', 'sm ghost', function () { setDashView({ section: 'm365', pillar: '', sub: '' }); }),
-      el('span', { class: 'muted', text: '/ ' + pillarObj.title + ' Security' })
-    ]);
-    var pHead = el('div', { class: 'card sec-header' }, [
-      bread,
-      el('div', { class: 'ov-head-top', style: 'margin-top:6px' }, [
+    // Header: always visible with Critical/High/Alerts (n/a when missing), M365 Posture Score card, freshness & errors
+    var postureCard = renderPostureCard({ id: 'postureM365', title: 'Microsoft 365', domain: 'm365', size: 'medium' }, r, rows, true, tids);
+    var header = el('div', { class: 'card sec-header' }, [
+      el('div', { class: 'ov-head-top' }, [
         el('div', {}, [
-          el('div', { class: 'ov-title-row' }, [svgIcon(pillarObj.icon || 'shield'), el('h1', { text: pillarObj.title + ' Security' }), el('span', { class: 'badge', text: pFindings.length + ' finding' + (pFindings.length === 1 ? '' : 's') })]),
-          el('p', { class: 'muted ov-sub', text: pillarObj.description || '' })
+          el('div', { class: 'ov-title-row' }, [el('h1', { text: 'Microsoft 365 Security' }), el('span', { class: 'badge', text: selPillarObj ? selPillarObj.title : 'All pillars' })]),
+          renderFreshnessBar(r, rows, 'm365')
         ]),
         el('div', { class: 'toolbar' }, [
           makeCompactCustPicker(r, D, drawDashboard),
-          btn('Expand all', 'sm', function () {
-            groupDetailsEls.forEach(function (d) { d.open = true; d.querySelector('summary').setAttribute('aria-expanded', 'true'); gExp[d.getAttribute('data-gid')] = true; });
-            C.saveUi({ dashGroups: gExp });
-          }),
-          btn('Collapse all', 'sm', function () {
-            groupDetailsEls.forEach(function (d) { d.open = false; d.querySelector('summary').setAttribute('aria-expanded', 'false'); gExp[d.getAttribute('data-gid')] = false; });
-            C.saveUi({ dashGroups: gExp });
-          }),
-          btn('+ Add card', 'sm primary', function () { openCardCatalogue('M365', r, rows); })
+          btn('+ Add card', 'sm primary', function () { openCardCatalogue('M365', r, rows); }),
+          btn('Customize', 'sm', function () { openCardCatalogue('M365', r, rows); })
         ])
+      ]),
+      el('div', { class: 'sec-head-grid' }, [
+        el('div', { class: 'ov-stats' }, [
+          makeStatBtn('Critical findings', critN, critN ? 'bad' : 'ok', function () { showM365FindingsTable(findingsHost, allM365.filter(function (x) { return esc(x.severity).toLowerCase() === 'critical'; }), 'Critical Microsoft 365 findings'); }, 'Not assessed yet'),
+          makeStatBtn('High findings', highN, highN ? 'warn' : 'ok', function () { showM365FindingsTable(findingsHost, allM365.filter(function (x) { return esc(x.severity).toLowerCase() === 'high'; }), 'High Microsoft 365 findings'); }, 'Not assessed yet'),
+          makeStatBtn('Open alerts', openAlerts, openAlerts ? 'bad' : 'ok', function () { location.hash = '#alerts'; }, 'No alert data yet')
+        ]),
+        postureCard
       ])
     ]);
-    root.appendChild(pHead);
+    root.appendChild(header);
 
+    var errBanner = renderSourceErrors(rows, 'm365');
+    if (errBanner) { root.appendChild(errBanner); }
+
+    // Security pillars 2x2 interactive selector (always at top of M365 page)
+    var pilHead = el('div', { class: 'sec-bar-row' }, [
+      el('h2', { class: 'sec-subh', style: 'margin:0', text: 'Security pillars' }),
+      selPillarObj
+        ? btn('All pillars ×', 'sm', function () { setDashView({ section: 'm365', pillar: '', sub: '' }); })
+        : el('span', { class: 'muted', text: 'Click a pillar to filter below (click again to show all)' })
+    ]);
+    root.appendChild(pilHead);
+
+    var grid = el('div', { class: 'pillar-grid', role: 'group', 'aria-label': 'Microsoft 365 security pillars' });
+    pillars.forEach(function (p) {
+      var st = pStats[p.id] || { total: 0, critical: 0, high: 0, medium: 0, low: 0, hasData: false };
+      var hasD = st.hasData || anyM365Data;
+      var needsAttn = hasD && (st.critical > 0 || st.high > 0);
+      var badgeText = !hasD ? 'No data' : (needsAttn ? 'Needs attention' : (st.total > 0 ? 'Review' : 'Good'));
+      var badgeCls = !hasD ? '' : (needsAttn ? 'b-bad' : (st.total > 0 ? 'b-warn' : 'b-ok'));
+      var isSel = selPillarObj && selPillarObj.id === p.id;
+      var pCard = el('div', {
+        class: 'card pillar-card' + (isSel ? ' selected' : '') + (!hasD ? ' na' : ''),
+        tabindex: '0', role: 'button', 'aria-pressed': isSel ? 'true' : 'false', 'data-pillar': p.id
+      }, [
+        el('div', { class: 'pillar-top' }, [
+          el('div', { class: 'pillar-name' }, [svgIcon(p.icon || 'shield'), el('h3', { text: p.title })]),
+          el('span', { class: 'badge ' + badgeCls, text: badgeText })
+        ]),
+        el('div', { class: 'pillar-count-row' }, [
+          el('span', { class: 'pillar-num ' + (!hasD ? 'na' : (needsAttn ? 'bad' : st.total ? 'warn' : 'ok')), text: hasD ? String(st.total) : 'n/a' }),
+          el('span', { class: 'pillar-lbl', text: 'Security findings' })
+        ]),
+        el('p', { class: 'muted pillar-desc', text: p.description || '' }),
+        el('div', { class: 'pillar-foot' }, [
+          el('span', { class: 'muted', text: hasD ? (st.critical + ' critical · ' + st.high + ' high · ' + (st.medium + st.low) + ' med/low') : 'Not assessed yet' }),
+          el('span', { class: 'pillar-go', text: isSel ? 'Selected (click to clear)' : 'Filter pillar →' })
+        ])
+      ]);
+      var go = function () { setDashView({ section: 'm365', pillar: isSel ? '' : p.id, sub: '' }); };
+      pCard.onclick = go;
+      pCard.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } };
+      grid.appendChild(pCard);
+    });
+    root.appendChild(grid);
+
+    // Sub-category groups section (selected pillar OR all pillars sequentially, collapsible + Expand/Collapse all)
+    var gExp = groupExpandState();
+    var allDetailsEls = [];
     var findingsHost = el('div', { class: 'm365-findings-host' });
-    var grpList = el('div', { class: 'm365-groups' });
-    groups.forEach(function (g) {
-      var st = gStats[g.id] || { total: 0, critical: 0, high: 0, medium: 0, low: 0 };
-      var hasUrgent = st.critical > 0 || st.high > 0;
-      var defaultOpen = hasUrgent;
-      var isOpen = (g.id in gExp) ? !!gExp[g.id] : defaultOpen;
-      var badgeCls = hasUrgent ? 'b-bad' : (st.total > 0 ? 'b-warn' : 'b-ok');
-      var badgeTxt = st.total === 0 ? 'Good' : (st.total + ' finding' + (st.total === 1 ? '' : 's'));
+
+    function buildGroupDetails(pillarObj, g, pFindings) {
+      var st = gStats[g.id] || { total: 0, critical: 0, high: 0, medium: 0, low: 0, hasData: false };
+      var hasD = st.hasData || (pStats[pillarObj.id] && pStats[pillarObj.id].hasData) || anyM365Data;
+      var hasUrgent = hasD && (st.critical > 0 || st.high > 0);
+      var isOpen = (g.id in gExp) ? !!gExp[g.id] : hasUrgent;
+      var badgeCls = !hasD ? '' : (hasUrgent ? 'b-bad' : (st.total > 0 ? 'b-warn' : 'b-ok'));
+      var badgeTxt = !hasD ? 'n/a' : (st.total === 0 ? 'Good' : (st.total + ' finding' + (st.total === 1 ? '' : 's')));
 
       var detEl = el('details', { class: 'card m365-grp', 'data-gid': g.id });
       detEl.open = isOpen;
@@ -1099,7 +1414,6 @@
       var body = el('div', { class: 'm365-grp-body' });
       if (g.description) { body.appendChild(el('p', { class: 'muted', text: g.description })); }
 
-      // Group metric cards (driven by config + user customization)
       var metricIds = (g.metrics || []).slice();
       (g.catalogueMetrics || []).forEach(function (mid) {
         if (metricIds.indexOf(mid) < 0 && L.shown.indexOf(mid) >= 0) { metricIds.push(mid); }
@@ -1117,26 +1431,94 @@
       }
 
       var gFindings = pFindings.filter(function (f) { return f.groupId === g.id; });
-      var viewLink = el('button', { type: 'button', class: 'link-btn', text: 'View all ' + g.title + ' checks (' + gFindings.length + ') →' });
+      var viewLink = el('button', { type: 'button', class: 'link-btn', text: 'View all ' + g.title + ' checks (' + (hasD ? gFindings.length : 'n/a') + ') →' });
       viewLink.onclick = function () {
         showM365FindingsTable(findingsHost, gFindings, pillarObj.title + ' / ' + g.title + ' findings');
       };
       body.appendChild(el('div', { class: 'm365-grp-foot' }, [viewLink]));
       detEl.appendChild(body);
-      grpList.appendChild(detEl);
-      groupDetailsEls.push(detEl);
-    });
-    root.appendChild(grpList);
-    root.appendChild(findingsHost);
+      allDetailsEls.push({ el: detEl, key: g.id });
+      return detEl;
+    }
 
-    // Show pillar findings table right below so users can immediately click View details
-    showM365FindingsTable(findingsHost, pFindings, 'All ' + pillarObj.title + ' findings', true);
+    var ctrlRow = el('div', { class: 'sec-bar-row' }, [
+      el('h2', { class: 'sec-subh', style: 'margin:0', text: selPillarObj ? (selPillarObj.title + ' Security checks') : 'All security pillars & checks' }),
+      el('div', { class: 'toolbar' }, [
+        selPillarObj ? btn('All pillars', 'sm', function () { setDashView({ section: 'm365', pillar: '', sub: '' }); }) : null,
+        btn('Expand all', 'sm', function () {
+          allDetailsEls.forEach(function (item) { item.el.open = true; var s = item.el.querySelector('summary'); if (s) { s.setAttribute('aria-expanded', 'true'); } gExp[item.key] = true; });
+          C.saveUi({ dashGroups: gExp });
+        }),
+        btn('Collapse all', 'sm', function () {
+          allDetailsEls.forEach(function (item) { item.el.open = false; var s = item.el.querySelector('summary'); if (s) { s.setAttribute('aria-expanded', 'false'); } gExp[item.key] = false; });
+          C.saveUi({ dashGroups: gExp });
+        })
+      ])
+    ]);
+    root.appendChild(ctrlRow);
+
+    var grpContainer = el('div', { class: 'm365-groups' });
+    if (selPillarObj) {
+      var pFindings = allM365.filter(function (f) { return f.sub === selPillarObj.id; });
+      (selPillarObj.groups || []).forEach(function (g) {
+        grpContainer.appendChild(buildGroupDetails(selPillarObj, g, pFindings));
+      });
+      root.appendChild(grpContainer);
+      root.appendChild(findingsHost);
+      showM365FindingsTable(findingsHost, pFindings, 'All ' + selPillarObj.title + ' findings', true);
+    } else {
+      pillars.forEach(function (p) {
+        var st = pStats[p.id] || { total: 0, critical: 0, high: 0, medium: 0, low: 0, hasData: false };
+        var hasD = st.hasData || anyM365Data;
+        var hasUrgent = hasD && (st.critical > 0 || st.high > 0);
+        var pKey = 'pillar:' + p.id;
+        var isOpen = (pKey in gExp) ? !!gExp[pKey] : hasUrgent;
+        var badgeCls = !hasD ? '' : (hasUrgent ? 'b-bad' : (st.total > 0 ? 'b-warn' : 'b-ok'));
+        var badgeTxt = !hasD ? 'n/a' : (st.total === 0 ? 'Good' : (st.total + ' finding' + (st.total === 1 ? '' : 's')));
+
+        var pSec = el('details', { class: 'card m365-psec', 'data-pid': p.id });
+        pSec.open = isOpen;
+        var pSum = el('summary', { class: 'm365-psec-sum', 'aria-expanded': isOpen ? 'true' : 'false' }, [
+          svgIcon(p.icon || 'shield'),
+          el('span', { class: 'm365-grp-title', text: p.title + ' Security' }),
+          el('span', { class: 'muted', style: 'font-size:12.5px', text: hasD ? (st.critical + ' critical · ' + st.high + ' high') : 'Not assessed yet' }),
+          el('span', { class: 'badge ' + badgeCls, text: badgeTxt })
+        ]);
+        pSec.appendChild(pSum);
+        pSec.addEventListener('toggle', function () {
+          pSum.setAttribute('aria-expanded', pSec.open ? 'true' : 'false');
+          gExp[pKey] = pSec.open;
+          C.saveUi({ dashGroups: gExp });
+        });
+        var pBody = el('div', { class: 'm365-psec-body' });
+        var pfList = allM365.filter(function (f) { return f.sub === p.id; });
+        (p.groups || []).forEach(function (g) {
+          pBody.appendChild(buildGroupDetails(p, g, pfList));
+        });
+        pSec.appendChild(pBody);
+        grpContainer.appendChild(pSec);
+        allDetailsEls.push({ el: pSec, key: pKey });
+      });
+      root.appendChild(grpContainer);
+      root.appendChild(findingsHost);
+    }
+
+    // Any user-added M365 section cards
+    var extraM365 = getSectionCards('M365', r, L, catData);
+    if (extraM365.length) {
+      root.appendChild(el('h2', { class: 'sec-subh', text: 'Pinned Microsoft 365 cards' }));
+      var ec = el('div', { class: 'dcanvas' });
+      extraM365.forEach(function (c) { ec.appendChild(renderMetricCard(c, r, rows, tids, 'M365')); });
+      root.appendChild(ec);
+    }
+
     var det = el('div', { class: 'card detail' }); C.getView().ddetail = det; root.appendChild(det);
   }
 
-  function makeStatBtn(label, val, cls, onClick) {
-    var b = el('button', { type: 'button', class: 'ov-stat ' + (cls || '') }, [
-      el('span', { class: 'ov-stat-v', text: String(val) }),
+  function makeStatBtn(label, val, cls, onClick, reason) {
+    var isNa = val === null || val === undefined;
+    var b = el('button', { type: 'button', class: 'ov-stat ' + (isNa ? 'na' : (cls || '')), title: isNa ? (reason || 'Not assessed yet') : label }, [
+      el('span', { class: 'ov-stat-v', text: isNa ? 'n/a' : String(val) }),
       el('span', { class: 'ov-stat-l', text: label })
     ]);
     b.onclick = onClick;
@@ -1198,12 +1580,13 @@
       Object.keys(ss).forEach(function (k) { subEval[k] = (subEval[k] || 0) + Number((ss[k] && ss[k].evaluated) || 0); });
     });
 
-    var critTotal = baseAll.filter(function (x) { return esc(x.severity).toLowerCase() === 'critical'; }).length + mdcAll.filter(function (x) { return esc(x.severity).toLowerCase() === 'critical'; }).length;
-    var highTotal = baseAll.filter(function (x) { return esc(x.severity).toLowerCase() === 'high'; }).length + mdcAll.filter(function (x) { return esc(x.severity).toLowerCase() === 'high'; }).length;
+    var anyAzureData = anyBaseline || anyMdc;
+    var critTotal = anyAzureData ? (baseAll.filter(function (x) { return esc(x.severity).toLowerCase() === 'critical'; }).length + mdcAll.filter(function (x) { return esc(x.severity).toLowerCase() === 'critical'; }).length) : null;
+    var highTotal = anyAzureData ? (baseAll.filter(function (x) { return esc(x.severity).toLowerCase() === 'high'; }).length + mdcAll.filter(function (x) { return esc(x.severity).toLowerCase() === 'high'; }).length) : null;
 
     // Header card with Azure posture score + info popover + Critical/High + Defender for Cloud Alerts link
-    var postureCard = renderPostureCard({ id: 'postureAzure', title: 'Azure', domain: 'azure', size: 'medium' }, r, rows, true);
-    var mdcAlertLink = el('button', { type: 'button', class: 'ov-stat ' + (mdcAlertsCount ? 'bad' : (anyMdc ? 'ok' : '')) }, [
+    var postureCard = renderPostureCard({ id: 'postureAzure', title: 'Azure', domain: 'azure', size: 'medium' }, r, rows, true, tids);
+    var mdcAlertLink = el('button', { type: 'button', class: 'ov-stat ' + (!anyMdc ? 'na' : (mdcAlertsCount ? 'bad' : 'ok')), title: anyMdc ? 'Open Defender for Cloud alerts' : 'Defender for Cloud not enabled or not assessed yet' }, [
       el('span', { class: 'ov-stat-v', text: anyMdc ? String(mdcAlertsCount || 0) : 'n/a' }),
       el('span', { class: 'ov-stat-l', text: 'Defender for Cloud Alerts →' })
     ]);
@@ -1213,7 +1596,7 @@
       el('div', { class: 'ov-head-top' }, [
         el('div', {}, [
           el('div', { class: 'ov-title-row' }, [el('h1', { text: 'Azure Security' }), el('span', { class: 'badge', text: 'Baseline & Defender for Cloud' })]),
-          el('p', { class: 'muted ov-sub', text: 'Filter ALSO Azure baseline findings and Microsoft Defender for Cloud recommendations by category, severity, subscription, resource type or ID.' })
+          renderFreshnessBar(r, rows, 'azure')
         ]),
         el('div', { class: 'toolbar' }, [
           makeCompactCustPicker(r, D, drawDashboard),
@@ -1223,14 +1606,17 @@
       ]),
       el('div', { class: 'sec-head-grid' }, [
         el('div', { class: 'ov-stats' }, [
-          makeStatBtn('Critical findings', critTotal, critTotal ? 'bad' : 'ok', function () { var f = azFilterState(); f.severities = ['Critical']; saveAzFilter(f); drawAzureBody(); }),
-          makeStatBtn('High findings', highTotal, highTotal ? 'warn' : 'ok', function () { var f = azFilterState(); f.severities = ['High']; saveAzFilter(f); drawAzureBody(); }),
+          makeStatBtn('Critical findings', critTotal, critTotal ? 'bad' : 'ok', function () { var f = azFilterState(); f.severities = ['Critical']; saveAzFilter(f); drawAzureBody(); }, 'No Azure assessment data yet'),
+          makeStatBtn('High findings', highTotal, highTotal ? 'warn' : 'ok', function () { var f = azFilterState(); f.severities = ['High']; saveAzFilter(f); drawAzureBody(); }, 'No Azure assessment data yet'),
           mdcAlertLink
         ]),
         postureCard
       ])
     ]);
     root.appendChild(header);
+
+    var azErrBanner = renderSourceErrors(rows, 'azure');
+    if (azErrBanner) { root.appendChild(azErrBanner); }
 
     // Optional user-added custom Azure cards
     var extraAz = getSectionCards('Azure', r, L, catData);
@@ -1245,18 +1631,41 @@
     var bodyHost = el('div', { class: 'az-body-host' });
     var pageState = { page: 0, pageSize: 50, sort: 'severity', dir: 1 };
 
+    function syncAzUrlAndState(F, pushHistory) {
+      saveAzFilter(F);
+      var singleCat = (F.categories && F.categories.length === 1) ? F.categories[0] : '';
+      dv.sub = singleCat;
+      dv.azTab = tab;
+      C.S.ui.dashView = dv;
+      var D0 = C.S.ui.dashFilter || { cat: 'Azure', sub: '', customers: [] };
+      D0.cat = 'Azure'; D0.sub = singleCat;
+      C.S.ui.dashFilter = D0;
+      C.saveUi({ dashView: dv, dashFilter: D0 });
+      var targetHash = buildDashHash(dv);
+      if (location.hash !== targetHash) {
+        if (pushHistory) {
+          location.hash = targetHash;
+          return true;
+        }
+        try { history.replaceState(null, '', targetHash); } catch (e) { }
+      }
+      if (C.setAlertTitle) { C.S.pageTitle = pageTitle() + ' - ALSecuro'; C.setAlertTitle(); }
+      syncNavActive();
+      return false;
+    }
+
     function renderSegTabs() {
       segWrap.textContent = '';
       var t1 = el('button', { type: 'button', role: 'tab', 'aria-selected': tab === 'baseline' ? 'true' : 'false', class: 'ptab' + (tab === 'baseline' ? ' on' : '') }, [
         document.createTextNode('ALSO Azure baseline findings '),
         el('span', { class: 'tcnt', text: anyBaseline ? String(baseAll.length) : 'n/a' })
       ]);
-      t1.onclick = function () { tab = 'baseline'; pageState.page = 0; dv.azTab = tab; C.S.ui.dashView = dv; C.saveUi({ dashView: dv }); renderSegTabs(); drawAzureBody(); };
+      t1.onclick = function () { tab = 'baseline'; pageState.page = 0; var F = azFilterState(); if (!syncAzUrlAndState(F, true)) { renderSegTabs(); drawAzureBody(); } };
       var t2 = el('button', { type: 'button', role: 'tab', 'aria-selected': tab === 'mdcrecs' ? 'true' : 'false', class: 'ptab' + (tab === 'mdcrecs' ? ' on' : '') }, [
         document.createTextNode('Microsoft Defender for Cloud recommendations '),
         el('span', { class: 'tcnt', text: anyMdc ? String(mdcAll.length) : 'n/a' })
       ]);
-      t2.onclick = function () { tab = 'mdcrecs'; pageState.page = 0; dv.azTab = tab; C.S.ui.dashView = dv; C.saveUi({ dashView: dv }); renderSegTabs(); drawAzureBody(); };
+      t2.onclick = function () { tab = 'mdcrecs'; pageState.page = 0; var F = azFilterState(); if (!syncAzUrlAndState(F, true)) { renderSegTabs(); drawAzureBody(); } };
       segWrap.appendChild(t1); segWrap.appendChild(t2);
     }
 
@@ -1318,54 +1727,93 @@
       var hasSource = tab === 'mdcrecs' ? anyMdc : anyBaseline;
       var F = azFilterState();
 
-      // Compact navigation: severity chips + category-by-severity summary matrix
+      // Synchronized slices so category bar, severity chips, matrix and filtered table always agree
+      var baseForCats = applyAzFilters(srcRows, Object.assign({}, F, { categories: [] }));
+      var baseForSev = applyAzFilters(srcRows, Object.assign({}, F, { severities: [] }));
+      var baseForMat = applyAzFilters(srcRows, Object.assign({}, F, { categories: [], severities: [] }));
+
+      // 1. Category bar above findings (All + 6 Azure categories; zero-count shown muted for layout stability)
+      var catCounts = {};
+      AZ_CATS.forEach(function (c) { catCounts[c] = 0; });
+      baseForCats.forEach(function (x) { if (x.category in catCounts) { catCounts[x.category]++; } });
+      var catBar = el('div', { class: 'chipbar az-catbar', role: 'toolbar', 'aria-label': 'Filter by Azure category' });
+      var mkCatChip = function (label, key, n) {
+        var on = key ? (F.categories.indexOf(key) >= 0) : (!F.categories.length);
+        var zeroMuted = hasSource && n === 0 && !!key;
+        var b = el('button', {
+          type: 'button',
+          class: 'fchip' + (on ? ' on' : '') + (zeroMuted ? ' zero-chip' : '') + (!hasSource ? ' zero-chip' : ''),
+          'aria-pressed': on ? 'true' : 'false',
+          'data-azcat': key || 'All',
+          title: !hasSource ? 'No data available for this tab yet' : (label + ': ' + n + ' finding(s)')
+        }, [el('span', { text: label }), el('b', { text: hasSource ? String(n) : 'n/a' })]);
+        b.onclick = function () {
+          F.categories = key ? ((F.categories.length === 1 && F.categories[0] === key) ? [] : [key]) : [];
+          pageState.page = 0;
+          if (!syncAzUrlAndState(F, true)) { drawAzureBody(); }
+        };
+        catBar.appendChild(b);
+      };
+      mkCatChip('All', '', baseForCats.length);
+      AZ_CATS.forEach(function (catName) { mkCatChip(catName, catName, catCounts[catName] || 0); });
+      bodyHost.appendChild(catBar);
+
+      // 2. Severity chips (filtered by current category & facet filters)
       var sevCounts = { Critical: 0, High: 0, Medium: 0, Low: 0 };
-      srcRows.forEach(function (x) {
+      baseForSev.forEach(function (x) {
         var k = esc(x.severity);
         if (k in sevCounts) { sevCounts[k]++; }
       });
       var sevBar = el('div', { class: 'chipbar', role: 'toolbar', 'aria-label': 'Filter by severity' });
       var mkSevChip = function (label, key, n, cls) {
         var on = key ? (F.severities.length === 1 && F.severities[0] === key) : (!F.severities.length);
-        var b = el('button', { type: 'button', class: 'fchip' + (on ? ' on' : '') + (cls ? ' ' + cls : ''), 'aria-pressed': on ? 'true' : 'false' }, [el('span', { text: label }), el('b', { text: String(n) })]);
+        var b = el('button', { type: 'button', class: 'fchip' + (on ? ' on' : '') + (cls ? ' ' + cls : '') + (!hasSource ? ' zero-chip' : ''), 'aria-pressed': on ? 'true' : 'false' }, [el('span', { text: label }), el('b', { text: hasSource ? String(n) : 'n/a' })]);
         b.onclick = function () { F.severities = key ? (on ? [] : [key]) : []; pageState.page = 0; saveAzFilter(F); drawAzureBody(); };
         sevBar.appendChild(b);
       };
-      mkSevChip('All findings', '', srcRows.length, '');
+      mkSevChip('All findings', '', baseForSev.length, '');
       mkSevChip('Critical', 'Critical', sevCounts.Critical, 'fc-crit');
       mkSevChip('High', 'High', sevCounts.High, 'fc-attn');
       mkSevChip('Medium', 'Medium', sevCounts.Medium, '');
       mkSevChip('Low', 'Low', sevCounts.Low, 'fc-ok');
       bodyHost.appendChild(sevBar);
 
-      // Category-by-severity summary table
+      // 3. Category-by-severity summary table (rows & cells clickable, synced with category bar & filters)
       var matCard = el('div', { class: 'card az-mat-card' });
       matCard.appendChild(el('div', { class: 'card-head-row' }, [
         el('h3', { text: 'Findings by category & severity' }),
-        el('span', { class: 'muted', text: 'Click any cell to filter the findings table below' })
+        el('span', { class: 'muted', text: 'Click a row to filter by category, or a cell for category + severity' })
       ]));
       var mt = el('table', { class: 'az-matrix' });
       mt.appendChild(el('thead', {}, [el('tr', {}, ['Category', 'Critical', 'High', 'Medium', 'Low', 'Total'].map(function (h, i) { return el('th', { class: i > 0 ? 'num' : '', text: h }); }))]));
       var mtb = el('tbody');
+      var hasCatFilter = F.categories.length > 0;
       AZ_CATS.forEach(function (catName) {
-        var inCat = srcRows.filter(function (x) { return x.category === catName; });
+        var inCat = baseForMat.filter(function (x) { return x.category === catName; });
         var cC = inCat.filter(function (x) { return x.severity === 'Critical'; }).length;
         var cH = inCat.filter(function (x) { return x.severity === 'High'; }).length;
         var cM = inCat.filter(function (x) { return x.severity === 'Medium'; }).length;
         var cL = inCat.filter(function (x) { return x.severity === 'Low'; }).length;
-        var isNa = tab === 'baseline' && anyBaseline && (subEval[catName] || 0) === 0 && inCat.length === 0;
-        var tr = el('tr', { class: F.categories.indexOf(catName) >= 0 ? 'sel' : '' });
+        var isNa = !hasSource || (tab === 'baseline' && anyBaseline && (subEval[catName] || 0) === 0 && inCat.length === 0);
+        var isSelRow = F.categories.indexOf(catName) >= 0;
+        var tr = el('tr', { class: (isSelRow ? 'sel' : (hasCatFilter ? 'dimmed' : '')) + (inCat.length === 0 ? ' zero-row' : ''), 'data-mcat': catName });
         var catTd = el('td', { class: 'clickcell' }, [el('strong', { text: catName }), isNa ? el('span', { class: 'badge', style: 'margin-left:8px', text: 'N/A' }) : null]);
-        catTd.onclick = function () { F.categories = (F.categories.length === 1 && F.categories[0] === catName) ? [] : [catName]; F.severities = []; pageState.page = 0; saveAzFilter(F); syncNavActive(); drawAzureBody(); };
+        catTd.onclick = function () {
+          F.categories = (F.categories.length === 1 && F.categories[0] === catName) ? [] : [catName];
+          F.severities = [];
+          pageState.page = 0;
+          if (!syncAzUrlAndState(F, true)) { drawAzureBody(); }
+        };
         tr.appendChild(catTd);
         [[cC, 'Critical', 'hotc'], [cH, 'High', 'hoth'], [cM, 'Medium', ''], [cL, 'Low', ''], [inCat.length, '', '']].forEach(function (cell) {
-          var td = el('td', { class: 'num clickcell' });
-          if (isNa && !cell[1]) { td.appendChild(el('span', { class: 'muted', text: 'N/A' })); }
+          var td = el('td', { class: 'num clickcell' + (cell[1] && F.severities.indexOf(cell[1]) >= 0 && (!hasCatFilter || isSelRow) ? ' sel-cell' : '') });
+          if (!hasSource || (isNa && !cell[1])) { td.appendChild(el('span', { class: 'muted', text: !hasSource ? 'n/a' : 'N/A' })); }
           else { td.appendChild(el('span', { class: cell[0] > 0 && cell[2] ? cell[2] : (cell[0] === 0 ? 'zero' : ''), text: String(cell[0]) })); }
           td.onclick = function () {
             F.categories = [catName];
             F.severities = cell[1] ? [cell[1]] : [];
-            pageState.page = 0; saveAzFilter(F); drawAzureBody();
+            pageState.page = 0;
+            if (!syncAzUrlAndState(F, true)) { drawAzureBody(); }
           };
           tr.appendChild(td);
         });
@@ -1378,12 +1826,13 @@
       // Multi-facet AND filter bar
       var facetVals = function (key) {
         var m = {};
+        if (key === 'category') { AZ_CATS.forEach(function (c) { m[c] = 0; }); }
         srcRows.forEach(function (x) { var v = esc(x[key]); if (v) { m[v] = (m[v] || 0) + 1; } });
         return m;
       };
       var fBar = el('div', { class: 'card afbar' });
       var line1 = el('div', { class: 'facets' });
-      line1.appendChild(C.facetPicker('Category', facetVals('category'), F.categories, function (v) { F.categories = v; pageState.page = 0; saveAzFilter(F); drawAzureBody(); }));
+      line1.appendChild(C.facetPicker('Category', facetVals('category'), F.categories, function (v) { F.categories = v; pageState.page = 0; if (!syncAzUrlAndState(F, true)) { drawAzureBody(); } }));
       line1.appendChild(C.facetPicker('Severity', facetVals('severity'), F.severities, function (v) { F.severities = v; pageState.page = 0; saveAzFilter(F); drawAzureBody(); }));
       line1.appendChild(C.facetPicker('Subscription', facetVals('subscription'), F.subscriptions, function (v) { F.subscriptions = v; pageState.page = 0; saveAzFilter(F); drawAzureBody(); }));
       line1.appendChild(C.facetPicker('Resource type', facetVals('resourceType'), F.resourceTypes, function (v) { F.resourceTypes = v; pageState.page = 0; saveAzFilter(F); drawAzureBody(); }));
@@ -1399,15 +1848,16 @@
       [['Category', 'categories'], ['Severity', 'severities'], ['Subscription', 'subscriptions'], ['Resource type', 'resourceTypes']].forEach(function (pair) {
         (F[pair[1]] || []).forEach(function (val) {
           anyF = true;
-          chips.appendChild(el('span', { class: 'chip' }, [document.createTextNode(pair[0] + ': ' + val + ' '), el('b', { text: '×', onclick: function () { F[pair[1]] = F[pair[1]].filter(function (x) { return x !== val; }); pageState.page = 0; saveAzFilter(F); drawAzureBody(); } })]));
+          chips.appendChild(el('span', { class: 'chip' }, [document.createTextNode(pair[0] + ': ' + val + ' '), el('b', { text: '×', onclick: function () { F[pair[1]] = F[pair[1]].filter(function (x) { return x !== val; }); pageState.page = 0; if (pair[1] === 'categories') { if (!syncAzUrlAndState(F, true)) { drawAzureBody(); } } else { saveAzFilter(F); drawAzureBody(); } } })]));
         });
       });
       if (F.recId) { anyF = true; chips.appendChild(el('span', { class: 'chip' }, [document.createTextNode('ID: ' + F.recId + ' '), el('b', { text: '×', onclick: function () { F.recId = ''; pageState.page = 0; saveAzFilter(F); drawAzureBody(); } })])); }
       if (F.q) { anyF = true; chips.appendChild(el('span', { class: 'chip' }, [document.createTextNode('Search: ' + F.q + ' '), el('b', { text: '×', onclick: function () { F.q = ''; pageState.page = 0; saveAzFilter(F); drawAzureBody(); } })])); }
       if (anyF) {
         chips.appendChild(btn('Clear filters', 'sm', function () {
-          saveAzFilter({ categories: [], severities: [], subscriptions: [], resourceTypes: [], recId: '', q: '' });
-          pageState.page = 0; drawAzureBody();
+          var emptyF = { categories: [], severities: [], subscriptions: [], resourceTypes: [], recId: '', q: '' };
+          pageState.page = 0;
+          if (!syncAzUrlAndState(emptyF, true)) { drawAzureBody(); }
         }));
         fBar.appendChild(chips);
       }
@@ -1854,11 +2304,21 @@
     openFindingPanel: openFindingPanel,
     closeFindingPanel: closeFindingPanel,
     enhanceReportsPage: enhanceReportsPage,
+    resolveDeepLink: resolveDeepLink,
+    pageTitle: pageTitle,
     handleHashParams: function (p, q) {
-      if (p !== 'dashboard' || !q) { return; }
-      var a = {}; q.split('&').forEach(function (kv) { var i = kv.indexOf('='); if (i > 0) { a[decodeURIComponent(kv.slice(0, i))] = decodeURIComponent(kv.slice(i + 1)); } });
+      if (p !== 'dashboard') { return; }
+      if (!q) {
+        // Bare #dashboard keeps the saved view state
+        return;
+      }
+      var a = {};
+      q.split('&').forEach(function (kv) { var i = kv.indexOf('='); if (i > 0) { a[decodeURIComponent(kv.slice(0, i))] = decodeURIComponent(kv.slice(i + 1)); } });
       if (a.view) {
-        setDashView({ section: a.view, pillar: a.pillar || '', sub: a.sub || '', azTab: a.tab || 'baseline' }, false);
+        var pil = a.pillar ? (normalizePillarId(a.pillar) || a.pillar) : '';
+        var azSub = a.sub ? (normalizeAzureCat(a.sub) || a.sub) : (a.category ? (normalizeAzureCat(a.category) || a.category) : '');
+        var azTab = a.tab === 'mdcrecs' ? 'mdcrecs' : 'baseline';
+        setDashView({ section: a.view, pillar: pil, sub: azSub, azTab: azTab }, false);
       }
     }
   };

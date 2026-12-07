@@ -19,11 +19,18 @@ function Update-AsoSecurityAssessment {
         foreach ($t in @($tbl.Rows)) { $rows.Add([pscustomobject]@{ Source = 'Azure baseline'; Area = [string]$t.Area; Check = "$($t.ControlId) $($t.ControlName)"; Status = [string]$t.Status; Risk = [string]$t.Severity; Current = [string]$t.CurrentValue; Expected = [string]$t.ExpectedValue; Coverage = [string]$t.ResourceName; Guidance = [string]$t.RemediationHint }) }
         $ok += [int](& $kv $az 'compliantCount'); $bad += [int](& $kv $az 'nonCompliant')
     }
-    $den = $ok + $bad; $pct = if ($den) { [math]::Round(100.0 * $ok / $den, 0) } else { $null }
+    $den = $ok + $bad; $compliancePct = if ($den) { [math]::Round(100.0 * $ok / $den, 0) } else { $null }
+    # Single source of truth: ALSecuro Score M365 from all stored M365 assessments via src/Core/Posture.ps1
+    $allStored = @(Get-AsoAllResultIds | Where-Object { $_ -ne 'SecurityAssessment' } | ForEach-Object { Get-AsoResult $Tenant.TenantId $_ } | Where-Object { $_ })
+    $m365Info = Get-AsoM365ScoreFromResults -Results $allStored
+    $azInfo = Get-AsoAzureScoreFromResult -AzureResult $az -Customer $Tenant
+    $pct = if ($m365Info.HasData) { $m365Info.Score } elseif ($null -ne $azInfo.HealthScore) { $azInfo.HealthScore } else { $compliancePct }
     $res = New-AsoResult -Id 'SecurityAssessment' -Title 'Security assessment' -Tenant $Tenant
     $dates = @($ts, $az | Where-Object { $_ } | ForEach-Object { [datetime]$_.GeneratedUtc })
     $res.GeneratedUtc = ($dates | Sort-Object -Descending | Select-Object -First 1).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-    $res.Kpis.Add((New-AsoKpi 'overallPct' 'Security score' $pct $(if ($null -eq $pct) { 'info' } elseif ($pct -ge 80) { 'ok' } elseif ($pct -ge 50) { 'warn' } else { 'bad' }) '%'))
+    $res.Kpis.Add((New-AsoKpi 'overallPct' 'ALSecuro Score M365' $pct $(if ($null -eq $pct) { 'info' } elseif ($pct -ge 70) { 'ok' } elseif ($pct -ge 50) { 'warn' } else { 'bad' }) '%'))
+    $res.Kpis.Add((New-AsoKpi 'm365Score' 'ALSecuro Score M365' $m365Info.Score $(if ($null -eq $m365Info.Score) { 'info' } elseif ($m365Info.Score -ge 70) { 'ok' } elseif ($m365Info.Score -ge 50) { 'warn' } else { 'bad' }) '%'))
+    $res.Kpis.Add((New-AsoKpi 'settingsCompliancePct' 'Baseline compliance' $compliancePct $(if ($null -eq $compliancePct) { 'info' } elseif ($compliancePct -ge 80) { 'ok' } elseif ($compliancePct -ge 50) { 'warn' } else { 'bad' }) '%'))
     $res.Kpis.Add((New-AsoKpi 'settingsDrift' 'Tenant settings with drift' $(if ($ts) { & $kv $ts 'drift' } else { $null }) $(if ($ts -and (& $kv $ts 'drift')) { 'warn' } else { 'info' })))
     $res.Kpis.Add((New-AsoKpi 'azureFindings' 'Azure baseline findings' $(if ($az) { & $kv $az 'nonCompliant' } else { $null }) $(if ($az -and (& $kv $az 'nonCompliant')) { 'warn' } else { 'info' })))
     $res.Kpis.Add((New-AsoKpi 'sources' 'Sources' $(@(if ($ts) { 'tenant settings' }; if ($az) { 'Azure baseline' }) -join ' + ') 'info'))
