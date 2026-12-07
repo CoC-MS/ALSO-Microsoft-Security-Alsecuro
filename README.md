@@ -13,6 +13,14 @@ It runs **only on your computer**: a small PowerShell 7 server listens on `127.0
 
 Everything you set up is remembered when you close and re-open the window (selected customers, last page, form fields, theme) and read-only sign-ins are remembered encrypted (see below).
 
+### Documentation branding
+
+Word documentation is generated without Office using the bundled ALSO template. Its contents field refreshes when opened in Word; the cover date is fixed at export. Tables repeat their header rows, and long XML/plist file contents use a 30/70 layout and Consolas.
+
+Under **Settings > Documentation branding**, choose a company name, accent colour, footer/contact text and a PNG logo (up to 2 MB). These settings also apply to the print/PDF page. **Reset to ALSO default** removes the custom settings; the print view uses the same transparent logo embedded in the ALSO Word template. Settings are stored locally and affect new exports only.
+
+The advanced template option accepts a `.dotx` based on the bundled ALSO template, retaining its cover fields, contents, logo, footer and named styles. Unsupported or unsafe templates are rejected; if a saved template becomes unusable, exports use the ALSO default and Settings shows a warning. The template uses Archivo and Inter; Arial is specified as the fallback when those fonts are unavailable. Installing Archivo and Inter gives the intended appearance.
+
 ## What you get
 
 | | |

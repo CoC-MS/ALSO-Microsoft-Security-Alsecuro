@@ -29,7 +29,7 @@ function ConvertTo-AsoDocFlatRows($Obj, [string]$Prefix = '', [int]$Depth = 0, $
         $label = $(if ($Prefix) { "$Prefix > " } else { '' }) + (Get-AsoDocHuman $n)
         if ($v -is [pscustomobject] -or $v -is [System.Collections.IDictionary]) { foreach ($r in (ConvertTo-AsoDocFlatRows $v $label ($Depth + 1) $Skip)) { $rows.Add($r) } }
         elseif ($v -is [array] -and @($v).Count -and ($v[0] -is [pscustomobject] -or $v[0] -is [System.Collections.IDictionary])) { $i = 0; foreach ($e in $v) { $i++; foreach ($r in (ConvertTo-AsoDocFlatRows $e "$label #$i" ($Depth + 1) $Skip)) { $rows.Add($r) } } }
-        else { $val = Get-AsoDocValue $v; if ($val -ne '') { $rows.Add(@($label, $(if ($val.Length -gt 600) { $val.Substring(0, 600) + '...' } else { $val }))) } }
+        else { $val = Get-AsoDocValue $v; if ($val -ne '') { $isXmlFile = (Get-AsoDocHuman $n) -ieq 'File contents' -and $val -match '^\s*(<\?xml|<plist)'; $rows.Add(@($label, $(if ($val.Length -gt 600 -and -not $isXmlFile) { $val.Substring(0, 600) + '...' } else { $val }))) } }
     }
     $rows.ToArray()
 }
@@ -315,12 +315,94 @@ function Get-AsoConfigDocData {
 }
 
 # ---------- renderers ----------
+function Get-AsoDocBranding {
+    $saved = Get-AsoLocalSetting 'documentationBranding'
+    $name = if ($saved.name) { [string]$saved.name } else { 'ALSO' }
+    $accent = if ([string]$saved.accent -match '^[0-9A-Fa-f]{6}$') { ([string]$saved.accent).ToUpperInvariant() } else { 'FF7731' }
+    $footer = if ($saved.footer) { [string]$saved.footer } else { 'ALSO  |  MICROSOFT SECURITY' }
+    [pscustomobject]@{ name = $name; accent = $accent; footer = $footer; logo = [string]$saved.logo; template = [string]$saved.template }
+}
+
+function Test-AsoDocTemplate([byte[]]$Bytes) {
+    if ($Bytes.Length -gt 5MB) { throw 'The template must be no larger than 5 MB.' }
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $memory = [IO.MemoryStream]::new($Bytes, $false)
+    try {
+        $zip = [IO.Compression.ZipArchive]::new($memory, [IO.Compression.ZipArchiveMode]::Read)
+        try {
+            $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            $total = 0L
+            foreach ($entry in $zip.Entries) {
+                if (-not $names.Add($entry.FullName) -or $entry.FullName -match '(^/|\\|(^|/)\.\.(/|$))' -or $entry.FullName -match '(?i)(vbaProject|activeX|embeddings|\.bin$)') { throw 'The template contains an unsupported or unsafe package part.' }
+                $total += $entry.Length
+                if ($total -gt 30MB -or $names.Count -gt 300) { throw 'The template expands beyond the supported size.' }
+                if ($entry.FullName -like '*.xml' -or $entry.FullName -like '*.rels') {
+                    $reader = [IO.StreamReader]::new($entry.Open()); try { [xml]$rels = $reader.ReadToEnd() } finally { $reader.Dispose() }
+                    if (-not $rels -or -not $rels.DocumentElement) { throw "The template contains an empty XML part: $($entry.FullName)" }
+                    if ($entry.FullName -like '*.rels') { foreach ($rel in $rels.SelectNodes('//*[local-name()="Relationship"]')) { if ([string]$rel.TargetMode -ieq 'External' -or [string]$rel.Target -match '(^[a-z][a-z0-9+.-]*:|^/|\\)') { throw 'The template contains external or unsupported relationships.' } } }
+                }
+            }
+            foreach ($part in '[Content_Types].xml', 'word/document.xml', 'word/_rels/document.xml.rels', 'word/styles.xml', 'word/settings.xml', 'word/fontTable.xml', 'word/theme/theme1.xml', 'word/media/image1.png', 'word/header1.xml', 'word/_rels/header1.xml.rels', 'word/footer1.xml') { if (-not $zip.GetEntry($part)) { throw "The template is missing $part." } }
+            $read = { param($part) $reader = [IO.StreamReader]::new($zip.GetEntry($part).Open()); try { $reader.ReadToEnd() } finally { $reader.Dispose() } }
+            $types = & $read '[Content_Types].xml'; $document = & $read 'word/document.xml'; $styles = & $read 'word/styles.xml'; $footerPart = & $read 'word/footer1.xml'
+            [xml]$parsedDoc = $document; [xml]$parsedStyles = $styles; [xml]$headerDoc = & $read 'word/header1.xml'; [xml]$docRels = & $read 'word/_rels/document.xml.rels'; [xml]$headerRels = & $read 'word/_rels/header1.xml.rels'
+            if ($types -notmatch 'wordprocessingml\.template\.main\+xml' -or $document -notmatch 'DOCPROPERTY\s+Title' -or $document -notmatch 'TOC\s+\\' -or $document -notmatch '<w:sectPr' -or $document -notmatch 'Policies, profiles and configuration' -or $footerPart -notmatch 'ALSO  \|  MICROSOFT SECURITY' -or $styles -notmatch 'w:styleId="ALSOTable"' -or $styles -notmatch 'w:styleId="Heading1"' -or $styles -notmatch 'w:styleId="Heading2"' -or $styles -notmatch 'w:styleId="Heading3"') { throw 'Use a template based on the ALSO documentation template, with its cover, contents and styles intact.' }
+            $docNs = [Xml.XmlNamespaceManager]::new($parsedDoc.NameTable); $docNs.AddNamespace('w', 'http://schemas.openxmlformats.org/wordprocessingml/2006/main')
+            if (-not $parsedDoc.SelectSingleNode('/w:document/w:body/w:sectPr', $docNs)) { throw 'The template is missing its final document section.' }
+            if (@($parsedDoc.SelectNodes('//*[local-name()="instrText"]') | Where-Object { $_.InnerText -match '^\s*DATE\b' }).Count) { throw 'The template has an unsupported updating date field.' }
+            foreach ($pair in @(@($parsedDoc, $docRels), @($headerDoc, $headerRels))) {
+                $image = $pair[0].SelectSingleNode('//*[local-name()="blip"]'); if (-not $image) { throw 'The template is missing its cover or header logo.' }
+                $id = $image.GetAttribute('embed', 'http://schemas.openxmlformats.org/officeDocument/2006/relationships')
+                $rel = @($pair[1].SelectNodes('//*[local-name()="Relationship"]') | Where-Object { $_.Id -eq $id }) | Select-Object -First 1
+                if (-not $rel -or [string]$rel.Target -ne 'media/image1.png') { throw 'The template must retain the ALSO logo relationships.' }
+            }
+        } finally { $zip.Dispose() }
+    } finally { $memory.Dispose() }
+}
+
+function Set-AsoDocBranding($Body) {
+    if ($Body.reset) { Set-AsoLocalSetting 'documentationBranding' $null; return }
+    $current = Get-AsoDocBranding
+    $name = ([string]$Body.name).Trim(); $footer = ([string]$Body.footer).Trim(); $accent = ([string]$Body.accent).TrimStart('#')
+    if (-not $name -or $name.Length -gt 120 -or -not $footer -or $footer.Length -gt 200 -or $accent -notmatch '^[0-9A-Fa-f]{6}$') { throw 'Enter a company name, footer text and a six-digit accent colour.' }
+    $logo = $current.logo; $template = $current.template
+    if ($Body.ContainsKey('logo')) {
+        $logo = [string]$Body.logo
+        if ($logo) {
+            $bytes = [Convert]::FromBase64String($logo)
+            if ($bytes.Length -lt 24 -or $bytes.Length -gt 2MB -or [Convert]::ToBase64String($bytes[0..7]) -ne 'iVBORw0KGgo=' -or [Text.Encoding]::ASCII.GetString($bytes,12,4) -ne 'IHDR') { throw 'Choose a PNG logo no larger than 2 MB.' }
+            $width = [BitConverter]::ToUInt32(@($bytes[19],$bytes[18],$bytes[17],$bytes[16]),0); $height = [BitConverter]::ToUInt32(@($bytes[23],$bytes[22],$bytes[21],$bytes[20]),0)
+            if (-not $width -or -not $height -or $width -gt 8192 -or $height -gt 8192) { throw 'The PNG logo dimensions must be between 1 and 8192 pixels.' }
+            if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+                Add-Type -AssemblyName System.Drawing
+                $imageStream = [IO.MemoryStream]::new($bytes, $false)
+                try { $image = [Drawing.Image]::FromStream($imageStream, $true, $true); try { if ($image.RawFormat.Guid -ne [Drawing.Imaging.ImageFormat]::Png.Guid) { throw 'The logo must be a PNG image.' } } finally { $image.Dispose() } } catch { throw 'The logo is not a readable PNG image.' } finally { $imageStream.Dispose() }
+            }
+        }
+    }
+    if ($Body.ContainsKey('template')) { $template = [string]$Body.template; if ($template) { Test-AsoDocTemplate ([Convert]::FromBase64String($template)) } }
+    Set-AsoLocalSetting 'documentationBranding' @{ name = $name; footer = $footer; accent = $accent.ToUpperInvariant(); logo = $logo; template = $template }
+}
+
 function Get-AsoDocLogoPath { Join-Path (Get-AsoRoot) 'assets/alsecuro-logo.png' }
-function Get-AsoDocLogoUri { $f = Get-AsoDocLogoPath; if (Test-Path $f) { 'data:image/png;base64,' + [Convert]::ToBase64String([IO.File]::ReadAllBytes($f)) } else { '' } }
+function Get-AsoDocLogoUri {
+    $branding = Get-AsoDocBranding
+    if ($branding.logo) { return 'data:image/png;base64,' + $branding.logo }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $template = Join-Path (Get-AsoRoot) 'assets/also-documentation.dotx'
+    $zip = [IO.Compression.ZipFile]::OpenRead($template)
+    try {
+        $entry = $zip.GetEntry('word/media/image1.png')
+        if (-not $entry) { throw 'The ALSO documentation template has no cover logo.' }
+        $source = $entry.Open(); $buffer = [IO.MemoryStream]::new()
+        try { $source.CopyTo($buffer); 'data:image/png;base64,' + [Convert]::ToBase64String($buffer.ToArray()) } finally { $source.Dispose(); $buffer.Dispose() }
+    } finally { $zip.Dispose() }
+}
 function ConvertTo-AsoDocHtml($Model) {
-    $sb = New-Object Text.StringBuilder; $e = { param($s) [Net.WebUtility]::HtmlEncode([string]$s) }
+    $sb = New-Object Text.StringBuilder; $e = { param($s) [Net.WebUtility]::HtmlEncode([string]$s) }; $branding = Get-AsoDocBranding
     [void]$sb.Append("<!doctype html><html><head><meta charset=utf-8><title>$(& $e $Model.Title)</title><style>body{font:12px/1.4 'Segoe UI Variable Text','Segoe UI',Arial,sans-serif;margin:0;color:#242424}.dochead{background:#1f1f1f;color:#fff;padding:10px 24px;font-size:20px;font-weight:700}.docbody{margin:24px}h1{font-size:18px;border-bottom:2px solid #0f6cbd;padding-bottom:3px;margin-top:28px;page-break-before:always}h2{font-size:15px;color:#0f6cbd;margin:18px 0 4px}h3{font-size:13px;margin:16px 0 4px;page-break-after:avoid}.t{font-size:26px;font-weight:700;color:#0f6cbd}table{border-collapse:collapse;width:100%;margin:6px 0 10px}th,td{border:1px solid #c9d2dc;padding:3px 6px;text-align:left;vertical-align:top;word-break:break-word}th{background:#f3f2f1}table.kv td:first-child{width:28%;font-weight:600;background:#faf9f8}.note{color:#5b6678}.toc a{color:#0f6cbd;text-decoration:none}@media print{tr{page-break-inside:avoid}.noprint{display:none}}</style></head><body><div class='dochead noprint'>ALSecuro <span style='font-weight:400;font-size:12px;color:#c8c6c4'>by ALSO Group</span></div><div class=docbody><div class=noprint style='background:#fff4ce;padding:8px;margin-bottom:12px;border-left:4px solid #8a5a00'>Choose <b>Save as PDF</b> in the print dialog. <button onclick='window.print()'>Print / Save as PDF</button></div>")
-    $logo = Get-AsoDocLogoUri; if ($logo) { [void]$sb.Append("<p><img src='$logo' alt='ALSecuro by ALSO Group' style='height:46px'></p>") }
+    $logo = Get-AsoDocLogoUri; if ($logo) { [void]$sb.Append("<p><img src='$logo' alt='$(& $e $branding.name)' style='max-height:70px;max-width:260px'></p>") }
+    [void]$sb.Append("<p>$(& $e $branding.name)</p>")
     [void]$sb.Append("<div class=t>$(& $e $Model.Title)</div>")
     if ($Model.Meta) { [void]$sb.Append('<table class=kv><tbody>'); foreach ($r in $Model.Meta) { [void]$sb.Append("<tr><td>$(& $e $r[0])</td><td>$(& $e $r[1])</td></tr>") }; [void]$sb.Append('</tbody></table>') }
     $h1 = @($Model.Blocks | Where-Object { $_.t -eq 'h1' }); if ($h1.Count) { [void]$sb.Append('<h2>Contents</h2><div class=toc>'); $n = 0; foreach ($h in $h1) { $n++; [void]$sb.Append("<div><a href='#s$n'>$(& $e $h.x)</a></div>") }; [void]$sb.Append('</div>') }
@@ -335,7 +417,95 @@ function ConvertTo-AsoDocHtml($Model) {
             'table' { [void]$sb.Append('<table><thead><tr>' + (($bl.cols | ForEach-Object { "<th>$(& $e $_)</th>" }) -join '') + '</tr></thead><tbody>'); foreach ($r in $bl.rows) { [void]$sb.Append('<tr>' + (($r | ForEach-Object { "<td>$(& $e $_)</td>" }) -join '') + '</tr>') }; [void]$sb.Append('</tbody></table>') }
         }
     }
-    [void]$sb.Append("<script>if(location.hash==='#print'){window.print();}</script></div></body></html>"); $sb.ToString()
+    [void]$sb.Append("<footer>$(& $e $branding.footer)</footer><script>if(location.hash==='#print'){window.print();}</script></div></body></html>"); $sb.ToString().Replace('#0f6cbd', "#$($branding.accent)")
+}
+
+function Set-AsoDocxTemplate([string]$Path, [string]$Title) {
+    $template = Join-Path (Get-AsoRoot) 'assets/also-documentation.dotx'
+    if (-not (Test-Path -LiteralPath $template -PathType Leaf)) { throw 'The ALSO documentation template is missing.' }
+    $branding = Get-AsoDocBranding
+    $temp = $Path + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
+    $wns = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+    $source = [IO.Compression.ZipFile]::OpenRead($Path)
+    $templateStream = $null
+    if ($branding.template) {
+        try {
+            $templateBytes = [Convert]::FromBase64String($branding.template); Test-AsoDocTemplate $templateBytes
+            $templateStream = [IO.MemoryStream]::new($templateBytes, $false)
+            $base = [IO.Compression.ZipArchive]::new($templateStream, [IO.Compression.ZipArchiveMode]::Read)
+        } catch { Write-AsoLog "Custom documentation template unusable; using ALSO default: $($_.Exception.Message)" 'WARN'; if ($templateStream) { $templateStream.Dispose(); $templateStream = $null }; $base = [IO.Compression.ZipFile]::OpenRead($template) }
+    } else { $base = [IO.Compression.ZipFile]::OpenRead($template) }
+    try {
+        $read = { param($zip, $name) $entry = $zip.GetEntry($name); if (-not $entry) { throw "Missing Word package part: $name" }; $reader = [IO.StreamReader]::new($entry.Open()); try { $reader.ReadToEnd() } finally { $reader.Dispose() } }
+        $doc = [xml](& $read $base 'word/document.xml')
+        $generated = [xml](& $read $source 'word/document.xml')
+        $ns = [Xml.XmlNamespaceManager]::new($doc.NameTable); $ns.AddNamespace('w', $wns)
+        $bodyNode = $doc.SelectSingleNode('/w:document/w:body', $ns)
+        $section = $bodyNode.SelectSingleNode('./w:sectPr', $ns)
+        if (-not $section) { throw 'The ALSO template has no final section.' }
+        foreach ($field in @($bodyNode.SelectNodes('.//w:fldSimple', $ns))) {
+            $instruction = $field.GetAttribute('instr', $wns)
+            $text = if ($instruction -match '^\s*DOCPROPERTY\s+Title\b') { $Title } elseif ($instruction -match '^\s*DATE\b') { (Get-Date).ToString('d MMMM yyyy') } else { $null }
+            if ($null -ne $text) {
+                $r = $doc.CreateElement('w', 'r', $wns); $t = $doc.CreateElement('w', 't', $wns); $t.InnerText = $text; [void]$r.AppendChild($t); [void]$field.ParentNode.ReplaceChild($r, $field)
+            }
+        }
+        foreach ($instruction in @($bodyNode.SelectNodes('.//w:instrText', $ns) | Where-Object { $_.InnerText -match '^\s*TOC\b' })) {
+            $begin = $instruction.SelectSingleNode('preceding::w:fldChar[@w:fldCharType="begin"][1]', $ns)
+            if ($begin) { [void]$begin.SetAttribute('dirty', $wns, 'true') }
+        }
+        $subtitle = $bodyNode.SelectSingleNode('.//w:t[text()="Policies, profiles and configuration"]', $ns)
+        if ($subtitle -and $branding.name -ne 'ALSO') { $subtitle.InnerText = "$($branding.name) | Policies, profiles and configuration" }
+        $gns = [Xml.XmlNamespaceManager]::new($generated.NameTable); $gns.AddNamespace('w', $wns)
+        foreach ($node in $generated.SelectNodes('/w:document/w:body/*[not(self::w:sectPr)]', $gns)) { [void]$bodyNode.InsertBefore($doc.ImportNode($node, $true), $section) }
+        $ct = (& $read $base '[Content_Types].xml').Replace('application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml')
+        $settings = [xml](& $read $base 'word/settings.xml'); $settingsNs = [Xml.XmlNamespaceManager]::new($settings.NameTable); $settingsNs.AddNamespace('w', $wns)
+        $updateFields = $settings.SelectSingleNode('/w:settings/w:updateFields', $settingsNs)
+        if (-not $updateFields) { $updateFields = $settings.CreateElement('w', 'updateFields', $wns); $compat = $settings.SelectSingleNode('/w:settings/w:compat', $settingsNs); if ($compat) { [void]$settings.DocumentElement.InsertBefore($updateFields, $compat) } else { [void]$settings.DocumentElement.AppendChild($updateFields) } }
+        [void]$updateFields.SetAttribute('val', $wns, 'true')
+        $header = & $read $base 'word/header1.xml'
+        if ($branding.logo) {
+            $logoBytes = [Convert]::FromBase64String($branding.logo)
+            $width = [BitConverter]::ToUInt32(@($logoBytes[19],$logoBytes[18],$logoBytes[17],$logoBytes[16]),0); $height = [BitConverter]::ToUInt32(@($logoBytes[23],$logoBytes[22],$logoBytes[21],$logoBytes[20]),0)
+            foreach ($part in @($doc, ([xml]$header))) {
+                $drawingNs = [Xml.XmlNamespaceManager]::new($part.NameTable); $drawingNs.AddNamespace('wp','http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing'); $drawingNs.AddNamespace('a','http://schemas.openxmlformats.org/drawingml/2006/main')
+                $logo = $part.SelectSingleNode('(//a:blip)[1]', $drawingNs)
+                $logoId = $logo.GetAttribute('embed', 'http://schemas.openxmlformats.org/officeDocument/2006/relationships')
+                foreach ($inline in $part.SelectNodes('//wp:inline', $drawingNs)) {
+                    $image = $inline.SelectSingleNode('.//a:blip', $drawingNs)
+                    if (-not $image -or $image.GetAttribute('embed', 'http://schemas.openxmlformats.org/officeDocument/2006/relationships') -ne $logoId) { continue }
+                    $extent = $inline.SelectSingleNode('./wp:extent', $drawingNs); if (-not $extent) { continue }
+                    $cx = [long]$extent.GetAttribute('cx'); $cy = [long]$extent.GetAttribute('cy'); $scale = [math]::Min($cx / $width, $cy / $height); $newX = [long]($width * $scale); $newY = [long]($height * $scale)
+                    $extent.SetAttribute('cx', [string]$newX); $extent.SetAttribute('cy', [string]$newY)
+                    $transform = $inline.SelectSingleNode('.//a:xfrm/a:ext', $drawingNs); if ($transform) { $transform.SetAttribute('cx', [string]$newX); $transform.SetAttribute('cy', [string]$newY) }
+                }
+                if ($part.DocumentElement.LocalName -eq 'hdr') { $header = $part.OuterXml }
+            }
+        }
+        $footer = (& $read $base 'word/footer1.xml').Replace('ALSO  |  MICROSOFT SECURITY', (ConvertTo-AsoXmlText $branding.footer))
+        $fontDoc = [xml](& $read $base 'word/fontTable.xml'); $fontNs = [Xml.XmlNamespaceManager]::new($fontDoc.NameTable); $fontNs.AddNamespace('w', $wns)
+        foreach ($fontName in 'Inter', 'Archivo') {
+            $font = $fontDoc.SelectSingleNode("/w:fonts/w:font[@w:name='$fontName']", $fontNs)
+            if (-not $font) { $font = $fontDoc.CreateElement('w', 'font', $wns); [void]$font.SetAttribute('name', $wns, $fontName); [void]$fontDoc.DocumentElement.AppendChild($font) }
+            $alt = $font.SelectSingleNode('./w:altName', $fontNs); if (-not $alt) { $alt = $fontDoc.CreateElement('w', 'altName', $wns); [void]$font.PrependChild($alt) }; [void]$alt.SetAttribute('val', $wns, 'Arial')
+        }
+        $fonts = $fontDoc.OuterXml
+        $out = [IO.Compression.ZipFile]::Open($temp, [IO.Compression.ZipArchiveMode]::Create)
+        try {
+            foreach ($entry in $base.Entries) {
+                $dest = $out.CreateEntry($entry.FullName); $stream = $dest.Open()
+                try {
+                    if ($entry.FullName -eq 'word/media/image1.png' -and $branding.logo) { $stream.Write($logoBytes, 0, $logoBytes.Length) }
+                    elseif ($entry.FullName -in 'word/document.xml', '[Content_Types].xml', 'word/header1.xml', 'word/footer1.xml', 'word/styles.xml', 'word/fontTable.xml', 'word/settings.xml', 'word/theme/theme1.xml') {
+                        $value = switch ($entry.FullName) { 'word/document.xml' { $doc.OuterXml } '[Content_Types].xml' { $ct } 'word/header1.xml' { $header } 'word/footer1.xml' { $footer } 'word/fontTable.xml' { $fonts } 'word/settings.xml' { $settings.OuterXml } default { & $read $base $entry.FullName } }
+                        if ($entry.FullName -in 'word/document.xml', 'word/header1.xml', 'word/styles.xml', 'word/theme/theme1.xml') { $value = $value.Replace('FF7731', $branding.accent) }
+                        $bytes = [Text.UTF8Encoding]::new($false).GetBytes($value); $stream.Write($bytes, 0, $bytes.Length)
+                    } else { $inputStream = $entry.Open(); try { $inputStream.CopyTo($stream) } finally { $inputStream.Dispose() } }
+                } finally { $stream.Dispose() }
+            }
+        } finally { $out.Dispose() }
+    } catch { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force }; throw } finally { $source.Dispose(); $base.Dispose(); if ($templateStream) { $templateStream.Dispose() } }
+    try { [IO.File]::Copy($temp, $Path, $true) } finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force } }
 }
 
 function Save-AsoDocx($Model, [string]$Path) {
@@ -344,17 +514,17 @@ function Save-AsoDocx($Model, [string]$Path) {
     $run = { param($t, [bool]$bold = $false, [int]$size = 0)
         $rpr = ''; if ($bold) { $rpr += '<w:b/>' }; if ($size) { $rpr += ('<w:sz w:val="' + $size + '"/>') }
         '<w:r><w:rPr>' + $rpr + '</w:rPr><w:t xml:space="preserve">' + (& $x $t) + '</w:t></w:r>' }
-    $cell = { param($t, [int]$w, [bool]$bold = $false, [string]$fill = '') $t = [string]$t; if ($t.Length -gt 1500) { $t = $t.Substring(0, 1500) + '...' }; '<w:tc><w:tcPr><w:tcW w:w="' + $w + '" w:type="pct"/>' + $(if ($fill) { '<w:shd w:val="clear" w:fill="' + $fill + '"/>' } else { '' }) + '</w:tcPr><w:p>' + (& $run $t $bold 16) + '</w:p></w:tc>' }
+    $cell = { param($t, [int]$w, [bool]$bold = $false, [string]$fill = '', [bool]$code = $false) $t = [string]$t; if ($t.Length -gt 1500 -and -not $code) { $t = $t.Substring(0, 1500) + '...' }; $content = if ($code) { '<w:r><w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas" w:cs="Consolas" w:eastAsia="Consolas"/><w:sz w:val="17"/><w:szCs w:val="17"/></w:rPr>' + ((@($t -split "`r?`n") | ForEach-Object { '<w:t xml:space="preserve">' + (& $x $_) + '</w:t>' }) -join '<w:br/>') + '</w:r>' } else { & $run $t $bold }; '<w:tc><w:tcPr><w:tcW w:w="' + $w + '" w:type="pct"/>' + $(if ($fill) { '<w:shd w:val="clear" w:fill="' + $fill + '"/>' } else { '' }) + '</w:tcPr><w:p><w:pPr><w:pStyle w:val="' + $(if ($bold) { 'ALSOTableHeader' } else { 'ALSOTableText' }) + '"/></w:pPr>' + $content + '</w:p></w:tc>' }
     $body = New-Object Text.StringBuilder
     $logoF = Get-AsoDocLogoPath; $hasLogo = Test-Path $logoF
     if ($hasLogo) { $cx = 2400000; $lb = [IO.File]::ReadAllBytes($logoF); $lw = (([int]$lb[16] -shl 24) -bor ([int]$lb[17] -shl 16) -bor ([int]$lb[18] -shl 8) -bor [int]$lb[19]); $lh = (([int]$lb[20] -shl 24) -bor ([int]$lb[21] -shl 16) -bor ([int]$lb[22] -shl 8) -bor [int]$lb[23]); $cy = if ($lw -gt 0 -and $lh -gt 0) { [int]($cx * $lh / $lw) } else { [int]($cx / 10) }; [void]$body.Append('<w:p><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="' + $cx + '" cy="' + $cy + '"/><wp:docPr id="1" name="ALSecuro logo"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="0" name="alsecuro-logo.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="' + $cx + '" cy="' + $cy + '"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>') }
     [void]$body.Append("<w:p><w:pPr><w:pStyle w:val=`"Title`"/></w:pPr>$(& $run $Model.Title)</w:p>")
+    [void]$body.Clear()
     if ($Model.Meta) {
-        [void]$body.Append('<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="5000" w:type="pct"/><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="4200"/><w:gridCol w:w="10800"/></w:tblGrid>')
-        foreach ($r in $Model.Meta) { [void]$body.Append('<w:tr><w:trPr><w:cantSplit/></w:trPr>' + (& $cell $r[0] 1400 $true 'F5F8FA') + (& $cell $r[1] 3600) + '</w:tr>') }
+        [void]$body.Append('<w:tbl><w:tblPr><w:tblStyle w:val="ALSOTable"/><w:tblW w:w="5000" w:type="pct"/><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="2792"/><w:gridCol w:w="6514"/></w:tblGrid>')
+        foreach ($r in $Model.Meta) { [void]$body.Append('<w:tr><w:trPr><w:cantSplit/></w:trPr>' + (& $cell $r[0] 1500 $true) + (& $cell $r[1] 3500) + '</w:tr>') }
         [void]$body.Append('</w:tbl><w:p/>')
     }
-    $h1 = @($Model.Blocks | Where-Object { $_.t -eq 'h1' }); if ($h1.Count) { [void]$body.Append("<w:p><w:pPr><w:pStyle w:val=`"Heading2`"/></w:pPr>$(& $run 'Contents')</w:p>"); foreach ($h in $h1) { [void]$body.Append("<w:p>$(& $run $h.x)</w:p>") } }
     foreach ($bl in $Model.Blocks) {
         switch ($bl.t) {
             'h1' { [void]$body.Append("<w:p><w:pPr><w:pStyle w:val=`"Heading1`"/><w:pageBreakBefore/></w:pPr>$(& $run $bl.x)</w:p>") }
@@ -362,15 +532,23 @@ function Save-AsoDocx($Model, [string]$Path) {
             'h3' { [void]$body.Append("<w:p><w:pPr><w:pStyle w:val=`"Heading3`"/></w:pPr>$(& $run $bl.x)</w:p>") }
             'p' { [void]$body.Append("<w:p>$(& $run $bl.x)</w:p>") }
             'kv' {
-                [void]$body.Append('<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="5000" w:type="pct"/><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="4200"/><w:gridCol w:w="10800"/></w:tblGrid>')
-                foreach ($r in $bl.rows) { [void]$body.Append('<w:tr><w:trPr><w:cantSplit/></w:trPr>' + (& $cell $r[0] 1400 $true 'F5F8FA') + (& $cell $r[1] 3600) + '</w:tr>') }
+                [void]$body.Append('<w:tbl><w:tblPr><w:tblStyle w:val="ALSOTable"/><w:tblW w:w="5000" w:type="pct"/><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="2792"/><w:gridCol w:w="6514"/></w:tblGrid>')
+                foreach ($r in $bl.rows) { $code = [string]$r[0] -match '(^| > )File contents$' -and ([string]$r[1]).Length -gt 200 -and [string]$r[1] -match '^\s*(<\?xml|<plist)'; [void]$body.Append('<w:tr>' + $(if (-not $code) { '<w:trPr><w:cantSplit/></w:trPr>' } else { '' }) + (& $cell $r[0] 1500 $true) + (& $cell $r[1] 3500 $false '' $code) + '</w:tr>') }
                 [void]$body.Append('</w:tbl><w:p/>')
             }
             'table' {
-                [void]$body.Append('<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="5000" w:type="pct"/><w:tblLayout w:type="fixed"/></w:tblPr>')
-                $n = @($bl.cols).Count; $w = [int](5000 / [math]::Max(1, $n)); $gw = $w * 3; [void]$body.Append('<w:tblGrid>' + ((1..$n | ForEach-Object { "<w:gridCol w:w=`"$gw`"/>" }) -join '') + '</w:tblGrid>')
-                [void]$body.Append('<w:tr><w:trPr><w:tblHeader/></w:trPr>' + (($bl.cols | ForEach-Object { & $cell $_ $w $true 'E3F4F8' }) -join '') + '</w:tr>')
-                foreach ($r in $bl.rows) { [void]$body.Append('<w:tr><w:trPr><w:cantSplit/></w:trPr>' + (($r | ForEach-Object { & $cell $_ $w }) -join '') + '</w:tr>') }
+                [void]$body.Append('<w:tbl><w:tblPr><w:tblStyle w:val="ALSOTable"/><w:tblW w:w="5000" w:type="pct"/><w:tblLayout w:type="fixed"/><w:tblLook w:val="04A0" w:firstRow="1" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="0" w:noVBand="1"/></w:tblPr>')
+                $n = @($bl.cols).Count; $w = [int](5000 / [math]::Max(1, $n))
+                $hasXml = $n -eq 2 -and @($bl.rows | Where-Object { [string]$_[0] -match '(^| > )File contents$' -and ([string]$_[1]).Length -gt 200 -and [string]$_[1] -match '^\s*(<\?xml|<plist)' }).Count -gt 0
+                $widths = if ($hasXml) { @(1500, 3500) } else { @(1..$n | ForEach-Object { $w }) }
+                [void]$body.Append('<w:tblGrid>' + (($widths | ForEach-Object { "<w:gridCol w:w=`"$([int]($_ * 9306 / 5000))`"/>" }) -join '') + '</w:tblGrid>')
+                $cells = for ($i = 0; $i -lt $n; $i++) { & $cell $bl.cols[$i] $widths[$i] $true }
+                [void]$body.Append('<w:tr><w:trPr><w:tblHeader/></w:trPr>' + ($cells -join '') + '</w:tr>')
+                foreach ($r in $bl.rows) {
+                    $code = $hasXml -and [string]$r[0] -match '(^| > )File contents$' -and ([string]$r[1]).Length -gt 200 -and [string]$r[1] -match '^\s*(<\?xml|<plist)'
+                    $cells = for ($i = 0; $i -lt @($r).Count; $i++) { & $cell $r[$i] $widths[$i] $false '' ($code -and $i -eq 1) }
+                    [void]$body.Append('<w:tr>' + $(if (-not $code) { '<w:trPr><w:cantSplit/></w:trPr>' } else { '' }) + ($cells -join '') + '</w:tr>')
+                }
                 [void]$body.Append('</w:tbl><w:p/>')
             }
         }
@@ -381,14 +559,18 @@ function Save-AsoDocx($Model, [string]$Path) {
     $ct = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>'
     $rels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'
     $drels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' + $(if ($hasLogo) { '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/alsecuro-logo.png"/>' } else { '' }) + '</Relationships>'
-    if (Test-Path $Path) { Remove-Item $Path -Force }
-    $zip = [IO.Compression.ZipFile]::Open($Path, 'Create')
+    $stage = $Path + '.' + [guid]::NewGuid().ToString('N') + '.stage'
     try {
-        foreach ($e in @(@('[Content_Types].xml', $ct), @('_rels/.rels', $rels), @('word/document.xml', $doc), @('word/styles.xml', $styles), @('word/_rels/document.xml.rels', $drels))) {
-            $entry = $zip.CreateEntry($e[0]); $st = $entry.Open(); try { $bytes = (New-Object Text.UTF8Encoding($false)).GetBytes($e[1]); $st.Write($bytes, 0, $bytes.Length) } finally { $st.Dispose() }
-        }
-        if ($hasLogo) { $entry = $zip.CreateEntry('word/media/alsecuro-logo.png'); $st = $entry.Open(); try { $bytes = [IO.File]::ReadAllBytes($logoF); $st.Write($bytes, 0, $bytes.Length) } finally { $st.Dispose() } }
-    } finally { $zip.Dispose() }
+        $zip = [IO.Compression.ZipFile]::Open($stage, 'Create')
+        try {
+            foreach ($e in @(@('[Content_Types].xml', $ct), @('_rels/.rels', $rels), @('word/document.xml', $doc), @('word/styles.xml', $styles), @('word/_rels/document.xml.rels', $drels))) {
+                $entry = $zip.CreateEntry($e[0]); $st = $entry.Open(); try { $bytes = (New-Object Text.UTF8Encoding($false)).GetBytes($e[1]); $st.Write($bytes, 0, $bytes.Length) } finally { $st.Dispose() }
+            }
+            if ($hasLogo) { $entry = $zip.CreateEntry('word/media/alsecuro-logo.png'); $st = $entry.Open(); try { $bytes = [IO.File]::ReadAllBytes($logoF); $st.Write($bytes, 0, $bytes.Length) } finally { $st.Dispose() } }
+        } finally { $zip.Dispose() }
+        Set-AsoDocxTemplate -Path $stage -Title $Model.Title
+        [IO.File]::Copy($stage, $Path, $true)
+    } finally { if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Force } }
 }
 
 function Export-AsoConfigDocument {
