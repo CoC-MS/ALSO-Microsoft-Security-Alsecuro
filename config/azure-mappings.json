@@ -119,6 +119,11 @@
   },
   "mdcClassification": {
     "default": "Misconfigurations",
+    "typeLabels": {
+      "Misconfigurations": "Misconfiguration",
+      "Vulnerabilities": "Vulnerability",
+      "Secrets": "Secret"
+    },
     "subAssessmentCategories": {
       "vulnerability": "Vulnerabilities",
       "vulnerabilities": "Vulnerabilities",
@@ -184,5 +189,84 @@
       "emptyNotCollected": "Not collected yet: run a fresh Azure baseline assessment to collect Defender for Cloud secret scanning findings.",
       "emptyNoData": "Not available for this customer: secret scanning is not enabled or no secret findings were received yet."
     }
-  ]
+  ],
+  "azureTabs": {
+    "baseline": {
+      "id": "baseline",
+      "label": "ALSO Azure baseline findings",
+      "showMdcStrip": false,
+      "showMdcSeverityBar": false,
+      "showCategoryChips": true,
+      "showSeverityChips": true,
+      "showCategoryMatrix": true,
+      "filters": ["category", "severity", "subscription", "resourceType", "recId", "q"],
+      "severityLabel": "Severity",
+      "idPlaceholder": "Control ID (e.g. NET-01)...",
+      "searchPlaceholder": "Search findings, resource, state...",
+      "columns": [
+        { "key": "severity", "label": "Severity", "type": "badge" },
+        { "key": "title", "label": "Finding" },
+        { "key": "category", "label": "Category" },
+        { "key": "subscription", "label": "Subscription" },
+        { "key": "resource", "label": "Resource" },
+        { "key": "resourceType", "label": "Resource type" },
+        { "key": "current", "label": "Current state" },
+        { "key": "expected", "label": "Recommendation" }
+      ],
+      "exportColumns": [
+        { "key": "tenant", "label": "Customer" },
+        { "key": "severity", "label": "Severity" },
+        { "key": "title", "label": "Finding" },
+        { "key": "category", "label": "Category" },
+        { "key": "subscription", "label": "Subscription" },
+        { "key": "resource", "label": "Resource" },
+        { "key": "resourceType", "label": "Resource type" },
+        { "key": "resourceGroup", "label": "Resource group" },
+        { "key": "resourceId", "label": "Resource ID" },
+        { "key": "controlId", "label": "Control ID" },
+        { "key": "current", "label": "Current state" },
+        { "key": "expected", "label": "Recommendation" },
+        { "key": "status", "label": "Status" },
+        { "key": "hint", "label": "Remediation hint" }
+      ]
+    },
+    "mdcrecs": {
+      "id": "mdcrecs",
+      "label": "Microsoft Defender for Cloud recommendations",
+      "showMdcStrip": true,
+      "showMdcSeverityBar": true,
+      "showCategoryChips": false,
+      "showSeverityChips": true,
+      "showCategoryMatrix": false,
+      "filters": ["severity", "subscription", "resourceType", "status", "recId", "q"],
+      "severityLabel": "Risk level",
+      "idPlaceholder": "Recommendation / CVE ID...",
+      "searchPlaceholder": "Search by title / resource...",
+      "columns": [
+        { "key": "severity", "label": "Risk level", "type": "badge" },
+        { "key": "title", "label": "Title", "type": "mdcTitle" },
+        { "key": "mdcType", "label": "Type", "type": "badge" },
+        { "key": "resource", "label": "Resource" },
+        { "key": "resourceType", "label": "Resource type" },
+        { "key": "subscription", "label": "Subscription" },
+        { "key": "status", "label": "Status", "type": "badge" },
+        { "key": "recommendationId", "label": "Recommendation ID", "type": "code" }
+      ],
+      "exportColumns": [
+        { "key": "tenant", "label": "Customer" },
+        { "key": "severity", "label": "Risk level" },
+        { "key": "title", "label": "Title" },
+        { "key": "mdcType", "label": "Type" },
+        { "key": "resource", "label": "Resource" },
+        { "key": "resourceType", "label": "Resource type" },
+        { "key": "resourceGroup", "label": "Resource group" },
+        { "key": "resourceId", "label": "Resource ID" },
+        { "key": "subscription", "label": "Subscription" },
+        { "key": "status", "label": "Status" },
+        { "key": "recommendationId", "label": "Recommendation ID" },
+        { "key": "product", "label": "Product" },
+        { "key": "fixedVersion", "label": "Fixed version" }
+      ]
+    }
+  }
 }

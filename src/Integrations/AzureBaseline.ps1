@@ -179,7 +179,7 @@ function Import-AsoAzureReport {
     $doc = Read-AsoJson $file.FullName; $sum = $doc.Summary
     $res = New-AsoResult -Id 'AzureBaseline' -Title 'ALSO Azure security baseline (47 controls)' -Tenant $Tenant
     $res.GeneratedUtc = $file.LastWriteTimeUtc.ToString('yyyy-MM-ddTHH:mm:ssZ')
-    $res | Add-Member -NotePropertyName ImportVersion -NotePropertyValue 5 -Force
+    $res | Add-Member -NotePropertyName ImportVersion -NotePropertyValue 6 -Force
     $res | Add-Member -NotePropertyName SourceAuditFile -NotePropertyValue $file.Name -Force
     $hasEvalProp = $sum -and $sum.PSObject.Properties['Evaluated']
     $evalCount = if ($hasEvalProp) { [int]$sum.Evaluated } else { [int]$sum.Compliant + [int]$sum.NonCompliant + [int]$sum.RiskAccepted + [int]$sum.FalsePositive }
@@ -252,9 +252,7 @@ function Import-AsoAzureReport {
             foreach ($r in @($m.Recommendations)) {
                 $aff = @($r.AffectedResources | Where-Object { $_ } | ForEach-Object { [string]$_ })
                 $firstRid = if ($aff.Count) { $aff[0] } else { '' }
-                $metaCats = if ($r.PSObject.Properties['MetadataCategories']) { @($r.MetadataCategories | Where-Object { $_ } | ForEach-Object { [string]$_ }) } else { @() }
                 $recId = [string]$r.RecommendationId
-                $mdcCat = Get-AsoMdcCategory -Recommendation ([string]$r.Recommendation) -ResourceId $firstRid -MetadataCategories $metaCats -RecommendationId $recId
                 $mdcRt = Get-AsoResourceTypeLabel -ResourceId $firstRid
                 $cls = Get-AsoMdcClassification -Recommendation ([string]$r.Recommendation) -RecommendationId $recId -AssessmentType ([string]$r.AssessmentType)
                 if ($cls.UnknownHint -and -not $unknownHints.Contains($cls.UnknownHint)) { $unknownHints.Add($cls.UnknownHint) }
@@ -268,8 +266,7 @@ function Import-AsoAzureReport {
                     Severity           = [string]$r.Severity
                     Status             = $st
                     MdcClass           = [string]$cls.Kind
-                    Category           = $mdcCat
-                    MetadataCategories = $metaCats
+                    MdcType            = (Get-AsoMdcTypeLabel ([string]$cls.Kind))
                     ResourceType       = $mdcRt
                     AssessmentType     = [string]$r.AssessmentType
                     Description        = $(if ($r.PSObject.Properties['Description']) { [string]$r.Description } else { '' })
@@ -289,7 +286,6 @@ function Import-AsoAzureReport {
                 $sTitle = if ($sa.PSObject.Properties['Title']) { [string]$sa.Title } else { [string]$sa.SubAssessmentId }
                 $sCls = Get-AsoMdcClassification -Recommendation $sTitle -RecommendationId $sParentId -SubAssessmentCategory $sSubCat -AssessedResourceType $sArt
                 if ($sCls.UnknownHint -and -not $unknownHints.Contains($sCls.UnknownHint)) { $unknownHints.Add($sCls.UnknownHint) }
-                $sCat = Get-AsoMdcCategory -Recommendation $sTitle -ResourceId $sRid -RecommendationId $sParentId
                 $sRt = Get-AsoResourceTypeLabel -ResourceId $sRid
                 $sName = if ($sRid -match '/([^/]+)$') { $Matches[1] } else { [string]$m.SubscriptionName }
                 $sRg = if ($sRid -match '/resourceGroups/([^/]+)/') { $Matches[1] } else { '' }
@@ -305,9 +301,9 @@ function Import-AsoAzureReport {
                     Severity               = $(if ($sa.PSObject.Properties['Severity'] -and $sa.Severity) { [string]$sa.Severity } else { 'Medium' })
                     Status                 = $sSt
                     MdcClass               = [string]$sCls.Kind
+                    MdcType                = (Get-AsoMdcTypeLabel ([string]$sCls.Kind))
                     SubAssessmentCategory  = $sSubCat
                     AssessedResourceType   = $sArt
-                    Category               = $sCat
                     ResourceType           = $sRt
                     ResourceId             = $sRid
                     ResourceGroup          = $sRg
@@ -335,9 +331,9 @@ function Import-AsoAzureReport {
         }
         $res | Add-Member -NotePropertyName MdcSubAssessmentsCollected -NotePropertyValue $subCollected -Force
         $res | Add-Member -NotePropertyName MdcUnknownHints -NotePropertyValue $unknownHints.ToArray() -Force
-        $res.Tables.Add((New-AsoTable 'mdcrecs' 'Defender for Cloud recommendations' @((New-AsoCol Subscription 'Subscription'), (New-AsoCol Recommendation 'Recommendation'), (New-AsoCol MdcClass 'MDC type'), (New-AsoCol Status 'Status' badge), (New-AsoCol Category 'Category'), (New-AsoCol Severity 'Severity' badge), (New-AsoCol Unhealthy 'Unhealthy resources' number), (New-AsoCol Healthy 'Healthy resources' number), (New-AsoCol RecommendationId 'Recommendation ID')) @($rrows | Sort-Object @{e = { if ($_.Status -eq 'Unhealthy') { 0 } elseif ($_.Status -eq 'Healthy') { 1 } else { 2 } } }, @{e = { Get-AsoAzSevRank $_.Severity } }, @{e = { -$_.Unhealthy } } | Select-Object -First 600)))
+        $res.Tables.Add((New-AsoTable 'mdcrecs' 'Defender for Cloud recommendations' @((New-AsoCol Subscription 'Subscription'), (New-AsoCol Recommendation 'Title'), (New-AsoCol MdcType 'Type' badge), (New-AsoCol Status 'Status' badge), (New-AsoCol Severity 'Risk level' badge), (New-AsoCol Unhealthy 'Unhealthy resources' number), (New-AsoCol Healthy 'Healthy resources' number), (New-AsoCol RecommendationId 'Recommendation ID')) @($rrows | Sort-Object @{e = { if ($_.Status -eq 'Unhealthy') { 0 } elseif ($_.Status -eq 'Healthy') { 1 } else { 2 } } }, @{e = { Get-AsoAzSevRank $_.Severity } }, @{e = { -$_.Unhealthy } } | Select-Object -First 600)))
         if ($subRows.Count) {
-            $res.Tables.Add((New-AsoTable 'mdcsubassessments' 'Defender for Cloud vulnerabilities & secrets' @((New-AsoCol Subscription 'Subscription'), (New-AsoCol Title 'Finding'), (New-AsoCol MdcClass 'MDC type'), (New-AsoCol Severity 'Severity' badge), (New-AsoCol Status 'Status' badge), (New-AsoCol Category 'Category'), (New-AsoCol ResourceName 'Resource'), (New-AsoCol Product 'Product')) @($subRows | Sort-Object @{e = { Get-AsoAzSevRank $_.Severity } }, Title | Select-Object -First 1000)))
+            $res.Tables.Add((New-AsoTable 'mdcsubassessments' 'Defender for Cloud vulnerabilities & secrets' @((New-AsoCol Subscription 'Subscription'), (New-AsoCol Title 'Title'), (New-AsoCol MdcType 'Type' badge), (New-AsoCol Severity 'Risk level' badge), (New-AsoCol Status 'Status' badge), (New-AsoCol ResourceName 'Resource'), (New-AsoCol Product 'Product'), (New-AsoCol SubAssessmentId 'Recommendation ID')) @($subRows | Sort-Object @{e = { Get-AsoAzSevRank $_.Severity } }, Title | Select-Object -First 1000)))
         }
         $arows = New-Object System.Collections.Generic.List[object]
         foreach ($m in $mdc) {
