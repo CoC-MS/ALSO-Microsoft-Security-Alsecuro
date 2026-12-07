@@ -898,6 +898,8 @@ function Invoke-AsoCloneApply {
                 $manual = @(@($row.Resource.notes) | Where-Object { [string]$_ -match 'MANUAL ACTION' })   # e.g. encrypted OMA-URI values: never silently treated as restored
                 if ($body.ContainsKey('omaSettings')) { foreach ($oma in @($body['omaSettings'])) { if ($oma -is [System.Collections.IDictionary]) { foreach ($rk in 'isEncrypted', 'secretReferenceValueId', 'isReadOnly') { if ($oma.Contains($rk)) { $oma.Remove($rk) } } } } }
                 $locMsgs = @(); if ($d.Id -eq 'NotificationTemplate' -and $body.ContainsKey('localizedNotificationMessages')) { $locMsgs = @($body['localizedNotificationMessages']); [void]$body.Remove('localizedNotificationMessages') }   # created one by one after the template
+                if ($d.Id -eq 'IntuneSettingsCatalog' -and $body.ContainsKey('settings')) { $body['settings'] = @(Remove-AsoTenantBoundSettings @($body['settings'])) }   # connector onboarding blobs are tenant-bound: Graph refuses the exported ValueState
+                $ntPatch = $false; $ntDefaultLocale = $null; if ($d.Id -eq 'NotificationTemplate' -and $row.State -eq 'Missing' -and $locMsgs.Count -and $body.ContainsKey('defaultLocale')) { $ntDefaultLocale = $body['defaultLocale']; [void]$body.Remove('defaultLocale') }   # Graph refuses a default locale before its language text exists: set after the texts
                 if ($d.Id -eq 'EnrollmentConfiguration' -and (Test-AsoDefaultEnrollmentPage -Name $row.Name -Body $body)) {
                     $r.Outcome = 'Skipped'; $r.Detail = 'This is the tenant''s built-in default Enrollment Status Page. It always exists and cannot be created. Change it in Intune > Devices > Enrollment > Windows > Enrollment Status Page > Default if you want these settings.'
                     $results.Add([pscustomobject]$r); continue
@@ -931,6 +933,14 @@ function Invoke-AsoCloneApply {
                                     $cid = [string]$body['id']; if (-not $cid) { throw 'The authentication context has no id (c1 - c99).' }
                                     $pb = @{ displayName = [string]$body['displayName']; description = [string]$body['description']; isAvailable = $(if ($body.Contains('isAvailable')) { [bool]$body['isAvailable'] } else { $true }) }
                                     $new = Invoke-AsoGraph -Tenant $Tenant -Method PATCH -Uri "$($d.Create)/$cid" -Body $pb -Write; if (-not $new) { $new = [pscustomobject]@{ id = $cid } }
+                                } elseif ($d.Id -eq 'NotificationTemplate') {
+                                    # Graph answers a bare "An error has occurred" when it dislikes any property: retry with fewer, the rest is set by PATCH afterwards
+                                    $ntSteps = @($body, @{ displayName = $body['displayName']; brandingOptions = $body['brandingOptions'] }, @{ displayName = $body['displayName'] }); $ntErr = $null; $new = $null
+                                    foreach ($ntBody in $ntSteps) {
+                                        foreach ($nk in @($ntBody.Keys)) { if ($null -eq $ntBody[$nk]) { $ntBody.Remove($nk) } }
+                                        try { $new = Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri $d.Create -Body $ntBody -Write -Beta:$useBeta; $ntErr = $null; if ($ntBody.Count -lt $body.Count) { $ntPatch = $true }; break } catch { if (-not $ntErr) { $ntErr = $_ } }
+                                    }
+                                    if ($ntErr) { throw $ntErr }
                                 } else { $new = Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri $d.Create -Body $body -Write -Beta:$useBeta }
                                 break
                             }
@@ -948,7 +958,8 @@ function Invoke-AsoCloneApply {
                         $after = @()
                         if ($null -ne $postApps) { try { [void](Invoke-AsoGraph -Tenant $Tenant -Method POST -Uri "$($d.Create)/$newId/targetApps" -Body @{ apps = $postApps } -Write -Beta:$useBeta) } catch { $after += "the app list could not be set: $(Get-AsoErrText $_)" } }
                         if ($null -ne $gpVals) { try { Set-AsoGpoValues -Tenant $Tenant -ConfigId $newId -Values $gpVals } catch { $after += "the template settings could not be set: $(Get-AsoErrText $_)" } }; if ($d.Id -in 'Group', 'NamedLocation', 'AuthenticationContext') { $createdIds.Add([string]$new.id) }
-                        if ($d.Id -eq 'NotificationTemplate' -and $locMsgs.Count) { $locFail = @(Set-AsoLocalizedMessages -Tenant $Tenant -Path "$($d.Create)/$($new.id)" -Messages $locMsgs -Beta:$useBeta -New); if ($locFail.Count) { $after += "$($locFail.Count) language text(s) failed: $($locFail -join ' | ')" } }
+                        if ($d.Id -eq 'NotificationTemplate' -and $locMsgs.Count) { $locFail = @(Set-AsoLocalizedMessages -Tenant $Tenant -Path "$($d.Create)/$($new.id)" -Messages $locMsgs -Beta:$useBeta -New); if ($locFail.Count) { $after += "$($locFail.Count) language text(s) failed: $($locFail -join ' | ')" }
+                            if ($ntDefaultLocale -or $ntPatch) { try { $pb = @{}; $dl = $(if ($ntDefaultLocale) { $ntDefaultLocale } else { $body['defaultLocale'] }); if ($dl) { $pb['defaultLocale'] = $dl }; if ($ntPatch -and $body['brandingOptions']) { $pb['brandingOptions'] = $body['brandingOptions'] }; if ($pb.Count) { [void](Invoke-AsoGraph -Tenant $Tenant -Method PATCH -Uri "$($d.Create)/$($new.id)" -Body $pb -Write -Beta:$useBeta) } } catch { $after += "the default language / branding could not be set: $(Get-AsoErrText $_)" } } }
                         if ($d.Id -eq 'NamedLocation') { $targetLoc[[string]$row.Name] = [string]$new.id }
                         if ($d.Id -eq 'AuthStrength' -and $new -and $new.id -and $script:AsStrengthCache -and $script:AsStrengthFor -eq $Tenant.TenantId) { $script:AsStrengthCache[[string]$row.Name] = [string]$new.id }
                         if ($targetMap.ContainsKey($d.Id)) { $targetMap[$d.Id][[string]$row.Name] = [string]$new.id }
@@ -1010,6 +1021,33 @@ function Invoke-AsoCloneApply {
         }
     }
     $results.ToArray()
+}
+
+function Remove-AsoTenantBoundSettings {
+    <# Settings catalog: drops settings that cannot be copied to another tenant (Defender onboarding blob from the connector, encrypted values). #>
+    param($Settings)
+    # An encrypted secret (valueState encryptedValueToken) is a token of the SOURCE tenant: Graph refuses it on create. It is left out, also when nested
+    # as a child (e.g. MDE "Onboarding from connector" under "Auto from connector": the parent choice is kept, Intune fills the connector token itself).
+    $isSecret = { param($i) $i -is [System.Collections.IDictionary] -and $i['simpleSettingValue'] -is [System.Collections.IDictionary] -and [string]$i['simpleSettingValue']['valueState'] -match '(?i)encrypted' }
+    $clean = $null
+    $clean = {
+        param($i)
+        if ($i -isnot [System.Collections.IDictionary]) { return }
+        foreach ($vk in 'choiceSettingValue', 'groupSettingCollectionValue', 'simpleSettingCollectionValue') {
+            $v = $i[$vk]; if ($null -eq $v) { continue }
+            foreach ($one in @($v)) {
+                if ($one -isnot [System.Collections.IDictionary] -or -not $one.Contains('children')) { continue }
+                $one['children'] = @(@($one['children']) | Where-Object { -not (& $isSecret $_) } | ForEach-Object { & $clean $_; $_ })
+            }
+        }
+    }
+    foreach ($s in @($Settings)) {
+        if ($s -isnot [System.Collections.IDictionary]) { $s; continue }
+        $inst = $s['settingInstance']
+        if (& $isSecret $inst) { continue }
+        & $clean $inst
+        $s
+    }
 }
 
 function Set-AsoLocalizedMessages {
