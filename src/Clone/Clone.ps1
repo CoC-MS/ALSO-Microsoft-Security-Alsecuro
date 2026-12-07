@@ -1030,8 +1030,10 @@ function Remove-AsoTenantBoundSettings {
         if ($s -isnot [System.Collections.IDictionary]) { $s; continue }
         $inst = $s['settingInstance']
         $id = if ($inst -is [System.Collections.IDictionary]) { [string]$inst['settingDefinitionId'] } else { '' }
-        if ($id -match '(?i)windowsadvancedthreatprotection_(on|off)boarding') { continue }
-        if ($inst -is [System.Collections.IDictionary] -and $inst['simpleSettingValue'] -is [System.Collections.IDictionary] -and [string]$inst['simpleSettingValue']['valueState'] -match '(?i)encrypted') { continue }
+        if ($inst -is [System.Collections.IDictionary] -and $inst['simpleSettingValue'] -is [System.Collections.IDictionary] -and $inst['simpleSettingValue'].Contains('valueState')) {
+            if ($id -match '(?i)windowsadvancedthreatprotection_(on|off)boarding(_fromconnector)?$' -and $id -notmatch 'fromconnector') { continue }   # a real onboarding blob (file) is tenant-bound
+            [void]$inst['simpleSettingValue'].Remove('valueState')   # the exported state is read-only; the setting itself (e.g. onboarding from connector) is kept
+        }
         $s
     }
 }
