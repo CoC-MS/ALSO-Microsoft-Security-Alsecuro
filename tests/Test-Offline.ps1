@@ -647,9 +647,17 @@ foreach ($oc in @($dCfg.overviewCards)) {
 foreach ($tl in @((Get-AsoCategoryConfig).tiles)) {
     if ($tl.field -and $tl.field -notlike '@*' -and $tl.field -notin $custProps) { $missingCardMetrics.Add("tile:$($tl.key)->$($tl.field)") }
 }
-# 3. Every 47 Azure control, MDC recommendation sample, and M365 assessment maps to a valid category / pillar / group
+# 3. Every 47 Azure baseline control (SchemaAndState.ps1 + checks), 14 native checks, MDC recommendations & sub-assessments map to exactly one of the 6 categories; resource type friendly mapping & MDC classification
 $validAzCats = @('Identity & Access', 'Compute', 'Network', 'Storage & Data', 'Governance & Compliance', 'Defender for Cloud')
 $azCtrlUnmapped = New-Object System.Collections.Generic.List[string]
+. (Join-Path $root 'vendor/azure/lib/SchemaAndState.ps1')
+$script:BaselineControlCatalog = $null
+$cat47 = Get-BaselineControlCatalog
+foreach ($cid in $cat47.Keys) {
+    $entry = $cat47[$cid]
+    $mapped = Get-AsoCategory 'AzureBaseline' -Area ([string]$entry.Area) -Control ([string]$cid)
+    if ($mapped.Cat -ne 'Azure' -or $mapped.Sub -notin $validAzCats) { $azCtrlUnmapped.Add("cat47:${cid}->$($mapped.Sub)") }
+}
 foreach ($cf in (Get-ChildItem (Join-Path $root 'vendor/azure/checks') -Filter *.ps1)) {
     $txt = Get-Content $cf.FullName -Raw
     $area = if ($txt -match "\`$area\s*=\s*'([^']+)'") { $Matches[1] } else { '' }
@@ -658,26 +666,61 @@ foreach ($cf in (Get-ChildItem (Join-Path $root 'vendor/azure/checks') -Filter *
         if ($mapped.Cat -ne 'Azure' -or $mapped.Sub -notin $validAzCats) { $azCtrlUnmapped.Add("$cid->$($mapped.Sub)") }
     }
 }
-$mdcMapOk = ((Get-AsoMdcCategory -Recommendation 'Machines should have vulnerability assessment' -ResourceId '/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm1') -eq 'Compute') -and
-    ((Get-AsoMdcCategory -Recommendation 'Storage accounts should restrict network access' -ResourceId '/subscriptions/s/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/st1') -eq 'Storage & Data') -and
-    ((Get-AsoMdcCategory -Recommendation 'MFA should be enabled on accounts with owner permissions') -eq 'Identity & Access') -and
-    ((Get-AsoMdcCategory -Recommendation 'NSG should restrict management ports') -eq 'Network')
+foreach ($ncChk in (Get-AsoAzureNativeChecks)) {
+    $mappedN = Get-AsoCategory 'AzureBaseline' -Area ([string]$ncChk.Area) -Control ([string]$ncChk.Id)
+    if ($mappedN.Cat -ne 'Azure' -or $mappedN.Sub -notin $validAzCats) { $azCtrlUnmapped.Add("native:$($ncChk.Id)->$($mappedN.Sub)") }
+}
+$mdcMapOk = ((Get-AsoMdcCategory -Recommendation 'Machines should have vulnerability assessment' -ResourceId '/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm1' -MetadataCategories @('Compute')) -eq 'Compute') -and
+    ((Get-AsoMdcCategory -Recommendation 'Storage accounts should restrict network access' -ResourceId '/subscriptions/s/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/st1' -MetadataCategories @('Data')) -eq 'Storage & Data') -and
+    ((Get-AsoMdcCategory -Recommendation 'MFA should be enabled on accounts with owner permissions' -ResourceId '/subscriptions/s' -MetadataCategories @('IdentityAndAccess')) -eq 'Identity & Access') -and
+    ((Get-AsoMdcCategory -Recommendation 'NSG should restrict management ports' -ResourceId '/subscriptions/s/resourceGroups/rg/providers/Microsoft.Network/networkSecurityGroups/nsg1') -eq 'Network') -and
+    ((Get-AsoMdcCategory -Recommendation 'Unknown custom partner check without metadata') -eq 'Defender for Cloud') -and
+    (@($dash.mdcRecs | Where-Object { $_.category -notin $validAzCats }).Count -eq 0)
+$rtMapOk = ((Get-AsoResourceTypeLabel -ResourceType 'microsoft.compute/virtualmachines') -eq 'Virtual Machines') -and
+    ((Get-AsoResourceTypeLabel -ResourceType 'microsoft.logic/workflows') -eq 'Logic Apps') -and
+    ((Get-AsoResourceTypeLabel -ResourceType 'Subscription') -eq 'Subscription / tenant level') -and
+    ((Get-AsoResourceTypeLabel -ResourceType 'Microsoft.Security/pricings') -eq 'Subscription / tenant level') -and
+    ((Get-AsoResourceTypeLabel -ResourceType 'Microsoft.Security/securityContacts') -eq 'Subscription / tenant level') -and
+    ((Get-AsoResourceTypeLabel -ResourceType 'Microsoft.Authorization/roleDefinitions') -eq 'Subscription / tenant level') -and
+    ((Get-AsoResourceTypeLabel -ResourceType 'Microsoft.Custom/myWidgetItems') -eq 'My Widget Items') -and
+    ((Get-AsoResourceTypeLabel -ResourceId '/subscriptions/s/resourceGroups/rg/providers/Microsoft.Sql/servers/sql1/databases/db1') -eq 'SQL Databases')
+$clsMis = Get-AsoMdcClassification -Recommendation 'Storage accounts should restrict network access' -AssessmentType 'BuiltIn'
+$clsVul = Get-AsoMdcClassification -Recommendation 'Update .net_framework' -SubAssessmentCategory 'Vulnerability' -AssessedResourceType 'ServerVulnerabilityAssessment'
+$clsSec = Get-AsoMdcClassification -Recommendation 'Machines should have secrets findings resolved' -SubAssessmentCategory 'Secrets' -AssessedResourceType 'SecretScanning'
+$clsUnk = Get-AsoMdcClassification -Recommendation 'Completely novel partner rule' -SubAssessmentCategory 'ExperimentalNewThing'
+$mdcClsOk = ($clsMis.Kind -eq 'Misconfigurations' -and $clsMis.Matched) -and
+    ($clsVul.Kind -eq 'Vulnerabilities' -and $clsVul.Matched) -and
+    ($clsSec.Kind -eq 'Secrets' -and $clsSec.Matched) -and
+    ($clsUnk.Kind -eq 'Misconfigurations' -and -not $clsUnk.Matched -and $clsUnk.UnknownHint -eq 'subAssessmentCategory:ExperimentalNewThing') -and
+    (@($dash.mdcRecs | Where-Object { $_.mdcClass -eq 'Misconfigurations' }).Count -gt 0) -and
+    (@($dash.mdcRecs | Where-Object { $_.mdcClass -eq 'Vulnerabilities' }).Count -gt 0) -and
+    (@($dash.mdcRecs | Where-Object { $_.mdcClass -eq 'Secrets' }).Count -gt 0) -and
+    (@($dash.customers | Where-Object { -not $_.azHasMdc }).Count -ge 1)
 $validGroups = @($dCfg.m365Pillars | ForEach-Object { $_.groups } | ForEach-Object { [string]$_.id })
 $m365Unmapped = New-Object System.Collections.Generic.List[string]
 foreach ($aid in @((Get-AsoAssessmentCatalog | ForEach-Object Id) | Where-Object { $_ -notin 'SecureScore', 'Licensing', 'SecurityAlerts' })) {
     $mg = Get-AsoM365FindingGroup -ResultId $aid -Sub (Get-AsoCategory $aid).Sub
     if (-not $mg -or $mg.Group -notin $validGroups) { $m365Unmapped.Add("$aid->$($mg.Group)") }
 }
-# 4. Filter logic (category, severity, subscription, resource type, recId, search)
+# 4. Filter logic (category, severity, subscription, resource type, MDC class, status, 'all selected = no filter', recId, search)
 $fAll = @($dash.azureFindings)
 $fCat = @(Get-AsoFilteredAzureFindings -Rows $fAll -Categories @('Compute'))
 $fSub = @(Get-AsoFilteredAzureFindings -Rows $fAll -Subscriptions @('Prod'))
 $fRt  = @(Get-AsoFilteredAzureFindings -Rows $fAll -ResourceTypes @('Storage Accounts'))
 $fAnd = @(Get-AsoFilteredAzureFindings -Rows $fAll -Categories @('Storage & Data') -Severities @('High') -RecId 'NET-')
-$fltOk = ($fAll.Count -gt 0) -and (@($fCat | Where-Object { $_.category -ne 'Compute' }).Count -eq 0) -and
+$fStar = @(Get-AsoFilteredAzureFindings -Rows $fAll -Categories @('*') -ResourceTypes @('*'))
+$mAll = @($dash.mdcRecs)
+$mVul = @(Get-AsoFilteredAzureFindings -Rows $mAll -MdcClasses @('Vulnerabilities'))
+$mSec = @(Get-AsoFilteredAzureFindings -Rows $mAll -MdcClasses @('Secrets'))
+$mMis = @(Get-AsoFilteredAzureFindings -Rows $mAll -MdcClasses @('Misconfigurations'))
+$mStU = @(Get-AsoFilteredAzureFindings -Rows $mAll -Statuses @('Unhealthy'))
+$fltOk = ($fAll.Count -gt 0) -and ($fStar.Count -eq $fAll.Count) -and
+    (@($fCat | Where-Object { $_.category -ne 'Compute' }).Count -eq 0) -and
     (@($fSub | Where-Object { $_.subscription -ne 'Prod' }).Count -eq 0) -and
     (@($fRt | Where-Object { $_.resourceType -ne 'Storage Accounts' }).Count -eq 0) -and
-    (@($fAnd | Where-Object { $_.category -ne 'Storage & Data' -or $_.severity -ne 'High' -or $_.controlId -notlike '*NET-*' }).Count -eq 0)
+    (@($fAnd | Where-Object { $_.category -ne 'Storage & Data' -or $_.severity -ne 'High' -or $_.controlId -notlike '*NET-*' }).Count -eq 0) -and
+    (($mMis.Count + $mVul.Count + $mSec.Count) -eq $mAll.Count) -and ($mVul.Count -gt 0) -and ($mSec.Count -gt 0) -and ($mStU.Count -gt 0) -and
+    (@($mStU | Where-Object { $_.status -ne 'Unhealthy' }).Count -eq 0)
 # 5. Export output (row count, formula-injection guard on =, +, -, @, valid CSV & XLSX)
 $exCols = @(@{ key = 'title'; label = 'Finding' }, @{ key = 'current'; label = 'Current' }, @{ key = 'resourceId'; label = 'Resource ID' })
 $exRows = @(
@@ -696,13 +739,22 @@ $xDoc = [xml]$xlsxXml; $xCells = @($xDoc.worksheet.sheetData.row | ForEach-Objec
 $expOk = ($csvBytes[0] -eq 0xEF -and $csvBytes[1] -eq 0xBB -and $csvBytes[2] -eq 0xBF) -and ($csvLines.Count -eq 3) -and
     ($csvTxt -match [regex]::Escape("'=HYPERLINK")) -and ($csvTxt -match [regex]::Escape("'+1+2")) -and ($csvTxt -match [regex]::Escape("'-cmd")) -and ($csvTxt -match [regex]::Escape("'@SUM")) -and
     ($xlsxBytes[0] -eq 0x50 -and $xlsxBytes[1] -eq 0x4B) -and ($xCells -contains "'=HYPERLINK(""http://bad"",""x"")") -and ($xCells -contains "'@SUM(A1)") -and ($xCells -contains "'+1+2") -and ($xCells -contains "'-cmd|calc")
-# 6. Finding-detail shape for Azure baseline, MDC recommendation, MDC alert, and M365 finding
-$azF0 = $dash.azureFindings[0]; $mdcR0 = $dash.mdcRecs[0]; $m365F0 = $dash.allM365Findings[0]
+# 6. Finding-detail shape for Azure baseline, MDC recommendation, MDC vulnerability, MDC secret (zero secret values), and M365 finding
+$azF0 = $dash.azureFindings[0]
+$mdcR0 = @($dash.mdcRecs | Where-Object { $_.source -eq 'mdcrec' })[0]
+$mdcV0 = @($dash.mdcRecs | Where-Object { $_.source -eq 'mdcsub' -and $_.mdcClass -eq 'Vulnerabilities' })[0]
+$mdcS0 = @($dash.mdcRecs | Where-Object { $_.source -eq 'mdcsub' -and $_.mdcClass -eq 'Secrets' })[0]
+$m365F0 = $dash.allM365Findings[0]
 $detAz = Api-FindingDetail @{ source = 'baseline'; tenantId = $azF0.tenantId; controlId = $azF0.controlId; resource = $azF0.resource; subscription = $azF0.subscription }
 $detMdc = Api-FindingDetail @{ source = 'mdcrec'; tenantId = $mdcR0.tenantId; controlId = $mdcR0.controlId; title = $mdcR0.title; subscription = $mdcR0.subscription }
+$detVuln = Api-FindingDetail @{ source = 'mdcsub'; tenantId = $mdcV0.tenantId; controlId = $mdcV0.controlId; resourceId = $mdcV0.resourceId }
+$detSec  = Api-FindingDetail @{ source = 'mdcsub'; tenantId = $mdcS0.tenantId; controlId = $mdcS0.controlId; resourceId = $mdcS0.resourceId }
 $detM365 = Api-FindingDetail @{ source = 'm365'; tenantId = $m365F0.tenantId; resultId = $m365F0.resultId; title = $m365F0.title; controlId = $m365F0.key }
+$detSecJson = $detSec | ConvertTo-Json -Depth 6
 $detOk = $detAz.ok -and $detAz.finding.controlId -eq $azF0.controlId -and $detAz.finding.resource.resourceId -like '/subscriptions/*' -and
     $detMdc.ok -and $detMdc.finding.controlId -eq $mdcR0.controlId -and $detMdc.finding.resource.affected.Count -gt 0 -and
+    $detVuln.ok -and $detVuln.finding.vulnMeta -and $detVuln.finding.vulnMeta.cveIds.Count -gt 0 -and $detVuln.finding.vulnMeta.fixedVersion -and
+    $detSec.ok -and $detSec.finding.secretMeta -and $detSec.finding.secretMeta.secretType -and $detSec.finding.secretMeta.location -and ($detSecJson -notmatch 'secretValue') -and
     $detM365.ok -and $detM365.finding.title -eq $m365F0.title -and $detM365.finding.docs.Count -gt 0
 # 7. Every doc link in config/finding-docs.json must be a Microsoft HTTPS URL
 $docsCfg = Get-AsoFindingDocsConfig; $badDocUrls = New-Object System.Collections.Generic.List[string]
@@ -806,10 +858,12 @@ foreach ($srcList in @(@($dash.azureFindings), @($dash.mdcRecs))) {
     }
     if ($sumCats -ne $srcList.Count) { $azCatSyncOk = $false }
 }
-Write-Host ("Dashboard redesign: posture={0}; missingCardMetrics={1}; azUnmapped={2}; mdcMap={3}; m365Unmapped={4}; filters={5}; export={6}; detailShape={7}; badDocUrls={8}; mdcAlertsInUnified={9}; nav={10}; scoreUnified={11}; scoreEdges={12}; azCatSync={13}" -f $psOk, $missingCardMetrics.Count, $azCtrlUnmapped.Count, $mdcMapOk, $m365Unmapped.Count, $fltOk, $expOk, $detOk, $badDocUrls.Count, $alMdcCount, $navOk, $scoreMatchOk, $scoreEdgeOk, $azCatSyncOk)
-if (-not ($psOk -and $missingCardMetrics.Count -eq 0 -and $azCtrlUnmapped.Count -eq 0 -and $mdcMapOk -and $m365Unmapped.Count -eq 0 -and $fltOk -and $expOk -and $detOk -and $badDocUrls.Count -eq 0 -and $alMdcCount -gt 0 -and $navOk -and $scoreMatchOk -and $scoreEdgeOk -and $azCatSyncOk)) {
+Write-Host ("Dashboard redesign: posture={0}; missingCardMetrics={1}; azUnmapped={2}; mdcMap={3}; rtMap={4}; mdcCls={5}; m365Unmapped={6}; filters={7}; export={8}; detailShape={9}; badDocUrls={10}; mdcAlertsInUnified={11}; nav={12}; scoreUnified={13}; scoreEdges={14}; azCatSync={15}" -f $psOk, $missingCardMetrics.Count, $azCtrlUnmapped.Count, $mdcMapOk, $rtMapOk, $mdcClsOk, $m365Unmapped.Count, $fltOk, $expOk, $detOk, $badDocUrls.Count, $alMdcCount, $navOk, $scoreMatchOk, $scoreEdgeOk, $azCatSyncOk)
+if (-not ($psOk -and $missingCardMetrics.Count -eq 0 -and $azCtrlUnmapped.Count -eq 0 -and $mdcMapOk -and $rtMapOk -and $mdcClsOk -and $m365Unmapped.Count -eq 0 -and $fltOk -and $expOk -and $detOk -and $badDocUrls.Count -eq 0 -and $alMdcCount -gt 0 -and $navOk -and $scoreMatchOk -and $scoreEdgeOk -and $azCatSyncOk)) {
     if ($missingCardMetrics.Count) { Write-Host ("  missing card metrics: $($missingCardMetrics -join ', ')") -ForegroundColor Red }
     if ($azCtrlUnmapped.Count) { Write-Host ("  unmapped Azure controls: $($azCtrlUnmapped -join ', ')") -ForegroundColor Red }
+    if (-not $rtMapOk) { Write-Host "  resource type mapping check failed" -ForegroundColor Red }
+    if (-not $mdcClsOk) { Write-Host "  MDC classification check failed" -ForegroundColor Red }
     if ($m365Unmapped.Count) { Write-Host ("  unmapped M365 assessments: $($m365Unmapped -join ', ')") -ForegroundColor Red }
     if ($badDocUrls.Count) { Write-Host ("  bad doc URLs: $($badDocUrls -join ', ')") -ForegroundColor Red }
     if (-not $navOk) { Write-Host "  nav config check failed: ws=$($wsItems -join ',') sa=$($saItems -join ',')" -ForegroundColor Red }

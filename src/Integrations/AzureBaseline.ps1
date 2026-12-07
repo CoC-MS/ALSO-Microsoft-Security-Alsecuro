@@ -179,7 +179,7 @@ function Import-AsoAzureReport {
     $doc = Read-AsoJson $file.FullName; $sum = $doc.Summary
     $res = New-AsoResult -Id 'AzureBaseline' -Title 'ALSO Azure security baseline (47 controls)' -Tenant $Tenant
     $res.GeneratedUtc = $file.LastWriteTimeUtc.ToString('yyyy-MM-ddTHH:mm:ssZ')
-    $res | Add-Member -NotePropertyName ImportVersion -NotePropertyValue 4 -Force
+    $res | Add-Member -NotePropertyName ImportVersion -NotePropertyValue 5 -Force
     $res | Add-Member -NotePropertyName SourceAuditFile -NotePropertyValue $file.Name -Force
     $hasEvalProp = $sum -and $sum.PSObject.Properties['Evaluated']
     $evalCount = if ($hasEvalProp) { [int]$sum.Evaluated } else { [int]$sum.Compliant + [int]$sum.NonCompliant + [int]$sum.RiskAccepted + [int]$sum.FalsePositive }
@@ -243,28 +243,102 @@ function Import-AsoAzureReport {
         }
         if ($srows.Count) { $res.Tables.Add((New-AsoTable 'mdcscores' 'Defender for Cloud Secure Score per subscription' @((New-AsoCol Subscription 'Subscription'), (New-AsoCol Status 'Status' badge), (New-AsoCol Current 'Score' number), (New-AsoCol Max 'Max' number), (New-AsoCol Percent 'Percent' number)) $srows.ToArray())) }
         $rrows = New-Object System.Collections.Generic.List[object]
+        $subRows = New-Object System.Collections.Generic.List[object]
+        $unknownHints = New-Object System.Collections.Generic.List[string]
+        $subCollected = $false
         foreach ($m in $mdc) {
+            if ($m.PSObject.Properties['SubAssessmentsCollected'] -and $m.SubAssessmentsCollected) { $subCollected = $true }
+            elseif ($m.PSObject.Properties['SubAssessments'] -and @($m.SubAssessments).Count -gt 0) { $subCollected = $true }
             foreach ($r in @($m.Recommendations)) {
                 $aff = @($r.AffectedResources | Where-Object { $_ } | ForEach-Object { [string]$_ })
                 $firstRid = if ($aff.Count) { $aff[0] } else { '' }
-                $mdcCat = Get-AsoMdcCategory -Recommendation ([string]$r.Recommendation) -ResourceId $firstRid
+                $metaCats = if ($r.PSObject.Properties['MetadataCategories']) { @($r.MetadataCategories | Where-Object { $_ } | ForEach-Object { [string]$_ }) } else { @() }
+                $recId = [string]$r.RecommendationId
+                $mdcCat = Get-AsoMdcCategory -Recommendation ([string]$r.Recommendation) -ResourceId $firstRid -MetadataCategories $metaCats -RecommendationId $recId
                 $mdcRt = Get-AsoResourceTypeLabel -ResourceId $firstRid
+                $cls = Get-AsoMdcClassification -Recommendation ([string]$r.Recommendation) -RecommendationId $recId -AssessmentType ([string]$r.AssessmentType)
+                if ($cls.UnknownHint -and -not $unknownHints.Contains($cls.UnknownHint)) { $unknownHints.Add($cls.UnknownHint) }
+                $st = if ($r.PSObject.Properties['Status'] -and $r.Status) { [string]$r.Status } elseif ([int]$r.UnhealthyResources -gt 0) { 'Unhealthy' } elseif ([int]$r.HealthyResources -gt 0) { 'Healthy' } else { 'NotApplicable' }
+                $naCount = if ($r.PSObject.Properties['NotApplicableResources']) { [int]$r.NotApplicableResources } else { 0 }
                 $rrows.Add([pscustomobject]@{
-                    SubscriptionId    = [string]$m.SubscriptionId
-                    Subscription      = [string]$m.SubscriptionName
-                    RecommendationId  = [string]$r.RecommendationId
-                    Recommendation    = [string]$r.Recommendation
-                    Severity          = [string]$r.Severity
-                    Category          = $mdcCat
-                    ResourceType      = $mdcRt
-                    AssessmentType    = [string]$r.AssessmentType
-                    Unhealthy         = [int]$r.UnhealthyResources
-                    Healthy           = [int]$r.HealthyResources
-                    AffectedResources = $aff
+                    SubscriptionId     = [string]$m.SubscriptionId
+                    Subscription       = [string]$m.SubscriptionName
+                    RecommendationId   = $recId
+                    Recommendation     = [string]$r.Recommendation
+                    Severity           = [string]$r.Severity
+                    Status             = $st
+                    MdcClass           = [string]$cls.Kind
+                    Category           = $mdcCat
+                    MetadataCategories = $metaCats
+                    ResourceType       = $mdcRt
+                    AssessmentType     = [string]$r.AssessmentType
+                    Description        = $(if ($r.PSObject.Properties['Description']) { [string]$r.Description } else { '' })
+                    Remediation        = $(if ($r.PSObject.Properties['Remediation']) { [string]$r.Remediation } else { '' })
+                    Unhealthy          = [int]$r.UnhealthyResources
+                    Healthy            = [int]$r.HealthyResources
+                    NotApplicable      = $naCount
+                    AffectedResources  = $aff
+                })
+            }
+            foreach ($sa in @($(if ($m.PSObject.Properties['SubAssessments']) { $m.SubAssessments }))) {
+                if (-not $sa) { continue }
+                $sRid = if ($sa.PSObject.Properties['ResourceId']) { [string]$sa.ResourceId } else { '' }
+                $sParentId = if ($sa.PSObject.Properties['ParentRecommendationId']) { [string]$sa.ParentRecommendationId } else { '' }
+                $sSubCat = if ($sa.PSObject.Properties['SubAssessmentCategory']) { [string]$sa.SubAssessmentCategory } else { '' }
+                $sArt = if ($sa.PSObject.Properties['AssessedResourceType']) { [string]$sa.AssessedResourceType } else { '' }
+                $sTitle = if ($sa.PSObject.Properties['Title']) { [string]$sa.Title } else { [string]$sa.SubAssessmentId }
+                $sCls = Get-AsoMdcClassification -Recommendation $sTitle -RecommendationId $sParentId -SubAssessmentCategory $sSubCat -AssessedResourceType $sArt
+                if ($sCls.UnknownHint -and -not $unknownHints.Contains($sCls.UnknownHint)) { $unknownHints.Add($sCls.UnknownHint) }
+                $sCat = Get-AsoMdcCategory -Recommendation $sTitle -ResourceId $sRid -RecommendationId $sParentId
+                $sRt = Get-AsoResourceTypeLabel -ResourceId $sRid
+                $sName = if ($sRid -match '/([^/]+)$') { $Matches[1] } else { [string]$m.SubscriptionName }
+                $sRg = if ($sRid -match '/resourceGroups/([^/]+)/') { $Matches[1] } else { '' }
+                $sCves = if ($sa.PSObject.Properties['CveIds']) { @($sa.CveIds | Where-Object { $_ -match '^CVE-\d{4}-\d+$' } | ForEach-Object { [string]$_ } | Select-Object -Unique) } else { @() }
+                $sSt = if ($sa.PSObject.Properties['Status'] -and $sa.Status) { [string]$sa.Status } else { 'Unhealthy' }
+                # Never import or store any secret value or matched snippet - only SecretType and SecretLocation
+                $subRows.Add([pscustomobject]@{
+                    SubscriptionId         = [string]$m.SubscriptionId
+                    Subscription           = [string]$m.SubscriptionName
+                    SubAssessmentId        = [string]$sa.SubAssessmentId
+                    ParentRecommendationId = $sParentId
+                    Title                  = $sTitle
+                    Severity               = $(if ($sa.PSObject.Properties['Severity'] -and $sa.Severity) { [string]$sa.Severity } else { 'Medium' })
+                    Status                 = $sSt
+                    MdcClass               = [string]$sCls.Kind
+                    SubAssessmentCategory  = $sSubCat
+                    AssessedResourceType   = $sArt
+                    Category               = $sCat
+                    ResourceType           = $sRt
+                    ResourceId             = $sRid
+                    ResourceGroup          = $sRg
+                    ResourceName           = $sName
+                    Description            = $(if ($sa.PSObject.Properties['Description']) { [string]$sa.Description } else { '' })
+                    Remediation            = $(if ($sa.PSObject.Properties['Remediation']) { [string]$sa.Remediation } else { '' })
+                    Impact                 = $(if ($sa.PSObject.Properties['Impact']) { [string]$sa.Impact } else { '' })
+                    Product                = $(if ($sa.PSObject.Properties['Product']) { [string]$sa.Product } else { '' })
+                    InstalledVersion       = $(if ($sa.PSObject.Properties['InstalledVersion']) { [string]$sa.InstalledVersion } else { '' })
+                    FixedVersion           = $(if ($sa.PSObject.Properties['FixedVersion']) { [string]$sa.FixedVersion } else { '' })
+                    CvssScore              = $(if ($sa.PSObject.Properties['CvssScore'] -and $null -ne $sa.CvssScore -and [string]$sa.CvssScore -ne '') { [double]$sa.CvssScore } else { $null })
+                    CveIds                 = $sCves
+                    SecretType             = $(if ($sa.PSObject.Properties['SecretType']) { [string]$sa.SecretType } else { '' })
+                    SecretLocation         = $(if ($sa.PSObject.Properties['SecretLocation']) { [string]$sa.SecretLocation } else { '' })
                 })
             }
         }
-        $res.Tables.Add((New-AsoTable 'mdcrecs' 'Defender for Cloud recommendations' @((New-AsoCol Subscription 'Subscription'), (New-AsoCol Recommendation 'Recommendation'), (New-AsoCol Category 'Category'), (New-AsoCol Severity 'Severity' badge), (New-AsoCol Unhealthy 'Unhealthy resources' number), (New-AsoCol Healthy 'Healthy resources' number), (New-AsoCol RecommendationId 'Recommendation ID')) @($rrows | Sort-Object @{e = { Get-AsoAzSevRank $_.Severity } }, @{e = { -$_.Unhealthy } } | Select-Object -First 500)))
+        if ($unknownHints.Count) {
+            if (-not $script:AsoLoggedUnknownMdcHints) { $script:AsoLoggedUnknownMdcHints = @{} }
+            $freshHints = @($unknownHints | Where-Object { -not $script:AsoLoggedUnknownMdcHints.ContainsKey($_) })
+            if ($freshHints.Count) {
+                foreach ($fh in $freshHints) { $script:AsoLoggedUnknownMdcHints[$fh] = $true }
+                Write-AsoLog "MDC classification defaulted to Misconfigurations for unmapped type(s): $($freshHints -join ', '). Extend config/azure-mappings.json (mdcClassification) if needed." 'INFO'
+            }
+        }
+        $res | Add-Member -NotePropertyName MdcSubAssessmentsCollected -NotePropertyValue $subCollected -Force
+        $res | Add-Member -NotePropertyName MdcUnknownHints -NotePropertyValue $unknownHints.ToArray() -Force
+        $res.Tables.Add((New-AsoTable 'mdcrecs' 'Defender for Cloud recommendations' @((New-AsoCol Subscription 'Subscription'), (New-AsoCol Recommendation 'Recommendation'), (New-AsoCol MdcClass 'MDC type'), (New-AsoCol Status 'Status' badge), (New-AsoCol Category 'Category'), (New-AsoCol Severity 'Severity' badge), (New-AsoCol Unhealthy 'Unhealthy resources' number), (New-AsoCol Healthy 'Healthy resources' number), (New-AsoCol RecommendationId 'Recommendation ID')) @($rrows | Sort-Object @{e = { if ($_.Status -eq 'Unhealthy') { 0 } elseif ($_.Status -eq 'Healthy') { 1 } else { 2 } } }, @{e = { Get-AsoAzSevRank $_.Severity } }, @{e = { -$_.Unhealthy } } | Select-Object -First 600)))
+        if ($subRows.Count) {
+            $res.Tables.Add((New-AsoTable 'mdcsubassessments' 'Defender for Cloud vulnerabilities & secrets' @((New-AsoCol Subscription 'Subscription'), (New-AsoCol Title 'Finding'), (New-AsoCol MdcClass 'MDC type'), (New-AsoCol Severity 'Severity' badge), (New-AsoCol Status 'Status' badge), (New-AsoCol Category 'Category'), (New-AsoCol ResourceName 'Resource'), (New-AsoCol Product 'Product')) @($subRows | Sort-Object @{e = { Get-AsoAzSevRank $_.Severity } }, Title | Select-Object -First 1000)))
+        }
         $arows = New-Object System.Collections.Generic.List[object]
         foreach ($m in $mdc) {
             foreach ($x in @($m.Alerts | Where-Object { $_ })) {

@@ -1387,32 +1387,221 @@ function alertPretty(key, v) {
   return v || '(none)';
 }
 function alertVals(r, key) { if (key === 'tags') { var t = String(r.tags || '').split(/,\s*/).filter(Boolean); return t.length ? t : ['(no tags)']; } return [alertPretty(key, r[key])]; }
-function alertMatches(r, A, skipKey) {
-  for (var i = 0; i < ALERT_FACETS.length; i++) { var k = ALERT_FACETS[i][0]; if (k === skipKey) { continue; } var sel = A.f[k] || []; if (sel.length) { var vs = alertVals(r, k); if (!vs.some(function (v) { return sel.indexOf(v) >= 0; })) { return false; } } }
+function alertMatches(r, A, skipKey, universe) {
+  for (var i = 0; i < ALERT_FACETS.length; i++) {
+    var k = ALERT_FACETS[i][0]; if (k === skipKey) { continue; }
+    var sel = A.f[k] || [];
+    if (sel.length) {
+      var u = universe && universe[k];
+      if (u && u.length && u.every(function (v) { return sel.indexOf(v) >= 0; })) { continue; }
+      var vs = alertVals(r, k);
+      if (!vs.some(function (v) { return sel.indexOf(v) >= 0; })) { return false; }
+    }
+  }
   var rg = ALERT_RANGES.filter(function (x) { return x[0] === A.range; })[0]; if (rg && Number(r.ageHours) > rg[2]) { return false; }
   if (A.q) { var hay = (r.title + ' ' + r.incidentId + ' ' + r.threat + ' ' + r.mitre + ' ' + r.assets + ' ' + r.tenant).toLowerCase(); if (hay.indexOf(A.q.toLowerCase()) < 0) { return false; } }
   if (A.asset && String(r.assets || '').toLowerCase().indexOf(A.asset.toLowerCase()) < 0) { return false; }
   if (A.incident && String(r.incidentId || '') !== A.incident) { return false; }
   return true;
 }
-function facetPicker(label, values, selected, onChange, allLabel) {
-  var d = el('details', { class: 'facet' + (selected.length ? ' active' : '') }); var tot = Object.keys(values).length;
-  d.appendChild(el('summary', { text: allLabel ? label + ': ' + (selected.length ? selected.length + ' selected' : 'All') : label + (selected.length ? ' (' + selected.length + ')' : '') }));
-  var list = el('div', { class: 'facetlist' });
-  if (allLabel) { var ab = el('input', { type: 'checkbox' }); ab.checked = !selected.length; ab.onchange = function () { onChange([]); }; list.appendChild(el('label', { class: 'facetopt' }, [ab, el('span', { text: allLabel }), el('span', { class: 'muted', text: String(tot) })])); list.appendChild(el('div', { class: 'facetsel' }, [btn('Select all', 'sm', function () { onChange(Object.keys(values)); })])); } var names = Object.keys(values).sort(function (a, b) { return values[b] - values[a] || (a < b ? -1 : 1); });
-  selected.forEach(function (x) { if (names.indexOf(x) < 0) { names.push(x); values[x] = 0; } });
-  if (tot > 8) { var q = el('input', { type: 'text', placeholder: 'Search...', style: 'width:100%;margin-bottom:6px' }); q.oninput = function () { var t = q.value.toLowerCase(); Array.prototype.forEach.call(list.querySelectorAll('label'), function (l) { l.style.display = l.textContent.toLowerCase().indexOf(t) >= 0 ? '' : 'none'; }); }; list.appendChild(q); }
-  names.forEach(function (n) { var cb = el('input', { type: 'checkbox' }); cb.checked = selected.indexOf(n) >= 0; cb.onchange = function () { var s = selected.slice(); var i = s.indexOf(n); if (cb.checked && i < 0) { s.push(n); } if (!cb.checked && i >= 0) { s.splice(i, 1); } onChange(s); }; list.appendChild(el('label', { class: 'facetopt' }, [cb, el('span', { text: n }), el('span', { class: 'muted', text: String(values[n]) })])); });
-  if (!names.length) { list.appendChild(el('div', { class: 'muted', text: 'No values' })); }
-  d.appendChild(list); return d;
+function captureFacetOpen(container) {
+  if (!container) { return null; }
+  var openD = container.querySelector('details.facet[open]');
+  if (!openD) { return null; }
+  var fkey = openD.getAttribute('data-fkey') || '';
+  if (!fkey) { return null; }
+  var inp = openD.querySelector('.facet-search');
+  var act = document.activeElement;
+  var focusOpt = (act && openD.contains(act)) ? (act.getAttribute('data-opt') || (act.classList.contains('facet-search') ? '@search' : '')) : '';
+  return { key: fkey, q: inp ? inp.value : '', focusOpt: focusOpt, selStart: (inp && act === inp && inp.selectionStart !== null) ? inp.selectionStart : null };
+}
+function restoreFacetOpen(container, st) {
+  if (!container || !st || !st.key) { return; }
+  var d = container.querySelector('details.facet[data-fkey="' + String(st.key).replace(/"/g, '') + '"]');
+  if (!d) { return; }
+  d.open = true;
+  var inp = d.querySelector('.facet-search');
+  if (inp && st.q) {
+    inp.value = st.q;
+    inp.dispatchEvent(new Event('input'));
+  }
+  if (st.focusOpt === '@search' && inp) {
+    try { inp.focus(); if (st.selStart !== null) { inp.setSelectionRange(st.selStart, st.selStart); } } catch (e) { }
+  } else if (st.focusOpt) {
+    var tgt = d.querySelector('[data-opt="' + String(st.focusOpt).replace(/"/g, '\\"') + '"]');
+    if (tgt) { try { tgt.focus(); } catch (e) { } }
+  }
+}
+function facetPicker(label, values, selected, onChange, allLabel, opts) {
+  opts = opts || {};
+  var sel = Array.isArray(selected) ? selected.slice() : [];
+  var vals = Object.assign({}, values || {});
+  var names = Object.keys(vals);
+  sel.forEach(function (x) { if (x !== '*' && names.indexOf(x) < 0) { names.push(x); vals[x] = 0; } });
+  // Sort by count descending, then name ascending
+  names.sort(function (a, b) { return ((vals[b] || 0) - (vals[a] || 0)) || a.localeCompare(b); });
+
+  var allFlag = !!opts.allSelected || sel.indexOf('*') >= 0;
+  var effectiveSel = allFlag ? names.slice() : sel.filter(function (x) { return x !== '*'; });
+  var allExplicit = names.length > 0 && names.every(function (n) { return effectiveSel.indexOf(n) >= 0; });
+  var isAll = allFlag || allExplicit;
+  var isFiltered = effectiveSel.length > 0 && !isAll;
+
+  var fkey = opts.key || label.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+  var d = el('details', { class: 'facet' + (isFiltered ? ' active' : ''), 'data-fkey': fkey });
+  var sumText = allLabel
+    ? (label + ': ' + (isFiltered ? effectiveSel.length + ' selected' : 'All'))
+    : (label + (isFiltered ? ' (' + effectiveSel.length + ')' : ''));
+  var sumEl = el('summary', { text: sumText });
+  d.appendChild(sumEl);
+
+  var list = el('div', { class: 'facetlist', role: 'group', 'aria-label': label + ' options' });
+  var qInp = null;
+  if (names.length > 3 || opts.showSearch) {
+    qInp = el('input', { type: 'text', class: 'facet-search', placeholder: 'Search ' + label.toLowerCase() + '...', 'aria-label': 'Search ' + label, 'data-opt': '@search', style: 'width:100%;margin-bottom:6px' });
+    list.appendChild(qInp);
+  }
+
+  // Select All (tri-state checkbox + Clear) directly below the search box
+  var selAllCb = el('input', { type: 'checkbox', class: 'facet-selall', 'data-opt': '@selectall' });
+  var selAllLbl = el('span', { class: 'facet-selall-lbl', text: 'Select All' });
+  var clearBtn = el('button', { type: 'button', class: 'facet-clear', 'data-opt': '@clear', text: 'Clear' });
+  clearBtn.disabled = effectiveSel.length === 0;
+  if (names.length > 0) {
+    var selBar = el('div', { class: 'facetsel' }, [
+      el('label', { class: 'facetopt facetsel-all' }, [selAllCb, selAllLbl]),
+      clearBtn
+    ]);
+    list.appendChild(selBar);
+  }
+
+  var optRows = [];
+  var itemsWrap = el('div', { class: 'facetitems' });
+  names.forEach(function (n) {
+    var isZero = (vals[n] || 0) === 0;
+    var cb = el('input', { type: 'checkbox', 'data-opt': 'opt:' + n });
+    cb.checked = effectiveSel.indexOf(n) >= 0;
+    cb.onchange = function () {
+      var next = effectiveSel.slice();
+      var idx = next.indexOf(n);
+      if (cb.checked && idx < 0) { next.push(n); }
+      if (!cb.checked && idx >= 0) { next.splice(idx, 1); }
+      var nowAll = names.length > 0 && names.every(function (k) { return next.indexOf(k) >= 0; });
+      onChange(next, { allSelected: nowAll });
+    };
+    var rowLbl = el('label', { class: 'facetopt' + (isZero ? ' facetopt-zero' : '') }, [
+      cb,
+      el('span', { text: n }),
+      el('span', { class: 'muted facet-cnt', text: String(vals[n]) })
+    ]);
+    optRows.push({ name: n, el: rowLbl, cb: cb });
+    itemsWrap.appendChild(rowLbl);
+  });
+  var emptySearch = el('div', { class: 'muted facet-empty', style: 'display:none', text: 'No matching options' });
+  itemsWrap.appendChild(emptySearch);
+  if (!names.length) { itemsWrap.appendChild(el('div', { class: 'muted', text: 'No values' })); }
+  list.appendChild(itemsWrap);
+
+  function visibleNames() {
+    var q = qInp ? qInp.value.trim().toLowerCase() : '';
+    return optRows.filter(function (o) { return !q || o.name.toLowerCase().indexOf(q) >= 0; }).map(function (o) { return o.name; });
+  }
+
+  function syncSelectAll() {
+    var q = qInp ? qInp.value.trim().toLowerCase() : '';
+    var vis = visibleNames();
+    var visChecked = vis.filter(function (n) { return effectiveSel.indexOf(n) >= 0; }).length;
+    if (q) {
+      selAllLbl.textContent = 'Select all ' + vis.length + ' result' + (vis.length === 1 ? '' : 's');
+    } else {
+      selAllLbl.textContent = 'Select All';
+    }
+    selAllCb.disabled = vis.length === 0;
+    if (vis.length > 0 && visChecked === vis.length) {
+      selAllCb.checked = true;
+      selAllCb.indeterminate = false;
+      selAllCb.setAttribute('aria-checked', 'true');
+    } else if (visChecked === 0) {
+      selAllCb.checked = false;
+      selAllCb.indeterminate = false;
+      selAllCb.setAttribute('aria-checked', 'false');
+    } else {
+      selAllCb.checked = false;
+      selAllCb.indeterminate = true;
+      selAllCb.setAttribute('aria-checked', 'mixed');
+    }
+    emptySearch.style.display = (names.length > 0 && vis.length === 0) ? '' : 'none';
+  }
+
+  if (qInp) {
+    qInp.oninput = function () {
+      var q = qInp.value.trim().toLowerCase();
+      optRows.forEach(function (o) { o.el.style.display = (!q || o.name.toLowerCase().indexOf(q) >= 0) ? '' : 'none'; });
+      syncSelectAll();
+    };
+  }
+
+  selAllCb.onchange = function () {
+    var q = qInp ? qInp.value.trim().toLowerCase() : '';
+    var vis = visibleNames();
+    var visChecked = vis.filter(function (n) { return effectiveSel.indexOf(n) >= 0; }).length;
+    var next;
+    if (vis.length > 0 && visChecked === vis.length) {
+      next = effectiveSel.filter(function (x) { return vis.indexOf(x) < 0; });
+    } else {
+      next = effectiveSel.slice();
+      vis.forEach(function (n) { if (next.indexOf(n) < 0) { next.push(n); } });
+    }
+    var nowAll = !q && names.length > 0 && names.every(function (k) { return next.indexOf(k) >= 0; });
+    onChange(next, { allSelected: nowAll });
+  };
+
+  clearBtn.onclick = function (e) {
+    e.preventDefault();
+    onChange([], { allSelected: false });
+  };
+
+  // Keyboard accessibility: Esc closes dropdown and returns focus to summary; ArrowUp/Down move inside list
+  d.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && d.open) {
+      e.preventDefault();
+      e.stopPropagation();
+      d.open = false;
+      try { sumEl.focus(); } catch (err) { }
+      return;
+    }
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && d.open && list.contains(document.activeElement)) {
+      var focusables = Array.prototype.filter.call(list.querySelectorAll('input, button'), function (node) {
+        return !node.disabled && node.offsetParent !== null;
+      });
+      var idx = focusables.indexOf(document.activeElement);
+      if (idx >= 0 && focusables.length) {
+        e.preventDefault();
+        var nextIdx = e.key === 'ArrowDown' ? (idx + 1) % focusables.length : (idx - 1 + focusables.length) % focusables.length;
+        focusables[nextIdx].focus();
+      }
+    }
+  });
+
+  syncSelectAll();
+  d.appendChild(list);
+  return d;
 }
 document.addEventListener('click', function (e) { Array.prototype.forEach.call(document.querySelectorAll('details.facet[open]'), function (d) { if (!d.contains(e.target)) { d.removeAttribute('open'); } }); });
 function alertState() { var s = S.ui.alertFilters; if (!s || typeof s !== 'object') { s = { f: {}, range: '30d', q: '', asset: '', incident: '' }; } s.f = s.f || {}; return s; }
 function drawAlertFilters() {
-  var A = view.AF, rows = view.alertRows || []; var bar = view.afBar; bar.textContent = '';
+  var A = view.AF, rows = view.alertRows || []; var bar = view.afBar;
+  var openSt = captureFacetOpen(bar);
+  bar.textContent = '';
   function change() { saveUi({ alertFilters: A }); drawAlertFilters(); }
   var line = el('div', { class: 'facets' });
-  ALERT_FACETS.forEach(function (fc) { var k = fc[0], counts = {}; rows.forEach(function (r) { if (alertMatches(r, A, k)) { alertVals(r, k).forEach(function (v) { counts[v] = (counts[v] || 0) + 1; }); } }); line.appendChild(facetPicker(fc[1], counts, A.f[k] || [], function (s) { A.f[k] = s; change(); })); });
+  var univ = {};
+  ALERT_FACETS.forEach(function (fc) { var k = fc[0], u = {}; rows.forEach(function (r) { alertVals(r, k).forEach(function (v) { u[v] = 1; }); }); univ[k] = Object.keys(u); });
+  ALERT_FACETS.forEach(function (fc) {
+    var k = fc[0], counts = {};
+    rows.forEach(function (r) { if (alertMatches(r, A, k, univ)) { alertVals(r, k).forEach(function (v) { counts[v] = (counts[v] || 0) + 1; }); } });
+    line.appendChild(facetPicker(fc[1], counts, A.f[k] || [], function (s) { A.f[k] = s; change(); }, null, { key: 'alert-' + k }));
+  });
   var rg = el('select', {}, ALERT_RANGES.map(function (x) { return el('option', { value: x[0], text: x[1] }); })); rg.value = A.range || '30d'; rg.onchange = function () { A.range = rg.value; change(); }; line.appendChild(rg);
   bar.appendChild(line);
   var line2 = el('div', { class: 'facets' }); var q = el('input', { type: 'text', placeholder: 'Search title, threat, MITRE, customer...', value: A.q || '', style: 'min-width:260px' }); q.onchange = function () { A.q = q.value.trim(); change(); };
@@ -1420,12 +1609,17 @@ function drawAlertFilters() {
   var inc = el('input', { type: 'text', placeholder: 'Incident ID', value: A.incident || '', style: 'width:120px' }); inc.onchange = function () { A.incident = inc.value.trim(); change(); };
   line2.appendChild(q); line2.appendChild(as); line2.appendChild(inc); bar.appendChild(line2);
   var chips = el('div', { class: 'chips' }); var any = false;
-  ALERT_FACETS.forEach(function (fc) { (A.f[fc[0]] || []).forEach(function (v) { any = true; chips.appendChild(el('span', { class: 'chip' }, [document.createTextNode(fc[1] + ': ' + v + ' '), el('b', { text: '×', onclick: function () { A.f[fc[0]] = A.f[fc[0]].filter(function (x) { return x !== v; }); change(); } })])); }); });
+  ALERT_FACETS.forEach(function (fc) {
+    var k = fc[0], sel = A.f[k] || [], u = univ[k] || [];
+    if (sel.length && u.length && u.every(function (v) { return sel.indexOf(v) >= 0; })) { return; }
+    sel.forEach(function (v) { any = true; chips.appendChild(el('span', { class: 'chip' }, [document.createTextNode(fc[1] + ': ' + v + ' '), el('b', { text: '×', onclick: function () { A.f[k] = A.f[k].filter(function (x) { return x !== v; }); change(); } })])); });
+  });
   [['q', 'Search'], ['asset', 'Asset'], ['incident', 'Incident']].forEach(function (x) { if (A[x[0]]) { any = true; chips.appendChild(el('span', { class: 'chip' }, [document.createTextNode(x[1] + ': ' + A[x[0]] + ' '), el('b', { text: '×', onclick: function () { A[x[0]] = ''; change(); } })])); } });
   if (any || A.range !== '30d') { chips.appendChild(btn('Clear all filters', 'sm', function () { view.AF = { f: {}, range: '30d', q: '', asset: '', incident: '' }; saveUi({ alertFilters: view.AF }); drawAlertFilters(); })); bar.appendChild(chips); }
-  var shown = rows.filter(function (r) { return alertMatches(r, A); });
+  var shown = rows.filter(function (r) { return alertMatches(r, A, null, univ); });
   view.asum.textContent = shown.length + ' of ' + rows.length + ' alert(s) shown - ' + shown.filter(function (r) { return r.open; }).length + ' open, ' + shown.filter(function (r) { return r.open && /^(high|critical)$/i.test(r.severity); }).length + ' high severity, across ' + Object.keys(shown.reduce(function (m, r) { m[r.tenant] = 1; return m; }, {})).length + ' customer(s). ' + ((S.state && S.state.alertsText) || '');
   view.alerts.set(shown.map(function (x, i) { x.k = i; return x; })); view.alertShown = shown;
+  restoreFacetOpen(bar, openSt);
 }
 function alertPreset(name) {
   var A = { f: {}, range: '30d', q: '', asset: '', incident: '' };
@@ -2498,7 +2692,7 @@ function driftDetail(r) {
 if (window.AsoDash && window.AsoDash.init) {
   window.AsoDash.init({
     $: $, el: el, btn: btn, note: note, card: card, heading: heading, api: api, act: act, toast: toast, modal: modal,
-    makeTable: makeTable, facetPicker: facetPicker, singlePicker: singlePicker, badgeClass: badgeClass, fmtLocal: fmtLocal,
+    makeTable: makeTable, facetPicker: facetPicker, captureFacetOpen: captureFacetOpen, restoreFacetOpen: restoreFacetOpen, singlePicker: singlePicker, badgeClass: badgeClass, fmtLocal: fmtLocal,
     ageText: ageText, reportCell: reportCell, openReport: openReport, dashDetail: dashDetail, dashAction: dashAction,
     dashOpen: dashOpen, dashLayout: dashLayout, saveUi: saveUi, flushUi: flushUi, customerRows: customerRows, withStatus: withStatus,
     isStaleRow: isStaleRow, jobBad: jobBad, setCustFilter: setCustFilter, S: S, getView: function () { return view; },
