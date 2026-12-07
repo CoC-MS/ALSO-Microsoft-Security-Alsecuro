@@ -2296,7 +2296,7 @@ var pageBuilders = {
     upd();
     m.appendChild(el('div', { class: 'toolbar' }, [btn('Refresh now', 'primary', function () { act('alerts/refresh', { tenantIds: selIds(), all: !selIds().length }); }), btn('Open', 'sm', function () { alertPreset('open'); }), btn('High and critical, open', 'sm', function () { alertPreset('high'); }), btn('Unassigned', 'sm', function () { alertPreset('unassigned'); }), btn('New in 24 h', 'sm', function () { alertPreset('new24'); }), btn('All', 'sm', function () { alertPreset('all'); }), btn('Export CSV', 'sm', exportAlertsCsv), el('span', { style: 'flex:1 1 auto' }), nb]));
     m.appendChild(view.afBar); m.appendChild(view.asum); m.appendChild(view.alerts.el);
-    buildDriftPanel(m);
+    // Configuration drift panel hidden on the Alerts page for now (code kept): buildDriftPanel(m);
   },
   clone: function (m) {
     m.appendChild(heading('CONFIGURATION AS CODE', 'Clone & Backup', 'Copy a well configured customer (golden tenant) to other customers, or back up and restore a customer. You see every difference before anything changes, nothing is deleted, and every change can be undone.'));
@@ -2477,7 +2477,7 @@ var pageRefresh = {
     });
   },
   alerts: function () {
-    refreshDrift();
+    if (view.drift) { refreshDrift(); }
     api('GET', 'alerts?filter=all').then(function (r) {
       if (!view.alerts) { return; } S.cache.alertsHigh = r.high; updateChrome();
       var rows = r.rows || []; var sig = JSON.stringify(rows.map(function (x) { return [x.tenantId, x.link, x.title, x.status, x.severity, x.assignedTo, x.classification, x.determination, Math.floor((x.ageHours || 0) / 6)]; }));
