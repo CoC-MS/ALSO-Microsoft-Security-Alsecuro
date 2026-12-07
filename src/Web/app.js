@@ -2063,7 +2063,7 @@ var pageBuilders = {
     buildDriftPanel(m);
   },
   clone: function (m) {
-    m.appendChild(heading('CONFIGURATION AS CODE', 'Clone & Backup', 'Copy a well configured customer (golden tenant) to other customers, or back up and restore a customer. You see every difference before anything changes, nothing is deleted, and every change can be undone. Copied Conditional Access policies start in report-only mode and Intune policies start unassigned; a restore keeps the state from the backup.'));
+    m.appendChild(heading('CONFIGURATION AS CODE', 'Clone & Backup', 'Copy a well configured customer (golden tenant) to other customers, or back up and restore a customer. You see every difference before anything changes, nothing is deleted, and every change can be undone.'));
     var ron_clone = readOnlyNote(); if (ron_clone) { m.appendChild(ron_clone); }
     function big(title, text, fn) { return el('button', { class: 'bigbtn', type: 'button', onclick: fn }, [el('b', { text: title }), el('span', { text: text })]); }
     m.appendChild(el('div', { class: 'bigbtns' }, [
