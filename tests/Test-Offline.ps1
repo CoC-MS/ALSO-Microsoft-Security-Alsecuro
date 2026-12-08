@@ -675,7 +675,8 @@ $mdcMapOk = ((Get-AsoMdcCategory -Recommendation 'Machines should have vulnerabi
     ((Get-AsoMdcCategory -Recommendation 'MFA should be enabled on accounts with owner permissions' -ResourceId '/subscriptions/s' -MetadataCategories @('IdentityAndAccess')) -eq 'Identity & Access') -and
     ((Get-AsoMdcCategory -Recommendation 'NSG should restrict management ports' -ResourceId '/subscriptions/s/resourceGroups/rg/providers/Microsoft.Network/networkSecurityGroups/nsg1') -eq 'Network') -and
     ((Get-AsoMdcCategory -Recommendation 'Unknown custom partner check without metadata') -eq 'Defender for Cloud') -and
-    (@($dash.mdcRecs | Where-Object { $_.category -notin $validAzCats }).Count -eq 0)
+    (@($dash.mdcRecs | Where-Object { $_.PSObject.Properties['category'] }).Count -eq 0) -and
+    (@($dash.mdcRecs | Where-Object { $_.mdcType -notin 'Misconfiguration', 'Vulnerability', 'Secret' }).Count -eq 0)
 $rtMapOk = ((Get-AsoResourceTypeLabel -ResourceType 'microsoft.compute/virtualmachines') -eq 'Virtual Machines') -and
     ((Get-AsoResourceTypeLabel -ResourceType 'microsoft.logic/workflows') -eq 'Logic Apps') -and
     ((Get-AsoResourceTypeLabel -ResourceType 'Subscription') -eq 'Subscription / tenant level') -and
@@ -746,13 +747,13 @@ $mdcV0 = @($dash.mdcRecs | Where-Object { $_.source -eq 'mdcsub' -and $_.mdcClas
 $mdcS0 = @($dash.mdcRecs | Where-Object { $_.source -eq 'mdcsub' -and $_.mdcClass -eq 'Secrets' })[0]
 $m365F0 = $dash.allM365Findings[0]
 $detAz = Api-FindingDetail @{ source = 'baseline'; tenantId = $azF0.tenantId; controlId = $azF0.controlId; resource = $azF0.resource; subscription = $azF0.subscription }
-$detMdc = Api-FindingDetail @{ source = 'mdcrec'; tenantId = $mdcR0.tenantId; controlId = $mdcR0.controlId; title = $mdcR0.title; subscription = $mdcR0.subscription }
-$detVuln = Api-FindingDetail @{ source = 'mdcsub'; tenantId = $mdcV0.tenantId; controlId = $mdcV0.controlId; resourceId = $mdcV0.resourceId }
-$detSec  = Api-FindingDetail @{ source = 'mdcsub'; tenantId = $mdcS0.tenantId; controlId = $mdcS0.controlId; resourceId = $mdcS0.resourceId }
+$detMdc = Api-FindingDetail @{ source = 'mdcrec'; tenantId = $mdcR0.tenantId; recommendationId = $mdcR0.recommendationId; title = $mdcR0.title; subscription = $mdcR0.subscription }
+$detVuln = Api-FindingDetail @{ source = 'mdcsub'; tenantId = $mdcV0.tenantId; recommendationId = $mdcV0.recommendationId; resourceId = $mdcV0.resourceId }
+$detSec  = Api-FindingDetail @{ source = 'mdcsub'; tenantId = $mdcS0.tenantId; recommendationId = $mdcS0.recommendationId; resourceId = $mdcS0.resourceId }
 $detM365 = Api-FindingDetail @{ source = 'm365'; tenantId = $m365F0.tenantId; resultId = $m365F0.resultId; title = $m365F0.title; controlId = $m365F0.key }
 $detSecJson = $detSec | ConvertTo-Json -Depth 6
 $detOk = $detAz.ok -and $detAz.finding.controlId -eq $azF0.controlId -and $detAz.finding.resource.resourceId -like '/subscriptions/*' -and
-    $detMdc.ok -and $detMdc.finding.controlId -eq $mdcR0.controlId -and $detMdc.finding.resource.affected.Count -gt 0 -and
+    $detMdc.ok -and $detMdc.finding.recommendationId -eq $mdcR0.recommendationId -and $detMdc.finding.mdcType -in 'Misconfiguration', 'Vulnerability', 'Secret' -and $null -eq $detMdc.finding.config -and $detMdc.finding.mdcCompliance -and $detMdc.finding.resource.affected.Count -gt 0 -and
     $detVuln.ok -and $detVuln.finding.vulnMeta -and $detVuln.finding.vulnMeta.cveIds.Count -gt 0 -and $detVuln.finding.vulnMeta.fixedVersion -and
     $detSec.ok -and $detSec.finding.secretMeta -and $detSec.finding.secretMeta.secretType -and $detSec.finding.secretMeta.location -and ($detSecJson -notmatch 'secretValue') -and
     $detM365.ok -and $detM365.finding.title -eq $m365F0.title -and $detM365.finding.docs.Count -gt 0
@@ -843,23 +844,48 @@ $scoreEdgeOk = ($null -eq $m365Empty.Score -and -not $m365Empty.HasData) -and
     ($psMissingA.Score -eq 50.0 -and $psMissingA.Mode -eq 'single') -and
     ($pctFromCm -eq 45.2 -and $pctFromFrac -eq 45.2 -and $null -eq $pctFromNull) -and
     ($mixedSum.Score -eq 55.0 -and $mixedSum.IncludedCount -eq 2 -and $mixedSum.TotalCount -eq 3 -and $mixedSum.AlsecuroAvg -eq 60.0 -and $mixedSum.ExternalAvg -eq 60.0)
-# 10. Azure category bar counts always equal filtered table counts (for both baseline and MDC, with and without secondary severity filter)
+# 10. Azure tab separation: baseline keeps 6-category sync; MDC tab config has NO category chips/filter/matrix; MDC counts by type & risk match filtered table; old MDC category filter ignored; export columns separated per tab
 $azCatSyncOk = $true
-foreach ($srcList in @(@($dash.azureFindings), @($dash.mdcRecs))) {
-    $sumCats = 0
-    foreach ($cn in $validAzCats) {
-        $nCat = @(Get-AsoFilteredAzureFindings -Rows $srcList -Categories @($cn)).Count
-        $nDirect = @($srcList | Where-Object { $_.category -eq $cn }).Count
-        if ($nCat -ne $nDirect) { $azCatSyncOk = $false }
-        $sumCats += $nCat
-        $nCatHigh = @(Get-AsoFilteredAzureFindings -Rows $srcList -Categories @($cn) -Severities @('High')).Count
-        $nDirectHigh = @($srcList | Where-Object { $_.category -eq $cn -and $_.severity -eq 'High' }).Count
-        if ($nCatHigh -ne $nDirectHigh) { $azCatSyncOk = $false }
-    }
-    if ($sumCats -ne $srcList.Count) { $azCatSyncOk = $false }
+$sumCats = 0
+foreach ($cn in $validAzCats) {
+    $nCat = @(Get-AsoFilteredAzureFindings -Rows @($dash.azureFindings) -Source 'baseline' -Categories @($cn)).Count
+    $nDirect = @($dash.azureFindings | Where-Object { $_.category -eq $cn }).Count
+    if ($nCat -ne $nDirect) { $azCatSyncOk = $false }
+    $sumCats += $nCat
+    $nCatHigh = @(Get-AsoFilteredAzureFindings -Rows @($dash.azureFindings) -Source 'baseline' -Categories @($cn) -Severities @('High')).Count
+    $nDirectHigh = @($dash.azureFindings | Where-Object { $_.category -eq $cn -and $_.severity -eq 'High' }).Count
+    if ($nCatHigh -ne $nDirectHigh) { $azCatSyncOk = $false }
 }
-Write-Host ("Dashboard redesign: posture={0}; missingCardMetrics={1}; azUnmapped={2}; mdcMap={3}; rtMap={4}; mdcCls={5}; m365Unmapped={6}; filters={7}; export={8}; detailShape={9}; badDocUrls={10}; mdcAlertsInUnified={11}; nav={12}; scoreUnified={13}; scoreEdges={14}; azCatSync={15}" -f $psOk, $missingCardMetrics.Count, $azCtrlUnmapped.Count, $mdcMapOk, $rtMapOk, $mdcClsOk, $m365Unmapped.Count, $fltOk, $expOk, $detOk, $badDocUrls.Count, $alMdcCount, $navOk, $scoreMatchOk, $scoreEdgeOk, $azCatSyncOk)
-if (-not ($psOk -and $missingCardMetrics.Count -eq 0 -and $azCtrlUnmapped.Count -eq 0 -and $mdcMapOk -and $rtMapOk -and $mdcClsOk -and $m365Unmapped.Count -eq 0 -and $fltOk -and $expOk -and $detOk -and $badDocUrls.Count -eq 0 -and $alMdcCount -gt 0 -and $navOk -and $scoreMatchOk -and $scoreEdgeOk -and $azCatSyncOk)) {
+if ($sumCats -ne @($dash.azureFindings).Count) { $azCatSyncOk = $false }
+$tabBaseCfg = Get-AsoAzureTabConfig -Tab 'baseline'
+$tabMdcCfg  = Get-AsoAzureTabConfig -Tab 'mdcrecs'
+$mdcColKeys = @($tabMdcCfg.columns | ForEach-Object { [string]$_.key })
+$mdcExpKeys = @(Get-AsoFindingsExportColumns -Source 'mdcrec' | ForEach-Object { [string]$_.key })
+$baseExpKeys = @(Get-AsoFindingsExportColumns -Source 'baseline' | ForEach-Object { [string]$_.key })
+# Old category filter on MDC source must be ignored (returns all MDC rows); MDC filters on baseline source must be ignored (returns all baseline rows)
+$mdcIgnoreCat = @(Get-AsoFilteredAzureFindings -Rows @($dash.mdcRecs) -Source 'mdcrec' -Categories @('Compute')).Count -eq @($dash.mdcRecs).Count
+$baseIgnoreMdc = @(Get-AsoFilteredAzureFindings -Rows @($dash.azureFindings) -Source 'baseline' -MdcClasses @('Secrets') -Statuses @('Healthy')).Count -eq @($dash.azureFindings).Count
+$mdcTypeSum = 0
+foreach ($mc in 'Misconfigurations', 'Vulnerabilities', 'Secrets') {
+    $nType = @(Get-AsoFilteredAzureFindings -Rows @($dash.mdcRecs) -Source 'mdcrec' -MdcClasses @($mc)).Count
+    $nTypeDir = @($dash.mdcRecs | Where-Object { $_.mdcClass -eq $mc }).Count
+    if ($nType -ne $nTypeDir) { $azCatSyncOk = $false }
+    $mdcTypeSum += $nType
+}
+$mdcSevSum = 0
+foreach ($sv in 'Critical', 'High', 'Medium', 'Low') {
+    $nSv = @(Get-AsoFilteredAzureFindings -Rows @($dash.mdcRecs) -Source 'mdcrec' -Severities @($sv)).Count
+    $nSvDir = @($dash.mdcRecs | Where-Object { $_.severity -eq $sv }).Count
+    if ($nSv -ne $nSvDir) { $azCatSyncOk = $false }
+    $mdcSevSum += $nSv
+}
+$mdcSepOk = ($tabBaseCfg.showCategoryChips -eq $true -and $tabBaseCfg.showCategoryMatrix -eq $true -and $tabBaseCfg.showMdcStrip -eq $false -and (@($tabBaseCfg.filters) -contains 'category')) -and
+    ($tabMdcCfg.showCategoryChips -eq $false -and $tabMdcCfg.showCategoryMatrix -eq $false -and $tabMdcCfg.showMdcStrip -eq $true -and (@($tabMdcCfg.filters) -notcontains 'category')) -and
+    ($mdcColKeys -notcontains 'category' -and $mdcColKeys -notcontains 'controlId' -and $mdcColKeys -contains 'mdcType' -and $mdcColKeys -contains 'recommendationId') -and
+    ($mdcExpKeys -notcontains 'category' -and $mdcExpKeys -notcontains 'controlId' -and $mdcExpKeys -notcontains 'expected' -and $mdcExpKeys -contains 'mdcType' -and $mdcExpKeys -contains 'recommendationId' -and $baseExpKeys -contains 'category' -and $baseExpKeys -contains 'controlId') -and
+    $mdcIgnoreCat -and $baseIgnoreMdc -and ($mdcTypeSum -eq @($dash.mdcRecs).Count) -and ($mdcSevSum -eq @($dash.mdcRecs).Count)
+Write-Host ("Dashboard redesign: posture={0}; missingCardMetrics={1}; azUnmapped={2}; mdcMap={3}; rtMap={4}; mdcCls={5}; m365Unmapped={6}; filters={7}; export={8}; detailShape={9}; badDocUrls={10}; mdcAlertsInUnified={11}; nav={12}; scoreUnified={13}; scoreEdges={14}; azCatSync={15}; mdcSep={16}" -f $psOk, $missingCardMetrics.Count, $azCtrlUnmapped.Count, $mdcMapOk, $rtMapOk, $mdcClsOk, $m365Unmapped.Count, $fltOk, $expOk, $detOk, $badDocUrls.Count, $alMdcCount, $navOk, $scoreMatchOk, $scoreEdgeOk, $azCatSyncOk, $mdcSepOk)
+if (-not ($psOk -and $missingCardMetrics.Count -eq 0 -and $azCtrlUnmapped.Count -eq 0 -and $mdcMapOk -and $rtMapOk -and $mdcClsOk -and $m365Unmapped.Count -eq 0 -and $fltOk -and $expOk -and $detOk -and $badDocUrls.Count -eq 0 -and $alMdcCount -gt 0 -and $navOk -and $scoreMatchOk -and $scoreEdgeOk -and $azCatSyncOk -and $mdcSepOk)) {
     if ($missingCardMetrics.Count) { Write-Host ("  missing card metrics: $($missingCardMetrics -join ', ')") -ForegroundColor Red }
     if ($azCtrlUnmapped.Count) { Write-Host ("  unmapped Azure controls: $($azCtrlUnmapped -join ', ')") -ForegroundColor Red }
     if (-not $rtMapOk) { Write-Host "  resource type mapping check failed" -ForegroundColor Red }
@@ -869,6 +895,7 @@ if (-not ($psOk -and $missingCardMetrics.Count -eq 0 -and $azCtrlUnmapped.Count 
     if (-not $navOk) { Write-Host "  nav config check failed: ws=$($wsItems -join ',') sa=$($saItems -join ',')" -ForegroundColor Red }
     if (-not $scoreEdgeOk) { Write-Host "  score edge check failed: empty=$($m365Empty.Score) dedup=$($m365DedupSc.Score)/$m365Expected1Crit lin=$linSc exp=$expSc pct=$pctFromCm/$pctFromFrac mixed=$($mixedSum.Score)/$($mixedSum.IncludedCount)" -ForegroundColor Red }
     if (-not $azCatSyncOk) { Write-Host "  Azure category count sync check failed" -ForegroundColor Red }
+    if (-not $mdcSepOk) { Write-Host "  MDC tab separation check failed: ignoreCat=$mdcIgnoreCat ignoreMdc=$baseIgnoreMdc mdcCols=$($mdcColKeys -join ',') mdcExp=$($mdcExpKeys -join ',')" -ForegroundColor Red }
     Write-Host '  Dashboard redesign check FAILED' -ForegroundColor Red; $fail++
 }
 # ---- Re-authentication: role errors collapse, silent Azure never fatal, code exchange before the 'complete' page ----

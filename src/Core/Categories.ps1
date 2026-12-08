@@ -10,6 +10,30 @@ function Get-AsoAzureMappingsConfig {
     $script:AsoAzMapCfg
 }
 
+function Get-AsoAzureTabConfig {
+    <# Returns the per-tab view, filter, and column definition from config/azure-mappings.json ('baseline' or 'mdcrecs'). #>
+    param([ValidateSet('baseline', 'mdcrecs')][string]$Tab = 'baseline')
+    $cfg = Get-AsoAzureMappingsConfig
+    if ($cfg -and $cfg.azureTabs -and $cfg.azureTabs.PSObject.Properties[$Tab]) {
+        return $cfg.azureTabs.$Tab
+    }
+    $null
+}
+
+function Get-AsoMdcTypeLabel {
+    <# Maps plural MDC strip class ('Misconfigurations' | 'Vulnerabilities' | 'Secrets') to singular Type label ('Misconfiguration' | 'Vulnerability' | 'Secret'). #>
+    param([string]$MdcClass = 'Misconfigurations')
+    $cfg = Get-AsoAzureMappingsConfig
+    if ($cfg -and $cfg.mdcClassification -and $cfg.mdcClassification.typeLabels -and $cfg.mdcClassification.typeLabels.PSObject.Properties[$MdcClass]) {
+        return [string]$cfg.mdcClassification.typeLabels.$MdcClass
+    }
+    switch ($MdcClass) {
+        'Vulnerabilities' { 'Vulnerability' }
+        'Secrets'         { 'Secret' }
+        default           { 'Misconfiguration' }
+    }
+}
+
 function Get-AsoCategory {
     <# Returns @{ Cat; Sub } for a result id, optionally refined by a table id, a control id (Azure checks: an area such as 'Infrastructure & Networking' mixes storage, network and database controls) or an area (setting area / Azure area). 'Overview' = shown in the overview strip. #>
     param([Parameter(Mandatory)][string]$ResultId, [string]$Area, [string]$Table, [string]$Control)

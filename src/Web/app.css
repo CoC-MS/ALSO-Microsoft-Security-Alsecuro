@@ -113,6 +113,10 @@ details.facet{position:relative}details.facet>summary{list-style:none;cursor:poi
 .mdc-title-cell{display:flex;flex-direction:column;gap:3px}
 .mdc-title-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:12px}
 .mdc-newver{background:var(--infobg);color:var(--info);font-size:11.5px;font-weight:600;padding:1px 6px}
+.az-rec-id{display:inline-block;max-width:112px;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom}
+.az-table.az-table-mdc th,.az-table.az-table-mdc td{padding:7px 6px;font-size:12.5px}
+.az-table.az-table-mdc td .trunc{max-width:210px}
+.az-table.az-table-mdc td:last-child .btn{white-space:nowrap;padding:4px 8px;font-size:12px}
 .facets .btn.sm{border-radius:999px;padding:6px 13px;font-size:13px;font-weight:600}
 .iconbtn{width:36px;height:36px;border-radius:50%;border:1px solid var(--line);background:var(--panel);color:var(--text);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:none;padding:0}.iconbtn:hover{border-color:var(--accent);color:var(--accent)}
 

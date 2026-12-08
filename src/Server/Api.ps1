@@ -1850,7 +1850,7 @@ function Api-Dashboard {
         $c0 = Get-AsoCustomer $r.tenantId
         $azAudit = Get-ChildItem (Join-Path (Get-AsoTenantDir $r.tenantId) 'azure') -Filter 'AzureSecurityAudit_*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
         $azSig = if ($azAudit) { "$($azAudit.Name)|$($azAudit.LastWriteTimeUtc.Ticks)" } else { '' }
-        $fsig = "v6|$cfgTick|$mapTick|$azSig|$(Get-AsoTenantSig $r.tenantId)|$($c0.AzureSubCount)|$($c0.AzureCheckedUtc)|$($c0.AzureStatus)|$($r.name)|$($r.domain)|$($r.plan)"
+        $fsig = "v7|$cfgTick|$mapTick|$azSig|$(Get-AsoTenantSig $r.tenantId)|$($c0.AzureSubCount)|$($c0.AzureCheckedUtc)|$($c0.AzureStatus)|$($r.name)|$($r.domain)|$($r.plan)"
         $fr = $script:AsoDashFrag[$r.tenantId]
         if ($fr -and $fr.sig -eq $fsig) {
             $mo = $fr.mo
@@ -1864,12 +1864,12 @@ function Api-Dashboard {
         $attStart = $att.Count; $alStart = $alerts.Count; $azBStart = $azBaseHigh.Count; $azRStart = $azMdcRecHigh.Count; $azAStart = $azMdcAlertHigh.Count
         $azFStart = $azFindingsAll.Count; $mdcRStart = $mdcRecsAll.Count; $m365Start = $m365All.Count
         $res = @{}; foreach ($id in $needIds) { $res[$id] = Get-AsoResult $r.tenantId $id }
-        # Upgrade / sync AzureBaseline from on-disk ALSO Azure audit JSON when saved result predates ImportVersion 5 or is stale
+        # Upgrade / sync AzureBaseline from on-disk ALSO Azure audit JSON when saved result predates ImportVersion 6 or is stale
         if ($azAudit) {
             $curAz = $res.AzureBaseline
             $curVer = if ($curAz -and $curAz.PSObject.Properties['ImportVersion']) { [int]$curAz.ImportVersion } else { 0 }
             $curSrc = if ($curAz -and $curAz.PSObject.Properties['SourceAuditFile']) { [string]$curAz.SourceAuditFile } else { '' }
-            if (-not $curAz -or $curVer -lt 5 -or $curSrc -ne $azAudit.Name) {
+            if (-not $curAz -or $curVer -lt 6 -or $curSrc -ne $azAudit.Name) {
                 try {
                     if (Import-AsoAzureReport -Tenant $c0) {
                         $res['AzureBaseline'] = Get-AsoResult $r.tenantId 'AzureBaseline'
@@ -1877,7 +1877,7 @@ function Api-Dashboard {
                         $script:AsoRowCache.Remove($r.tenantId)
                         $refreshed = @(Get-AsoCustomerRows | Where-Object { $_.tenantId -eq $r.tenantId })[0]
                         if ($refreshed) { $r = $refreshed }
-                        $fsig = "v6|$cfgTick|$mapTick|$azSig|$(Get-AsoTenantSig $r.tenantId)|$($c0.AzureSubCount)|$($c0.AzureCheckedUtc)|$($c0.AzureStatus)|$($r.name)|$($r.domain)|$($r.plan)"
+                        $fsig = "v7|$cfgTick|$mapTick|$azSig|$(Get-AsoTenantSig $r.tenantId)|$($c0.AzureSubCount)|$($c0.AzureCheckedUtc)|$($c0.AzureStatus)|$($r.name)|$($r.domain)|$($r.plan)"
                     }
                 } catch { }
             }
@@ -1967,31 +1967,31 @@ function Api-Dashboard {
                     $aff = if ($mr.PSObject.Properties['AffectedResources']) { @($mr.AffectedResources | Where-Object { $_ } | ForEach-Object { [string]$_ }) } else { @() }
                     $firstRid = if ($aff.Count) { $aff[0] } else { '' }
                     $recId = if ($mr.PSObject.Properties['RecommendationId'] -and $mr.RecommendationId) { [string]$mr.RecommendationId } else { '' }
-                    $metaCats = if ($mr.PSObject.Properties['MetadataCategories']) { @($mr.MetadataCategories | Where-Object { $_ } | ForEach-Object { [string]$_ }) } else { @() }
-                    $mCat = Get-AsoMdcCategory -Recommendation ([string]$mr.Recommendation) -ResourceId $firstRid -MetadataCategories $metaCats -RecommendationId $recId
                     $mRt = Get-AsoResourceTypeLabel -ResourceId $firstRid
                     $mCls = if ($mr.PSObject.Properties['MdcClass'] -and $mr.MdcClass) { [string]$mr.MdcClass } else { (Get-AsoMdcClassification -Recommendation ([string]$mr.Recommendation) -RecommendationId $recId -AssessmentType $(if ($mr.PSObject.Properties['AssessmentType']) { [string]$mr.AssessmentType } else { '' })).Kind }
+                    $mType = if ($mr.PSObject.Properties['MdcType'] -and $mr.MdcType) { [string]$mr.MdcType } else { Get-AsoMdcTypeLabel $mCls }
                     $mStatusRaw = if ($mr.PSObject.Properties['Status'] -and $mr.Status) { [string]$mr.Status } elseif ([int]$mr.Unhealthy -gt 0) { 'Unhealthy' } elseif ([int]$mr.Healthy -gt 0) { 'Healthy' } else { 'NotApplicable' }
                     $mStatusDisp = if ($mStatusRaw -eq 'NotApplicable') { 'Not applicable' } else { $mStatusRaw }
                     $firstResName = if ($firstRid -match '/([^/]+)$') { $Matches[1] } else { '' }
                     $resSummary = if ($aff.Count -gt 1) { "$firstResName (+$($aff.Count - 1) more)" } elseif ($firstResName) { $firstResName } elseif ([int]$mr.Unhealthy -gt 0) { "$([int]$mr.Unhealthy) unhealthy resource(s)" } elseif ([int]$mr.Healthy -gt 0) { "$([int]$mr.Healthy) healthy resource(s)" } else { [string]$mr.Subscription }
                     $rgM = if ($firstRid -match '/resourceGroups/([^/]+)/') { $Matches[1] } else { '' }
-                    $mRem = if ($mr.PSObject.Properties['Remediation'] -and $mr.Remediation) { [string]$mr.Remediation } else { 'Review and remediate in Microsoft Defender for Cloud in the Azure portal.' }
+                    $mRem = if ($mr.PSObject.Properties['Remediation'] -and $mr.Remediation) { [string]$mr.Remediation } else { '' }
+                    # Pure MDC data only (no ALSecuro category, controlId, waiver, drift, or custom-script hints)
                     $mdcRecsAll.Add([pscustomobject]@{
                         id = "mdc:$($r.tenantId):$(if ($recId) { $recId } else { $mIdx }):$mIdx"; source = 'mdcrec'; itemKind = 'recommendation'; tenantId = $r.tenantId; tenant = $r.name
-                        severity = [string]$mr.Severity; title = [string]$mr.Recommendation; controlId = $recId
-                        category = $mCat; mdcClass = $mCls; area = 'Defender for Cloud'
+                        severity = [string]$mr.Severity; title = [string]$mr.Recommendation; recommendationId = $recId
+                        mdcClass = $mCls; mdcType = $mType
                         subscriptionId = $(if ($mr.PSObject.Properties['SubscriptionId']) { [string]$mr.SubscriptionId } else { '' })
                         subscription = [string]$mr.Subscription
-                        resource = $resSummary; resourceGroup = $rgM; resourceType = $mRt; resourceId = $firstRid; affectedResources = $aff
+                        resource = $resSummary; resourceGroup = $rgM; resourceType = $mRt; resourceId = $firstRid; affectedResources = [string[]]@($aff)
                         unhealthy = [int]$mr.Unhealthy; healthy = [int]$mr.Healthy
-                        current = "$([int]$mr.Unhealthy) unhealthy / $([int]$mr.Healthy) healthy"; expected = 'All resources healthy'
+                        notApplicable = $(if ($mr.PSObject.Properties['NotApplicable']) { [int]$mr.NotApplicable } else { 0 })
                         status = $mStatusDisp; rawStatus = $mStatusRaw; assessmentType = $(if ($mr.PSObject.Properties['AssessmentType']) { [string]$mr.AssessmentType } else { '' })
                         description = $(if ($mr.PSObject.Properties['Description']) { [string]$mr.Description } else { '' })
-                        hint = $mRem; product = ''; installedVersion = ''; fixedVersion = ''; cveIds = @(); cvss = $null; secretType = ''; secretLocation = ''
+                        remediation = $mRem; product = ''; installedVersion = ''; fixedVersion = ''; cveIds = [string[]]@(); cvss = $null; secretType = ''; secretLocation = ''
                     })
                     if ($mStatusRaw -eq 'Unhealthy' -and $mr.Severity -in 'High', 'Critical') {
-                        $azMdcRecHigh.Add([pscustomobject]@{ tenantId = $r.tenantId; tenant = $r.name; severity = [string]$mr.Severity; subscription = [string]$mr.Subscription; recommendation = [string]$mr.Recommendation; unhealthy = [int]$mr.Unhealthy; healthy = [int]$mr.Healthy; category = $mCat; mdcClass = $mCls; controlId = $recId })
+                        $azMdcRecHigh.Add([pscustomobject]@{ tenantId = $r.tenantId; tenant = $r.name; severity = [string]$mr.Severity; subscription = [string]$mr.Subscription; recommendation = [string]$mr.Recommendation; unhealthy = [int]$mr.Unhealthy; healthy = [int]$mr.Healthy; mdcClass = $mCls; mdcType = $mType; recommendationId = $recId })
                     }
                 }
             }
@@ -2006,7 +2006,7 @@ function Api-Dashboard {
                     $sParent = if ($ms.PSObject.Properties['ParentRecommendationId']) { [string]$ms.ParentRecommendationId } else { '' }
                     $sTitle = if ($ms.PSObject.Properties['Title']) { [string]$ms.Title } else { $sId }
                     $sCls = if ($ms.PSObject.Properties['MdcClass'] -and $ms.MdcClass) { [string]$ms.MdcClass } else { (Get-AsoMdcClassification -Recommendation $sTitle -RecommendationId $sParent -SubAssessmentCategory $(if ($ms.PSObject.Properties['SubAssessmentCategory']) { [string]$ms.SubAssessmentCategory } else { '' }) -AssessedResourceType $(if ($ms.PSObject.Properties['AssessedResourceType']) { [string]$ms.AssessedResourceType } else { '' })).Kind }
-                    $sCat = Get-AsoMdcCategory -Recommendation $sTitle -ResourceId $sRid -RecommendationId $sParent
+                    $sType = if ($ms.PSObject.Properties['MdcType'] -and $ms.MdcType) { [string]$ms.MdcType } else { Get-AsoMdcTypeLabel $sCls }
                     $sRt = Get-AsoResourceTypeLabel -ResourceId $sRid
                     $sStatusRaw = if ($ms.PSObject.Properties['Status'] -and $ms.Status) { [string]$ms.Status } else { 'Unhealthy' }
                     $sStatusDisp = if ($sStatusRaw -eq 'NotApplicable') { 'Not applicable' } else { $sStatusRaw }
@@ -2017,28 +2017,25 @@ function Api-Dashboard {
                     $sFix = if ($ms.PSObject.Properties['FixedVersion']) { [string]$ms.FixedVersion } else { '' }
                     $sSecType = if ($ms.PSObject.Properties['SecretType']) { [string]$ms.SecretType } else { '' }
                     $sSecLoc = if ($ms.PSObject.Properties['SecretLocation']) { [string]$ms.SecretLocation } else { '' }
-                    $sCur = if ($sCls -eq 'Vulnerabilities' -and $sProd) { "$sProd $(if ($sInst) { $sInst } else { '(vulnerable)' })" } elseif ($sCls -eq 'Secrets' -and $sSecType) { "$sSecType$(if ($sSecLoc) { ' in ' + $sSecLoc })" } else { $sStatusDisp }
-                    $sExp = if ($sCls -eq 'Vulnerabilities' -and $sFix) { "Update to $sFix" } elseif ($sCls -eq 'Secrets') { 'Rotate and remove exposed secret' } else { 'Remediate finding' }
                     $mdcRecsAll.Add([pscustomobject]@{
                         id = "mdcsub:$($r.tenantId):$($sId):$sIdx"; source = 'mdcsub'; itemKind = 'subassessment'; tenantId = $r.tenantId; tenant = $r.name
-                        severity = [string]$ms.Severity; title = $sTitle; controlId = $sId; parentId = $sParent
-                        category = $sCat; mdcClass = $sCls; area = 'Defender for Cloud'
+                        severity = [string]$ms.Severity; title = $sTitle; recommendationId = $sId; parentId = $sParent
+                        mdcClass = $sCls; mdcType = $sType
                         subscriptionId = $(if ($ms.PSObject.Properties['SubscriptionId']) { [string]$ms.SubscriptionId } else { '' })
                         subscription = [string]$ms.Subscription
                         resource = $(if ($ms.PSObject.Properties['ResourceName'] -and $ms.ResourceName) { [string]$ms.ResourceName } else { [string]$ms.Subscription })
                         resourceGroup = $(if ($ms.PSObject.Properties['ResourceGroup']) { [string]$ms.ResourceGroup } else { '' })
                         resourceType = $sRt; resourceId = $sRid; affectedResources = $sAffArr
-                        unhealthy = $(if ($sStatusRaw -eq 'Unhealthy') { 1 } else { 0 }); healthy = $(if ($sStatusRaw -eq 'Healthy') { 1 } else { 0 })
-                        current = $sCur; expected = $sExp
+                        unhealthy = $(if ($sStatusRaw -eq 'Unhealthy') { 1 } else { 0 }); healthy = $(if ($sStatusRaw -eq 'Healthy') { 1 } else { 0 }); notApplicable = $(if ($sStatusRaw -eq 'NotApplicable') { 1 } else { 0 })
                         status = $sStatusDisp; rawStatus = $sStatusRaw; assessmentType = 'SubAssessment'
                         description = $(if ($ms.PSObject.Properties['Description']) { [string]$ms.Description } else { '' })
-                        hint = $(if ($ms.PSObject.Properties['Remediation'] -and $ms.Remediation) { [string]$ms.Remediation } else { 'Review and remediate in Microsoft Defender for Cloud.' })
+                        remediation = $(if ($ms.PSObject.Properties['Remediation']) { [string]$ms.Remediation } else { '' })
                         product = $sProd; installedVersion = $sInst; fixedVersion = $sFix; cveIds = $sCves
                         cvss = $(if ($ms.PSObject.Properties['CvssScore'] -and $null -ne $ms.CvssScore) { [double]$ms.CvssScore } else { $null })
                         secretType = $sSecType; secretLocation = $sSecLoc
                     })
                     if ($sStatusRaw -eq 'Unhealthy' -and $ms.Severity -in 'High', 'Critical') {
-                        $azMdcRecHigh.Add([pscustomobject]@{ tenantId = $r.tenantId; tenant = $r.name; severity = [string]$ms.Severity; subscription = [string]$ms.Subscription; recommendation = $sTitle; unhealthy = 1; healthy = 0; category = $sCat; mdcClass = $sCls; controlId = $sId })
+                        $azMdcRecHigh.Add([pscustomobject]@{ tenantId = $r.tenantId; tenant = $r.name; severity = [string]$ms.Severity; subscription = [string]$ms.Subscription; recommendation = $sTitle; unhealthy = 1; healthy = 0; mdcClass = $sCls; mdcType = $sType; recommendationId = $sId })
                     }
                 }
             }
@@ -2171,8 +2168,8 @@ function Get-AsoDrillDefs {
         tsHigh        = @{ Title = 'High-risk tenant-wide settings that differ from the baseline'; R = 'TenantSettings'; T = 'settings'; F = { $_.Status -eq 'Drift' -and $_.Severity -in 'High', 'Critical' }; C = 'Area', 'Setting', 'Severity', 'Current', 'Expected' }
         azureFindings = @{ Title = 'ALSO Azure baseline findings'; R = 'AzureBaseline'; T = 'findings'; F = { $_.Status -eq 'NonCompliant' }; C = 'ControlId', 'Area', 'ControlName', 'Severity', 'SubscriptionName', 'ResourceName', 'CurrentValue', 'ExpectedValue', 'RemediationHint' }
         azureChecks   = @{ Title = 'ALSO Azure baseline checks'; R = 'AzureBaseline'; T = 'allchecks'; F = { $true }; C = 'ControlId', 'Status', 'Severity', 'Area', 'ControlName', 'SubscriptionName', 'ResourceName', 'CurrentValue', 'ExpectedValue', 'RemediationHint'; NoCount = $true }
-        mdcRecs       = @{ Title = 'Microsoft Defender for Cloud recommendations'; R = 'AzureBaseline'; T = 'mdcrecs'; F = { [int]$_.Unhealthy -gt 0 }; C = 'Subscription', 'Recommendation', 'Severity', 'Unhealthy', 'Healthy' }
-        mdcHighRecs   = @{ Title = 'High-severity Defender for Cloud recommendations'; R = 'AzureBaseline'; T = 'mdcrecs'; F = { $_.Severity -in 'High', 'Critical' -and [int]$_.Unhealthy -gt 0 }; C = 'Subscription', 'Recommendation', 'Severity', 'Unhealthy', 'Healthy' }
+        mdcRecs       = @{ Title = 'Microsoft Defender for Cloud recommendations'; R = 'AzureBaseline'; T = 'mdcrecs'; F = { [int]$_.Unhealthy -gt 0 }; C = 'Subscription', 'Recommendation', 'MdcType', 'Severity', 'Status', 'Unhealthy', 'Healthy', 'RecommendationId' }
+        mdcHighRecs   = @{ Title = 'High-severity Defender for Cloud recommendations'; R = 'AzureBaseline'; T = 'mdcrecs'; F = { $_.Severity -in 'High', 'Critical' -and [int]$_.Unhealthy -gt 0 }; C = 'Subscription', 'Recommendation', 'MdcType', 'Severity', 'Status', 'Unhealthy', 'Healthy', 'RecommendationId' }
         mdcAlerts     = @{ Title = 'Microsoft Defender for Cloud alerts (active)'; R = 'AzureBaseline'; T = 'mdcalerts'; F = { $_.Status -notin 'Dismissed', 'Resolved' }; C = 'Subscription', 'Alert', 'Severity', 'Status', 'Time', 'Entity' }
         azureDriftNew = @{ Title = 'Azure findings that are new since the last audit'; R = 'AzureBaseline'; T = 'drift'; F = { $_.DriftState -in 'NewNonCompliant', 'Regressed' }; C = 'DriftState', 'ControlId', 'Area', 'ResourceName' }
         azureHigh     = @{ Title = 'High-severity ALSO Azure baseline findings'; R = 'AzureBaseline'; T = 'findings'; F = { $_.Status -eq 'NonCompliant' -and $_.Severity -in 'High', 'Critical' }; C = 'ControlId', 'Area', 'ControlName', 'Severity', 'SubscriptionName', 'ResourceName', 'CurrentValue', 'ExpectedValue', 'RemediationHint' }
@@ -2253,9 +2250,11 @@ function Api-Drill($Query) {
 
 function Get-AsoFilteredAzureFindings {
     <# Shared filter engine for Azure baseline findings and Microsoft Defender for Cloud recommendations (used by API export and unit tests).
-       Treats empty arrays and arrays containing '*' as unfiltered ('all selected = no filter'). #>
+       Treats empty arrays and arrays containing '*' as unfiltered ('all selected = no filter').
+       Enforces tab separation: ALSecuro Categories never filter MDC rows; MDC Type / Status never filter baseline rows. #>
     param(
         [object[]]$Rows = @(),
+        [ValidateSet('', 'baseline', 'mdcrec')][string]$Source = '',
         [string[]]$TenantIds = @(),
         [string[]]$Categories = @(),
         [string[]]$Severities = @(),
@@ -2268,36 +2267,42 @@ function Get-AsoFilteredAzureFindings {
     )
     $cleanSet = { param($arr) $xs = @($arr | Where-Object { $_ }); if ($xs -contains '*') { @() } else { $xs } }
     $tSet = & $cleanSet $TenantIds
-    $cSet = & $cleanSet $Categories
+    $cSet = if ($Source -eq 'mdcrec') { @() } else { & $cleanSet $Categories }
     $sSet = @((& $cleanSet $Severities) | ForEach-Object { $_.ToLowerInvariant() })
     $subSet = & $cleanSet $Subscriptions
     $rtSet = & $cleanSet $ResourceTypes
-    $mcSet = @((& $cleanSet $MdcClasses) | Where-Object { $_ -ne 'All' } | ForEach-Object { $_.ToLowerInvariant() })
-    $stSet = @((& $cleanSet $Statuses) | ForEach-Object { $_.ToLowerInvariant() })
+    $mcSet = if ($Source -eq 'baseline') { @() } else { @((& $cleanSet $MdcClasses) | Where-Object { $_ -ne 'All' } | ForEach-Object { $_.ToLowerInvariant() }) }
+    $stSet = if ($Source -eq 'baseline') { @() } else { @((& $cleanSet $Statuses) | ForEach-Object { $_.ToLowerInvariant() }) }
     $recQ = ([string]$RecId).Trim().ToLowerInvariant()
     $txtQ = ([string]$Query).Trim().ToLowerInvariant()
     @(foreach ($r in @($Rows | Where-Object { $_ })) {
+        $isMdcRow = ($Source -eq 'mdcrec') -or ($r.PSObject.Properties['source'] -and [string]$r.source -in 'mdcrec', 'mdcsub')
         if ($tSet.Count -and ([string]$r.tenantId -notin $tSet)) { continue }
-        if ($cSet.Count -and ([string]$r.category -notin $cSet)) { continue }
+        if (-not $isMdcRow -and $cSet.Count -and ([string]$r.category -notin $cSet)) { continue }
         if ($sSet.Count -and (([string]$r.severity).ToLowerInvariant() -notin $sSet)) { continue }
         if ($subSet.Count -and ([string]$r.subscription -notin $subSet)) { continue }
         if ($rtSet.Count -and ([string]$r.resourceType -notin $rtSet)) { continue }
-        if ($mcSet.Count -and (([string]$r.mdcClass).ToLowerInvariant() -notin $mcSet)) { continue }
-        if ($stSet.Count) {
+        if ($isMdcRow -and $mcSet.Count -and (([string]$r.mdcClass).ToLowerInvariant() -notin $mcSet)) { continue }
+        if ($isMdcRow -and $stSet.Count) {
             $stVal = ([string]$r.status).ToLowerInvariant()
             $rawSt = if ($r.PSObject.Properties['rawStatus']) { ([string]$r.rawStatus).ToLowerInvariant() } else { $stVal }
             if ($stVal -notin $stSet -and $rawSt -notin $stSet) { continue }
         }
         if ($recQ) {
+            $idVal = if ($r.PSObject.Properties['recommendationId'] -and $r.recommendationId) { [string]$r.recommendationId } elseif ($r.PSObject.Properties['controlId']) { [string]$r.controlId } else { '' }
             $cveTxt = if ($r.PSObject.Properties['cveIds']) { (@($r.cveIds) -join ' ') } else { '' }
-            $idHay = ("$($r.controlId) $($r.title) $cveTxt").ToLowerInvariant()
+            $idHay = ("$idVal $($r.title) $cveTxt").ToLowerInvariant()
             if ($idHay.IndexOf($recQ) -lt 0) { continue }
         }
         if ($txtQ) {
+            $idVal2 = if ($r.PSObject.Properties['recommendationId'] -and $r.recommendationId) { [string]$r.recommendationId } elseif ($r.PSObject.Properties['controlId']) { [string]$r.controlId } else { '' }
             $cveTxt2 = if ($r.PSObject.Properties['cveIds']) { (@($r.cveIds) -join ' ') } else { '' }
             $prodTxt = if ($r.PSObject.Properties['product']) { [string]$r.product } else { '' }
             $secTxt = if ($r.PSObject.Properties['secretType']) { "$($r.secretType) $($r.secretLocation)" } else { '' }
-            $hay = ("$($r.tenant) $($r.severity) $($r.title) $($r.controlId) $($r.category) $($r.mdcClass) $($r.status) $($r.subscription) $($r.resource) $($r.resourceType) $($r.resourceId) $($r.current) $($r.expected) $($r.hint) $cveTxt2 $prodTxt $secTxt").ToLowerInvariant()
+            $catTxt = if (-not $isMdcRow -and $r.PSObject.Properties['category']) { [string]$r.category } else { '' }
+            $typeTxt = if ($isMdcRow -and $r.PSObject.Properties['mdcType']) { [string]$r.mdcType } else { '' }
+            $remTxt = if ($r.PSObject.Properties['remediation']) { [string]$r.remediation } elseif ($r.PSObject.Properties['hint']) { [string]$r.hint } else { '' }
+            $hay = ("$($r.tenant) $($r.severity) $($r.title) $idVal2 $catTxt $typeTxt $($r.mdcClass) $($r.status) $($r.subscription) $($r.resource) $($r.resourceType) $($r.resourceId) $($r.current) $($r.expected) $remTxt $cveTxt2 $prodTxt $secTxt").ToLowerInvariant()
             if ($hay.IndexOf($txtQ) -lt 0) { continue }
         }
         $r
@@ -2318,7 +2323,8 @@ function Api-FindingDetail($Query) {
     <# Generic 7-section detail payload for Azure (baseline / native / MDC recommendation / MDC alert) and Microsoft 365 findings. #>
     $src = [string]$Query['source']
     $tid = [string]$Query['tenantId']
-    $cid = [string]$Query['controlId']
+    $cid = [string]$Query['recommendationId']
+    if (-not $cid) { $cid = [string]$Query['controlId'] }
     $resId = [string]$Query['resultId']
     $titleQ = [string]$Query['title']
     $armIdQ = [string]$Query['resourceId']
@@ -2395,33 +2401,37 @@ function Api-FindingDetail($Query) {
             ($titleQ -and [string]$_.Recommendation -eq $titleQ -and (-not $subQ -or [string]$_.Subscription -eq $subQ))
         } | Select-Object -First 1)[0]
         if (-not $row) { return New-AsoErr 'Defender for Cloud recommendation not found.' }
-        $aff = if ($row.PSObject.Properties['AffectedResources']) { @($row.AffectedResources | Where-Object { $_ } | ForEach-Object { [string]$_ }) } else { @() }
+        $aff = [string[]]@(if ($row.PSObject.Properties['AffectedResources']) { @($row.AffectedResources | Where-Object { $_ } | ForEach-Object { [string]$_ }) })
         $firstRid = if ($aff.Count) { $aff[0] } else { '' }
         $rg = if ($firstRid -match '/resourceGroups/([^/]+)/') { $Matches[1] } else { '' }
         $rtLbl = Get-AsoResourceTypeLabel -ResourceId $firstRid
         $mCls = if ($row.PSObject.Properties['MdcClass'] -and $row.MdcClass) { [string]$row.MdcClass } else { 'Misconfigurations' }
+        $mType = if ($row.PSObject.Properties['MdcType'] -and $row.MdcType) { [string]$row.MdcType } else { Get-AsoMdcTypeLabel $mCls }
         $docKey = if ($mCls -eq 'Vulnerabilities') { 'MdcVuln' } elseif ($mCls -eq 'Secrets') { 'MdcSecret' } else { 'MdcRec' }
         $docEntry = if ($docsCfg -and $docsCfg.results -and $docsCfg.results.PSObject.Properties[$docKey]) { $docsCfg.results.$docKey } else { $null }
         $stRaw = if ($row.PSObject.Properties['Status'] -and $row.Status) { [string]$row.Status } else { 'Unhealthy' }
         $stDisp = if ($stRaw -eq 'NotApplicable') { 'Not applicable' } else { $stRaw }
-        $descTxt = if ($row.PSObject.Properties['Description'] -and $row.Description) { [string]$row.Description } else { "Microsoft Defender for Cloud recommendation ($([int]$row.Unhealthy) unhealthy, $([int]$row.Healthy) healthy resource(s))$(if ($row.PSObject.Properties['AssessmentType'] -and $row.AssessmentType) { ' - ' + [string]$row.AssessmentType })." }
-        $remTxt = if ($row.PSObject.Properties['Remediation'] -and $row.Remediation) { [string]$row.Remediation } else { 'Open Microsoft Defender for Cloud > Recommendations in the Azure portal and search by the Recommendation ID or title.' }
+        $recIdVal = if ($row.PSObject.Properties['RecommendationId']) { [string]$row.RecommendationId } else { '' }
+        $descTxt = if ($row.PSObject.Properties['Description'] -and $row.Description) { [string]$row.Description } else { '' }
+        $remTxt = if ($row.PSObject.Properties['Remediation'] -and $row.Remediation) { [string]$row.Remediation } else { '' }
+        $naVal = if ($row.PSObject.Properties['NotApplicable']) { [int]$row.NotApplicable } else { 0 }
         return @{
             ok = $true
             finding = [pscustomobject]@{
-                source = 'mdcrec'; mdcClass = $mCls; title = [string]$row.Recommendation; severity = [string]$row.Severity
-                controlId = $(if ($row.PSObject.Properties['RecommendationId']) { [string]$row.RecommendationId } else { '' })
+                source = 'mdcrec'; mdcClass = $mCls; mdcType = $mType; title = [string]$row.Recommendation; severity = [string]$row.Severity
+                recommendationId = $recIdVal; controlId = $recIdVal
                 customer = $c.DisplayName; tenantId = $c.TenantId; subscription = [string]$row.Subscription; status = $stDisp
                 description = $descTxt
                 resource = [pscustomobject]@{
                     name = $(if ($firstRid -match '/([^/]+)$') { $Matches[1] } else { "$([int]$row.Unhealthy) unhealthy resource(s)" })
                     resourceId = $firstRid; resourceType = $rtLbl; resourceGroup = $rg; affected = $aff
                 }
-                config = [pscustomobject]@{ current = "$([int]$row.Unhealthy) unhealthy / $([int]$row.Healthy) healthy"; expected = 'All resources healthy' }
+                mdcCompliance = [pscustomobject]@{ unhealthy = [int]$row.Unhealthy; healthy = [int]$row.Healthy; notApplicable = $naVal }
+                config = $null
                 why = $(if ($docEntry -and $docEntry.why) { [string]$docEntry.why } else { '' })
                 remediation = [pscustomobject]@{
                     instructions = $remTxt
-                    steps = @($remTxt)
+                    steps = $(if ($remTxt) { @($remTxt) } else { @() })
                     autoRemediable = $false; impactLevel = ''; alsecuroFixHash = ''; alsecuroFixLabel = ''
                     portalLinks = @([pscustomobject]@{ label = 'Defender for Cloud (Azure portal)'; url = "https://portal.azure.com/$($c.TenantId)/#view/Microsoft_Azure_Security/SecurityMenuBlade/~/5" })
                 }
@@ -2441,6 +2451,7 @@ function Api-FindingDetail($Query) {
         } | Select-Object -First 1)[0]
         if (-not $row) { return New-AsoErr 'Defender for Cloud sub-assessment not found.' }
         $sCls = if ($row.PSObject.Properties['MdcClass'] -and $row.MdcClass) { [string]$row.MdcClass } else { 'Vulnerabilities' }
+        $sType = if ($row.PSObject.Properties['MdcType'] -and $row.MdcType) { [string]$row.MdcType } else { Get-AsoMdcTypeLabel $sCls }
         $docKey = if ($sCls -eq 'Secrets') { 'MdcSecret' } elseif ($sCls -eq 'Vulnerabilities') { 'MdcVuln' } else { 'MdcRec' }
         $docEntry = if ($docsCfg -and $docsCfg.results -and $docsCfg.results.PSObject.Properties[$docKey]) { $docsCfg.results.$docKey } else { $null }
         $sRid = if ($row.PSObject.Properties['ResourceId']) { [string]$row.ResourceId } else { '' }
@@ -2455,17 +2466,16 @@ function Api-FindingDetail($Query) {
         $sCvss = if ($row.PSObject.Properties['CvssScore'] -and $null -ne $row.CvssScore) { [double]$row.CvssScore } else { $null }
         $sSecType = if ($row.PSObject.Properties['SecretType']) { [string]$row.SecretType } else { '' }
         $sSecLoc = if ($row.PSObject.Properties['SecretLocation']) { [string]$row.SecretLocation } else { '' }
-        $curTxt = if ($sCls -eq 'Vulnerabilities' -and $sProd) { "$sProd $(if ($sInst) { $sInst } else { '(vulnerable)' })" } elseif ($sCls -eq 'Secrets' -and $sSecType) { "$sSecType detected$(if ($sSecLoc) { ' at ' + $sSecLoc })" } else { $stDisp }
-        $expTxt = if ($sCls -eq 'Vulnerabilities' -and $sFix) { "Update to $sFix" } elseif ($sCls -eq 'Secrets') { 'Rotate credential and remove from file / image' } else { 'Remediate finding' }
-        $remTxt = if ($row.PSObject.Properties['Remediation'] -and $row.Remediation) { [string]$row.Remediation } else { 'Review and remediate in Microsoft Defender for Cloud in the Azure portal.' }
+        $remTxt = if ($row.PSObject.Properties['Remediation'] -and $row.Remediation) { [string]$row.Remediation } else { '' }
         $whyTxt = if ($row.PSObject.Properties['Impact'] -and $row.Impact) { [string]$row.Impact } elseif ($docEntry -and $docEntry.why) { [string]$docEntry.why } else { '' }
         return @{
             ok = $true
             finding = [pscustomobject]@{
-                source = 'mdcsub'; mdcClass = $sCls; title = [string]$row.Title; severity = [string]$row.Severity
-                controlId = [string]$row.SubAssessmentId
+                source = 'mdcsub'; mdcClass = $sCls; mdcType = $sType; title = [string]$row.Title; severity = [string]$row.Severity
+                recommendationId = [string]$row.SubAssessmentId; controlId = [string]$row.SubAssessmentId
+                parentRecommendationId = $(if ($row.PSObject.Properties['ParentRecommendationId']) { [string]$row.ParentRecommendationId } else { '' })
                 customer = $c.DisplayName; tenantId = $c.TenantId; subscription = [string]$row.Subscription; status = $stDisp
-                description = $(if ($row.PSObject.Properties['Description'] -and $row.Description) { [string]$row.Description } else { "Microsoft Defender for Cloud $sCls finding." })
+                description = $(if ($row.PSObject.Properties['Description'] -and $row.Description) { [string]$row.Description } else { '' })
                 resource = [pscustomobject]@{
                     name = $(if ($row.PSObject.Properties['ResourceName']) { [string]$row.ResourceName } else { '' })
                     resourceId = $sRid; resourceType = $sRt
@@ -2474,10 +2484,10 @@ function Api-FindingDetail($Query) {
                 }
                 vulnMeta = $(if ($sCls -eq 'Vulnerabilities') { [pscustomobject]@{ cveIds = $sCves; product = $sProd; installedVersion = $sInst; fixedVersion = $sFix; cvss = $sCvss } } else { $null })
                 secretMeta = $(if ($sCls -eq 'Secrets') { [pscustomobject]@{ secretType = $sSecType; location = $sSecLoc; valueNeverStored = $true } } else { $null })
-                config = [pscustomobject]@{ current = $curTxt; expected = $expTxt }
+                config = $null
                 why = $whyTxt
                 remediation = [pscustomobject]@{
-                    instructions = $remTxt; steps = @($remTxt); autoRemediable = $false; impactLevel = ''; alsecuroFixHash = ''; alsecuroFixLabel = ''
+                    instructions = $remTxt; steps = $(if ($remTxt) { @($remTxt) } else { @() }); autoRemediable = $false; impactLevel = ''; alsecuroFixHash = ''; alsecuroFixLabel = ''
                     portalLinks = @([pscustomobject]@{ label = 'Defender for Cloud (Azure portal)'; url = "https://portal.azure.com/$($c.TenantId)/#view/Microsoft_Azure_Security/SecurityMenuBlade/~/5" })
                 }
                 docs = @(if ($docEntry -and $docEntry.docs) { Get-AsoSafeMicrosoftDocs $docEntry.docs })
@@ -2580,40 +2590,43 @@ function Api-FindingDetail($Query) {
     }
 }
 
+function Get-AsoFindingsExportColumns {
+    <# Reads per-tab export columns from config/azure-mappings.json so MDC exports never contain ALSecuro-only columns. #>
+    param([ValidateSet('baseline', 'mdcrec')][string]$Source = 'baseline')
+    $tabKey = if ($Source -eq 'mdcrec') { 'mdcrecs' } else { 'baseline' }
+    $tabCfg = Get-AsoAzureTabConfig -Tab $tabKey
+    if ($tabCfg -and $tabCfg.exportColumns) {
+        return @($tabCfg.exportColumns | ForEach-Object { @{ key = [string]$_.key; label = [string]$_.label } })
+    }
+    if ($Source -eq 'mdcrec') {
+        return @(
+            @{ key = 'tenant'; label = 'Customer' }, @{ key = 'severity'; label = 'Risk level' }, @{ key = 'title'; label = 'Title' },
+            @{ key = 'mdcType'; label = 'Type' }, @{ key = 'resource'; label = 'Resource' }, @{ key = 'resourceType'; label = 'Resource type' },
+            @{ key = 'resourceGroup'; label = 'Resource group' }, @{ key = 'resourceId'; label = 'Resource ID' }, @{ key = 'subscription'; label = 'Subscription' },
+            @{ key = 'status'; label = 'Status' }, @{ key = 'recommendationId'; label = 'Recommendation ID' }, @{ key = 'product'; label = 'Product' }, @{ key = 'fixedVersion'; label = 'Fixed version' }
+        )
+    }
+    @(
+        @{ key = 'tenant'; label = 'Customer' }, @{ key = 'severity'; label = 'Severity' }, @{ key = 'title'; label = 'Finding' },
+        @{ key = 'category'; label = 'Category' }, @{ key = 'subscription'; label = 'Subscription' }, @{ key = 'resource'; label = 'Resource' },
+        @{ key = 'resourceType'; label = 'Resource type' }, @{ key = 'resourceGroup'; label = 'Resource group' }, @{ key = 'resourceId'; label = 'Resource ID' },
+        @{ key = 'controlId'; label = 'Control ID' }, @{ key = 'current'; label = 'Current state' }, @{ key = 'expected'; label = 'Recommendation' },
+        @{ key = 'status'; label = 'Status' }, @{ key = 'hint'; label = 'Remediation hint' }
+    )
+}
+
 function Api-FindingsExport($Body, $Ctx) {
     $fmt = ([string]$Body.format).ToLowerInvariant(); if ($fmt -notin 'csv', 'xlsx') { $fmt = 'csv' }
-    $src = ([string]$Body.source).ToLowerInvariant(); if (-not $src) { $src = 'baseline' }
+    $src = ([string]$Body.source).ToLowerInvariant(); if ($src -ne 'mdcrec') { $src = 'baseline' }
     $d = Api-Dashboard
     $raw = if ($src -eq 'mdcrec') { @($d.mdcRecs) } else { @($d.azureFindings) }
     $f = if ($Body.filters) { $Body.filters } else { @{} }
-    $filtered = @(Get-AsoFilteredAzureFindings -Rows $raw `
+    $filtered = @(Get-AsoFilteredAzureFindings -Rows $raw -Source $src `
         -TenantIds @($f['tenants']) -Categories @($f['categories']) -Severities @($f['severities']) `
         -Subscriptions @($f['subscriptions']) -ResourceTypes @($f['resourceTypes']) `
         -MdcClasses @($f['mdcClasses']) -Statuses @($f['statuses']) `
         -RecId ([string]$f['recId']) -Query ([string]$f['q']))
-    $cols = @(
-        @{ key = 'tenant'; label = 'Customer' }
-        @{ key = 'severity'; label = $(if ($src -eq 'mdcrec') { 'Risk level' } else { 'Severity' }) }
-        @{ key = 'title'; label = $(if ($src -eq 'mdcrec') { 'Title' } else { 'Finding' }) }
-        @{ key = 'category'; label = 'Category' }
-    )
-    if ($src -eq 'mdcrec') {
-        $cols += @{ key = 'mdcClass'; label = 'MDC category' }
-        $cols += @{ key = 'product'; label = 'Product' }
-        $cols += @{ key = 'fixedVersion'; label = 'Fixed version' }
-    }
-    $cols += @(
-        @{ key = 'subscription'; label = 'Subscription' }
-        @{ key = 'resource'; label = 'Resource' }
-        @{ key = 'resourceType'; label = 'Resource type' }
-        @{ key = 'resourceGroup'; label = 'Resource group' }
-        @{ key = 'resourceId'; label = 'Resource ID' }
-        @{ key = 'controlId'; label = $(if ($src -eq 'mdcrec') { 'Recommendation ID' } else { 'Control ID' }) }
-        @{ key = 'current'; label = 'Current state' }
-        @{ key = 'expected'; label = 'Recommendation' }
-        @{ key = 'status'; label = 'Status' }
-        @{ key = 'hint'; label = 'Remediation hint' }
-    )
+    $cols = @(Get-AsoFindingsExportColumns -Source $src)
     $stamp = (Get-Date).ToString('yyyyMMdd-HHmm')
     $base = if ($src -eq 'mdcrec') { "ALSecuro-MDC-Recommendations-$stamp" } else { "ALSecuro-Azure-Baseline-Findings-$stamp" }
     if ($fmt -eq 'xlsx') {
