@@ -21,17 +21,25 @@ function Read-AsoChangeLogLines {
 
 function Add-AsoChangeLogEntry {
     <# Appends one entry. $Counts: outcome name -> number. Returns the entry's sequence number. #>
-    param([string]$Kind, [string]$TenantId, [string]$Customer, [string]$Account, [string]$Route, [hashtable]$Counts = @{}, [string[]]$RestorePoints = @(), [string]$StartedUtc = '', [string]$Job = '')
+    param([string]$Kind, [string]$TenantId, [string]$Customer, [string]$Account, [string]$Route, [hashtable]$Counts = @{}, [string[]]$RestorePoints = @(), [string]$StartedUtc = '', [string]$Job = '', [string]$RunId = '', [string]$Initiator = '', [object[]]$Items = @())
     $clKind = ConvertTo-AsoChangeLogText $Kind 60; $clTid = ConvertTo-AsoChangeLogText $TenantId 60; $clCust = ConvertTo-AsoChangeLogText $Customer; $clAcc = ConvertTo-AsoChangeLogText $Account; $clRoute = ConvertTo-AsoChangeLogText $Route 60
     $clCounts = [ordered]@{}; foreach ($k in @($Counts.Keys | Sort-Object)) { if ("$k" -match '^[A-Za-z]{1,30}$' -and [int]$Counts[$k] -gt 0) { $clCounts["$k"] = [int]$Counts[$k] } }
     $clRps = @($RestorePoints | Where-Object { $_ } | ForEach-Object { ConvertTo-AsoChangeLogText (([string]$_ -split '[\\/]')[-1]) 120 } | Select-Object -First 20)
     $clStart = ConvertTo-AsoChangeLogText $StartedUtc 40; $clJob = ConvertTo-AsoChangeLogText $Job 80
+    $clRun = if ($RunId -match '^[0-9a-f]{32}$') { $RunId } else { '' }
+    $clInitiator = if ($Initiator -eq 'system') { 'system' } else { '' }
+    # Only outcome and a bounded type identifier are retained; names, details and arbitrary row fields may contain secrets.
+    $clItems = @($Items | Select-Object -First 10 | ForEach-Object {
+        $type = [string]$_.Type; $outcome = [string]$_.Outcome
+        if ($type -notin @('ConditionalAccess', 'NamedLocation', 'Group', 'User', 'MdeIndicator', 'MdeIndicators', 'PimRoleSetting', 'Deployment', 'Fix', 'Undo', 'Tenant-wide setting', 'GDAP read app', 'GDAP write app')) { $type = 'Item' }
+        if ($outcome -in @('Created', 'Updated', 'Deleted', 'Failed', 'Skipped', 'Partial', 'Unknown', 'Reverted', 'Restored', 'Unchanged', 'AlreadyPresent', 'Exists', 'AlreadyGone', 'NotStarted', 'Deleting')) { [ordered]@{ type = $type; outcome = $outcome } }
+    })
     $clRes = @{ seq = 0 }
     Invoke-AsoNamedLock 'changelog' {
         $f = Get-AsoChangeLogFile; $lines = Read-AsoChangeLogLines
         $prev = ''; $seq = 1
         if ($lines.Count) { $last = [string]$lines[$lines.Count - 1]; $prev = ($last -split ' ', 2)[0]; $seq = $lines.Count + 1 }
-        $payload = [ordered]@{ seq = $seq; utc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); startedUtc = $clStart; kind = $clKind; tenantId = $clTid; customer = $clCust; account = $clAcc; route = $clRoute; counts = $clCounts; restorePoints = $clRps; job = $clJob; prev = $prev } | ConvertTo-Json -Compress -Depth 4
+        $payload = [ordered]@{ seq = $seq; utc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); startedUtc = $clStart; kind = $clKind; tenantId = $clTid; customer = $clCust; account = $clAcc; route = $clRoute; counts = $clCounts; restorePoints = $clRps; job = $clJob; runId = $clRun; initiator = $clInitiator; items = $clItems; prev = $prev } | ConvertTo-Json -Compress -Depth 5
         $hash = Get-AsoChangeLogHash $prev $payload
         [IO.File]::AppendAllText($f, "$hash $payload`n", (New-Object Text.UTF8Encoding($false)))
         Save-AsoJson -Object ([ordered]@{ count = $seq; hash = $hash }) -Path (Get-AsoChangeLogHeadFile) -Depth 2
@@ -46,7 +54,7 @@ function ConvertFrom-AsoChangeLogLine([string]$Line) {
     $iso = { param($v) if ($v -is [datetime]) { $v.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } else { [string]$v } }
     $c = [ordered]@{}; if ($o.counts) { foreach ($x in $o.counts.PSObject.Properties) { $c[$x.Name] = [int]$x.Value } }
     [pscustomobject]@{ seq = [int]$o.seq; utc = (& $iso $o.utc); startedUtc = (& $iso $o.startedUtc); kind = [string]$o.kind; tenantId = [string]$o.tenantId; customer = [string]$o.customer; account = [string]$o.account; route = [string]$o.route
-        counts = [pscustomobject]$c; restorePoints = @($o.restorePoints | Where-Object { $_ } | ForEach-Object { [string]$_ }); job = [string]$o.job; hash = [string]$p[0] }
+        counts = [pscustomobject]$c; restorePoints = @($o.restorePoints | Where-Object { $_ } | ForEach-Object { [string]$_ }); job = [string]$o.job; runId = [string]$o.runId; initiator = [string]$o.initiator; items = @($o.items | Where-Object { $_ }); hash = [string]$p[0] }
 }
 function Get-AsoChangeLog {
     <# Newest first. -TenantId narrows to one customer, -Max limits the number of entries returned. Lines that cannot be read are left out here; Test-AsoChangeLog reports them. #>

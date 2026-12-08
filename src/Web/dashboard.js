@@ -43,7 +43,8 @@
         items: [
           { id: 'packages', label: 'Remediation / Deployment', icon: 'packages', href: '#packages' },
           { id: 'clone', label: 'Clone & Backup', icon: 'clone', href: '#clone' },
-          { id: 'undo', label: 'Undo / Delete', icon: 'undo', href: '#undo' }
+          { id: 'undo', label: 'Undo / Delete', icon: 'undo', href: '#undo' },
+          { id: 'activity', label: 'Activity log', icon: 'reports', href: '#activity' }
         ]
       }
     ],
@@ -868,7 +869,7 @@
       items.push({ label: 'Connection issues', sub: 'Sign-in, GDAP or approval needed before data can refresh', count: String(connN), cls: connN ? 'b-bad' : 'b-ok', go: function () { C.setCustFilter('conn'); } });
     }
     if (jobs.length || failedJobs.length) {
-      items.push({ label: 'Failed operations (24 h)', sub: failedJobs.length ? failedJobs.slice(0, 2).map(function (j) { return j.name; }).join(', ') : 'No failed jobs in the last 24 hours', count: String(failedJobs.length), cls: failedJobs.length ? 'b-warn' : 'b-ok', go: function () { location.hash = '#settings'; } });
+      items.push({ label: 'Failed operations (24 h)', sub: failedJobs.length ? failedJobs.slice(0, 2).map(function (j) { return j.name; }).join(', ') : 'No failed jobs in the last 24 hours', count: String(failedJobs.length), cls: failedJobs.length ? 'b-warn' : 'b-ok', go: function () { location.hash = '#activity'; } });
     }
 
     var list = el('div', { class: 'prio-list' });

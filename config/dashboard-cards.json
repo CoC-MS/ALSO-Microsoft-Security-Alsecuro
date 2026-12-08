@@ -31,7 +31,8 @@
         "items": [
           { "id": "packages", "label": "Remediation / Deployment", "icon": "packages", "href": "#packages" },
           { "id": "clone", "label": "Clone & Backup", "icon": "clone", "href": "#clone" },
-          { "id": "undo", "label": "Undo / Delete", "icon": "undo", "href": "#undo" }
+          { "id": "undo", "label": "Undo / Delete", "icon": "undo", "href": "#undo" },
+          { "id": "activity", "label": "Activity log", "icon": "activity", "href": "#activity" }
         ]
       }
     ],

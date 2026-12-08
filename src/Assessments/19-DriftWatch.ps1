@@ -135,7 +135,13 @@ function Approve-AsoDriftItems {
     <# The baseline takes the live value of the chosen items (all = a fresh baseline). #>
     param([Parameter(Mandatory)]$Tenant, [string[]]$Ids, [switch]$All, [scriptblock]$OnProgress)
     $base = Get-AsoDriftBaseline $Tenant.TenantId
-    if ($All -or -not $base) { $d = New-AsoDriftBaseline -Tenant $Tenant -OnProgress $OnProgress; return "New baseline approved ($(@($d.resources).Count) objects)." }
+    if ($All -or -not $base) {
+        $before = if ($base) { @($base.resources | Sort-Object type, key) | ConvertTo-Json -Depth 40 -Compress } else { '' }
+        $d = New-AsoDriftBaseline -Tenant $Tenant -OnProgress $OnProgress
+        $after = @($d.resources | Sort-Object type, key) | ConvertTo-Json -Depth 40 -Compress
+        if ($before -cne $after) { Write-AsoDriftBaselineChange $Tenant }
+        return "New baseline approved ($(@($d.resources).Count) objects)."
+    }
     $types = @($Ids | ForEach-Object { ($_ -split '\|')[0] } | Select-Object -Unique)
     $live = Export-AsoTenantSnapshot -Tenant $Tenant -Types $types -Mode Backup -OnProgress $OnProgress
     $res = New-Object System.Collections.Generic.List[object]; foreach ($r in @($base.resources)) { $res.Add($r) }
@@ -149,8 +155,15 @@ function Approve-AsoDriftItems {
         foreach ($x in $new) { $res.Add($x) }
         $n++
     }
+    $before = @($base.resources | Sort-Object type, key) | ConvertTo-Json -Depth 40 -Compress
     $base.resources = $res.ToArray()
     if (@($base.types) -notcontains $null) { $base.types = @(@($base.types) + $types | Select-Object -Unique) }
     Save-AsoJson -Object $base -Path (Get-AsoDriftBaselineFile $Tenant.TenantId) -Depth 40
+    if ($before -cne (@($base.resources | Sort-Object type, key) | ConvertTo-Json -Depth 40 -Compress)) { Write-AsoDriftBaselineChange $Tenant }
     "$n change(s) approved into the baseline."
+}
+
+function Write-AsoDriftBaselineChange($Tenant) {
+    try { [void](Add-AsoChangeLogEntry -Kind 'Drift baseline approved' -TenantId ([string]$Tenant.TenantId) -Customer ([string]$Tenant.DisplayName) -Counts @{ Updated = 1 }) }
+    catch { Write-AsoLog "Change log: drift baseline approval could not be recorded: $($_.Exception.Message)" 'ERROR' }
 }

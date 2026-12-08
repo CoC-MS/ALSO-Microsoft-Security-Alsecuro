@@ -231,7 +231,7 @@ function Api-BaselineAccept($Body) {
     $c = Get-AsoCustomer ([string]$Body.tenantId); if (-not $c) { return New-AsoErr 'Unknown customer.' }
     $n = Set-AsoBaselineAccepted -Tenant $c -Keys @(@($Body.keys) | ForEach-Object { [string]$_ }) -On ([bool]$Body.on) -Note ([string]$Body.note)
     if ($n) { $script:FixQueueSummary = $null }
-    if ($n) { Write-AsoLog "Baseline check: $n deviation(s) $(if ([bool]$Body.on) { 'accepted' } else { 'reported again' }) for $($c.DisplayName)." }
+    if ($n) { Add-AsoLocalChange $(if ($Body.on) { 'Baseline deviations accepted' } else { 'Baseline deviations reopened' }) $c $n; Write-AsoLog "Baseline check: $n deviation(s) $(if ([bool]$Body.on) { 'accepted' } else { 'reported again' }) for $($c.DisplayName)." }
     @{ ok = $true; changed = $n; message = "$n item(s) $(if ([bool]$Body.on) { 'accepted - not reported again' } else { 'will be reported again' })." }
 }
 # ---------- start with Windows, in the background ----------
@@ -295,12 +295,19 @@ function Invoke-AsoChangeLogWatch($Now) {
     if ($sig) { Write-AsoLog "Change log: the daily check failed at entry $($r.firstBad) - $($r.reason)" 'WARN'; [void](Send-AsoAlert -Kind 'changelog' -Count 1) }
     Set-AsoLocalSetting 'changeLogAlerted' $sig
 }
+function Add-AsoLocalChange([string]$Kind, $Customer = $null, [int]$Count = 1, [string]$Initiator = '') {
+    try { [void](Add-AsoChangeLogEntry -Kind $Kind -TenantId ([string]$Customer.TenantId) -Customer $(if ($Customer) { [string]$Customer.DisplayName } else { 'ALSecuro settings' }) -Counts @{ Updated = $Count } -Initiator $Initiator) }
+    catch { Write-AsoLog "Change log: local setting change could not be recorded: $($_.Exception.Message)" 'ERROR' }
+}
 function Api-NotifySet($Body) {
     $a = @{}; $what = @()
     if ($Body -and $null -ne $Body.windows) { $a.Windows = [bool]$Body.windows; $what += "Windows notification $(if ($a.Windows) { 'on' } else { 'off' })" }
     foreach ($k in 'teams', 'webhook') { if ($Body -and $null -ne $Body.$k) { $v = ([string]$Body.$k).Trim(); $a[$(if ($k -eq 'teams') { 'Teams' } else { 'Webhook' })] = $v; $what += "$k address $(if ($v) { 'set' } else { 'removed' })" } }
     if (-not $a.Count) { return @{ ok = $false; error = 'Nothing to change.' } }
+    $before = Get-AsoNotifyConfig
     try { Set-AsoNotifyConfig @a } catch { return @{ ok = $false; error = [string]$_.Exception.Message } }
+    $after = Get-AsoNotifyConfig
+    if (@('Windows', 'Teams', 'Webhook' | Where-Object { $before[$_] -cne $after[$_] }).Count) { Add-AsoLocalChange 'Alert settings updated' }
     Write-AsoLog "Alert settings changed: $($what -join ', ')"   # never the address itself
     $msg = "Saved: $($what -join ', ')."; if (-not $IsWindows -and ($a.ContainsKey('Teams') -or $a.ContainsKey('Webhook'))) { $msg += ' On this operating system the address is kept until ALSecuro closes (it cannot be stored encrypted here).' }
     @{ ok = $true; message = $msg; notify = (Get-AsoNotifyView) }
@@ -310,7 +317,9 @@ function Api-NotifyTest {
     @{ ok = $true; message = 'Test alert sent. The result is shown under "Last alert" in a few seconds.' }
 }
 function Api-BackgroundSet($Body) {
+    $before = Get-AsoBackgroundView
     try { Set-AsoBackground ([bool]$Body.enabled) } catch { return @{ ok = $false; error = [string]$_.Exception.Message } }
+    if ($before.enabled -ne [bool]$Body.enabled -or ($Body.enabled -and -not $before.current)) { Add-AsoLocalChange $(if ($Body.enabled) { 'Background startup enabled' } else { 'Background startup disabled' }) }
     @{ ok = $true; message = $(if ($Body.enabled) { 'ALSecuro now starts with Windows, without a window, and keeps running. Open it any time with Start.cmd.' } else { 'ALSecuro no longer starts with Windows.' }); background = (Get-AsoBackgroundView) }
 }
 
@@ -344,6 +353,7 @@ function Api-ReadOnlySet($Body) {
     if ($on -eq (Test-AsoReadOnlyMode)) { return @{ ok = $true; readOnly = $on; message = $(if ($on) { 'Read-only mode is already on.' } else { 'Read-only mode is already off.' }) } }
     if (-not $on -and -not $Body.confirmed) { return New-AsoNeedConfirm 'Switch read-only mode off? After that, changes to customers are possible again on this computer (each still needs its own sign-in for changes and confirmation).' }
     Set-AsoLocalSetting 'readOnlyMode' $on
+    Add-AsoLocalChange $(if ($on) { 'Read-only mode enabled' } else { 'Read-only mode disabled' })
     if ($on) {
         $n = 0; try { $n = [int](Disconnect-AsoWrite) } catch { }   # sign-ins for changes are ended at once
         Write-AsoLog "Read-only mode switched ON on this computer ($n sign-in(s) for changes ended)"
@@ -366,10 +376,10 @@ function Test-AsoProtectedGuard($Tenants) {
 function Api-ProtectSet($Body) {
     $c = Get-AsoCustomer ([string]$Body.tenantId); if (-not $c) { return New-AsoErr 'Unknown customer.' }
     $tid = ([string]$c.TenantId).ToLowerInvariant(); $ids = @(Get-AsoProtectedIds)
-    if ([bool]$Body.on) { if ($tid -notin $ids) { Set-AsoLocalSetting 'protectedCustomers' @($ids + $tid); Write-AsoLog "Protected customer: '$($c.DisplayName)' is now protected (its name must be typed before a change)" }; return @{ ok = $true; message = "'$($c.DisplayName)' is protected: its name must be typed before a change." } }
+    if ([bool]$Body.on) { if ($tid -notin $ids) { Set-AsoLocalSetting 'protectedCustomers' @($ids + $tid); Add-AsoLocalChange 'Customer protection enabled' $c; Write-AsoLog "Protected customer: '$($c.DisplayName)' is now protected (its name must be typed before a change)" }; return @{ ok = $true; message = "'$($c.DisplayName)' is protected: its name must be typed before a change." } }
     if ($tid -notin $ids) { return @{ ok = $true; message = 'This customer was not protected.' } }
     if (([string]$Body.typed).Trim() -cne ([string]$c.DisplayName).Trim()) { return New-AsoErr 'The name does not match exactly. The customer stays protected.' }
-    Set-AsoLocalSetting 'protectedCustomers' @($ids | Where-Object { $_ -ne $tid }); $script:ProtectUnlock.Remove($tid); Write-AsoLog "Protected customer: protection removed from '$($c.DisplayName)'"
+    Set-AsoLocalSetting 'protectedCustomers' @($ids | Where-Object { $_ -ne $tid }); $script:ProtectUnlock.Remove($tid); Add-AsoLocalChange 'Customer protection removed' $c; Write-AsoLog "Protected customer: protection removed from '$($c.DisplayName)'"
     @{ ok = $true; message = "'$($c.DisplayName)' is no longer protected." }
 }
 function Api-ProtectUnlock($Body) {
@@ -408,9 +418,11 @@ function Get-AsoTeamView {
 }
 function Api-TeamSet($Body) {
     $f = ([string]$Body.folder).Trim()
-    if (-not $f) { Set-AsoLocalSetting 'teamFolder' ''; $script:TeamLast = $null; Write-AsoLog 'Team folder: switched off (the file this PC wrote stays in the folder until you delete it)'; return @{ ok = $true; message = 'The team folder is off. This PC no longer writes its status there.'; team = (Get-AsoTeamView) } }
+    $old = Get-AsoTeamFolder
+    if (-not $f) { Set-AsoLocalSetting 'teamFolder' ''; if ($old) { Add-AsoLocalChange 'Team folder disabled' }; $script:TeamLast = $null; Write-AsoLog 'Team folder: switched off (the file this PC wrote stays in the folder until you delete it)'; return @{ ok = $true; message = 'The team folder is off. This PC no longer writes its status there.'; team = (Get-AsoTeamView) } }
     $why = Test-AsoTeamFolder $f; if ($why) { return New-AsoErr $why }
     Set-AsoLocalSetting 'teamFolder' ([IO.Path]::GetFullPath($f).TrimEnd('\', '/')); $script:TeamLast = $null; $script:TeamTick = Get-Date
+    if ($old -ine (Get-AsoTeamFolder)) { Add-AsoLocalChange 'Team folder changed' }
     Write-AsoLog 'Team folder: set (this PC writes its status and change log there every 15 minutes)'; [void](Start-AsoTeamPublish)
     @{ ok = $true; message = 'Team folder set. This PC writes its status there now and then every 15 minutes.'; team = (Get-AsoTeamView) }
 }
@@ -433,7 +445,7 @@ function Get-AsoFixRuleView {
 function Api-FixRuleSet($Body) {
     $r = Get-AsoFixRule
     if (-not [bool]$Body.enabled) {
-        if ($r.enabled) { $r.enabled = $false; Save-AsoFixRule $r; Write-AsoLog 'Approved fix rule: switched off' }
+        if ($r.enabled) { $r.enabled = $false; Save-AsoFixRule $r; Add-AsoLocalChange 'Automatic fix rule disabled'; Write-AsoLog 'Approved fix rule: switched off' }
         return @{ ok = $true; message = 'The approved fix rule is off. Nothing runs by itself.'; rule = (Get-AsoFixRuleView) }
     }
     $ok = @(Get-AsoFixRuleFamilies | ForEach-Object { $_.id }); $fam = @(@($Body.families) | ForEach-Object { [string]$_ } | Where-Object { $_ -in $ok } | Select-Object -Unique)
@@ -447,12 +459,14 @@ function Api-FixRuleSet($Body) {
     $r.enabled = $true; $r.families = $fam; $r.scope = $scope; $r.approvedUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); $r.approvedBy = [string][Environment]::UserName
     $r.pilotTenantId = ''; $r.pilotUtc = ''; $r.stopped = $false; $r.stopReason = ''; $r.attempted = @{}   # a new approval starts with a new pilot
     Save-AsoFixRule $r; $script:FixRuleTick = Get-Date
+    Add-AsoLocalChange 'Automatic fix rule approved'
     Write-AsoLog "Approved fix rule: approved by $($r.approvedBy) for $who - $($fam -join ', ')"
     @{ ok = $true; message = 'Rule approved. It runs while a sign-in for changes is active, starting with one customer.'; rule = (Get-AsoFixRuleView) }
 }
 function Api-FixRuleResume {
     $r = Get-AsoFixRule; if (-not $r.stopped) { return @{ ok = $true; message = 'The rule is not stopped.'; rule = (Get-AsoFixRuleView) } }
     $r.stopped = $false; $r.stopReason = ''; $r.pilotTenantId = ''; $r.pilotUtc = ''; Save-AsoFixRule $r   # after a stop the next run is a pilot again; customers already tried wait for their next baseline check
+    Add-AsoLocalChange 'Automatic fix rule resumed'
     Write-AsoLog 'Approved fix rule: resumed (the next run is a pilot for one customer)'
     @{ ok = $true; message = 'Resumed. The next run is for one customer again.'; rule = (Get-AsoFixRuleView) }
 }
@@ -492,12 +506,12 @@ function Invoke-AsoFixRuleSchedule($Now) {
                 Step-AsoRunHalt $halt ([string]$t.TenantId) $r
                 $r
             }
-            Stop-AsoDemo } -OnDone { param($s, $j) Complete-AsoFixRuleRun @($s.Output) $j })
+            Stop-AsoDemo } -OnDone { param($s, $j) Complete-AsoFixRuleRun @($s.Output) $j $s })
 }
-function Complete-AsoFixRuleRun($Output, $Job) {
+function Complete-AsoFixRuleRun($Output, $Job, $State = $null) {
     <# The run has finished: change log, what was tried, pilot / stop, alerts. Returns the summary line. #>
     $rows = @($Output | Where-Object { $_ -and $_.PSObject.Properties['Outcome'] }); $script:FixQueueSummary = $null
-    Add-AsoChangeLogRun 'Deploy (automatic rule)' $rows $Job
+    Add-AsoChangeLogRun 'Deploy (automatic rule)' $rows $Job $null $State
     $rule = Get-AsoFixRule; $done = @(); $failed = @(); $created = 0
     foreach ($w in @($Job.Arguments.Work)) {
         $tid = ([string]$w.Tenant.TenantId).ToLowerInvariant(); $rule.attempted[$tid] = [string]$w.Work.checkedUtc
@@ -506,9 +520,11 @@ function Complete-AsoFixRuleRun($Output, $Job) {
         if (@($mine | Where-Object { $_.Outcome -eq 'Failed' }).Count) { $failed += [string]$w.Tenant.DisplayName } elseif ($nOk) { $done += [string]$w.Tenant.DisplayName }
     }
     if ($Job.Arguments.Pilot -and $done.Count -and -not $failed.Count) { $rule.pilotUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); $rule.pilotTenantId = [string]$Job.Arguments.Work[0].Tenant.TenantId }
+    $wasStopped = [bool]$rule.stopped
     if ($failed.Count) { $rule.stopped = $true; $rule.stopReason = "items failed for $($failed.Count) customer(s) ($((@($failed | Select-Object -First 5)) -join ', ')). Look at the activity log and at Undo, then press Resume." }
     $rule.last = [ordered]@{ utc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); customers = @($Job.Arguments.Work).Count; created = $created; failedCustomers = $failed.Count; pilot = [bool]$Job.Arguments.Pilot }
     Save-AsoFixRule $rule
+    if (-not $wasStopped -and $rule.stopped) { Add-AsoLocalChange 'Automatic fix rule stopped' $null 1 'system' }
     if ($done.Count) { [void](Send-AsoAlert -Kind 'rule' -Customers $done -Count $done.Count); $script:BaselineNotice = @{ seq = [int]$script:BaselineNotice.seq + 1; text = "Approved fix rule: $created missing policy item(s) were created (unassigned) for $($done.Count) customer(s): $((@($done | Select-Object -First 5)) -join ', '). Restore points are under Undo." } }
     if ($failed.Count) { Write-AsoLog "Approved fix rule stopped: $($rule.stopReason)" 'WARN'; [void](Send-AsoAlert -Kind 'ruleStopped' -Customers $failed -Count $failed.Count) }
     "Approved fix rule$(if ($Job.Arguments.Pilot) { ' (pilot)' }): $created item(s) created for $($done.Count) customer(s)$(if ($failed.Count) { ", failed for $($failed.Count) - the rule is stopped" })."
@@ -1001,7 +1017,7 @@ function Test-AsoPilotGuard($Body, $Tenants, [string]$Kind) {
     if ($p -and ((Get-Date) - [datetime]$p.At).TotalMinutes -le 60 -and [string]$p.TenantId -notin @($real | ForEach-Object { [string]$_.TenantId })) { return $null }
     @{ ok = $false; needsPilot = $true; error = "This change is for $($real.Count) customers. Run it for ONE customer first (the pilot), check the result, then continue with the others. Nothing was changed." }
 }
-function Add-AsoChangeLogRun([string]$Kind, $Rows, $Job, $Tenant = $null) {
+function Add-AsoChangeLogRun([string]$Kind, $Rows, $Job, $Tenant = $null, $State = $null) {
     <# Called when a change job has finished: one change-log entry per customer that the run tried to change. Previews and runs that found nothing to do are not logged.
        Never throws - a log problem must not hide the result of the run (it is written to the activity log instead). #>
     try {
@@ -1009,53 +1025,97 @@ function Add-AsoChangeLogRun([string]$Kind, $Rows, $Job, $Tenant = $null) {
         $o = @($Rows | Where-Object { $_ -and $_.PSObject.Properties['Outcome'] -and $_.Outcome -and [string]$_.Outcome -ne 'WhatIf' })
         if ($Tenant) { foreach ($x in $o) { if (-not $x.PSObject.Properties['TenantId'] -or -not $x.TenantId) { $x | Add-Member -NotePropertyName TenantId -NotePropertyValue ([string]$Tenant.TenantId) -Force } } }
         $o = @($o | Where-Object { $_.PSObject.Properties['TenantId'] -and $_.TenantId })
+        if ($State -and $State.Failed) {
+            $targets = @($Tenant) + @($Job.Arguments.T) + @($Job.Arguments.Tenants) + @($Job.Arguments.Groups | ForEach-Object { $_.Tenant }) + @($Job.Arguments.Work | ForEach-Object { $_.Tenant })
+            foreach ($target in @($targets | Where-Object { $_ -and $_.TenantId } | Sort-Object TenantId -Unique)) {
+                if (-not @($o | Where-Object { [string]$_.TenantId -ieq [string]$target.TenantId }).Count) {
+                    $o += [pscustomobject]@{ TenantId = [string]$target.TenantId; Tenant = [string]$target.DisplayName; Type = 'Item'; Outcome = 'Unknown' }
+                }
+            }
+        }
         $started = ''; try { $started = ([datetime]$Job.Info.started).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } catch { }
+        $runId = [guid]::NewGuid().ToString('N'); $initiator = if ($Kind -eq 'Deploy (automatic rule)') { 'system' } else { '' }
         foreach ($g in @($o | Group-Object { ([string]$_.TenantId).ToLowerInvariant() })) {
             if (-not @($g.Group | Where-Object { [string]$_.Outcome -notin 'Skipped', 'AlreadyPresent', 'Unchanged', 'Exists', 'AlreadyGone', 'NotStarted' }).Count) { continue }
-            $counts = @{}; foreach ($x in $g.Group) { $k = ([string]$x.Outcome) -replace '[^A-Za-z]', ''; if ($k) { $counts[$k] = 1 + [int]$counts[$k] } }
+            $counts = @{}; $items = @()
+            foreach ($x in $g.Group) {
+                $outcome = [string]$x.Outcome
+                if ($outcome -eq 'Failed' -and [string]$x.Detail -match '(^Only partly (created|updated):|could not be put back)') { $outcome = 'Partial' }
+                elseif ($outcome -eq 'Failed' -and [string]$x.Detail -match '^Stopped for this customer:') { $outcome = 'Unknown' }
+                $k = $outcome -replace '[^A-Za-z]', ''; if ($k) { $counts[$k] = 1 + [int]$counts[$k] }
+                $items += [pscustomobject]@{ Type = [string]$x.Type; Outcome = $outcome }
+            }
             $c = Get-AsoCustomer $g.Name; if (-not $c -and $Tenant -and ([string]$Tenant.TenantId) -ieq $g.Name) { $c = $Tenant }
             $who = Get-AsoWriteActor $c
             $rps = @(); if ($c -and $started) { try { $from = ([datetime]$started).ToUniversalTime().AddSeconds(-2); $rps = @(Get-ChildItem -LiteralPath (Get-AsoBackupDir $c) -Filter 'restorepoint-*.json' -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTimeUtc -ge $from } | Sort-Object LastWriteTimeUtc | ForEach-Object { $_.Name }) } catch { } }
             $name = if ($c) { [string]$c.DisplayName } else { [string](@($g.Group | Where-Object { $_.PSObject.Properties['Tenant'] -and $_.Tenant } | Select-Object -First 1).Tenant) }
-            [void](Add-AsoChangeLogEntry -Kind $Kind -TenantId $g.Name -Customer $name -Account ([string]$who.Account) -Route ([string]$who.Route) -Counts $counts -RestorePoints $rps -StartedUtc $started -Job ([string]$Job.Name))
+            [void](Add-AsoChangeLogEntry -Kind $Kind -TenantId $g.Name -Customer $name -Account ([string]$who.Account) -Route ([string]$who.Route) -Counts $counts -RestorePoints $rps -StartedUtc $started -Job ([string]$Job.Name) -RunId $runId -Initiator $initiator -Items $items)
         }
     } catch { Write-AsoLog "Change log: the entry for '$Kind' could not be written: $($_.Exception.Message)" 'ERROR' }
 }
 # ---- change log for runs that finish outside a job's OnDone (Purview runs write their result to files; the browser may be closed by then) ----
 $script:ChangeLogPending = New-Object System.Collections.ArrayList; $script:ChangeLogPendingTick = Get-Date
+function Get-AsoChangeLogPendingFile { Join-Path (Get-AsoSubDir 'changelog') 'pending.json' }
+function Save-AsoChangeLogPending { Save-AsoJson -Object @($script:ChangeLogPending.ToArray()) -Path (Get-AsoChangeLogPendingFile) -Depth 5 }
+function Restore-AsoChangeLogPending {
+    $f = Get-AsoChangeLogPendingFile; if (-not (Test-Path -LiteralPath $f)) { return }
+    try {
+        $finished = @{}; foreach ($e in [object[]](Get-AsoChangeLog)) { if ($e.runId) { $finished[$e.runId] = $true } }
+        foreach ($p in @(Read-AsoJson $f)) { if ($p -and $p.RunId -and -not $finished[[string]$p.RunId]) { [void]$script:ChangeLogPending.Add($p) } }
+    } catch { Write-AsoLog "Change log: pending Purview runs could not be restored: $($_.Exception.Message)" 'ERROR' }
+}
+Restore-AsoChangeLogPending
 function Add-AsoChangeLogPending([string]$Type, $Tenant, [string]$Kind, [hashtable]$Extra = @{}) {
     <# Remembers a started Purview change run. Who is signed in is read NOW (the sign-in can be gone when the run ends). One pending run per type and customer. #>
     try {
         if (-not $Tenant -or [string]$Tenant.Source -eq 'Demo') { return }
         $tid = ([string]$Tenant.TenantId).ToLowerInvariant(); $who = Get-AsoWriteActor $Tenant 'Purview'
-        foreach ($x in @($script:ChangeLogPending | Where-Object { $_.Type -eq $Type -and $_.TenantId -eq $tid })) { $script:ChangeLogPending.Remove($x) }
-        [void]$script:ChangeLogPending.Add([pscustomobject]@{ Type = $Type; TenantId = $tid; Customer = [string]$Tenant.DisplayName; Kind = $Kind; Started = (Get-Date); Account = [string]$who.Account; Route = [string]$who.Route; Extra = $Extra })
+        foreach ($x in @($script:ChangeLogPending | Where-Object { $_.Type -eq $Type -and $_.TenantId -eq $tid })) {
+            [void](Add-AsoChangeLogEntry -Kind $x.Kind -TenantId $x.TenantId -Customer $x.Customer -Account $x.Account -Route $x.Route -Counts @{ Unknown = 1 } -StartedUtc ([datetime]$x.Started).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') -Job $x.Kind -RunId $x.RunId)
+            $script:ChangeLogPending.Remove($x)
+        }
+        [void]$script:ChangeLogPending.Add([pscustomobject]@{ Type = $Type; TenantId = $tid; Customer = [string]$Tenant.DisplayName; Kind = $Kind; Started = (Get-Date); Account = [string]$who.Account; Route = [string]$who.Route; Extra = $Extra; RunId = [guid]::NewGuid().ToString('N') })
+        Save-AsoChangeLogPending
     } catch { Write-AsoLog "Change log: the start of '$Kind' could not be noted: $($_.Exception.Message)" 'WARN' }
 }
 function Get-AsoOutcomeCounts($Outcomes) { $c = @{}; foreach ($o in @($Outcomes)) { $k = ([string]$o) -replace '[^A-Za-z]', ''; if ($k -and $k -ne 'WhatIf') { $c[$k] = 1 + [int]$c[$k] } }; $c }
+function Get-AsoPendingPurviewLog($Pending, [string]$Kind) {
+    if ($Pending.Extra.LogFile) {
+        $f = [string]$Pending.Extra.LogFile
+        if (-not (Test-Path -LiteralPath $f)) { return @{ exists = $false; done = $false; failed = $false; raw = '' } }
+        $raw = Read-AsoSharedText $f; $done = $raw -match '##DONE##'
+        return @{ exists = $true; done = $done; failed = ($done -and $raw -match '(?im)^ERROR:|auto-install failed|mismatch and auto-install|is required to continue|could not be loaded|not recognized as'); raw = $raw }
+    }
+    $li = Get-AsoPurviewLogInfo $Kind $Pending.TenantId
+    @{ exists = $li.exists; done = $li.done; failed = $li.failed; raw = $(if ($li.exists) { [string](Read-AsoSharedText (Get-AsoPurviewLogFile $Kind $Pending.TenantId)) } else { '' }) }
+}
 function Complete-AsoChangeLogPending {
-    <# Called from the tick: writes the change-log entry of every pending Purview run that has finished. A run that never finishes is dropped after 6 hours, with a line in the activity log. #>
+    <# Called from the tick: writes results for pending Purview runs, or an unknown outcome after six hours. #>
     if (-not $script:ChangeLogPending.Count) { return }
     foreach ($p in @($script:ChangeLogPending)) {
         try {
             $counts = $null
             if ($p.Type -eq 'pvrun') {
-                $li = Get-AsoPurviewLogInfo 'run' $p.TenantId
-                if ($li.exists -and $li.done) {
-                    $raw = [string](Read-AsoSharedText (Get-AsoPurviewLogFile 'run' $p.TenantId)); $oc = @(); foreach ($ln in @($raw -split "`r?`n")) { if ($ln -like '##ROW##*') { try { $oc += [string](($ln.Substring(7) | ConvertFrom-Json).Outcome) } catch { } } }
-                    $counts = Get-AsoOutcomeCounts $oc; if (-not $counts.Count -and $li.failed) { $counts = @{ Failed = 1 } }
+                $li = Get-AsoPendingPurviewLog $p 'run'
+                if ($li.exists -and ($li.done -or ((Get-Date) - [datetime]$p.Started).TotalHours -gt 6)) {
+                    $oc = @(); foreach ($ln in @($li.raw -split "`r?`n")) { if ($ln -like '##ROW##*') { try { $oc += [string](($ln.Substring(7) | ConvertFrom-Json).Outcome) } catch { } } }
+                    $counts = Get-AsoOutcomeCounts $oc; if ($li.failed -or -not $li.done) { $counts['Unknown'] = 1 }
                     if (-not $counts.Count) { $counts = @{ NothingChanged = 1 } }
                 }
             } elseif ($p.Type -eq 'pvremove') {
                 $r = $null; if ($p.Extra.ResultFile) { $r = Read-AsoPurviewJson ([string]$p.Extra.ResultFile) $p.Started }
                 if ($null -ne $r) { $counts = Get-AsoOutcomeCounts @($r | Where-Object { $_ } | ForEach-Object { $_.Outcome }); if (-not $counts.Count) { $counts = @{ NothingChanged = 1 } } }
-                else { $li = Get-AsoPurviewLogInfo 'remove' $p.TenantId; if ($li.exists -and $li.done -and ((Get-Date) - $p.Started).TotalSeconds -gt 20) { $counts = @{ Failed = 1 } } }
+                else { $li = Get-AsoPendingPurviewLog $p 'remove'; if ($li.exists -and $li.done -and ((Get-Date) - [datetime]$p.Started).TotalSeconds -gt 20) { $counts = @{ Unknown = 1 } } }
             }
+            if (-not $counts -and ((Get-Date) - [datetime]$p.Started).TotalHours -gt 6) { $counts = @{ Unknown = 1 } }
             if ($counts) {
+                if (@($counts.Keys | Where-Object { $_ -notin 'NothingChanged', 'Skipped', 'AlreadyPresent', 'Unchanged', 'Exists', 'AlreadyGone', 'NotStarted' }).Count) {
+                    [void](Add-AsoChangeLogEntry -Kind $p.Kind -TenantId $p.TenantId -Customer $p.Customer -Account $p.Account -Route $p.Route -Counts $counts -StartedUtc ([datetime]$p.Started).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') -Job $p.Kind -RunId $p.RunId)
+                }
                 $script:ChangeLogPending.Remove($p)
-                [void](Add-AsoChangeLogEntry -Kind $p.Kind -TenantId $p.TenantId -Customer $p.Customer -Account $p.Account -Route $p.Route -Counts $counts -StartedUtc $p.Started.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') -Job $p.Kind)
-            } elseif (((Get-Date) - $p.Started).TotalHours -gt 6) { $script:ChangeLogPending.Remove($p); Write-AsoLog "Change log: '$($p.Kind)' for $($p.Customer) did not finish within 6 hours - no entry was written." 'WARN' }
-        } catch { $script:ChangeLogPending.Remove($p); Write-AsoLog "Change log: the entry for '$($p.Kind)' ($($p.Customer)) could not be written: $($_.Exception.Message)" 'ERROR' }
+                Save-AsoChangeLogPending
+            }
+        } catch { Write-AsoLog "Change log: the entry for '$($p.Kind)' ($($p.Customer)) could not be written: $($_.Exception.Message)" 'ERROR' }
     }
 }
 function Add-AsoAzureChangeLog([string]$TenantId, [string]$Kind, [bool]$WhatIf, $State, [hashtable]$Actor) {
@@ -1069,7 +1129,7 @@ function Add-AsoAzureChangeLog([string]$TenantId, [string]$Kind, [bool]$WhatIf, 
         if ($f) { $doc = Read-AsoJson $f.FullName
             if ($Kind -eq 'rem') { $plan = $script:AzureRemPlan[$TenantId]; $oc = @(@($doc.Results) | Where-Object { $_ -and [string]$_.Category -ne 'Unreviewed' -and (-not $plan -or [string]$_.ControlId -in @($plan.controls)) } | ForEach-Object { [string]$_.NewStatus }) }
             else { $oc = @(@($doc.Results) | Where-Object { $_ } | ForEach-Object { [string]$_.Outcome }) } }
-        $counts = Get-AsoOutcomeCounts $oc; if (-not $counts.Count) { $counts = @{ Failed = 1 } }
+        $counts = Get-AsoOutcomeCounts $oc; if (-not $counts.Count) { $counts = @{ Unknown = 1 } }
         if (-not $Actor) { $Actor = Get-AsoWriteActor $c 'Azure' }
         $kindText = if ($Kind -eq 'rem') { 'Azure remediation' } else { 'Azure rollback' }
         [void](Add-AsoChangeLogEntry -Kind $kindText -TenantId $TenantId -Customer ([string]$c.DisplayName) -Account ([string]$Actor.Account) -Route ([string]$Actor.Route) -Counts $counts -StartedUtc $since.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') -Job $kindText)
@@ -1110,10 +1170,10 @@ function Start-AsoGdapSyncJob([switch]$Quiet) {
     # every remembered partner sign-in: refresh the GDAP customer list, then approve the ALSecuro app in new customers (no browser - a missing approval is only reported)
     $pt = @((Get-AsoAuthState).Sessions.Keys | Where-Object { [string]$_ -like 'Graph|*' } | ForEach-Object { ([string]$_).Split('|')[1] } | Where-Object { $p = $_; @(Get-AsoCustomers | Where-Object { [string]$_.Via -ieq $p }).Count })
     if (-not $pt.Count) { return $false }
-    [void](Add-AsoWebJob -Quiet:$Quiet -Name 'GDAP customer sync' -Arguments @{ P = @($pt); C = [bool](Get-AsoLocalSetting 'gdapAutoConsent' $true) } -Script {
+    [void](Add-AsoWebJob -Quiet:$Quiet -Name 'GDAP customer sync' -Arguments @{ P = @($pt); C = [bool](Get-AsoLocalSetting 'gdapAutoConsent' $true); Automatic = [bool]$Quiet } -Script {
             foreach ($p in @($AsoArgs.P)) {
                 try { $c = @(Sync-AsoGdapCustomers -PartnerTenantId $p); $c | ForEach-Object { [pscustomobject]@{ TenantId = [string]$_.TenantId } }; "GDAP customers refreshed: $($c.Count) listed." } catch { "GDAP customer sync: $(([string]$_.Exception.Message) -replace '^\w+:\s*', '')" ; continue }
-                if ($AsoArgs.C -and (Test-AsoGdapAppReady)) { try { Format-AsoGdapConsentSummary (Grant-AsoGdapAppConsent -PartnerTenantId $p) } catch { "ALSecuro app approval: $($_.Exception.Message)" } }
+                if ($AsoArgs.C -and (Test-AsoGdapAppReady)) { try { Format-AsoGdapConsentSummary (Grant-AsoGdapAppConsent -PartnerTenantId $p -Automatic:([bool]$AsoArgs.Automatic)) } catch { "ALSecuro app approval: $($_.Exception.Message)" } }
             }
         } -OnDone { param($s) $m = @($s.Output | Where-Object { $_ -is [string] -and $_ }); if ($m.Count) { Write-AsoLog ($m -join ' ') }; $m -join ' ' })
     $true
@@ -1161,13 +1221,16 @@ function Invoke-AsoApi {
         }
         'GET uistate' { return @{ ok = $true; state = (Get-AsoUiState) } }
         'POST groups/save' {
+            $old = @(Get-AsoManualGroups | Where-Object { $_.id -eq [string]$Body.id } | Select-Object -First 1)
             try { $g = Set-AsoCustomerGroup -Id ([string]$Body.id) -Name ([string]$Body.name) -Members @(@($Body.members) | ForEach-Object { [string]$_ }) } catch { return @{ ok = $false; error = [string]$_.Exception.Message } }
+            if (-not $old.Count -or [string]$old[0].name -cne [string]$g.name -or ((@($old[0].members | Sort-Object) -join '|') -cne (@($g.members | Sort-Object) -join '|'))) { Add-AsoLocalChange 'Customer group saved' }
             Write-AsoLog "Customer group saved: '$($g.name)' with $(@($g.members).Count) customer(s)."
             return @{ ok = $true; id = $g.id; message = "Group '$($g.name)' saved ($(@($g.members).Count) customer(s))." }
         }
         'POST groups/delete' {
             $gn = [string](@(Get-AsoManualGroups | Where-Object { $_.id -eq [string]$Body.id })[0]).name
             if (-not (Remove-AsoCustomerGroup ([string]$Body.id))) { return @{ ok = $false; error = 'The group no longer exists.' } }
+            Add-AsoLocalChange 'Customer group deleted'
             Write-AsoLog "Customer group deleted: '$gn' (the customers are unchanged)."
             return @{ ok = $true; message = "Group '$gn' deleted. The customers are unchanged." }
         }
@@ -1186,7 +1249,7 @@ function Invoke-AsoApi {
             $write = @($script:AsoWriteScopeByType.Keys | Sort-Object | ForEach-Object { [pscustomobject]@{ type = $_; scopes = (@($script:AsoWriteScopeByType[$_]) -join ', ') } })
             $g = Read-AsoJson (Join-Path (Get-AsoRoot) 'config/gdap-roles.json')
             return @{ ok = $true; base = (@($script:AsoBaseScopes) -join ', '); onboarding = @(Get-AsoAllReadScopes).Count; read = $read; write = $write; gdap = @($g.rows); gdapNote = [string]$g._comment } }
-        'POST security/remember' { Set-AsoLocalSetting 'rememberSignIns' ([bool]$Body.enabled); if ($Body.enabled) { Save-AsoTokenCache } else { Clear-AsoTokenCache }; return @{ ok = $true; message = $(if ($Body.enabled) { 'Sign-ins are remembered (encrypted for your Windows account).' } else { 'Sign-ins are no longer remembered; the stored file was deleted.' }) } }
+        'POST security/remember' { $old = [bool](Get-AsoLocalSetting 'rememberSignIns' $true); Set-AsoLocalSetting 'rememberSignIns' ([bool]$Body.enabled); if ($Body.enabled) { Save-AsoTokenCache } else { Clear-AsoTokenCache }; if ($old -ne [bool]$Body.enabled) { Add-AsoLocalChange 'Remember sign-ins setting changed' }; return @{ ok = $true; message = $(if ($Body.enabled) { 'Sign-ins are remembered (encrypted for your Windows account).' } else { 'Sign-ins are no longer remembered; the stored file was deleted.' }) } }
         'GET security/sessions' { return @{ ok = $true; sessions = @(Get-AsoRememberedSessions) } }
         'POST security/keepalive' {
             # no input is taken from the page: renews the remembered READ sign-ins now (the same work as the daily keep-alive)
@@ -1218,7 +1281,7 @@ function Invoke-AsoApi {
             # Settings switch: ALSecuro apps for GDAP customers only (direct customers always keep Microsoft Graph Command Line Tools). Changes nothing at Microsoft by itself.
             $on = [bool]$Body.enabled
             if ($on -and -not $Body.confirmed) { return New-AsoNeedConfirm 'Use the ALSecuro apps for GDAP customers? What happens next: (1) the two apps are registered in YOUR partner tenant (button below, once); (2) you use Partner sign-in again - it then signs in with the ALSecuro read app; (3) the read app is approved in your GDAP customers through Partner Center; (4) the write app is approved only in the customers you choose. Direct customers are not affected. This route could not be tested against real tenants by the developer - switch it off again to return to the Microsoft sign-in.' }
-            Set-AsoLocalSetting 'gdapOwnApps' $on; $v = Get-AsoGdapAppsView
+            $old = [bool](Get-AsoLocalSetting 'gdapOwnApps' $false); Set-AsoLocalSetting 'gdapOwnApps' $on; if ($old -ne $on) { Add-AsoLocalChange 'GDAP app setting changed' }; $v = Get-AsoGdapAppsView
             return @{ ok = $true; message = $(if (-not $on) { 'ALSecuro apps for GDAP are off. Use Partner sign-in again to go back to the Microsoft sign-in; nothing was removed from customers.' } elseif (-not $v.registered) { 'Switched on. Next: register the ALSecuro apps (button below).' } elseif ($v.needsUpdate) { 'Switched on. Next: update the ALSecuro apps (button below), then use Partner sign-in again.' } else { 'Switched on. Next: use Partner sign-in again (Customers page).' }) } }
         'POST gdap/check' {
             $t = @(Get-AsoTenantsFromBody $Body | Where-Object { $_.Via }); if (-not $t.Count) { $t = @(Get-AsoCustomers | Where-Object { $_.Source -eq 'GDAP' -and $_.Via }) }
@@ -1226,7 +1289,7 @@ function Invoke-AsoApi {
             [void](Add-AsoWebJob -Name 'GDAP access check' -Arguments @{ T = @($t) } -Script { $r = @(Test-AsoGdapAccess -Tenants @($AsoArgs.T)); $bad = @($r | Where-Object { $_.Access.graph -ne 'OK' -or @($_.Access.missing).Count }).Count; "GDAP access checked for $($r.Count) customer(s)$(if ($bad) { " - $bad need attention" } else { ' - all OK' })." } -OnDone { param($s) $m = @($s.Output | Where-Object { $_ -is [string] }) | Select-Object -Last 1; if ($m) { $m } else { 'Done.' } })
             return @{ ok = $true } }
         'GET gdap/access' { return (Get-AsoGdapAccessView) }
-        'POST gdap/autoconsent' { Set-AsoLocalSetting 'gdapAutoConsent' ([bool]$Body.enabled); return @{ ok = $true; message = $(if ($Body.enabled) { 'The ALSecuro app is approved automatically in new GDAP customers.' } else { 'Automatic approval is off - use Approve ALSecuro app in GDAP customers when needed.' }) } }
+        'POST gdap/autoconsent' { $old = [bool](Get-AsoLocalSetting 'gdapAutoConsent' $true); Set-AsoLocalSetting 'gdapAutoConsent' ([bool]$Body.enabled); if ($old -ne [bool]$Body.enabled) { Add-AsoLocalChange 'GDAP automatic approval setting changed' }; return @{ ok = $true; message = $(if ($Body.enabled) { 'The ALSecuro app is approved automatically in new GDAP customers.' } else { 'Automatic approval is off - use Approve ALSecuro app in GDAP customers when needed.' }) } }
         'POST security/forget' { if (-not (Test-AsoConfirmed $Body 'DELETE')) { return New-AsoNeedConfirm -Typed 'DELETE' 'Sign out of every customer and delete the remembered sign-ins? You will need to sign in again.' }; Disconnect-AsoAll; return @{ ok = $true; message = 'All sign-ins removed.' } }
         'POST perms/update' {
             # ONE action for every customer that misses permissions (new ALSecuro version, older consent): asks exactly for what is missing, per customer
@@ -1271,7 +1334,7 @@ function Invoke-AsoApi {
         }
         'GET diagnostics/api' { return @{ ok = $true; metrics = (Get-AsoApiMetrics) } }   # read-only: counters kept in memory since the app started
         'GET settings' { $brand = Get-AsoDocBranding; $templateWarning = ''; if ($brand.template) { try { Test-AsoDocTemplate ([Convert]::FromBase64String($brand.template)) } catch { $templateWarning = 'The saved template is unusable; the ALSO default will be used. Choose a valid template or reset it.' } }; return @{ ok = $true; apps = (Get-AsoAppStatus); gdapApps = (Get-AsoGdapAppsView); dataDir = (Get-AsoDataDir); version = (Get-AsoLocalVersion); pwsh = $PSVersionTable.PSVersion.ToString(); config = (Get-AsoConfig).thresholds; notify = (Get-AsoNotifyView); background = (Get-AsoBackgroundView); fixRule = (Get-AsoFixRuleView); readOnly = (Test-AsoReadOnlyMode); branding = @{ name = $brand.name; accent = $brand.accent; footer = $brand.footer; hasLogo = [bool]$brand.logo; hasTemplate = [bool]$brand.template; templateWarning = $templateWarning } } }
-        'POST branding/set' { try { Set-AsoDocBranding $Body; return @{ ok = $true; message = 'Documentation branding saved.' } } catch { return New-AsoErr "Branding was not saved: $($_.Exception.Message)" } }
+        'POST branding/set' { try { $old = Get-AsoDocBranding | ConvertTo-Json -Compress; Set-AsoDocBranding $Body; if ($old -cne (Get-AsoDocBranding | ConvertTo-Json -Compress)) { Add-AsoLocalChange 'Documentation branding changed' }; return @{ ok = $true; message = 'Documentation branding saved.' } } catch { return New-AsoErr "Branding was not saved: $($_.Exception.Message)" } }
         'POST readonly/set' { return Api-ReadOnlySet $Body }
         'POST notify/set' { return Api-NotifySet $Body }
         'GET team' { return @{ ok = $true; team = (Get-AsoTeamView) } }
@@ -1310,6 +1373,12 @@ function Invoke-AsoApi {
             $acs = Get-AsoAuthState; if ($acs.SignInWait -and [string]$acs.SignInWait.step -match 'Defender for Endpoint') { $acs.CancelSignIn = $true; Write-AsoLog 'Customers removed - the waiting Defender for Endpoint approval was stopped' }
             foreach ($c in $t) { if ($script:AsoDashFrag) { $script:AsoDashFrag.Remove([string]$c.TenantId) }; if ($script:AsoRowCache) { $script:AsoRowCache.Remove($c.TenantId) }; if ($script:AutoAssessed) { $script:AutoAssessed.Remove($c.TenantId) }; try { Set-AsoMissingPerms ([string]$c.TenantId) @() } catch { } }
             $left = @(Get-AsoCustomers | Where-Object { $_.TenantId -in @($t | ForEach-Object { $_.TenantId }) })
+            $runId = [guid]::NewGuid().ToString('N')
+            foreach ($c in @($t | Where-Object { $_.TenantId -notin @($left | ForEach-Object { $_.TenantId }) })) {
+                $outcome = if ([string]$c.TenantId -in $bad) { 'Partial' } else { 'Deleted' }
+                try { [void](Add-AsoChangeLogEntry -Kind 'Customer removed from ALSecuro' -TenantId ([string]$c.TenantId) -Customer ([string]$c.DisplayName) -Counts @{ $outcome = 1 } -RunId $runId) }
+                catch { Write-AsoLog "Change log: customer removal could not be recorded: $($_.Exception.Message)" 'ERROR' }
+            }
             if ($left.Count) { return New-AsoErr "$($left.Count) customer(s) could not be removed (the customer list was busy). Try again." }
             return @{ ok = $true; message = "Removed $($t.Count) customer(s)." + $(if ($bad.Count) { " The stored data of $($bad.Count) could not be fully deleted because a running job still uses it - it is cleaned up automatically next time ALSecuro starts." } else { '' }) }
         }
@@ -1389,7 +1458,7 @@ function Invoke-AsoApi {
         }
         'GET changelog' {
             $tid = [string]$Query['tenant']; if ($tid -and $tid -notmatch '^[0-9a-fA-F\-]{36}$') { return New-AsoErr 'Unknown customer.' }
-            $all = [object[]](Get-AsoChangeLog -TenantId $tid); $rows = @($all | Select-Object -First 500)
+            $all = [object[]](Get-AsoChangeLog -TenantId $tid); $rows = @($all)
             return @{ ok = $true; total = $all.Count; rows = $rows }
         }
         'POST changelog/verify' { $v = Test-AsoChangeLog; Write-AsoLog "Change log verified: $(if ($v.ok) { "intact, $($v.count) entries" } else { "NOT intact at entry $($v.firstBad): $($v.reason)" })" $(if ($v.ok) { 'INFO' } else { 'WARN' }); return @{ ok = $true; result = $v } }
@@ -1397,7 +1466,7 @@ function Invoke-AsoApi {
             $all = [object[]](Get-AsoChangeLog); if (-not $all.Count) { return New-AsoErr 'The change log is empty.' }
             $dir = Join-Path (Get-AsoSubDir 'reports') 'changes'; if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
             $name = "change-log-$((Get-Date).ToString('yyyyMMdd-HHmmss')).csv"
-            $csv = @($all | Sort-Object seq | ForEach-Object { $x = $_; $o = [ordered]@{ Number = $x.seq; 'Time (UTC)' = $x.utc; Kind = $x.kind; Customer = $x.customer; 'Tenant ID' = $x.tenantId; 'Done by' = $x.account; Route = $x.route; Result = ((@($x.counts.PSObject.Properties) | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ', '); 'Restore points' = (@($x.restorePoints) -join ' '); Hash = $x.hash }
+            $csv = @($all | Sort-Object seq | ForEach-Object { $x = $_; $o = [ordered]@{ Number = $x.seq; 'Time (UTC)' = $x.utc; Kind = $x.kind; Customer = $x.customer; 'Tenant ID' = $x.tenantId; Initiator = $(if ($x.initiator -eq 'system' -or $x.kind -eq 'Deploy (automatic rule)') { 'Automatic / system' } else { 'Unknown' }); 'Execution account' = $x.account; Route = $x.route; 'Run ID' = $x.runId; Result = ((@($x.counts.PSObject.Properties) | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ', '); 'Restore points' = (@($x.restorePoints) -join ' '); Hash = $x.hash }
                     foreach ($k in @($o.Keys)) { $v = [string]$o[$k]; if ($v -match '^[=+\-@\t\r]') { $o[$k] = "'" + $v } }; [pscustomobject]$o } | ConvertTo-Csv -NoTypeInformation)
             [IO.File]::WriteAllLines((Join-Path $dir $name), $csv, (New-Object Text.UTF8Encoding($true)))
             return @{ ok = $true; url = "/reports/changes/$name"; message = "Change log exported: $($all.Count) entries." }
@@ -1421,8 +1490,8 @@ function Invoke-AsoApi {
             if (-not $Body.confirmed) { return New-AsoNeedConfirm 'Register the two ALSecuro apps in YOUR Microsoft Entra tenant? A browser window asks you to sign in with an Application Administrator or Global Administrator of your own tenant. Only sign-ins of earlier ALSecuro apps are cleared; GDAP customers then approve the ALSecuro app automatically through Partner Center (read permissions).' }
             [void](Add-AsoWebJob -Name 'Register ALSecuro apps' -Script { try { $r = Register-AsoApps; foreach ($n in $r.Notes) { Send-AsoMessage $n } } catch { throw (Get-AsoErrText $_) } } -OnDone { param($s) if (Test-AsoOwnAppsEnabled) { 'ALSecuro apps registered. Their IDs are saved in config\app.json - commit that file so every installation uses these apps (nobody sees the generic Microsoft Graph Command Line Tools app again).' } else { 'ALSecuro apps registered in your tenant. They are used for GDAP customers only when the switch in Settings is on. Next: use Partner sign-in again.' } }); return @{ ok = $true } }
         'GET apps/manifest' { return @{ ok = $true; assessment = (Get-AsoAppManifest 'Assessment'); enforce = (Get-AsoAppManifest 'Enforce') } }
-        'POST apps/ids' { try { Set-AsoAppIds -AssessmentAppId ([string]$Body.assessmentAppId).Trim() -EnforceAppId ([string]$Body.enforceAppId).Trim(); return @{ ok = $true; message = 'ALSecuro apps saved.' } } catch { return New-AsoErr $_.Exception.Message } }
-        'POST apps/reset' { if (-not $Body.confirmed) { return New-AsoNeedConfirm 'Go back to the generic Microsoft Graph Command Line Tools sign-in? Customer sign-ins are cleared.' }; Reset-AsoApps; return @{ ok = $true; message = 'Using the generic sign-in again.' } }
+        'POST apps/ids' { try { $old = @('assessmentAppId', 'enforceAppId', 'appsVersion', 'appsScopeSig', 'appsMdeScopeA', 'appsMdeScopeE' | ForEach-Object { [string](Get-AsoLocalSetting $_ '') }) -join '|'; Set-AsoAppIds -AssessmentAppId ([string]$Body.assessmentAppId).Trim() -EnforceAppId ([string]$Body.enforceAppId).Trim(); $new = @('assessmentAppId', 'enforceAppId', 'appsVersion', 'appsScopeSig', 'appsMdeScopeA', 'appsMdeScopeE' | ForEach-Object { [string](Get-AsoLocalSetting $_ '') }) -join '|'; if ($old -cne $new) { Add-AsoLocalChange 'ALSecuro app IDs changed' }; return @{ ok = $true; message = 'ALSecuro apps saved.' } } catch { return New-AsoErr $_.Exception.Message } }
+        'POST apps/reset' { if (-not $Body.confirmed) { return New-AsoNeedConfirm 'Go back to the generic Microsoft Graph Command Line Tools sign-in? Customer sign-ins are cleared.' }; $old = @('assessmentAppId', 'enforceAppId', 'appsScopeSig', 'appsMdeScopeA', 'appsMdeScopeE' | Where-Object { Get-AsoLocalSetting $_ '' }).Count; $on = [bool](Get-AsoLocalSetting 'gdapOwnApps' $false); Reset-AsoApps; if ($old -or $on) { Add-AsoLocalChange 'ALSecuro app settings reset' }; return @{ ok = $true; message = 'Using the generic sign-in again.' } }
         'GET apps/consent' { $out = foreach ($id in @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' })) { $c = Get-AsoCustomer $id; [pscustomobject]@{ tenant = $(if ($c) { $c.DisplayName } else { $id }); links = @(Get-AsoConsentLinks $id) } }; return @{ ok = $true; rows = @($out); registered = (Get-AsoAppStatus).Registered } }
         'POST azurewritesignin' { $na = New-AsoNeedApps; if ($na) { return $na }; $sel = @(Get-AsoTenantsFromBody $Body); if (@($sel | Where-Object { $_.Via -and -not (Test-AsoOwnRoute $_ 'Arm') }).Count) { [void](Start-AsoPartnerAzure -Write) }; foreach ($c in @($sel | Where-Object { -not $_.Via -or (Test-AsoOwnRoute $_ 'Arm') })) { [void](Add-AsoWebJob -Name "Azure changes sign-in $($c.DisplayName)" -Arguments @{ T = $c.TenantId; U = [string]$c.SignedInAs } -Script { Connect-AsoAzureWrite -TenantId $AsoArgs.T -LoginHint $AsoArgs.U | Out-Null } -OnDone { param($s) 'Azure changes sign-in complete.' }) }; return @{ ok = $true } }
         'POST consent' { $na = New-AsoNeedApps; if ($na) { return $na }; $t = @(Get-AsoTenantsFromBody $Body | Where-Object { $_.Source -ne 'Demo' }); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
@@ -1511,11 +1580,12 @@ function Invoke-AsoApi {
         'GET backup/location' { $b = Get-AsoBackupBase; return @{ ok = $true; dir = $b; trusted = [bool](Get-AsoLocalSetting 'backupTrusted' $false); default = (Join-Path (Get-AsoDataDir) 'tenants/<customer>/backups'); effective = $(if ($b) { $b } else { (Join-Path (Get-AsoDataDir) 'tenants') }) } }
         'POST backup/location' {
             $d = [string]$Body.dir
+            $old = Get-AsoBackupBase; $trusted = [bool](Get-AsoLocalSetting 'backupTrusted' $false)
             Add-AsoBackupBaseSeen (Get-AsoBackupBase)   # the location used until now stays readable (its backups and golden snapshots remain in the lists)
-            if (-not $d) { Set-AsoLocalSetting 'backupDir' ''; Set-AsoLocalSetting 'backupTrusted' $false; return @{ ok = $true; dir = '' } }
+            if (-not $d) { Set-AsoLocalSetting 'backupDir' ''; Set-AsoLocalSetting 'backupTrusted' $false; if ($old -or $trusted) { Add-AsoLocalChange 'Backup location reset' }; return @{ ok = $true; dir = '' } }
             if (-not $Body.trusted) { return New-AsoErr 'Confirm that this is a trusted, access-controlled (preferably encrypted) location first.' }
             $r = Test-AsoBackupLocation $d; if (-not $r.ok) { return New-AsoErr $r.error }
-            Set-AsoLocalSetting 'backupDir' $r.path; Set-AsoLocalSetting 'backupTrusted' $true; Add-AsoBackupBaseSeen $r.path; Write-AsoLog "Backup location set to $($r.path)"; return @{ ok = $true; dir = $r.path } }
+            Set-AsoLocalSetting 'backupDir' $r.path; Set-AsoLocalSetting 'backupTrusted' $true; if ($old -ine $r.path -or -not $trusted) { Add-AsoLocalChange 'Backup location changed' }; Add-AsoBackupBaseSeen $r.path; Write-AsoLog "Backup location set to $($r.path)"; return @{ ok = $true; dir = $r.path } }
         'GET fs/dirs' {
             # Folder picker for the backup location. Directory names only; the page is served to this PC only (token cookie).
             $p = [string]$Query['path']; $out = @()
@@ -2915,7 +2985,7 @@ function Api-TSettingsApply($Body) {
                 }
                 } finally { if (-not $AsoArgs.Dry -and ($rp.updated.Count -or $rp.created.Count)) { $f = New-AsoRestorePointPath $t; Save-AsoJson -Object $rp -Path $f -Depth 20 } }   # Safe Links / Safe Attachments that were only created need a restore point too
             }
-            Stop-AsoDemo } -OnDone { param($s, $j) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); Add-AsoChangeLogRun 'Tenant-wide settings' @($s.Output) $j; Format-AsoOutcomeSummary @($s.Output) 'Settings:' })
+            Stop-AsoDemo } -OnDone { param($s, $j) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); Add-AsoChangeLogRun 'Tenant-wide settings' @($s.Output) $j $null $s; Format-AsoOutcomeSummary @($s.Output) 'Settings:' })
     @{ ok = $true }
 }
 
@@ -2951,7 +3021,7 @@ function Api-DriftRevert($Body) {
             $rows = @(Invoke-AsoDriftRevert -Tenant $t -Ids $AsoArgs.Ids -WhatIf:([bool]$AsoArgs.Dry) -OnProgress { param($m) Send-AsoMessage $m })
             foreach ($r in $rows) { if (-not $r.PSObject.Properties['Tenant']) { $r | Add-Member -NotePropertyName Tenant -NotePropertyValue $t.DisplayName -Force }; $r }
             if (-not $AsoArgs.Dry) { try { Save-AsoResult (Invoke-AsoDriftWatchAssessment -Tenant $t) } catch { } }   # the drift list shows the result right away
-            Stop-AsoDemo } -OnDone { param($s, $j) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); Add-AsoChangeLogRun 'Drift revert' @($s.Output) $j $j.Arguments.T; Format-AsoOutcomeSummary @($s.Output) 'Drift revert:' })
+            Stop-AsoDemo } -OnDone { param($s, $j) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); Add-AsoChangeLogRun 'Drift revert' @($s.Output) $j $j.Arguments.T $s; Format-AsoOutcomeSummary @($s.Output) 'Drift revert:' })
     @{ ok = $true }
 }
 function Api-DriftApprove($Body) {
@@ -2986,7 +3056,7 @@ function Api-MdeConsent($Body) {
                 try { [void](Get-AsoToken -Tenant $c -Resource $(if ($AsoArgs.Mode -eq 'Write') { 'mdewrite' } else { 'mde' })); if ($AsoArgs.Mode -ne 'Both') { Write-AsoLog "Defender for Endpoint is already approved for $($c.DisplayName) - no consent screen needed"; continue } } catch { }   # approved meanwhile (onboarding sign-in): no second screen
                 Send-AsoMessage "Waiting for the Defender for Endpoint approval ($($AsoArgs.Mode.ToLower())) of $($c.DisplayName) in the browser"; try { [void](Grant-AsoMdeConsent -Tenant $c -Mode $AsoArgs.Mode) } catch { $failed += "$($c.DisplayName): $($_.Exception.Message)"; Write-AsoLog "Defender for Endpoint approval for $($c.DisplayName) not completed: $($_.Exception.Message)" 'WARN' } }
             if ($failed.Count) { throw ('Not approved - ' + ($failed -join ' | ')) }
-        } -OnDone { param($s) if ($s.Failed) { 'Defender for Endpoint was not approved for every customer - nothing else was changed. See the activity log.' } else { 'Defender for Endpoint approved - go Back and press Next again to read it.' } })
+        } -OnDone { param($s) if ($s.Failed) { 'Defender for Endpoint was not approved for every customer. Earlier completed approvals may still apply; see the Activity log.' } else { 'Defender for Endpoint approved - go Back and press Next again to read it.' } })
     @{ ok = $true; message = $(if ($gd.Count) { "$(Get-AsoMdeGdapText) " } else { '' }) + $(if ($gdOwn.Count) { 'GDAP customers: sign in on the consent screen with an administrator account of the customer itself - Microsoft may refuse your partner account there. ' } else { '' }) + "A Microsoft consent tab opens for $(($t | ForEach-Object { $_.DisplayName }) -join ', ') - an administrator of the customer approves Defender for Endpoint $(switch ($mode) { 'Read' { 'for reading' } 'Write' { 'for changes' } default { 'there (two short steps per customer)' } })." }
 }
 $script:MdeAsked = @{}
@@ -3051,7 +3121,7 @@ function Api-MdeImport($Body) {
                     [pscustomobject]@{ Type = 'MdeIndicators'; Name = "$(@($AsoArgs.Ind).Count) indicator(s)"; Action = ''; Outcome = $(if ($em -match '^MdeNotAvailable') { 'Skipped' } else { 'Failed' }); Detail = $(if ($em -match '^MdeNotAvailable') { $em -replace '^MdeNotAvailable:\s*', '' } else { Get-AsoErrText $_ }); Tenant = $t.DisplayName; TenantId = $t.TenantId; Id = '' }
                 }
             }
-            Stop-AsoDemo } -OnDone { param($s, $j) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); Add-AsoChangeLogRun 'Defender indicators' @($s.Output) $j; Format-AsoOutcomeSummary @($s.Output) 'Indicators:' })
+            Stop-AsoDemo } -OnDone { param($s, $j) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); Add-AsoChangeLogRun 'Defender indicators' @($s.Output) $j $null $s; Format-AsoOutcomeSummary @($s.Output) 'Indicators:' })
     @{ ok = $true }
 }
 
@@ -3103,7 +3173,7 @@ function Api-HistoryUndo($Body) {
                 if (-not $AsoArgs.Dry) { Step-AsoRunHalt $halt ([string]$t.TenantId) $ur }
                 $ur
             }
-            Stop-AsoDemo } -OnDone { param($s, $j) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); if (-not $j.Arguments.Dry) { Set-AsoPilotDone 'undo' @($s.Output) }; Add-AsoChangeLogRun 'Undo' @($s.Output) $j; Format-AsoOutcomeSummary @($s.Output) 'Undo:' })
+            Stop-AsoDemo } -OnDone { param($s, $j) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); if (-not $j.Arguments.Dry) { Set-AsoPilotDone 'undo' @($s.Output) }; Add-AsoChangeLogRun 'Undo' @($s.Output) $j $null $s; Format-AsoOutcomeSummary @($s.Output) 'Undo:' })
     @{ ok = $true }
 }
 
@@ -3638,7 +3708,7 @@ function Api-BreakGlassSetup($Body) {
             $all = @($s.Output | Where-Object { $_ -and $_.PSObject.Properties['Outcome'] })
             foreach ($x in @($all | Where-Object { $_.PSObject.Properties['Secret'] })) { $script:BgCreds += [pscustomobject]@{ tenant = $x.Tenant; upn = $x.Upn; password = $x.Secret } }
             $script:LastApply = @($all | ForEach-Object { $_ | Select-Object * -ExcludeProperty Secret })
-            Add-AsoChangeLogRun 'Break-glass accounts' $script:LastApply $j
+            Add-AsoChangeLogRun 'Break-glass accounts' $script:LastApply $j $null $s
             Format-AsoOutcomeSummary $script:LastApply 'Break-glass:' })
     @{ ok = $true }
 }
@@ -3855,7 +3925,7 @@ function Api-TenantDelete($Body) {
                 }
                 if (-not $AsoArgs.Dry) { Step-AsoRunHalt $halt ([string]$t.TenantId) @($tOut.ToArray()) }
             }
-            Stop-AsoDemo } -OnDone { param($s, $j) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); if (-not $j.Arguments.Dry) { Set-AsoPilotDone 'delete' @($s.Output) }; Add-AsoChangeLogRun 'Delete' @($s.Output) $j; Format-AsoOutcomeSummary @($s.Output) 'Delete:' })
+            Stop-AsoDemo } -OnDone { param($s, $j) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); if (-not $j.Arguments.Dry) { Set-AsoPilotDone 'delete' @($s.Output) }; Add-AsoChangeLogRun 'Delete' @($s.Output) $j $null $s; Format-AsoOutcomeSummary @($s.Output) 'Delete:' })
     @{ ok = $true }
 }
 
@@ -4025,7 +4095,7 @@ function Api-PurviewRun($Body) {
                 $notes += "$($c.DisplayName): only manual sensitivity labels are covered by its licence ($($lic.guideRow)) - DLP and retention are left out."
             }
         }
-        try { $cmd = New-AsoPurviewNativeDeployCommand -Tenant $c -Options $o1 -WhatIf $what; Add-AsoPurviewConsole $cmd; $queued++; if (-not $what) { Add-AsoChangeLogPending 'pvrun' $c 'Purview deploy' }; $u = ('/reports/tenants/' + $c.TenantId + '/' + (Split-Path $cmd.Report -Leaf)); if (-not $script:PurviewReports) { $script:PurviewReports = @{} }; $script:PurviewReports[[string]$c.TenantId] = @{ url = $u; path = $cmd.Report; whatIf = $what }; $reports += [pscustomobject]@{ tenantId = $c.TenantId; tenant = $c.DisplayName; url = $u } }
+        try { $cmd = New-AsoPurviewNativeDeployCommand -Tenant $c -Options $o1 -WhatIf $what; Add-AsoPurviewConsole $cmd; $queued++; if (-not $what) { Add-AsoChangeLogPending 'pvrun' $c 'Purview deploy' @{ LogFile = [string]$cmd.Log } }; $u = ('/reports/tenants/' + $c.TenantId + '/' + (Split-Path $cmd.Report -Leaf)); if (-not $script:PurviewReports) { $script:PurviewReports = @{} }; $script:PurviewReports[[string]$c.TenantId] = @{ url = $u; path = $cmd.Report; whatIf = $what }; $reports += [pscustomobject]@{ tenantId = $c.TenantId; tenant = $c.DisplayName; url = $u } }
         catch { $notes += "$($c.DisplayName): not started - $($_.Exception.Message)" }   # one customer failing never hides that the others already started
     }
     if (-not $queued -and $notes.Count -and -not @($t | Where-Object { $_.Source -eq 'Demo' }).Count) { return New-AsoErr ($notes -join ' ') }
@@ -4123,7 +4193,7 @@ function Api-PurviewRemove($Body) {
             if (-not $script:PurviewResFile) { $script:PurviewResFile = @{} }; $script:PurviewResFile[[string]$c.TenantId] = $res
             Save-AsoJson -Object @($g.Group | ForEach-Object { @{ kind = $_.kind; name = $_.name; identity = $_.identity; guid = $_.guid; parent = $_.parent } }) -Path $in -Depth 4
             $bk = Join-Path (Get-AsoBackupDir $c) ("purview-deleted-{0}.json" -f (Get-Date).ToString('yyyyMMdd-HHmmss'))
-            Add-AsoPurviewConsole (New-AsoPurviewRemoveCommand -Tenant $c -InFile $in -ResultFile $res -BackupFile $bk -WhatIf $what); $queued++; if (-not $what) { Add-AsoChangeLogPending 'pvremove' $c $(if ($Body.undo) { 'Purview undo' } else { 'Purview removal' }) @{ ResultFile = $res } }; $names += $c.DisplayName; if (-not $what) { $copies += $bk }
+            $cmd = New-AsoPurviewRemoveCommand -Tenant $c -InFile $in -ResultFile $res -BackupFile $bk -WhatIf $what; Add-AsoPurviewConsole $cmd; $queued++; if (-not $what) { Add-AsoChangeLogPending 'pvremove' $c $(if ($Body.undo) { 'Purview undo' } else { 'Purview removal' }) @{ ResultFile = $res; LogFile = [string]$cmd.Log } }; $names += $c.DisplayName; if (-not $what) { $copies += $bk }
         } catch { return New-AsoErr $_.Exception.Message }
     }
     # the JSON copy is the only way back (Undo cannot recreate Purview objects): say where it is
@@ -4236,7 +4306,7 @@ function Api-ApplyRows($Body, [string]$Kind) {
                 if (-not $AsoArgs.Dry) { Step-AsoRunHalt $halt ([string]$t.TenantId) $r }
                 $r
             }
-            Stop-AsoDemo } -OnDone { param($s, $j) $script:ApplyStops.Remove([string]$j.Info.id); $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); if (-not $j.Arguments.Dry) { Set-AsoPilotDone ([string]$j.Arguments.PilotKind) @($s.Output) }; Add-AsoChangeLogRun $(if ([string]$j.Arguments.PilotKind -eq 'apply-pkg') { 'Deploy' } else { 'Clone or restore' }) @($s.Output) $j; Format-AsoOutcomeSummary @($s.Output) 'Result:' })
+            Stop-AsoDemo } -OnDone { param($s, $j) $script:ApplyStops.Remove([string]$j.Info.id); $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); if (-not $j.Arguments.Dry) { Set-AsoPilotDone ([string]$j.Arguments.PilotKind) @($s.Output) }; Add-AsoChangeLogRun $(if ([string]$j.Arguments.PilotKind -eq 'apply-pkg') { 'Deploy' } else { 'Clone or restore' }) @($s.Output) $j $null $s; Format-AsoOutcomeSummary @($s.Output) 'Result:' })
     $script:ApplyStops[[string]$jobId] = $stopFlag
     @{ ok = $true; jobId = $jobId }
 }
@@ -4251,14 +4321,14 @@ function Api-Undo($Body) {
     }
     [void](Add-AsoWebJob -Name 'Undo apply' -Arguments @{ T = $t[0]; F = $rp.File; Dry = $dry } -Script {
             $t = $AsoArgs.T; if ($t.Source -eq 'Demo') { Initialize-AsoDemo; Set-AsoDemoTenant $t; $script:AsoCurrentTenantId = $t.TenantId }
-            $r = Undo-AsoCloneApply -Tenant $t -RestorePointFile $AsoArgs.F -WhatIf:([bool]$AsoArgs.Dry); Stop-AsoDemo; $r } -OnDone { param($s) Format-AsoOutcomeSummary @($s.Output) 'Undo:' })
+            $r = Undo-AsoCloneApply -Tenant $t -RestorePointFile $AsoArgs.F -WhatIf:([bool]$AsoArgs.Dry); Stop-AsoDemo; $r } -OnDone { param($s, $j) Add-AsoChangeLogRun 'Undo' @($s.Output) $j $j.Arguments.T $s; Format-AsoOutcomeSummary @($s.Output) 'Undo:' })
     @{ ok = $true }
 }
 
 function Api-LicDetect($Body) {
     $t = @(Get-AsoTenantsFromBody $Body); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
     $ov = [string]$Body.override
-    if ($ov) { foreach ($c in $t) { [void](Set-AsoCustomer -TenantId $c.TenantId -LicenseOverride $ov) } }
+    if ($ov) { foreach ($c in $t) { [void](Set-AsoCustomer -TenantId $c.TenantId -LicenseOverride $ov); if ([string]$c.LicenseOverride -cne $ov) { Add-AsoLocalChange 'Customer licence override changed' $c } } }
     $t = @(Get-AsoTenantsFromBody $Body); $licTenants = $t
     $need = Test-AsoNeedSignIn $t; if ($need.Count) { return New-AsoErr "Sign in first: $($need -join ', ')" }
     [void](Add-AsoWebJob -Name 'Detect licences' -Arguments @{ Tenants = @($t) } -Script {
@@ -4410,7 +4480,7 @@ function Api-FixApply($Body) {
                     catch { $rr = @([pscustomobject]@{ Type = 'Fix'; Name = "All selected fixes for $($t.DisplayName)"; Action = ''; Outcome = 'Failed'; Detail = "Stopped for this customer: $(Get-AsoErrText $_)"; TenantId = $t.TenantId; Id = '' }) }
                     foreach ($x in $rr) { if ($x.PSObject.Properties['Outcome']) { $x | Add-Member -NotePropertyName Tenant -NotePropertyValue $t.DisplayName -Force }; $x }
                 }
-                Stop-AsoDemo } -OnDone { param($s, $j) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); Add-AsoChangeLogRun 'Deploy' @($s.Output) $j; Format-AsoOutcomeSummary @($s.Output) 'Package fixes:' })
+                Stop-AsoDemo } -OnDone { param($s, $j) $script:LastApply = @($s.Output | Where-Object { $_.PSObject.Properties['Outcome'] }); Add-AsoChangeLogRun 'Deploy' @($s.Output) $j $null $s; Format-AsoOutcomeSummary @($s.Output) 'Package fixes:' })
     }
     @{ ok = $true; message = $(if ($pkg.Count) { "$($pkg.Count) package fix(es) $(if ($dry) { 'previewed' } else { 'started' })." } else { '' }) + $(if ($manual.Count) { " $($manual.Count) manual item(s): follow the steps in the table (or export the plan)." } else { '' }) }
 }

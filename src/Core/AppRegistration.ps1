@@ -103,9 +103,25 @@ function Get-AsoAppStatus {
         GdapReady = (Test-AsoGdapAppReady); GdapAppId = (Get-AsoGdapAppId); Tenant = $(if ($local) { [string](Get-AsoLocalSetting 'appsTenantId' '') } else { [string](Get-AsoConfig).entraApps.tenantId }); RegisteredUtc = [string](Get-AsoLocalSetting 'appsRegisteredUtc' ''); Fallback = (-not ($a -and $e)) }
 }
 
+function Write-AsoAppRegistrationChange([string]$TenantId, [string]$Account, [string]$Kind, [string]$Outcome) {
+    if (-not $TenantId) { return }
+    try { [void](Add-AsoChangeLogEntry -Kind $Kind -TenantId $TenantId -Customer 'Operator tenant' -Account $Account -Route 'Microsoft Entra' -Counts @{ $Outcome = 1 }) }
+    catch { Write-AsoLog "Change log: app registration could not be recorded: $($_.Exception.Message)" 'ERROR' }
+}
+function Test-AsoAppDefinitionChanged($Found, $Body) {
+    foreach ($key in 'displayName', 'signInAudience', 'isFallbackPublicClient', 'notes', 'tags', 'publicClient', 'requiredResourceAccess') {
+        if (-not $Found.PSObject.Properties[$key]) { return $null }
+    }
+    foreach ($key in 'displayName', 'signInAudience', 'isFallbackPublicClient', 'notes') { if ([string]$Found.$key -cne [string]$Body[$key]) { return $true } }
+    if ((@($Found.tags | Sort-Object) -join '|') -cne (@($Body.tags | Sort-Object) -join '|')) { return $true }
+    if ((@($Found.publicClient.redirectUris | Sort-Object) -join '|') -cne (@($Body.publicClient.redirectUris | Sort-Object) -join '|')) { return $true }
+    $access = { param($entries) @($entries | ForEach-Object { $r = $_; [string]$r.resourceAppId + ':' + (@($r.resourceAccess | ForEach-Object { ([string]$_.id).ToLowerInvariant() + '/' + [string]$_.type } | Sort-Object) -join ',') } | Sort-Object) -join '|' }
+    (& $access $Found.requiredResourceAccess) -cne (& $access $Body.requiredResourceAccess)
+}
+
 function New-AsoAppRegistrations {
     <# Creates (or updates) both apps in the tenant the token belongs to. Needs Application.ReadWrite.All (delegated) of an Application Administrator / Global Administrator. #>
-    param([Parameter(Mandatory)][string]$Token)
+    param([Parameter(Mandatory)][string]$Token, [string]$TenantId = '', [string]$Account = '')
     $h = @{ Authorization = "Bearer $Token" }; $gb = 'https://graph.microsoft.com/v1.0'
     $sp = Invoke-AsoHttp -Method GET -Uri "$gb/servicePrincipals(appId='$($script:AsoGraphAppId)')?`$select=id,oauth2PermissionScopes" -Headers $h
     $idByName = @{}; foreach ($x in @($sp.oauth2PermissionScopes)) { $idByName[[string]$x.value] = [string]$x.id }
@@ -127,15 +143,28 @@ function New-AsoAppRegistrations {
         if ($mdePick) { $body.requiredResourceAccess += @{ resourceAppId = $script:AsoMdeAppId; resourceAccess = @(@{ id = $mdeScopes[$mdePick]; type = 'Scope' }) } }
         elseif ($def.Key -eq 'Enforce') { $notes.Add('Defender for Endpoint permission skipped: Defender for Endpoint is not set up in your own tenant, so its permission cannot be added automatically. Add "WindowsDefenderATP > Ti.ReadWrite" (delegated) to the Enforce app by hand to import custom indicators.') }   # Azure sign-in for the Azure baseline: no separate Microsoft app needed
         $q = [uri]::EscapeDataString("displayName eq '$($def.Name -replace "'", "''")'")
-        $found = @((Invoke-AsoHttp -Method GET -Uri "$gb/applications?`$filter=$q&`$select=id,appId" -Headers $h).value) | Select-Object -First 1
-        if ($found) { [void](Invoke-AsoHttp -Method PATCH -Uri "$gb/applications/$($found.id)" -Headers $h -Body $body); $appId = [string]$found.appId; $notes.Add("$($def.Name): updated") }
-        else { $new = Invoke-AsoHttp -Method POST -Uri "$gb/applications" -Headers $h -Body $body; $appId = [string]$new.appId; $notes.Add("$($def.Name): created") }
+        $found = @((Invoke-AsoHttp -Method GET -Uri "$gb/applications?`$filter=$q&`$select=id,appId,displayName,signInAudience,isFallbackPublicClient,notes,tags,publicClient,requiredResourceAccess" -Headers $h).value) | Select-Object -First 1
+        if ($found) {
+            $changed = Test-AsoAppDefinitionChanged $found $body
+            try { [void](Invoke-AsoHttp -Method PATCH -Uri "$gb/applications/$($found.id)" -Headers $h -Body $body) }
+            catch { Write-AsoAppRegistrationChange $TenantId $Account 'App registration update' 'Unknown'; throw }
+            if ($null -eq $changed) { Write-AsoAppRegistrationChange $TenantId $Account 'App registration update' 'Unknown' }
+            elseif ($changed) { Write-AsoAppRegistrationChange $TenantId $Account 'App registration update' 'Updated' }
+            $appId = [string]$found.appId; $notes.Add("$($def.Name): updated")
+        }
+        else {
+            try { $new = Invoke-AsoHttp -Method POST -Uri "$gb/applications" -Headers $h -Body $body }
+            catch { Write-AsoAppRegistrationChange $TenantId $Account 'App registration creation' 'Unknown'; throw }
+            Write-AsoAppRegistrationChange $TenantId $Account 'App registration creation' 'Created'
+            $appId = [string]$new.appId; $notes.Add("$($def.Name): created")
+        }
         # the enterprise application (service principal) in this tenant
         $spf = @((Invoke-AsoHttp -Method GET -Uri "$gb/servicePrincipals?`$filter=appId eq '$appId'&`$select=id" -Headers $h).value) | Select-Object -First 1
         if (-not $spf) {
             # a brand-new app needs a few seconds before its enterprise application can be created
             $ok = $false
             foreach ($try in 1..6) { try { [void](Invoke-AsoHttp -Method POST -Uri "$gb/servicePrincipals" -Headers $h -Body @{ appId = $appId; tags = @('ALSecuro') }); $ok = $true; break } catch { if ($script:AsoHttpHandler) { break }; Start-Sleep -Seconds (5 * $try) } }
+            Write-AsoAppRegistrationChange $TenantId $Account 'App service principal creation' $(if ($ok) { 'Created' } else { 'Unknown' })
             if (-not $ok -and -not $script:AsoHttpHandler) { $notes.Add("$($def.Name): enterprise application could not be created yet - it is created automatically at the first sign-in") }
         }
         $out[$def.Key] = $appId
@@ -146,16 +175,22 @@ function New-AsoAppRegistrations {
 function Register-AsoApps {
     # Operator signs in once with an admin account of their OWN (partner) tenant; the two apps are created there.
     $scopes = @('https://graph.microsoft.com/Application.ReadWrite.All')
+    $localBefore = @('assessmentAppId', 'enforceAppId', 'appsTenantId', 'appsVersion', 'appsScopeSig', 'appsMdeScopeA', 'appsMdeScopeE' | ForEach-Object { [string](Get-AsoLocalSetting $_ '') }) -join '|'
     $oldA = [string](Get-AsoLocalSetting 'assessmentAppId' ''); if (-not $oldA) { $oldA = Get-AsoGdapAppId }; $oldE = [string](Get-AsoLocalSetting 'enforceAppId' ''); if (-not $oldE) { $oldE = Get-AsoAppId 'Enforce' }
     $tok = Invoke-AsoBrowserSignIn -ClientId $script:AsoClients.Graph -Scopes $scopes -Authority 'organizations'
     $id = ConvertFrom-AsoJwt $tok.id_token
     Send-AsoMessage 'Registering the ALSecuro apps in Microsoft Entra...'
-    $r = New-AsoAppRegistrations -Token $tok.access_token
+    $r = New-AsoAppRegistrations -Token $tok.access_token -TenantId ([string]$id.tid) -Account ([string]$id.preferred_username)
     if (-not $script:AsoHttpHandler) { Send-AsoMessage 'Waiting for Microsoft Entra to publish the new apps (about 30 seconds)...'; Start-Sleep -Seconds 30 }
     Set-AsoLocalSetting 'assessmentAppId' $r.AssessmentAppId; Set-AsoLocalSetting 'enforceAppId' $r.EnforceAppId; Set-AsoLocalSetting 'appsTenantId' ([string]$id.tid); Set-AsoLocalSetting 'appsVersion' $script:AsoAppsVersion; Set-AsoLocalSetting 'appsRegisteredUtc' ((Get-Date).ToUniversalTime().ToString('o'))
     Save-AsoAppConfig -AssessmentAppId $r.AssessmentAppId -EnforceAppId $r.EnforceAppId -TenantId ([string]$id.tid) -Version $script:AsoAppsVersion
     Set-AsoLocalSetting 'appsScopeSig' (Get-AsoAppScopeSignature)
     Set-AsoLocalSetting 'appsMdeScopeA' ([string]$r.MdeAssessment); Set-AsoLocalSetting 'appsMdeScopeE' ([string]$r.MdeEnforce)   # what the apps may do in Defender for Endpoint - also approved in GDAP customers
+    $localAfter = @('assessmentAppId', 'enforceAppId', 'appsTenantId', 'appsVersion', 'appsScopeSig', 'appsMdeScopeA', 'appsMdeScopeE' | ForEach-Object { [string](Get-AsoLocalSetting $_ '') }) -join '|'
+    if ($localBefore -cne $localAfter) {
+        try { [void](Add-AsoChangeLogEntry -Kind 'ALSecuro app settings updated' -Customer 'ALSecuro settings' -Counts @{ Updated = 1 }) }
+        catch { Write-AsoLog "Change log: app settings could not be recorded: $($_.Exception.Message)" 'ERROR' }
+    }
     # only a NEW app id makes the earlier sign-ins useless; updating the permissions of the same apps keeps every customer signed in (new permissions are then approved per customer with Update permissions)
     if ($oldA -ne $r.AssessmentAppId -or $oldE -ne $r.EnforceAppId) {
         # only the sign-ins issued by the REPLACED apps stop working; sign-ins of other apps (direct sign-in with Microsoft's apps) are kept
