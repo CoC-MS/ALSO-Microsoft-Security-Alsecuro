@@ -458,7 +458,30 @@ function needSel() { var s = selIds(); if (!s.length) { toast('Select one or mor
 function btn(label, cls, fn, extra) { return el('button', { class: 'btn ' + (cls || ''), text: label, onclick: fn, type: 'button', disabled: !!(extra && extra.disabled) }); }
 function check(label, checked, id) { var i = el('input', { type: 'checkbox', id: id || null }); i.checked = !!checked; return { input: i, el: el('label', {}, [i, document.createTextNode(label)]) }; }
 function card(kids, cls) { return el('div', { class: 'card ' + (cls || '') }, kids); }
-function heading(eyebrow, title, sub) { return el('div', {}, [el('div', { class: 'eyebrow', text: eyebrow }), el('h1', { text: title }), sub ? el('p', { class: 'sub', text: sub }) : null]); }
+function heading(eyebrow, title, sub) { return el('div', { class: 'page-heading' }, [el('div', { class: 'eyebrow', text: eyebrow }), el('h1', { text: title }), sub ? el('p', { class: 'sub', text: sub }) : null]); }
+function workspaceOverview(items) {
+  return el('div', { class: 'workspace-overview' }, items.map(function (item) {
+    var icon = el('span', { class: 'workspace-icon', 'aria-hidden': 'true' });
+    icon.innerHTML = '<svg viewBox="0 0 24 24">' + (NAVICON[item[0]] || '') + '</svg>';
+    return card([icon, el('div', {}, [el('div', { class: 'workspace-caption', text: item[1] }), el('div', { class: 'workspace-value', text: item[2] }), el('p', { class: 'muted', text: item[3] })])], 'workspace-summary');
+  }));
+}
+function workspaceSections(parent, title) {
+  var nodes = Array.prototype.slice.call(parent.childNodes), section;
+  parent.textContent = '';
+  nodes.forEach(function (node) {
+    var startsSection = node.tagName === 'H2' || node.tagName === 'H3';
+    if (!section || startsSection) {
+      section = card([], 'workspace-section'); parent.appendChild(section);
+      if (!startsSection && title) { section.appendChild(el('h2', { text: title })); }
+    }
+    // Move existing nodes so input state, callbacks and async table references survive.
+    section.appendChild(node);
+  });
+  Array.prototype.forEach.call(parent.children, function (group) {
+    if (group.querySelector('.tw')) { group.classList.add('workspace-wide'); }
+  });
+}
 function saveUi(patch) {
   Object.keys(patch).forEach(function (k) { S.ui[k] = patch[k]; S.uiPatch[k] = patch[k]; });
   clearTimeout(S.uiTimer);
@@ -651,7 +674,10 @@ function show(p) {
   if (window.AsoDash && window.AsoDash.syncNavActive) { window.AsoDash.syncNavActive(); }
   else { Array.prototype.forEach.call(document.querySelectorAll('#nav a'), function (a) { a.classList.toggle('on', a.getAttribute('data-p') === p); }); }
   if (isDashInPlace) { window.scrollTo(0, 0); window.AsoDash.drawDashboard(); return; }
-  var main = $('#main'); main.textContent = ''; view = {}; S.cache.custSig = null; S.cache.repSig = null; S.cache.dsSig = null; S.cache.dsel2 = null; S.cache.cselSig = null; (pageBuilders[p] || pageBuilders.home)(main); refreshPage();
+  var main = $('#main'); main.textContent = '';
+  main.classList.toggle('workspace-page', ['settings', 'docs', 'security', 'packages', 'activity'].indexOf(p) >= 0);
+  main.setAttribute('data-page', p);
+  view = {}; S.cache.custSig = null; S.cache.repSig = null; S.cache.dsSig = null; S.cache.dsel2 = null; S.cache.cselSig = null; (pageBuilders[p] || pageBuilders.home)(main); refreshPage();
   if (S.autoAlerts) { clearInterval(S.autoAlerts); S.autoAlerts = null; }
 }
 function setAlertTitle() { document.title = (S.unseenAlerts ? '(' + S.unseenAlerts + ') ' : '') + (S.pageTitle || 'ALSecuro'); }
@@ -2267,9 +2293,15 @@ var pageBuilders = {
   },
   docs: function (m) {
     m.appendChild(heading('DOCUMENTATION', 'Document customer configuration', 'Create a complete, setting-level document of what is configured in a customer tenant.'));
+    m.appendChild(workspaceOverview([
+      ['docs', 'Configuration', 'Read-only', 'Document the selected customer configuration.'],
+      ['docs', 'Export formats', 'Word & print / PDF', 'Use your documentation branding from Settings.'],
+      ['activity', 'Change reports', 'Local history', 'Build reports from changes recorded on this PC.']
+    ]));
     view.dsel2 = makeTable({ key: 'tenantId', select: 'multi', max: 220, columns: [{ k: 'name', l: 'Customer' }, { k: 'domain', l: 'Domain' }, { k: 'source', l: 'Source' }], empty: 'No customers yet.' });
     view.docs = makeTable({ key: 'name', max: 420, columns: [{ k: 'customer', l: 'Customer' }, { k: 'name', l: 'File' }, { k: 'kind', l: 'Format' }, { k: 'sizeKB', l: 'KB', num: true }, { k: 'modifiedUtc', l: 'Created' }, { k: 'url', l: 'Open', render: function (td, r) { var pdf = r.kind.indexOf('PDF') === 0; td.appendChild(el('a', { href: r.url + (pdf ? '#print' : ''), target: '_blank', rel: 'noopener noreferrer', text: pdf ? 'Open and save as PDF' : 'Download Word file' })); } }], empty: 'No documents yet.' });
-    m.appendChild(card([el('h2', { text: 'Documentation' }), el('p', { class: 'muted', text: 'Documents the configuration of the ticked customers at setting level: every Conditional Access policy (users, apps, conditions, grant and session controls with names resolved), every Intune / Defender policy (compliance, device configuration, settings catalog and endpoint security with readable setting names and values, app protection) with its assignments, the tenant-wide settings and - for customers with Azure - the Azure settings. Output: a Word file and a print-ready page you can save as PDF. Read-only.' }), view.dsel2.el, el('div', { class: 'toolbar', style: 'margin-top:8px' }, [btn('Create documentation for ticked customers', 'primary', function () { var s = view.dsel2.selected(); if (!s.length) { toast('Tick one or more customers.', true); return; } act('docs/build', { tenantIds: s }).then(function () { setTimeout(function () { pageRefresh.docs(); }, 4000); }); }), btn('Select all', '', function () { view.dsel2.selectAll(); }), btn('Refresh list', '', function () { pageRefresh.docs(); })]), view.docs.el]));
+    m.appendChild(card([el('h2', { text: 'Customer configuration' }), el('p', { class: 'muted', text: 'Documents the configuration of the ticked customers at setting level: every Conditional Access policy (users, apps, conditions, grant and session controls with names resolved), every Intune / Defender policy (compliance, device configuration, settings catalog and endpoint security with readable setting names and values, app protection) with its assignments, the tenant-wide settings and - for customers with Azure - the Azure settings. Output: a Word file and a print-ready page you can save as PDF. Read-only.' }), view.dsel2.el, el('div', { class: 'toolbar', style: 'margin-top:8px' }, [btn('Create documentation for ticked customers', 'primary', function () { var s = view.dsel2.selected(); if (!s.length) { toast('Tick one or more customers.', true); return; } act('docs/build', { tenantIds: s }).then(function () { setTimeout(function () { pageRefresh.docs(); }, 4000); }); }), btn('Select all', '', function () { view.dsel2.selectAll(); }), btn('Refresh list', '', function () { pageRefresh.docs(); })])]));
+    m.appendChild(card([el('h2', { text: 'Generated documents' }), view.docs.el]));
     // change report: what ALSecuro changed, per run and customer, from the history on this PC
     var cr = card([el('h2', { text: 'Change report' }), el('p', { class: 'muted', text: 'One document for the runs you tick: per customer what was created, changed and deleted, and what was undone since - for your own records or for the customer. It is built from the change history on this computer; nothing is read from Microsoft and nothing is sent anywhere.' })]); m.appendChild(cr);
     var ht = makeTable({ key: 'id', select: 'multi', max: 300, columns: [{ k: 'when', l: 'When' }, { k: 'tenant', l: 'Customer' }, { k: 'what', l: 'Run' }, { k: 'createdN', l: 'Created', num: true }, { k: 'changedN', l: 'Changed', num: true }, { k: 'deletedN', l: 'Deleted', num: true }, { k: 'status', l: 'Status', t: 'badge' }], empty: 'No changes were made with ALSecuro yet.' });
@@ -2412,8 +2444,12 @@ var pageBuilders = {
   },
   security: function (m) {
     m.appendChild(heading('SECURITY INFO', 'Security and data locations', 'ALSecuro runs only on this computer. This page shows exactly where data and sign-in tokens are stored, what is kept in memory only, and what ever leaves the PC.'));
-    m.appendChild(onboardingCard());
-    view.sec = card([el('p', { class: 'muted', text: 'Loading...' })]); m.appendChild(view.sec);
+    m.appendChild(workspaceOverview([
+      ['security', 'Data locations', 'On this computer', 'Review local storage and outbound connections below.'],
+      ['security', 'Access requirements', 'Permissions & roles', 'Both must allow an action before it can run.'],
+      ['security', 'Sign-ins for changes', 'Memory only', 'Read sign-ins have separate storage settings.']
+    ]));
+    view.sec = el('div', { class: 'workspace-sections' }, [el('p', { class: 'muted', text: 'Loading...' })]); m.appendChild(view.sec);
     var perm = card([el('h2', { text: 'Permissions and GDAP roles' }), el('p', { class: 'muted', text: 'Loading...' })]); m.appendChild(perm);
     var many = card([el('h2', { text: 'Changes for many customers' }),
       el('p', { class: 'muted', text: 'Deploy, Delete, Undo and Compare/Apply can run for several customers in one go. Before the run a table shows per customer whether it is ready and why not. The ready customers run, the others are listed as not started. With more than one customer the change first runs for ONE customer you pick; you look at the result and then start the rest. A run stops by itself when 3 customers in a row fail completely.' }),
@@ -2428,6 +2464,7 @@ var pageBuilders = {
       el('p', { class: 'muted', text: 'In the customer\'s Microsoft Entra admin center: Enterprise applications, open the ALSecuro write app (the Write app ID is shown in Settings) and delete it. ALSecuro then asks for approval again before the next change for that customer.' }),
       note('Not yet verified against Microsoft: the GDAP route (partner sign-in to the write app, changes in a customer through it, approval through Partner Center) is built on Microsoft\'s documented methods and tested with stand-ins only. Test it with one test customer before you rely on it. The sign-in per customer is the route that was tested on real tenants.', 'warn')]);
     m.appendChild(many);
+    m.appendChild(onboardingCard());
     m.appendChild(teamCard());
     api('GET', 'permissions').then(function (r) {
       if (!r || r.ok === false) { return; } perm.textContent = '';
@@ -2444,10 +2481,15 @@ var pageBuilders = {
   },
   activity: function (m) {
     m.appendChild(heading('ACTIVITY', 'Activity log', 'Changes, information and diagnostics recorded by this ALSecuro instance.'));
-    var tabs = el('div', { class: 'toolbar' }), content = el('div');
+    m.appendChild(workspaceOverview([
+      ['activity', 'Recorded activity', 'This instance', 'Local records, not a complete Microsoft audit.'],
+      ['activity', 'Change verification', 'SHA-256 chain', 'Check the chain; review its limits below.'],
+      ['activity', 'Technical messages', 'Separate views', 'Job information and diagnostics are not change audits.']
+    ]));
+    var tabs = el('div', { class: 'toolbar workspace-tabs', 'aria-label': 'Activity views' }), content = el('div');
     function open(which) {
       content.textContent = ''; tabs.textContent = '';
-      ['Changes', 'Information', 'Diagnostics'].forEach(function (name) { tabs.appendChild(btn(name, name === which ? 'primary' : '', function () { open(name); })); });
+      ['Changes', 'Information', 'Diagnostics'].forEach(function (name) { var tab = btn(name, name === which ? 'primary' : '', function () { open(name); }); tab.setAttribute('aria-pressed', name === which ? 'true' : 'false'); tabs.appendChild(tab); });
       if (which === 'Changes') { content.appendChild(changeLogCard()); return; }
       var box = card([el('h2', { text: which }), el('p', { class: 'muted', text: 'Loading...' })]); content.appendChild(box);
       if (which === 'Information') {
@@ -2471,20 +2513,25 @@ var pageBuilders = {
   },
   settings: function (m) {
     m.appendChild(heading('SETTINGS', 'Settings', 'Policy sync and thresholds. Activity and security information have their own pages.'));
+    m.appendChild(workspaceOverview([
+      ['settings', 'Preferences & branding', 'Local workspace', 'Manage this installation and new document exports.'],
+      ['packages', 'Policy repositories', 'One-way sync', 'Download the ALSO policy sources from GitHub.'],
+      ['activity', 'API diagnostics', 'Session counters', 'In-memory metrics reset when ALSecuro restarts.']
+    ]));
     m.appendChild(el('div', { class: 'toolbar' }, [btn('Security and data locations', '', function () { location.hash = '#security'; })]));
-    view.set = card([el('p', { class: 'muted', text: 'Loading...' })]); m.appendChild(view.set);
+    view.set = el('div', { class: 'workspace-sections' }, [el('p', { class: 'muted', text: 'Loading...' })]); m.appendChild(view.set);
     view.src = makeTable({ key: 'Id', search: false, columns: [{ k: 'Name', l: 'Policy repository (GitHub)' }, { k: 'Repo', l: 'Repository' }, { k: 'Type', l: 'Type' }, { k: 'Commit', l: 'Commit' }, { k: 'Cached', l: 'Cached' }] });
     view.sinfo = el('span', { class: 'muted' });
-    m.appendChild(el('h2', { text: 'Policy repositories and licensing guides (one-way sync from GitHub)' })); m.appendChild(view.src.el); m.appendChild(el('div', { class: 'toolbar', style: 'margin-top:8px' }, [btn('Sync policies now', 'primary', function () { act('sync', { force: true }); }), view.sinfo]));
+    m.appendChild(card([el('h2', { text: 'Policy repositories and licensing guides' }), el('p', { class: 'muted', text: 'One-way sync from GitHub.' }), view.src.el, el('div', { class: 'toolbar', style: 'margin-top:8px' }, [btn('Sync policies now', 'primary', function () { act('sync', { force: true }); }), view.sinfo])]));
     // API diagnostics: counters of this app's own Microsoft calls since start (no data, no tokens; paths without query)
     var ms = function (td, r, k) { td.textContent = r[k] === undefined || r[k] === null ? '' : Number(r[k]).toLocaleString() + ' ms'; };
     view.apiInfo = el('p', { class: 'muted', text: 'Loading...' });
     view.apiSvc = makeTable({ key: 'service', search: false, empty: 'No Microsoft calls since ALSecuro started.', columns: [{ k: 'service', l: 'Service' }, { k: 'calls', l: 'Calls' }, { k: 'failed', l: 'Failed' }, { k: 'avgMs', l: 'Average', render: function (td, r) { ms(td, r, 'avgMs'); } }, { k: 'maxMs', l: 'Slowest', render: function (td, r) { ms(td, r, 'maxMs'); } }, { k: 'throttled', l: 'Throttled (429)' }, { k: 'errors4xx', l: '4xx' }, { k: 'errors5xx', l: '5xx' }, { k: 'network', l: 'Network' }, { k: 'retried', l: 'Retries' }] });
     view.apiTen = makeTable({ key: 'tenant', search: false, max: 25, empty: 'No calls per customer yet.', columns: [{ k: 'tenant', l: 'Customer' }, { k: 'calls', l: 'Calls' }, { k: 'failed', l: 'Failed' }, { k: 'throttled', l: 'Throttled (429)' }] });
     view.apiSlow = makeTable({ key: 'k', search: false, empty: 'No calls yet.', columns: [{ k: 'service', l: 'Service' }, { k: 'method', l: 'Method' }, { k: 'path', l: 'Path (no query)' }, { k: 'ms', l: 'Duration', render: function (td, r) { ms(td, r, 'ms'); } }, { k: 'status', l: 'Status' }] });
-    m.appendChild(el('h2', { text: 'API diagnostics' })); m.appendChild(view.apiInfo); m.appendChild(view.apiSvc.el);
-    m.appendChild(el('details', { style: 'margin-top:8px' }, [el('summary', { text: 'Per customer and slowest calls' }), el('h3', { text: 'Per customer (top 25)' }), view.apiTen.el, el('h3', { text: 'Slowest calls' }), view.apiSlow.el]));
-    m.appendChild(el('div', { class: 'toolbar', style: 'margin-top:8px' }, [btn('Refresh', 'sm', function () { loadApiDiag(); })]));
+    m.appendChild(card([el('h2', { text: 'API diagnostics' }), view.apiInfo, view.apiSvc.el,
+      el('details', { style: 'margin-top:8px' }, [el('summary', { text: 'Per customer and slowest calls' }), el('h3', { text: 'Per customer (top 25)' }), view.apiTen.el, el('h3', { text: 'Slowest calls' }), view.apiSlow.el]),
+      el('div', { class: 'toolbar', style: 'margin-top:8px' }, [btn('Refresh', 'sm', function () { loadApiDiag(); })])]));
   }
 };
 
@@ -2598,6 +2645,7 @@ var pageRefresh = {
       c.appendChild(el('h3', { text: 'What leaves this computer' })); var ul2 = el('ul'); r.leaves.forEach(function (x) { ul2.appendChild(el('li', { text: x })); }); c.appendChild(ul2);
       c.appendChild(el('p', { class: 'muted', text: r.network }));
       c.appendChild(el('details', {}, [el('summary', { text: 'Permissions requested from Microsoft - only when the section needs them' }), el('p', { class: 'muted', text: 'Sign-in asks only for: ' + (r.scopes || []).join(', ') + '. Each section asks for its own read-only permissions the first time you use it; changes ask for the write permission of that kind of policy only.' }), el('p', { class: 'pre', text: (r.sectionScopes || []).map(function (x) { return x.section + ': ' + x.scopes.join(', '); }).join('\n') + '\n\nWhen deploying or changing:\n' + (r.writeScopes || []).map(function (x) { return x.type + ': ' + x.scopes.join(', '); }).join('\n') })]));
+      workspaceSections(c);
     });
   },
   settings: function () {
@@ -2707,6 +2755,7 @@ var pageRefresh = {
       view.set.appendChild(el('h3', { text: 'Sign-ins for changes' }));
       view.set.appendChild(el('p', { class: 'muted', text: 'Sign-ins for changes are kept in memory only. They end when ALSecuro quits; the partner sign-in for GDAP customers also ends after 60 minutes without a change. Read sign-ins are not touched.' }));
       view.set.appendChild(el('div', { class: 'toolbar' }, [btn('End the sign-ins for changes', '', function () { act('writesignout', {}); })]));
+      workspaceSections(view.set, 'General & preferences');
     });
   }
 };
