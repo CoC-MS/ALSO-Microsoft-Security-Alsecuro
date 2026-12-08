@@ -21,7 +21,7 @@ function New-AsoPurviewJobLog([string]$Base) {
 function Get-AsoPurviewPrelude {
     # The bundled Exchange Online / SharePoint modules are reused so nothing has to be downloaded. The bundled Microsoft.Graph.* modules are NOT exposed: the toolkit needs a matching SET of Graph modules
     # (Authentication + Beta sub-modules with the same version), so it uses the customer-PC's own consistent installation or installs it for the current user.
-    $app = Join-Path (Get-AsoZtRoot) 'appdata'; $mods = Join-Path $app 'ZeroTrustAssessment/Modules'
+    $mods = Join-Path (Get-AsoZtRoot) 'm'   # kept short: the SharePoint module paths must stay under Windows' 260-character limit when the zip is unpacked
     $lines = @(
         "`$ProgressPreference = 'SilentlyContinue'",
         "if (-not (Get-Module -ListAvailable -Name Microsoft.Graph.Authentication)) { try { Write-Host 'Preparing the PowerShell Gallery for the Microsoft Graph modules (one time, current user)...'; if (-not (Get-PackageProvider -Name NuGet -ListAvailable -ErrorAction SilentlyContinue)) { [void](Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force -Scope CurrentUser) }; if (-not (Get-PSRepository -Name PSGallery -ErrorAction SilentlyContinue)) { Register-PSRepository -Default }; Set-PSRepository -Name PSGallery -InstallationPolicy Trusted } catch { Write-Host ('Note: ' + `$_.Exception.Message) } }")
