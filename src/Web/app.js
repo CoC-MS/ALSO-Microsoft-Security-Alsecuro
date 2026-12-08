@@ -675,7 +675,7 @@ function show(p) {
   else { Array.prototype.forEach.call(document.querySelectorAll('#nav a'), function (a) { a.classList.toggle('on', a.getAttribute('data-p') === p); }); }
   if (isDashInPlace) { window.scrollTo(0, 0); window.AsoDash.drawDashboard(); return; }
   var main = $('#main'); main.textContent = '';
-  main.classList.toggle('workspace-page', ['settings', 'docs', 'security', 'packages', 'activity'].indexOf(p) >= 0);
+  main.classList.toggle('workspace-page', ['settings', 'docs', 'security', 'packages', 'clone', 'undo', 'activity'].indexOf(p) >= 0);
   main.setAttribute('data-page', p);
   view = {}; S.cache.custSig = null; S.cache.repSig = null; S.cache.dsSig = null; S.cache.dsel2 = null; S.cache.cselSig = null; (pageBuilders[p] || pageBuilders.home)(main); refreshPage();
   if (S.autoAlerts) { clearInterval(S.autoAlerts); S.autoAlerts = null; }

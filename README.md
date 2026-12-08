@@ -13,7 +13,7 @@ It runs **only on your computer**: a small PowerShell 7 server listens on `127.0
 
 Everything you set up is remembered when you close and re-open the window (selected customers, last page, form fields, theme) and read-only sign-ins are remembered encrypted (see below).
 
-Settings, Documentation, Security info, Remediation / Deployment and Activity log share a responsive workspace layout with shaded section cards. Settings are grouped by purpose; Security info puts data locations before the onboarding guide. Existing actions, permission requirements and confirmation steps are unchanged.
+Settings, Documentation, Security info, Remediation / Deployment, Clone & Backup, Undo / Delete and Activity log share a responsive workspace layout with shaded section cards. Settings are grouped by purpose; Security info puts data locations before the onboarding guide. Existing actions, permission requirements and confirmation steps are unchanged.
 
 ### Documentation branding
 

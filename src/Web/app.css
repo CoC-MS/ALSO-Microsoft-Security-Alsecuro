@@ -516,7 +516,7 @@ tr.grp td{background:var(--panel2);font-size:13px;padding:6px 12px}tr.grp td inp
 .groupbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:4px 0 8px}.groupbar:empty{display:none}.groupbar button.chip{border-radius:999px;padding:3px 11px;font-size:12px}.groupbar button.chip.own{border-style:dashed}.groupbar button.chip.on{background:var(--accent);color:#fff;border-color:var(--accent)}
 .retrybar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.retrybar span{flex:1 1 320px}select.custfilter{max-width:340px}
 
-/* Workspace refresh is limited to the five operational pages. */
+/* Workspace refresh is opt-in for the operational pages. */
 #main.workspace-page{--bg:#f5f7fa;--panel2:#f6f8fb;--text:#202a38;--muted:#667385;--line:#e4e9ef;--workspace-shadow:0 2px 4px #20355314,0 10px 24px #2035531f;--workspace-summary-shadow:0 1px 3px #20355312,0 6px 16px #20355314;background:var(--bg);padding:28px 32px 36px;gap:20px;line-height:1.55}
 [data-theme=dark] #main.workspace-page{--bg:#1b1a19;--panel2:#323130;--text:#f3f2f1;--muted:#c8c6c4;--line:#484644;--workspace-shadow:0 2px 4px #0005,0 10px 24px #0006;--workspace-summary-shadow:0 1px 3px #0004,0 6px 16px #0005}
 #main.workspace-page .page-heading h1{font-size:30px;font-weight:650;letter-spacing:-.6px;margin:5px 0 8px;line-height:1.2}
@@ -557,11 +557,13 @@ tr.grp td{background:var(--panel2);font-size:13px;padding:6px 12px}tr.grp td inp
 #main.workspace-page .note{border-radius:8px;padding:12px 15px;line-height:1.6}
 #main.workspace-page .tw{min-width:0;max-width:100%;min-height:0}
 #main.workspace-page .tw>table{min-width:560px}
+#main.workspace-page[data-page=clone] .tw>table{min-width:1000px}
 #main.workspace-page th{background:var(--panel2);color:var(--muted);font-size:11px;letter-spacing:.2px;padding:11px 14px}
 #main.workspace-page td{padding:12px 14px}
 #main.workspace-page .tablebar{padding:12px 14px;background:var(--panel)}
 #main.workspace-page .badge{border-radius:20px;padding:3px 10px;font-size:11px}
 #main.workspace-page .bigbtns{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin:0}
+#main.workspace-page[data-page=undo] .bigbtns{grid-template-columns:repeat(2,minmax(0,1fr))}
 #main.workspace-page .bigbtn{text-align:left;line-height:1.65;padding:24px;border-top:3px solid var(--accent)}
 #main.workspace-page .bigbtn b{font-size:17px;margin-bottom:12px;color:var(--accent)}
 #main.workspace-page .bigbtn:hover{background:var(--soft);border-color:var(--accent)}
@@ -582,7 +584,7 @@ tr.grp td{background:var(--panel2);font-size:13px;padding:6px 12px}tr.grp td inp
 @media(max-width:700px){
   #main.workspace-page{padding:20px 14px 28px;gap:16px}
   #main.workspace-page .page-heading h1{font-size:26px}
-  #main.workspace-page .workspace-overview,#main.workspace-page .bigbtns{grid-template-columns:minmax(0,1fr);gap:12px}
+  #main.workspace-page .workspace-overview,#main.workspace-page .bigbtns,#main.workspace-page[data-page=undo] .bigbtns{grid-template-columns:minmax(0,1fr);gap:12px}
   #main.workspace-page .card,#main.workspace-page .bigbtn{padding:18px;border-radius:10px}
   #main.workspace-page .card.flush{padding:0}
   #main.workspace-page .kv{grid-template-columns:minmax(0,1fr);gap:6px;margin:12px 0 18px}
