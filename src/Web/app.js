@@ -2,7 +2,8 @@
 'use strict';
 var S = { state: null, selected: {}, page: 'home', seen: {}, first: true, cache: {}, timer: null, autoAlerts: null, logPos: 0, ui: {}, uiPatch: {}, uiTimer: null, alertSeq: null };
 var NAVICON = {"undo": "<path d=\"M9 14L4 9l5-5\"/><path d=\"M4 9h10.5a5.5 5.5 0 0 1 0 11H11\"/>", "home": "<path d=\"M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z\"/>", "dashboard": "<path d=\"M3 3h8v8H3zM13 3h8v5h-8zM13 10h8v11h-8zM3 13h8v8H3z\"/>", "customers": "<path d=\"M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2\"/><circle cx=\"9\" cy=\"7\" r=\"4\"/><path d=\"M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8\"/>", "assessment": "<path d=\"M9 11l3 3 8-8\"/><path d=\"M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9\"/>", "reports": "<path d=\"M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z\"/><path d=\"M14 2v6h6M8 13h8M8 17h8\"/>", "docs": "<path d=\"M4 19.5A2.5 2.5 0 0 1 6.5 17H20\"/><path d=\"M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z\"/>", "alerts": "<path d=\"M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9\"/><path d=\"M13.7 21a2 2 0 0 1-3.4 0\"/>", "vulns": "<path d=\"M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z\"/><path d=\"M12 8v4M12 16h.01\"/>", "packages": "<path d=\"M21 16V8l-9-5-9 5v8l9 5z\"/><path d=\"M3.3 7L12 12l8.7-5M12 22V12\"/>", "clone": "<rect x=\"9\" y=\"9\" width=\"11\" height=\"11\"/><path d=\"M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1\"/>", "security": "<rect x=\"5\" y=\"11\" width=\"14\" height=\"10\"/><path d=\"M8 11V7a4 4 0 0 1 8 0v4\"/>", "settings": "<path d=\"M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6\"/>"};
-var PAGES = [['home', 'Home'], ['dashboard', 'Dashboard'], ['customers', 'Customers'], ['assessment', 'Assessment Center'], ['reports', 'Reports & History'], ['docs', 'Documentation'], ['alerts', 'Security Alerts'], ['vulns', 'Vulnerabilities'], ['packages', 'Remediation / Deployment'], ['clone', 'Clone & Backup'], ['undo', 'Undo / Delete'], ['settings', 'Settings'], ['security', 'Security info']];
+var PAGES = [['home', 'Home'], ['dashboard', 'Dashboard'], ['customers', 'Customers'], ['assessment', 'Assessment Center'], ['reports', 'Reports & History'], ['docs', 'Documentation'], ['alerts', 'Security Alerts'], ['vulns', 'Vulnerabilities'], ['packages', 'Remediation / Deployment'], ['clone', 'Clone & Backup'], ['undo', 'Undo / Delete'], ['activity', 'Activity log'], ['settings', 'Settings'], ['security', 'Security info']];
+NAVICON.activity = NAVICON.reports;
 
 /* ---------- helpers ---------- */
 function $(s, r) { return (r || document).querySelector(s); }
@@ -221,7 +222,7 @@ function lastRunNote(kind, text, open) {
     btn('Dismiss', 'sm ghost', function () { var p = {}; p['lastRun_' + kind] = null; saveUi(p); box.remove(); })]);
   return box;
 }
-function writeFailText() { return S.lastWriteError ? 'The sign-in failed: ' + S.lastWriteError.replace(/\s+/g, ' ').slice(0, 300) + ' - nothing was changed. (Settings > Activity log shows which permissions were asked for and granted.)' : 'The sign-in was cancelled or not completed - nothing was changed.'; }
+function writeFailText() { return S.lastWriteError ? 'The sign-in failed: ' + S.lastWriteError.replace(/\s+/g, ' ').slice(0, 300) + ' - nothing was changed. (Activity log > Diagnostics shows sign-in details.)' : 'The sign-in was cancelled or not completed - nothing was changed.'; }
 function consentNotice(text, bad) {
   S.lastConsentMsg = bad ? text : ''; toast(text, !!bad);
   if (S.activeWz && S.activeWz.alive && S.activeWz.alive()) { S.activeWz.setStatus(text, bad ? 'warn' : ''); }
@@ -537,7 +538,7 @@ function buildNav() {
   var ORDER = [
     ['Workspace', ['home', 'customers', 'assessment', 'docs']],
     ['Security Assessment', ['dashboard', 'vulns', 'alerts', 'reports']],
-    ['Changes', ['packages', 'clone', 'undo']]
+    ['Changes', ['packages', 'clone', 'undo', 'activity']]
   ];
   var byId = {}; PAGES.forEach(function (p) { byId[p[0]] = p; });
   ORDER.forEach(function (g) {
@@ -829,23 +830,61 @@ function evidenceCard() {
   fill(); loadMade(); loadReps(); return box;
 }
 function changeLogCard() {
-  // the change log on this PC: who changed which customer, with a hash chain that shows edits
-  var box = card([el('h2', { text: 'Change log' }), el('p', { class: 'muted', text: 'Loading...' })]);
+  var box = card([el('h2', { text: 'Changes' }), el('p', { class: 'muted', text: 'Loading...' })]);
   function load(verdict) {
     return api('GET', 'changelog').then(function (r) {
-      box.textContent = ''; box.appendChild(el('h2', { text: 'Change log' }));
-      box.appendChild(el('p', { class: 'muted', text: 'Every run that changes a customer (deploy, clone or restore, delete, undo, tenant-wide settings, break-glass accounts, drift revert, Defender indicators) is written here when it has finished: time, kind, customer, the account that was signed in for the change, the route, the number of items per result and the restore points. It never holds tokens, passwords or the contents of policies. Purview deployments and removals and Azure remediations and rollbacks are logged too, with the number of items per result. Runs of the approved fix rule have the kind "Deploy (automatic rule)". Previews are not logged.' }));
+      box.textContent = ''; box.appendChild(el('h2', { text: 'Changes' }));
+      box.appendChild(el('p', { class: 'muted', text: 'This instance records supported tenant change runs, GDAP app approvals, consent requests, app registrations, baseline decisions and local settings changes. It does not record changes made in Microsoft portals or other instances. Previews are excluded. Sign-outs, customer discovery, UI preferences, golden snapshot files and report/backup data are not included.' }));
+      box.appendChild(el('p', { class: 'muted', text: 'Interrupted jobs may be missing if ALSecuro stops before recording their result. Pending Purview runs are kept locally for recovery; after six hours without a result their outcome is unknown. A consent request completing does not establish whether approval was new. Unknown outcomes count attempts, not confirmed changed items.' }));
+      box.appendChild(el('p', { class: 'muted', text: 'The initiating person is not captured reliably and is shown as unknown. Execution accounts or consent approvers are not necessarily initiators; some job accounts are read when results are recorded. Automatic actions are labelled system. Historical entries have no item details or run grouping. New item details omit names and free text for safety and are limited to 10 per customer.' }));
       box.appendChild(el('p', { class: 'muted', text: 'Each entry carries the SHA-256 of the entry before it. "Verify log" re-computes this chain and names the first entry that was edited, removed or moved. Limit: someone with full control of this PC can replace the whole log. Export the log regularly and keep the copy somewhere else if you need proof.' }));
       if (verdict) { box.appendChild(note(verdict.ok ? 'The change log is intact: ' + verdict.count + ' entries, the chain matches.' : 'The change log is NOT intact at entry ' + verdict.firstBad + ': ' + verdict.reason, verdict.ok ? 'ok' : 'warn')); }
       if (!r || r.ok === false) { box.appendChild(note('The change log could not be loaded.', 'warn')); return; }
-      var rows = (r.rows || []).map(function (x) { var c = x.counts || {}; return { seq: x.seq, when: x.utc ? new Date(x.utc).toLocaleString() : '', kind: x.kind, customer: x.customer, account: x.account || 'not recorded', route: x.route || '', result: Object.keys(c).map(function (k) { return k + ' ' + c[k]; }).join(', '), rp: (x.restorePoints || []).length }; });
-      var tb = makeTable({ key: 'seq', search: rows.length > 12, max: 360, columns: [{ k: 'seq', l: 'No.', num: true }, { k: 'when', l: 'When' }, { k: 'kind', l: 'Kind' }, { k: 'customer', l: 'Customer' }, { k: 'account', l: 'Done by' }, { k: 'route', l: 'Route' }, { k: 'result', l: 'Result' }, { k: 'rp', l: 'Restore points', num: true }], empty: 'No changes were made with this version yet.' });
-      tb.set(rows);
-      box.appendChild(el('div', { class: 'toolbar' }, [btn('Verify log', 'primary', function () { act('changelog/verify').then(function (v) { if (v && v.ok !== false && v.result) { load(v.result); } }); }, { disabled: !rows.length }),
-        btn('Export as CSV', '', function () { act('changelog/export').then(function (x) { if (x && x.ok !== false && x.url) { window.open(x.url, '_blank', 'noopener'); } }); }, { disabled: !rows.length })]));
+      var source = r.rows || [], user = el('input', { type: 'search', placeholder: 'Initiator or execution account', 'aria-label': 'Filter by user' }), customer = el('input', { type: 'search', placeholder: 'Customer', 'aria-label': 'Filter by customer' });
+      var from = el('input', { type: 'date', 'aria-label': 'From date' }), to = el('input', { type: 'date', 'aria-label': 'To date' });
+      function choices(label, values) { return el('select', { 'aria-label': label }, [el('option', { value: '', text: 'All ' + label.toLowerCase() })].concat(values.sort().map(function (v) { return el('option', { value: v, text: v }); }))); }
+      var kinds = {}, outcomes = {}; source.forEach(function (x) { if (x.kind) { kinds[x.kind] = true; } Object.keys(x.counts || {}).forEach(function (k) { outcomes[k] = true; }); });
+      var kind = choices('Actions', Object.keys(kinds)), outcome = choices('Outcomes', Object.keys(outcomes));
+      var tb = makeTable({ key: 'seq', search: false, max: 600, columns: [
+        { k: 'when', l: 'When', render: function (td, x) { td.textContent = x.when ? new Date(x.when).toLocaleString() : 'Unknown'; } },
+        { k: 'kind', l: 'Action' }, { k: 'customer', l: 'Customer(s)' }, { k: 'initiator', l: 'Initiator' }, { k: 'account', l: 'Execution account' },
+        { k: 'total', l: 'Items / attempts', num: true }, { k: 'result', l: 'Results' },
+        { k: 'details', l: 'Details', render: function (td, x) {
+          var d = el('details', {}, [el('summary', { text: 'Expand' })]);
+          x.entries.forEach(function (e) {
+            d.appendChild(el('p', { text: (e.customer || 'Unknown customer') + ': ' + Object.keys(e.counts || {}).map(function (k) { return k + ' ' + e.counts[k]; }).join(', ') + (e.route ? ' (' + e.route + ')' : '') }));
+            if ((e.items || []).length) { var ul = el('ul'); e.items.forEach(function (i) { ul.appendChild(el('li', { text: i.type + ': ' + i.outcome })); }); d.appendChild(ul); if ((e.items || []).length < Object.keys(e.counts || {}).reduce(function (n, k) { return n + Number(e.counts[k] || 0); }, 0)) { d.appendChild(el('p', { class: 'muted', text: 'Some item details were not recorded.' })); } }
+            else { d.appendChild(el('p', { class: 'muted', text: 'Item details not recorded.' })); }
+          }); td.appendChild(d);
+        } }
+      ], empty: 'No matching changes.' });
+      var shown = el('p', { class: 'muted' });
+      function draw() {
+        var groups = {}, rows = [];
+        source.forEach(function (x) {
+          var who = (x.initiator === 'system' || x.kind === 'Deploy (automatic rule)') ? 'Automatic / system' : 'Unknown';
+          var day = x.utc ? new Date(x.utc) : null, localDay = day && !isNaN(day) ? day.getFullYear() + '-' + String(day.getMonth() + 1).padStart(2, '0') + '-' + String(day.getDate()).padStart(2, '0') : '';
+          if (user.value && (who + ' ' + (x.account || '')).toLowerCase().indexOf(user.value.toLowerCase()) < 0) { return; }
+          if (customer.value && ((x.customer || '') + ' ' + (x.tenantId || '')).toLowerCase().indexOf(customer.value.toLowerCase()) < 0) { return; }
+          if ((from.value && (!localDay || localDay < from.value)) || (to.value && (!localDay || localDay > to.value)) || (kind.value && x.kind !== kind.value) || (outcome.value && !(x.counts || {})[outcome.value])) { return; }
+          var id = x.runId || 'entry-' + x.seq, g = groups[id];
+          if (!g) { g = groups[id] = { seq: id, when: x.utc, kind: x.kind, initiator: who, accounts: {}, customers: {}, counts: {}, entries: [] }; rows.push(g); }
+          g.entries.push(x); g.customers[x.customer || x.tenantId || 'Unknown'] = true; g.accounts[x.account || 'Not recorded'] = true;
+          Object.keys(x.counts || {}).forEach(function (k) { g.counts[k] = (g.counts[k] || 0) + Number(x.counts[k] || 0); });
+        });
+        rows.forEach(function (g) { var cs = Object.keys(g.customers); g.customer = cs.length > 1 ? cs.length + ' customers' : cs[0]; g.account = Object.keys(g.accounts).join(', '); g.total = Object.keys(g.counts).reduce(function (n, k) { return n + g.counts[k]; }, 0); g.result = Object.keys(g.counts).map(function (k) { return k + ' ' + g.counts[k]; }).join(', ') + (g.total >= 10 ? ' (high volume)' : ''); });
+        shown.textContent = (rows.length > 1500 ? 'Showing the first 1,500 of ' + rows.length + ' matching runs. Narrow the filters to see others.' : rows.length + ' matching run(s).') + ' Counts include skipped and failed items; unknown outcomes are attempts, not confirmed changes.';
+        tb.set(rows);
+      }
+      box.appendChild(el('div', { class: 'toolbar' }, [btn('Verify log', 'primary', function () { act('changelog/verify').then(function (v) { if (v && v.ok !== false && v.result) { load(v.result); } }); }),
+        btn('Export as CSV', '', function () { act('changelog/export').then(function (x) { if (x && x.ok !== false && x.url) { window.open(x.url, '_blank', 'noopener'); } }); }, { disabled: !source.length }),
+        btn('Refresh', '', function () { load(); })]));
+      box.appendChild(el('div', { class: 'toolbar' }, [user, customer, el('label', {}, ['From ', from]), el('label', {}, ['To ', to]), kind, outcome]));
+      [user, customer, from, to, kind, outcome].forEach(function (f) { f.addEventListener('input', draw); f.addEventListener('change', draw); });
+      draw();
+      box.appendChild(shown);
       box.appendChild(tb.el);
-      if (r.total > rows.length) { box.appendChild(el('p', { class: 'muted', text: 'The newest ' + rows.length + ' of ' + r.total + ' entries are shown. The export holds all of them.' })); }
-    });
+    }).catch(function () { box.textContent = ''; box.appendChild(note('The change log could not be loaded.', 'warn')); });
   }
   load(); return box;
 }
@@ -2389,7 +2428,6 @@ var pageBuilders = {
       el('p', { class: 'muted', text: 'In the customer\'s Microsoft Entra admin center: Enterprise applications, open the ALSecuro write app (the Write app ID is shown in Settings) and delete it. ALSecuro then asks for approval again before the next change for that customer.' }),
       note('Not yet verified against Microsoft: the GDAP route (partner sign-in to the write app, changes in a customer through it, approval through Partner Center) is built on Microsoft\'s documented methods and tested with stand-ins only. Test it with one test customer before you rely on it. The sign-in per customer is the route that was tested on real tenants.', 'warn')]);
     m.appendChild(many);
-    m.appendChild(changeLogCard());
     m.appendChild(teamCard());
     api('GET', 'permissions').then(function (r) {
       if (!r || r.ok === false) { return; } perm.textContent = '';
@@ -2404,8 +2442,35 @@ var pageBuilders = {
       var wt = makeTable({ key: 'type', search: true, max: 600, columns: [{ k: 'type', l: 'Kind of change' }, { k: 'scopes', l: 'Permissions' }] }); wt.set(r.write || []); perm.appendChild(wt.el);
     });
   },
+  activity: function (m) {
+    m.appendChild(heading('ACTIVITY', 'Activity log', 'Changes, information and diagnostics recorded by this ALSecuro instance.'));
+    var tabs = el('div', { class: 'toolbar' }), content = el('div');
+    function open(which) {
+      content.textContent = ''; tabs.textContent = '';
+      ['Changes', 'Information', 'Diagnostics'].forEach(function (name) { tabs.appendChild(btn(name, name === which ? 'primary' : '', function () { open(name); })); });
+      if (which === 'Changes') { content.appendChild(changeLogCard()); return; }
+      var box = card([el('h2', { text: which }), el('p', { class: 'muted', text: 'Loading...' })]); content.appendChild(box);
+      if (which === 'Information') {
+        api('GET', 'messages').then(function (r) {
+          box.textContent = ''; box.appendChild(el('h2', { text: 'Information' }));
+          box.appendChild(el('p', { class: 'muted', text: 'Recent job history on this instance, limited to 200 jobs. This is not a complete change audit.' }));
+          if (!r || r.ok === false) { box.appendChild(note('Job history could not be loaded.', 'warn')); return; }
+          var t = makeTable({ key: 'id', columns: [{ k: 'started', l: 'Started' }, { k: 'name', l: 'Job' }, { k: 'outcome', l: 'Outcome' }, { k: 'summary', l: 'Summary' }], empty: 'No job history.' });
+          t.set((r.jobs || []).map(function (j, i) { return { id: i, started: j.started, name: j.name, outcome: j.outcome || j.state, summary: j.summary }; })); box.appendChild(t.el);
+        }).catch(function () { box.textContent = 'Job history could not be loaded.'; });
+      } else {
+        api('GET', 'log?pos=0').then(function (r) {
+          box.textContent = ''; box.appendChild(el('h2', { text: 'Diagnostics' }));
+          box.appendChild(el('p', { class: 'muted', text: 'Recent technical messages from today on this instance. This is not a complete change audit.' }));
+          if (!r || r.ok === false) { box.appendChild(note('Diagnostics could not be loaded.', 'warn')); return; }
+          box.appendChild(el('pre', { class: 'log', text: r.text || 'No diagnostics today.' }));
+        }).catch(function () { box.textContent = 'Diagnostics could not be loaded.'; });
+      }
+    }
+    m.appendChild(tabs); m.appendChild(content); open('Changes');
+  },
   settings: function (m) {
-    m.appendChild(heading('SETTINGS', 'Settings and activity', 'Policy sync, thresholds and the activity log. Security and data locations have their own page.'));
+    m.appendChild(heading('SETTINGS', 'Settings', 'Policy sync and thresholds. Activity and security information have their own pages.'));
     m.appendChild(el('div', { class: 'toolbar' }, [btn('Security and data locations', '', function () { location.hash = '#security'; })]));
     view.set = card([el('p', { class: 'muted', text: 'Loading...' })]); m.appendChild(view.set);
     view.src = makeTable({ key: 'Id', search: false, columns: [{ k: 'Name', l: 'Policy repository (GitHub)' }, { k: 'Repo', l: 'Repository' }, { k: 'Type', l: 'Type' }, { k: 'Commit', l: 'Commit' }, { k: 'Cached', l: 'Cached' }] });
@@ -2420,7 +2485,6 @@ var pageBuilders = {
     m.appendChild(el('h2', { text: 'API diagnostics' })); m.appendChild(view.apiInfo); m.appendChild(view.apiSvc.el);
     m.appendChild(el('details', { style: 'margin-top:8px' }, [el('summary', { text: 'Per customer and slowest calls' }), el('h3', { text: 'Per customer (top 25)' }), view.apiTen.el, el('h3', { text: 'Slowest calls' }), view.apiSlow.el]));
     m.appendChild(el('div', { class: 'toolbar', style: 'margin-top:8px' }, [btn('Refresh', 'sm', function () { loadApiDiag(); })]));
-    var log = el('pre', { class: 'log', id: 'logbox' }); S.logPos = 0; m.appendChild(el('h2', { text: 'Activity log' })); m.appendChild(log);
   }
 };
 
@@ -2644,7 +2708,6 @@ var pageRefresh = {
       view.set.appendChild(el('p', { class: 'muted', text: 'Sign-ins for changes are kept in memory only. They end when ALSecuro quits; the partner sign-in for GDAP customers also ends after 60 minutes without a change. Read sign-ins are not touched.' }));
       view.set.appendChild(el('div', { class: 'toolbar' }, [btn('End the sign-ins for changes', '', function () { act('writesignout', {}); })]));
     });
-    api('GET', 'log?pos=0').then(function (r) { var b = $('#logbox'); if (b) { var atEnd = !b.textContent || b.scrollTop + b.clientHeight >= b.scrollHeight - 30, top = b.scrollTop; b.textContent = r.text; b.scrollTop = atEnd ? b.scrollHeight : top; S.logPos = r.pos; } });   // a reader scrolled up stays where they are
   }
 };
 
@@ -4444,7 +4507,7 @@ function msgDraw() {
   var tools = el('div', { class: 'msgtools' }, [['all', 'All'], ['error', 'Errors'], ['job', 'Jobs'], ['message', 'Messages']].map(function (f) { var b = btn(f[1], 'sm' + (msgFilter === f[0] ? ' primary' : ''), function () { msgFilter = f[0]; msgDraw(); }); return b; }).concat([q]));
   p.appendChild(tools);
   var list = el('div', { class: 'msglist' }); p.appendChild(list);
-  var foot = el('div', { class: 'msgtools' }, [btn('Mark all as read', 'sm', function () { MSG.readAt = Date.now(); msgSave(); msgBadge(); }), btn('Clear history', 'sm', function () { modal('Clear the message history?', 'Only the list on this PC is cleared.', { ok: 'Clear' }).then(function (ok) { if (ok) { MSG.items = []; msgSave(); /* "seen" stays: the jobs already shown never come back */ msgBadge(); } }); }), btn('Open full activity log', 'sm', function () { msgToggle(false); location.hash = '#settings'; })]);
+  var foot = el('div', { class: 'msgtools' }, [btn('Mark all as read', 'sm', function () { MSG.readAt = Date.now(); msgSave(); msgBadge(); }), btn('Clear history', 'sm', function () { modal('Clear the message history?', 'Only the list on this PC is cleared.', { ok: 'Clear' }).then(function (ok) { if (ok) { MSG.items = []; msgSave(); /* "seen" stays: the jobs already shown never come back */ msgBadge(); } }); }), btn('Open full activity log', 'sm', function () { msgToggle(false); location.hash = '#activity'; })]);
   p.appendChild(foot);
   function drawList(force) {
     // Redraws only the list (never the search box), only when its content changed, and keeps the scroll position - a new job message must not throw the reader back to the top.

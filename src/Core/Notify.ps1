@@ -85,7 +85,7 @@ function New-AsoNotifyMessage {
     $title = "ALSecuro: $($kinds[$Kind])"
     $text = switch ($Kind) {
         'test' { 'This is a test. Alerts from this PC arrive here.' }
-        'changelog' { 'The change log on the PC that sent this alert was edited, or entries were removed. Open Security info > Change log and press Verify.' }
+        'changelog' { 'The change log on the PC that sent this alert was edited, or entries were removed. Open Activity log > Changes and press Verify.' }
         'signin' { "$Count sign-in(s) for reading have ended. Scheduled checks and backups skip these customers until someone signs in again." }
         default { "$Count customer(s)$(if ($shown.Count) { ': ' + ($shown -join ', ') })$(if ($more -and $shown.Count) { " and $more more" })." }
     }
