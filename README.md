@@ -13,6 +13,8 @@ It runs **only on your computer**: a small PowerShell 7 server listens on `127.0
 
 Everything you set up is remembered when you close and re-open the window (selected customers, last page, form fields, theme) and read-only sign-ins are remembered encrypted (see below).
 
+Settings, Documentation, Security info, Remediation / Deployment and Activity log share a responsive workspace layout with shaded section cards. Settings are grouped by purpose; Security info puts data locations before the onboarding guide. Existing actions, permission requirements and confirmation steps are unchanged.
+
 ### Documentation branding
 
 Word documentation is generated without Office using the bundled ALSO template. Its contents field refreshes when opened in Word; the cover date is fixed at export. Tables repeat their header rows, and long XML/plist file contents use a 30/70 layout and Consolas.
