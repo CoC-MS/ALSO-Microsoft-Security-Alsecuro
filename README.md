@@ -163,6 +163,8 @@ Navigation groups, order, labels and sub-category visibility are configured in o
 
 Category entries live inside the **Microsoft 365** (interactive 2×2 Security pillars) and **Azure** (synchronized Category bar and clickable matrix) pages rather than the left menu (`nav.showSubCategories: false`). Set `nav.showSubCategories: true` in `config/dashboard-cards.json` to re-enable sidebar sub-entries without code changes. Legacy category deep links (for example `#Identity`, `#Compute`, `#m365/Devices`, `#azure/Network`, `#dashboard?cat=Azure&sub=Compute`) open the matching dashboard with that pillar or category preselected.
 
+The Microsoft 365 view uses the Overview's soft layered card shadows, rounded panels and icon-backed summary metrics in both themes. Its scoped `m365-layout` styles keep pillar filters, collapsible checks, pinned cards and detail tables intact; narrow screens stack cards and scroll wide tables within their panels.
+
 ## Azure tabs, filters, resource types & Defender for Cloud
 
 The **Azure** page separates ALSecuro's custom baseline from Microsoft Defender for Cloud into two independent tabs configured in `config/azure-mappings.json` (`azureTabs`), each keeping its own filter state so switching tabs never leaves a hidden filter active:

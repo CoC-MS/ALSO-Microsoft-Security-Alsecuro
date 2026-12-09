@@ -1535,6 +1535,7 @@
 
   /* ---------- 2. MICROSOFT 365 SECTION (Interactive 2x2 Pillars + Numbered Collapsible Groups) ---------- */
   function renderM365Section(root, r, rows, tids, L, catData, D, dv) {
+    root.classList.add('m365-layout');
     var cfg = (r && r.dashboardConfig) || {};
     var pillars = (cfg.m365Pillars && cfg.m365Pillars.length) ? cfg.m365Pillars : M365_PILLARS_FALLBACK;
     var inScope = function (id) { return !tids || tids.indexOf(id) >= 0; };
@@ -1579,9 +1580,9 @@
       ]),
       el('div', { class: 'sec-head-grid' }, [
         el('div', { class: 'ov-stats' }, [
-          makeStatBtn('Critical findings', critN, critN ? 'bad' : 'ok', function () { showM365FindingsTable(findingsHost, allM365.filter(function (x) { return esc(x.severity).toLowerCase() === 'critical'; }), 'Critical Microsoft 365 findings'); }, 'Not assessed yet'),
-          makeStatBtn('High findings', highN, highN ? 'warn' : 'ok', function () { showM365FindingsTable(findingsHost, allM365.filter(function (x) { return esc(x.severity).toLowerCase() === 'high'; }), 'High Microsoft 365 findings'); }, 'Not assessed yet'),
-          makeStatBtn('Open alerts', openAlerts, openAlerts ? 'bad' : 'ok', function () { location.hash = '#alerts'; }, 'No alert data yet')
+          makeStatBtn('Critical findings', critN, critN ? 'bad' : 'ok', function () { showM365FindingsTable(findingsHost, allM365.filter(function (x) { return esc(x.severity).toLowerCase() === 'critical'; }), 'Critical Microsoft 365 findings'); }, 'Not assessed yet', 'alert'),
+          makeStatBtn('High findings', highN, highN ? 'warn' : 'ok', function () { showM365FindingsTable(findingsHost, allM365.filter(function (x) { return esc(x.severity).toLowerCase() === 'high'; }), 'High Microsoft 365 findings'); }, 'Not assessed yet', 'shield'),
+          makeStatBtn('Open alerts', openAlerts, openAlerts ? 'bad' : 'ok', function () { location.hash = '#alerts'; }, 'No alert data yet', 'bell')
         ]),
         postureCard
       ])
@@ -1764,9 +1765,10 @@
     var det = el('div', { class: 'card detail' }); C.getView().ddetail = det; root.appendChild(det);
   }
 
-  function makeStatBtn(label, val, cls, onClick, reason) {
+  function makeStatBtn(label, val, cls, onClick, reason, icon) {
     var isNa = val === null || val === undefined;
     var b = el('button', { type: 'button', class: 'ov-stat ' + (isNa ? 'na' : (cls || '')), title: isNa ? (reason || 'Not assessed yet') : label }, [
+      icon ? svgIcon(icon) : null,
       el('span', { class: 'ov-stat-v', text: isNa ? 'n/a' : String(val) }),
       el('span', { class: 'ov-stat-l', text: label })
     ]);
@@ -2797,6 +2799,7 @@
       syncNavActive();
       v.dashRefreshPending = false;
       v.dashRoot.classList.remove('overview-layout');
+      v.dashRoot.classList.remove('m365-layout');
       if (dv.section !== 'overview') { overviewEditing = false; }
       v.dashRoot.textContent = '';
       if (dv.section === 'm365') { renderM365Section(v.dashRoot, r, rows, tids, L, catData, D, dv); }
