@@ -102,21 +102,69 @@ function Start-AsoAzureAudit {
     $script = Join-Path (Get-AsoAzureDir) 'Invoke-AzureSecurityAudit.ps1'
     if (-not (Test-Path $script)) { throw "Missing $script" }
     $out = Join-Path (Get-AsoTenantDir $Tenant.TenantId) 'azure'; New-Item -ItemType Directory -Path $out -Force | Out-Null
+    # the audit writes into a scratch folder; Publish-AsoAzureAuditRun moves a VALID report into place afterwards, so a failed run never touches the last good one
+    $run = Join-Path $out '_run'; if (Test-Path -LiteralPath $run) { Remove-Item -LiteralPath $run -Recurse -Force -ErrorAction SilentlyContinue }; New-Item -ItemType Directory -Path $run -Force | Out-Null
     $subs = if ($SubscriptionIds) { $SubscriptionIds } elseif ($Tenant.AzureSubscriptionIds) { @($Tenant.AzureSubscriptionIds) } else { @() }
     $scope = if ($subs.Count) { '-SubscriptionId ' + (($subs | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' } | ForEach-Object { "'$_'" }) -join ',') } else { '-AllSubscriptions' }
     $prev = Get-ChildItem $out -Filter 'AzureSecurityAudit_*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     $waiver = Join-Path $out 'waivers.json'
-    $cmd = "$(New-AsoAzAuthSnippet -Tenant $Tenant); & $(ConvertTo-AsoPsLiteral $script) @auth $scope -OutputPath $(ConvertTo-AsoPsLiteral $out)"
+    $cmd = "$(New-AsoAzAuthSnippet -Tenant $Tenant); & $(ConvertTo-AsoPsLiteral $script) @auth $scope -OutputPath $(ConvertTo-AsoPsLiteral $run)"
     if (Test-Path $waiver) { $cmd += " -WaiverPath $(ConvertTo-AsoPsLiteral $waiver)" }
     if ($prev) { $cmd += " -PreviousReportPath $(ConvertTo-AsoPsLiteral $prev.FullName)" }
     Start-AsoHiddenRun -Title "ALSecuro - Azure baseline - $($Tenant.DisplayName)" -Command $cmd -WorkingDirectory (Get-AsoAzureDir) -LogFile (Get-AsoAzureAuditLog $Tenant)
+}
+
+function Get-AsoAzureStatusFile($Tenant) { Join-Path (Join-Path (Get-AsoTenantDir $Tenant.TenantId) 'azure') 'audit-status.json' }
+function Get-AsoAzureAuditStatus($Tenant) {
+    # last audit outcome (status complete/partial/failed + timestamps); falls back to the newest report file for tenants audited before the status file existed
+    $dir = Join-Path (Get-AsoTenantDir $Tenant.TenantId) 'azure'
+    $f = Get-AsoAzureStatusFile $Tenant
+    $s = $null; if (Test-Path -LiteralPath $f) { try { $s = Read-AsoJson $f } catch { } }
+    if (-not $s) {
+        $a = Get-ChildItem $dir -Filter 'AzureSecurityAudit_*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if (-not $a) { return [pscustomobject]@{ status = 'none'; startedUtc = ''; finishedUtc = ''; dataUtc = ''; error = ''; errors = 0 } }
+        $u = $a.LastWriteTimeUtc.ToString('yyyy-MM-ddTHH:mm:ssZ')
+        return [pscustomobject]@{ status = 'complete'; startedUtc = ''; finishedUtc = $u; dataUtc = $u; error = ''; errors = 0 }
+    }
+    $s
+}
+function Publish-AsoAzureAuditRun {
+    <# Called when the hidden audit ended. Validates the report in azure\_run (has Results + Summary), then moves it into azure\ and records audit-status.json.
+       On any problem the previous report is left untouched and the status becomes 'failed' (with the old dataUtc), so old data is never presented as a fresh result. #>
+    param([Parameter(Mandatory)]$Tenant, $Started, [string]$LogTail = '')
+    $dir = Join-Path (Get-AsoTenantDir $Tenant.TenantId) 'azure'; $run = Join-Path $dir '_run'
+    $prev = Get-AsoAzureAuditStatus $Tenant
+    $st = [ordered]@{ status = 'failed'; startedUtc = $(if ($Started) { ([datetime]$Started).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } else { '' }); finishedUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); dataUtc = [string]$prev.dataUtc; error = ''; errors = 0; errorAreas = @{} }
+    try {
+        $json = Get-ChildItem -LiteralPath $run -Filter 'AzureSecurityAudit_*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if (-not $json) { $st.error = 'The audit did not write a report.' }
+        else {
+            $doc = $null; try { $doc = Read-AsoJson $json.FullName } catch { }
+            if (-not $doc -or -not $doc.PSObject.Properties['Results'] -or -not $doc.Summary) { $st.error = 'The audit report is incomplete or unreadable.' }
+            else {
+                foreach ($f in @(Get-ChildItem -LiteralPath $run -File -ErrorAction SilentlyContinue | Sort-Object { $_.Name -eq $json.Name })) { Move-Item -LiteralPath $f.FullName -Destination (Join-Path $dir $f.Name) -Force }
+                $st.dataUtc = $json.LastWriteTimeUtc.ToString('yyyy-MM-ddTHH:mm:ssZ')
+                $st.errors = [int]$doc.Summary.Errors
+                $areas = @{}; foreach ($r in @($doc.Results | Where-Object { [string]$_.Status -eq 'Error' })) { $a = [string]$r.Area; if (-not $areas.ContainsKey($a)) { $areas[$a] = 0 }; $areas[$a]++ }
+                $st.errorAreas = $areas
+                $st.status = $(if ($st.errors -gt 0) { 'partial' } else { 'complete' })
+                if ($st.errors -gt 0) { $st.error = "$($st.errors) check(s) could not be evaluated." }
+            }
+        }
+    } catch { $st.error = $_.Exception.Message }
+    if ($st.status -eq 'failed' -and $LogTail) { $st.error = ($st.error + ' ' + (($LogTail -replace '(?i)(bearer|token)\S*\s+\S+', '$1 ***') -replace '\s+', ' ')).Trim() }
+    if (Test-Path -LiteralPath $run) { Remove-Item -LiteralPath $run -Recurse -Force -ErrorAction SilentlyContinue }
+    $tmp = (Get-AsoAzureStatusFile $Tenant) + '.tmp'
+    ([pscustomobject]$st | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath $tmp -Encoding UTF8
+    Move-Item -LiteralPath $tmp -Destination (Get-AsoAzureStatusFile $Tenant) -Force
+    [pscustomobject]$st
 }
 
 function Get-AsoAzureRemediationLog($Tenant) { Join-Path (Join-Path (Get-AsoTenantDir $Tenant.TenantId) 'azure') 'remediation-log.txt' }
 function Start-AsoAzureRemediation {
     # Unattended remediation of the findings the GUI selected (nothing is asked in a window): HIDDEN run, output in remediation-log.txt, rollback snapshot + review JSON written by the toolkit.
     # -Inputs carries the values some controls need (workspace / storage ids, contact email); -ConfirmHighImpact is passed only when the operator typed YES in the app.
-    param([Parameter(Mandatory)]$Tenant, [switch]$WhatIf, [string[]]$ControlIds, [hashtable]$Inputs = @{}, [switch]$ConfirmHighImpact)
+    param([Parameter(Mandatory)]$Tenant, [switch]$WhatIf, [string[]]$ControlIds, [string[]]$SelectedResources, [hashtable]$Inputs = @{}, [switch]$ConfirmHighImpact)
     $ready = Get-AsoAzureRemediationReadiness
     if (-not $ready.Ready) { throw "Azure remediation needs these files in vendor/azure: $($ready.Missing -join ', ')" }
     $out = Join-Path (Get-AsoTenantDir $Tenant.TenantId) 'azure'
@@ -132,6 +180,10 @@ function Start-AsoAzureRemediation {
     if ([string]$Inputs.flow -match $arm) { $cmd += " -FlowLogStorageAccountId $(ConvertTo-AsoPsLiteral ([string]$Inputs.flow))" }
     if ([string]$Inputs.email -match '^[^@\s,;''\u2018-\u201B"`$]+@[^@\s,;''\u2018-\u201B"`$]+\.[^@\s,;''\u2018-\u201B"`$]+$') { $cmd += " -SecurityContactEmail $(ConvertTo-AsoPsLiteral ([string]$Inputs.email))" }
     if ([string]$Inputs.vmPlan -cin 'P1', 'P2') { $cmd += " -DefenderVmSubPlan $([string]$Inputs.vmPlan)" }   # Defender for Servers plan chosen in the app
+    $days = 0; if ([int]::TryParse([string]$Inputs.retentionDays, [ref]$days) -and $days -ge 30 -and $days -le 730) { $cmd += " -LogAnalyticsRetentionDays $days" }   # Log Analytics retention chosen in the app (Azure allows 30-730)
+    # exact resources the operator ticked ('CONTROL|resourceId'): a control with entries is limited to them, nothing else is touched
+    $sel = @($SelectedResources | Where-Object { $_ -match '^[A-Z]{2,4}-\d{2}\|/subscriptions/[0-9a-fA-F\-]{36}/' -and $_ -notmatch '[''"`$;&\r\n]' })
+    if ($sel.Count) { $cmd += ' -SelectedResource ' + (($sel | ForEach-Object { ConvertTo-AsoPsLiteral $_ }) -join ',') }
     if ($ConfirmHighImpact) { $cmd += ' -ConfirmHighImpact' }
     if ($WhatIf) { $cmd += ' -WhatIf' }
     $lf = Get-AsoAzureRemediationLog $Tenant; if (Test-Path -LiteralPath $lf) { Remove-Item -LiteralPath $lf -Force -ErrorAction SilentlyContinue }   # never show the previous run's log as this run's result

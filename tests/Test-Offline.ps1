@@ -3922,4 +3922,20 @@ finally { try { Set-AsoLocalSetting 'readOnlyMode' $false } catch { }; foreach (
 Write-Host ("1.6.4: read-only mode off by default, switching on ends change sign-ins={0}; change routes refused, previews and reads pass={1}; guard in front of all routes, named routes exist, fix rule stops={2}; switching off asks first, GUI={3}" -f $m4A, $m4B, $m4C, $m4D)
 if (-not ($m4A -and $m4B -and $m4C -and $m4D)) { $fail++; Write-Host '1.6.4 check FAILED' }
 
+# ---- Azure audit status: a failed run never replaces a good report, a valid run is published atomically ----
+try {
+    $azT = @(Get-AsoCustomers)[0]; $azD = Join-Path (Get-AsoTenantDir $azT.TenantId) 'azure'; $azR = Join-Path $azD '_run'
+    New-Item -ItemType Directory -Path $azR -Force | Out-Null; Get-ChildItem $azD -Filter 'AzureSecurityAudit_*.json' -ErrorAction SilentlyContinue | Remove-Item -Force
+    '{"Summary":{"Errors":0},"Results":[]}' | Set-Content (Join-Path $azR 'AzureSecurityAudit_good.json'); $azS1 = Publish-AsoAzureAuditRun -Tenant $azT -Started (Get-Date)
+    New-Item -ItemType Directory -Path $azR -Force | Out-Null; '{broken' | Set-Content (Join-Path $azR 'AzureSecurityAudit_bad.json'); $azS2 = Publish-AsoAzureAuditRun -Tenant $azT -Started (Get-Date)
+    New-Item -ItemType Directory -Path $azR -Force | Out-Null; $azS3 = Publish-AsoAzureAuditRun -Tenant $azT -Started (Get-Date)
+    $azOk = ($azS1.status -eq 'complete') -and ($azS2.status -eq 'failed') -and ($azS3.status -eq 'failed') -and $azS2.dataUtc -eq $azS1.dataUtc -and (Test-Path (Join-Path $azD 'AzureSecurityAudit_good.json')) -and -not (Test-Path (Join-Path $azD 'AzureSecurityAudit_bad.json')) -and -not (Test-Path $azR) -and ((Get-AsoAzureAuditStatus $azT).status -eq 'failed')
+} catch { $azOk = $false; Write-Host "Azure status error: $($_.Exception.Message)" }
+Write-Host "Azure audit status: failed run keeps the last good report, valid run published={0}" -f $azOk
+if (-not $azOk) { $fail++; Write-Host 'Azure audit status check FAILED' }
+$azJs = Get-Content -Raw (Join-Path $root 'src/Web/app.js'); $azCat = Read-AsoJson (Join-Path $root 'config/azure-remediation-controls.json')
+$azUi = (-not $azJs.Contains("r.controlId === 'MDC-01' && c.needs")) -and $azJs.Contains('resourcesByTenant') -and ($azCat.controls.'MDC-01'.subItems.StorageAccounts.needs.Count -eq 0) -and ($azCat.controls.'MDC-01'.subItems.VirtualMachines.needs -contains 'vmPlan') -and ($azCat.controls.'LOG-04'.needs -contains 'retentionDays')
+Write-Host "Azure remediation: MDC-01 asks for the Servers plan only for Servers, LOG-04 asks for retention={0}" -f $azUi
+if (-not $azUi) { $fail++; Write-Host 'Azure remediation catalogue check FAILED' }
+
 if ($fail) { Write-Host "FAILED sections: $fail" -ForegroundColor Red; exit 1 } else { Write-Host 'ALL OK' -ForegroundColor Green }

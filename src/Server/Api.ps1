@@ -1204,7 +1204,7 @@ function Invoke-AsoApi {
         'GET ping' { return @{ ok = $true } }
         'POST quit' { $script:Web.Running = $false; return @{ ok = $true } }
         'GET purview/log' { return Api-PurviewLog $Query }
-        'GET azure/plan' { $ids = @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' }); return @{ ok = $true; rows = @(Get-AsoAzurePlanRows $ids); tenants = @(Get-AsoAzurePlanTenants $ids) } }
+        'GET azure/plan' { $ids = @(([string]$Query['tenants']) -split ',' | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' }); return @{ ok = $true; rows = @(Get-AsoAzurePlanRows $ids); tenants = @(Get-AsoAzurePlanTenants $ids); inputs = $(try { (Read-AsoJson (Join-Path (Get-AsoRoot) 'config\azure-remediation-controls.json')).inputs } catch { $null }); staleHours = $(try { [double](Get-AsoConfig).refresh.azureAuditHours } catch { 24 }) } }
         'GET azure/targets' { return Api-AzureTargets $Query }
         'GET async' { $x = $script:AsyncResults[[string]$Query['key']]; if (-not $x) { return New-AsoErr 'Unknown or expired request.' }; return @{ ok = $true; done = [bool]$x.done; failed = [bool]$x.failed; error = [string]$x.error; rows = @($x.rows) } }
         'GET azure/rollback' { return Api-AzureRollback $Query }
@@ -1693,12 +1693,11 @@ function Get-AsoApiState {
 function Complete-AsoAzureAudit($Tenant) {
     # Runs when the hidden Azure baseline audit has ended: import the report, record the outcome for the Message center (job history).
     $log = ''; try { $log = (Get-AsoPurviewLogInfoFile (Get-AsoAzureAuditLog $Tenant)).text } catch { }
-    $res = $null; $err = ''
-    try { $res = Import-AsoAzureReport -Tenant $Tenant } catch { $err = $_.Exception.Message }
+    $res = $null; $err = ''; $st = $null
     $began = $script:ConsoleLastStart; $script:ConsoleLastStart = $null
+    try { $st = Publish-AsoAzureAuditRun -Tenant $Tenant -Started $began -LogTail $(if ($log) { $log.Substring([math]::Max(0, $log.Length - 300)) } else { '' }) } catch { $err = $_.Exception.Message }
+    if ($st -and $st.status -eq 'failed') { $err = [string]$st.error } elseif (-not $err) { try { $res = Import-AsoAzureReport -Tenant $Tenant } catch { $err = $_.Exception.Message } }
     $mins = $(if ($began) { [int][math]::Round(((Get-Date) - $began).TotalMinutes) } else { $null })
-    # a report from an EARLIER run is not this run's result: it stays as the last measured state, but this run is reported as failed
-    if ($res -and -not $err -and $began) { try { $gen = [datetime]::Parse([string]$res.GeneratedUtc, [cultureinfo]::InvariantCulture, 'AdjustToUniversal, AssumeUniversal'); if ($gen -lt $began.ToUniversalTime().AddMinutes(-1)) { $err = "No new report was written; the earlier report of $($gen.ToString('yyyy-MM-dd HH:mm')) UTC is kept."; $res = $null } } catch { } }
     $ok = [bool]$res -and -not $err
     $took = $(if ($null -ne $mins) { " after $mins min" } else { '' })
     if ($ok) { Write-AsoLog "Background run finished: Azure baseline - $($Tenant.DisplayName)$took, report imported" }
@@ -3296,13 +3295,57 @@ function Api-Import($Body) {
     @{ ok = $true; message = "Imported $n of $($t.Count) report(s). Open the Dashboard to see them." }
 }
 
+function Get-AsoAzureFindingItems([string]$TenantId, [string]$ControlId, $Meta) {
+    # the NonCompliant resources of one control from the latest imported audit (what the resource selector shows and what the API accepts as a selection)
+    $r = Get-AsoResult $TenantId 'AzureBaseline'; if (-not $r) { return }
+    $tb = @($r.Tables | Where-Object { $_.Id -eq 'findings' })[0]; if (-not $tb) { return }
+    foreach ($f in @($tb.Rows | Where-Object { [string]$_.ControlId -eq $ControlId -and [string]$_.Status -eq 'NonCompliant' -and [string]$_.ResourceId } | Select-Object -First 500)) {
+        $rid = [string]$f.ResourceId; $sub = ''; $subLabel = ''
+        if ($Meta.subItems -and $rid -match '/pricings/([A-Za-z0-9]+)$') { $sub = $Matches[1]; $sl = $Meta.subItems.$sub; $subLabel = $(if ($sl) { [string]$sl.label } else { "Defender plan $sub" }) }
+        [pscustomobject]@{ resourceId = $rid; name = [string]$f.ResourceName; resourceGroup = [string]$f.ResourceGroup; subscriptionId = [string]$f.SubscriptionId; subscription = [string]$f.SubscriptionName; current = [string]$f.CurrentValue; expected = [string]$f.ExpectedValue; sub = $sub; subLabel = $subLabel }
+    }
+}
+function Resolve-AsoAzureSelection([string]$TenantId, [string[]]$Controls, $Selection, [hashtable]$Inputs, [bool]$WhatIf) {
+    # Validates the resources the operator chose per control against the customer's own NonCompliant findings (anything else is rejected) and drops fixes
+    # that have nothing selected or lack a required value. Returns controls to run, 'CONTROL|resourceId' entries for the toolkit, and plain-language skip messages.
+    $meta = Read-AsoJson (Join-Path (Get-AsoRoot) 'config/azure-remediation-controls.json')
+    $run = @(); $selected = @(); $skipped = @()
+    foreach ($ctl in @($Controls)) {
+        $cm = $meta.controls.$ctl
+        if (-not $cm -or -not $cm.items) { $run += $ctl; continue }
+        $allowed = @{}; foreach ($it in @(Get-AsoAzureFindingItems $TenantId $ctl $cm)) { $allowed[$it.resourceId.ToLowerInvariant()] = $it }
+        $want = @(); if ($Selection -and $Selection.$ctl) { $want = @(@($Selection.$ctl) | ForEach-Object { [string]$_ } | Where-Object { $_ }) }
+        $bad = @($want | Where-Object { -not $allowed.ContainsKey($_.ToLowerInvariant()) })
+        if ($bad.Count) { return @{ error = "$ctl`: $($bad.Count) selected resource(s) are not failing resources of this customer - nothing was started." } }
+        $ok = @(); foreach ($rid in ($want | Select-Object -Unique)) {
+            $it = $allowed[$rid.ToLowerInvariant()]
+            $need = @($cm.needs); if ($it.sub -and $cm.subItems -and $cm.subItems.($it.sub)) { $need += @($cm.subItems.($it.sub).needs) }
+            if (-not $WhatIf -and $need -contains 'vmPlan' -and -not $Inputs['vmPlan']) { $skipped += "$ctl $($it.subLabel): no plan chosen - skipped."; continue }
+            if ($need -contains 'retentionDays') {
+                $d = 0; if ($Inputs['retentionDays'] -and -not [int]::TryParse([string]$Inputs['retentionDays'], [ref]$d)) { return @{ error = "$ctl`: retention must be a whole number of days." } }
+                if ($Inputs['retentionDays'] -and ($d -lt [int]$meta.inputs.retentionDays.min -or $d -gt [int]$meta.inputs.retentionDays.max)) { return @{ error = "$ctl`: retention must be between $($meta.inputs.retentionDays.min) and $($meta.inputs.retentionDays.max) days." } }
+            }
+            $ok += $rid
+        }
+        if (-not $ok.Count) { $skipped += "$ctl`: no resource selected - skipped."; continue }
+        $run += $ctl; $selected += @($ok | ForEach-Object { "$ctl|$_" })
+    }
+    @{ controls = $run; selected = $selected; skipped = $skipped; error = '' }
+}
 function Get-AsoAzurePlanRows([string[]]$Ids) {
     # Failing controls of the latest Azure baseline audit of the chosen customers (what Azure remediation can work on)
     $meta = Read-AsoJson (Join-Path (Get-AsoRoot) 'config/azure-remediation-controls.json')
                 $rows = @(); foreach ($id in @($Ids | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' })) {
                 $c = Get-AsoCustomer $id; if (-not $c) { continue }; $r = Get-AsoResult $id 'AzureBaseline'; if (-not $r) { continue }
                 $tb = @($r.Tables | Where-Object { $_.Id -eq 'bycontrol' })[0]; if (-not $tb) { continue }
-                foreach ($x in @($tb.Rows)) { $rows += [pscustomobject]@{ id = "$id|$($x.ControlId)"; tenantId = $id; tenant = $c.DisplayName; controlId = [string]$x.ControlId; check = [string]$x.ControlName; area = [string]$x.Area; severity = [string]$x.Severity; resources = [int]$x.Resources; auto = ([string]$x.AutoRemediable -in 'True', 'Yes', 'true'); impact = [string]$x.Impact; hint = [string]$x.Hint; change = [string]$meta.controls.([string]$x.ControlId).change; needs = @($meta.controls.([string]$x.ControlId).needs | Where-Object { $_ }) } }
+                foreach ($x in @($tb.Rows)) {
+                    $cm = $meta.controls.([string]$x.ControlId)
+                    # the failing resources (and, for aggregated controls, their sub-items) come from the finding itself - never from a fixed fix per control id
+                    $items = @(); if ($cm -and $cm.items) { $items = @(Get-AsoAzureFindingItems $id ([string]$x.ControlId) $cm) }
+                    $check = [string]$x.ControlName
+                    if ($cm -and $cm.subItems -and $items.Count) { $check = 'Defender for Cloud coverage: ' + ((@($items | ForEach-Object { $_.subLabel } | Select-Object -Unique)) -join ', ') }
+                    $rows += [pscustomobject]@{ id = "$id|$($x.ControlId)"; tenantId = $id; tenant = $c.DisplayName; controlId = [string]$x.ControlId; check = $check; area = [string]$x.Area; severity = [string]$x.Severity; resources = [int]$x.Resources; auto = ([string]$x.AutoRemediable -in 'True', 'Yes', 'true'); impact = [string]$x.Impact; hint = [string]$x.Hint; change = [string]$cm.change; needs = @($cm.needs | Where-Object { $_ }); hasItems = [bool]($cm -and $cm.items); items = $items; subItems = $(if ($cm -and $cm.subItems) { $cm.subItems } else { $null }) }
+                }
             }
     $rows
 }
@@ -3317,7 +3360,7 @@ function Get-AsoAzurePlanTenants([string[]]$Ids) {
                elseif (-not $all.Count) { 'All Azure baseline controls pass - nothing to fix.' }
                elseif (-not $auto.Count) { "$($all.Count) failing control(s), none can be fixed automatically - see the Azure report for how to fix them by hand." } else { '' }
         $pp = $null; try { $pp = Get-AsoTenantProfileFromResult $c } catch { }
-        [pscustomobject]@{ tenantId = $id; name = $c.DisplayName; plans = $(if ($pp) { Format-AsoCloudPlans $pp.CloudPlans } else { Format-AsoCloudPlans $null }); audited = $(if ($r) { [string]$r.GeneratedUtc } else { '' }); failing = $all.Count; auto = $auto.Count; manual = $all.Count - $auto.Count; why = $why; access = [string]$c.AzureAccess }
+        [pscustomobject]@{ tenantId = $id; name = $c.DisplayName; plans = $(if ($pp) { Format-AsoCloudPlans $pp.CloudPlans } else { Format-AsoCloudPlans $null }); audited = $(if ($r) { [string]$r.GeneratedUtc } else { '' }); failing = $all.Count; auto = $auto.Count; manual = $all.Count - $auto.Count; why = $why; access = [string]$c.AzureAccess; audit = (Get-AsoAzureAuditStatus $c); running = [bool]($script:ConsoleCurTitle -eq "Azure baseline - $($c.DisplayName)") }
     }
 }
 $script:AzureRemStart = @{}; $script:AzureRemPlan = @{}; $script:AzureRbErr = @{}; $script:AzureRbWhatIf = @{}
@@ -3386,13 +3429,17 @@ function Api-Azure($Body) {
             'Audit' { Add-AsoAzureAuditTask $tt $s }
             'Remediate' {
                 $ctlT = $ctlSel; if ($Body.controlsByTenant -and $Body.controlsByTenant.([string]$tt.TenantId)) { $ctlT = @(@($Body.controlsByTenant.([string]$tt.TenantId)) | Where-Object { $_ -match '^[A-Z]{2,4}-\d{2}$' }) }
-                if (-not $ctlT.Count) { continue }
-                $script:AzureRemStart[$tt.TenantId] = Get-Date; $script:AzureRemPlan[$tt.TenantId] = @{ controls = $ctlT; whatIf = $w }
-                if ($tt.Source -eq 'Demo') { continue }
                 $inp = @{}; $per = $null; if ($Body.inputsByTenant) { $per = $Body.inputsByTenant.([string]$tt.TenantId) }
-                foreach ($k in 'logDest', 'la', 'flow', 'email', 'vmPlan') { if ($per -and $per.$k) { $inp[$k] = [string]$per.$k } elseif ($Body.inputs -and $Body.inputs.$k) { $inp[$k] = [string]$Body.inputs.$k } }
+                if (-not $ctlT.Count) { continue }
+                foreach ($k in 'logDest', 'la', 'flow', 'email', 'vmPlan', 'retentionDays') { if ($per -and $per.$k) { $inp[$k] = [string]$per.$k } elseif ($Body.inputs -and $Body.inputs.$k) { $inp[$k] = [string]$Body.inputs.$k } }
+                $selRes = Resolve-AsoAzureSelection ([string]$tt.TenantId) $ctlT $(if ($Body.resourcesByTenant) { $Body.resourcesByTenant.([string]$tt.TenantId) } else { $null }) $inp $w
+                if ($selRes.error) { $azErrs += "$($tt.DisplayName): $($selRes.error)"; continue }
+                $ctlT = @($selRes.controls)
+                if (-not $ctlT.Count) { $azErrs += "$($tt.DisplayName): $($selRes.skipped -join ' ')".Trim(); continue }
+                $script:AzureRemStart[$tt.TenantId] = Get-Date; $script:AzureRemPlan[$tt.TenantId] = @{ controls = $ctlT; whatIf = $w; skipped = @($selRes.skipped) }
+                if ($tt.Source -eq 'Demo') { continue }
                 $pre = Test-AsoAzureRunReady $tt 'rem' $w; if ($pre) { $script:AzureRemPlan[$tt.TenantId].error = $pre; $azErrs += "$($tt.DisplayName): $pre"; continue }
-                Start-AsoAzureRunJob $tt 'rem' @{ WhatIf = $w; ControlIds = @($ctlT); Inputs = $inp; ConfirmHighImpact = ($risky.Count -gt 0 -and -not $w) } }
+                Start-AsoAzureRunJob $tt 'rem' @{ WhatIf = $w; ControlIds = @($ctlT); SelectedResources = @($selRes.selected); Inputs = $inp; ConfirmHighImpact = ($risky.Count -gt 0 -and -not $w) } }
             'Rollback' { $script:AzureRemStart["$($tt.TenantId)|rb"] = Get-Date; $script:AzureRbErr.Remove([string]$tt.TenantId); $script:AzureRbWhatIf[[string]$tt.TenantId] = $w; if ($tt.Source -eq 'Demo') { continue }
                 $pre = Test-AsoAzureRunReady $tt 'rb' $w; if ($pre) { $script:AzureRbErr[[string]$tt.TenantId] = $pre; $azErrs += "$($tt.DisplayName): $pre"; continue }
                 Start-AsoAzureRunJob $tt 'rb' @{ WhatIf = $w } }
