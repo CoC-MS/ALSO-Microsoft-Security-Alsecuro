@@ -608,15 +608,15 @@ body.fpanel-open .azure-layout .sec-head-grid{grid-template-columns:minmax(0,1fr
 @media(max-width:600px){body:has(.azure-layout) header.top{padding:0 10px;gap:6px}body:has(.azure-layout) header.top .brand{gap:4px;flex-shrink:0}body:has(.azure-layout) header.top .pill{font-size:9px;padding:1px 4px}body:has(.azure-layout) header.top .spacer{flex:0}body:has(.azure-layout) header.top .chip{flex:1;min-width:0;padding:4px 6px;font-size:11px}body:has(.azure-layout) header.top .iconbtn{width:28px;flex:none}}
 
 /* Vulnerabilities page */
-#main[data-page=vulns]{--vulns-shadow:0 2px 4px #2035531c,0 10px 24px #20355329;min-width:0;padding:28px 32px 36px;background:#f5f7fa}
-[data-theme=dark] #main[data-page=vulns]{--vulns-shadow:0 2px 4px #0006,0 10px 24px #0008;background:var(--bg)}
+#main[data-page=vulns]{--vulns-shadow:0 2px 4px #2035531c,0 10px 24px #20355329;--vulns-tile-shadow:0 4px 8px #20355338,0 12px 24px #20355338;min-width:0;padding:28px 32px 36px;background:#f5f7fa}
+[data-theme=dark] #main[data-page=vulns]{--vulns-shadow:0 2px 4px #0006,0 10px 24px #0008;--vulns-tile-shadow:0 4px 8px #000a,0 12px 24px #000b;background:var(--bg)}
 #main[data-page=vulns] .page-heading h1{font-size:30px;font-weight:650;letter-spacing:-.6px;line-height:1.2;margin:5px 0 8px}
 #main[data-page=vulns] .page-heading .eyebrow{font-size:10px;letter-spacing:1.8px}
 #main[data-page=vulns] .page-heading .sub{max-width:960px;line-height:1.65;margin-bottom:16px}
 #main[data-page=vulns]>.toolbar{margin:0 0 8px}
 #main[data-page=vulns]>.tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin:12px 0 24px}
-#main[data-page=vulns] .tile{min-width:0;max-width:none;min-height:110px;margin:0;padding:16px 18px;border-radius:10px;box-shadow:var(--vulns-shadow);transition:transform .12s,box-shadow .12s}
-#main[data-page=vulns] .tile:hover{box-shadow:var(--vulns-shadow),0 0 0 2px var(--accent)}
+#main[data-page=vulns] .tile{min-width:0;max-width:none;min-height:110px;margin:0;padding:16px 18px;border-radius:10px;box-shadow:var(--vulns-tile-shadow);transition:transform .12s,box-shadow .12s}
+#main[data-page=vulns] .tile:hover{box-shadow:var(--vulns-tile-shadow),0 0 0 2px var(--accent)}
 #main[data-page=vulns] .tile:focus-visible,#main[data-page=vulns] .btn:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 #main[data-page=vulns] .tile .l{line-height:1.4}
 #main[data-page=vulns]>h2{font-size:17px;font-weight:650;line-height:1.4;letter-spacing:-.2px;margin:0 0 12px}
