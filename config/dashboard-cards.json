@@ -294,7 +294,7 @@
       "metric": "m365PostureScore",
       "agg": "posture",
       "sev": "auto",
-      "size": "medium",
+      "size": "small",
       "action": "nav:m365",
       "description": "Combined Microsoft 365 security posture score (ALSecuro Score M365 + Microsoft Secure Score).",
       "defaultVisible": true
@@ -309,7 +309,7 @@
       "metric": "azurePostureScore",
       "agg": "posture",
       "sev": "auto",
-      "size": "medium",
+      "size": "small",
       "action": "nav:azure",
       "description": "Combined Azure security posture score (ALSecuro Score Cloud + Defender for Cloud when applicable).",
       "defaultVisible": true
@@ -323,7 +323,7 @@
       "metric": "@priority",
       "agg": "ops",
       "sev": "info",
-      "size": "wide",
+      "size": "medium",
       "action": "",
       "description": "Cross-customer priority items: critical findings, high findings, outdated assessments, connection issues and failed operations (24 h).",
       "defaultVisible": true

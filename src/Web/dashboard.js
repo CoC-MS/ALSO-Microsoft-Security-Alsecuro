@@ -1366,22 +1366,30 @@
       btn('Reports folder', 'sm', function () { C.api('POST', 'openfolder', { what: 'reports' }); })
     ]);
 
-    function kpiPill(label, val, cls, onClick, reason, icon) {
+    function kpiPill(label, val, cls, onClick, reason, icon, subtitle) {
       var isNa = val === null || val === undefined;
-      var b = el('button', { type: 'button', class: 'ov-stat ' + (isNa ? 'na' : (cls || '')), title: isNa ? (reason || 'Not assessed yet') : label }, [
+      var detail = subtitle || (isNa ? (reason || 'Not assessed yet') : '');
+      var valueText = isNa ? 'n/a' : String(val);
+      var b = el('button', {
+        type: 'button',
+        class: 'ov-stat ' + (isNa ? 'na' : (cls || '')),
+        title: isNa ? (reason || 'Not assessed yet') : label,
+        'aria-label': label + ': ' + (isNa ? 'Not assessed yet' : valueText) + '. ' + detail
+      }, [
         svgIcon(icon),
-        el('span', { class: 'ov-stat-v', text: isNa ? 'n/a' : String(val) }),
-        el('span', { class: 'ov-stat-l', text: label })
+        el('span', { class: 'ov-stat-l', text: label }),
+        el('span', { class: 'ov-stat-v', text: valueText }),
+        el('span', { class: 'ov-stat-sub', text: detail })
       ]);
       b.onclick = onClick;
       return b;
     }
 
     var statsRow = el('div', { class: 'ov-stats' }, [
-      kpiPill('Customers', rows.length, 'info', function () { var t = $('#dash-cust-wrap'); if (t) { t.open = true; t.scrollIntoView({ behavior: 'smooth' }); } }, '', 'user'),
-      kpiPill('Critical findings', critN, critN ? 'bad' : 'ok', function () { openPriorityFindings('Critical', r, tids); }, 'Not assessed yet', 'alert'),
-      kpiPill('High findings', highN, highN ? 'warn' : 'ok', function () { openPriorityFindings('High', r, tids); }, 'Not assessed yet', 'shield'),
-      kpiPill('Security alerts', totalAlerts, totalAlerts ? 'bad' : 'ok', function () { location.hash = '#alerts'; }, 'No alert data yet', 'bell')
+      kpiPill('Customers', rows.length, 'info', function () { var t = $('#dash-cust-wrap'); if (t) { t.open = true; t.scrollIntoView({ behavior: 'smooth' }); } }, '', 'user', tids ? 'Selected customers' : 'All customers'),
+      kpiPill('Critical findings', critN, critN ? 'bad' : 'ok', function () { openPriorityFindings('Critical', r, tids); }, 'Not assessed yet', 'alert', critN === null || critN === undefined ? 'Not assessed yet' : (critN ? 'Needs attention' : 'No critical findings')),
+      kpiPill('High findings', highN, highN ? 'warn' : 'ok', function () { openPriorityFindings('High', r, tids); }, 'Not assessed yet', 'shield', highN === null || highN === undefined ? 'Not assessed yet' : (highN ? 'Review recommended' : 'No high findings')),
+      kpiPill('Security alerts', totalAlerts, totalAlerts ? 'bad' : 'ok', function () { location.hash = '#alerts'; }, 'No alert data yet', 'bell', totalAlerts === null || totalAlerts === undefined ? 'No alert data yet' : (totalAlerts ? 'Open alerts' : 'No open alerts'))
     ]);
 
     var headerCard = el('div', { class: 'card ov-header' }, [
@@ -1391,18 +1399,12 @@
           renderFreshnessBar(r, rows, 'overview')
         ]),
         actions
-      ]),
-      statsRow
+      ])
     ]);
     root.appendChild(headerCard);
 
     var errBanner = renderSourceErrors(rows, 'overview');
     if (errBanner) { root.appendChild(errBanner); }
-
-    if (!rows.length) {
-      root.appendChild(note('No customers yet - add customers on the Customers page (GDAP partner sign-in or direct sign-in), or load the demo customers.'));
-      return;
-    }
 
     var views = readOverviewViews();
     var select = el('select', { id: 'overview-view-select', 'aria-label': 'Saved Overview views' });
@@ -1461,12 +1463,27 @@
     });
     editButton.id = 'overview-edit'; editButton.setAttribute('aria-pressed', String(overviewEditing));
     var viewsCard = el('section', { class: 'card overview-views', 'aria-label': 'Overview layout and saved views' }, [
-      el('div', { class: 'overview-view-heading' }, [el('div', {}, [el('h2', { text: 'Your dashboard views' }), el('p', { class: 'muted', text: 'Save card order and visibility in this browser. Views are tied to this app address and may not survive an app restart. Card sizes remain shared.' })]), status]),
-      el('div', { class: 'overview-view-actions' }, [el('label', { for: 'overview-view-select', text: 'Saved view' }), select, restoreButton, nameInput, saveButton, resetButton, editButton]),
+      el('div', { class: 'overview-view-actions' }, [el('label', { for: 'overview-view-select', text: 'Dashboard view' }), select, restoreButton, nameInput, saveButton, resetButton, editButton, status]),
+      el('p', { class: 'overview-view-note muted', text: 'Views save in this browser for this app address; they may not survive an app restart.' }),
       overviewEditing ? el('p', { class: 'overview-edit-hint', text: 'Drag cards to rearrange them, or use the move buttons. Save a named view to keep this arrangement.' }) : null,
       el('span', { class: 'sr-only overview-move-status', 'aria-live': 'polite' })
     ]);
     root.appendChild(viewsCard);
+    statsRow.setAttribute('aria-label', 'Security overview summary');
+    root.appendChild(statsRow);
+
+    if (!rows.length) {
+      root.appendChild(note('No customers yet - add customers on the Customers page (GDAP partner sign-in or direct sign-in), or load the demo customers.'));
+      return;
+    }
+
+    root.appendChild(el('div', { class: 'overview-section-heading' }, [
+      el('div', {}, [
+        el('h2', { text: 'Your overview' }),
+        el('p', { class: 'muted', text: 'Priority items and posture across the selected customers' })
+      ]),
+      el('span', { class: 'muted', text: tids ? 'Selected customers' : 'All customers' })
+    ]));
 
     // Customizable Overview Card Canvas (posture cards, priority actions, and any added catalogue cards)
     var canvas = el('div', { class: 'dcanvas' });
