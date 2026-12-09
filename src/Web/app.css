@@ -655,6 +655,29 @@ body.fpanel-open .azure-layout .sec-head-grid{grid-template-columns:minmax(0,1fr
 #main[data-page=alerts] .tablebar input{min-width:0;border-radius:8px;box-shadow:var(--alerts-inner-shadow)}
 #main[data-page=alerts] .tw{min-width:0;max-width:100%}
 @media(max-width:600px){#main[data-page=alerts]{padding:20px 14px 28px}#main[data-page=alerts] .page-heading h1{font-size:26px}#main[data-page=alerts]>.afbar{padding:15px}#main[data-page=alerts] .afbar .facets>input{min-width:0!important;max-width:100%}body:has(#main[data-page=alerts]) header.top{padding:0 10px;gap:6px}body:has(#main[data-page=alerts]) header.top .brand{gap:4px;flex-shrink:0}body:has(#main[data-page=alerts]) header.top .pill{font-size:9px;padding:1px 4px}body:has(#main[data-page=alerts]) header.top .spacer{flex:0}body:has(#main[data-page=alerts]) header.top .chip{flex:1;min-width:0;padding:4px 6px;font-size:11px}body:has(#main[data-page=alerts]) header.top .iconbtn{width:28px;flex:none}}
+
+/* Reports & History page */
+#main[data-page=reports]{--reports-shadow:0 2px 4px #2035531c,0 10px 24px #20355329;--reports-inner-shadow:0 2px 4px #20355320,0 5px 12px #2035531c;min-width:0;padding:28px 32px 36px;background:#f5f7fa}
+[data-theme=dark] #main[data-page=reports]{--reports-shadow:0 2px 4px #0006,0 10px 24px #0008;--reports-inner-shadow:0 2px 4px #0007,0 5px 12px #0006;background:var(--bg)}
+#main[data-page=reports] .page-heading h1{font-size:30px;font-weight:650;letter-spacing:-.6px;line-height:1.2;margin:5px 0 8px}
+#main[data-page=reports] .page-heading .eyebrow{font-size:10px;letter-spacing:1.8px}
+#main[data-page=reports] .page-heading .sub{max-width:960px;line-height:1.65;margin-bottom:16px}
+#main[data-page=reports]>.afbar,#main[data-page=reports]>.card.flush,#main[data-page=reports]>.rep-hist{min-width:0;max-width:100%;border-radius:10px;box-shadow:var(--reports-shadow)}
+#main[data-page=reports]>.afbar{padding:18px;margin-bottom:12px}
+#main[data-page=reports] .afbar .facets{gap:10px}
+#main[data-page=reports] .afbar .facets>select,#main[data-page=reports] .afbar .facet>summary,#main[data-page=reports] .afbar .facets>.btn,#main[data-page=reports] .ptab,#main[data-page=reports] .tablebar input,#main[data-page=reports] .tw .btn{border-radius:8px;box-shadow:var(--reports-inner-shadow)}
+#main[data-page=reports] .facetlist{min-width:min(260px,calc(100vw - 96px));max-width:calc(100vw - 96px)}
+#main[data-page=reports] .btn:focus-visible,#main[data-page=reports] .ptab:focus-visible,#main[data-page=reports] summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+#main[data-page=reports] .tablebar{padding:12px 14px}
+#main[data-page=reports] .tablebar input{min-width:0}
+#main[data-page=reports] .tw{min-width:0;max-width:100%}
+#main[data-page=reports] .tw>table{min-width:640px}
+#main[data-page=reports]>.rep-hist{padding:20px}
+#main[data-page=reports] .rep-hist h2{font-size:17px;font-weight:650;letter-spacing:-.2px}
+#main[data-page=reports] .rep-hist>p{line-height:1.6}
+#main[data-page=reports] .rep-hist .ptabs{gap:10px;margin:16px 0}
+#main[data-page=reports] .rep-hist .card.flush{min-width:0;max-width:100%;margin:0;border-radius:8px;box-shadow:var(--reports-inner-shadow)}
+@media(max-width:600px){#main[data-page=reports]{padding:20px 14px 28px}#main[data-page=reports] .page-heading h1{font-size:26px}#main[data-page=reports]>.afbar,#main[data-page=reports]>.rep-hist{padding:15px}#main[data-page=reports] .ptab{max-width:100%;text-align:left}body:has(#main[data-page=reports]) header.top{padding:0 10px;gap:6px}body:has(#main[data-page=reports]) header.top .brand{gap:4px;flex-shrink:0}body:has(#main[data-page=reports]) header.top .pill{font-size:9px;padding:1px 4px}body:has(#main[data-page=reports]) header.top .spacer{flex:0}body:has(#main[data-page=reports]) header.top .chip{flex:1;min-width:0;padding:4px 6px;font-size:11px}body:has(#main[data-page=reports]) header.top .iconbtn{width:28px;flex:none}}
 .az-segtabs{margin:4px 0 12px}
 .az-mat-card{margin-bottom:12px}
 .az-matrix td.clickcell:hover{background:var(--soft)}
