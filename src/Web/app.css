@@ -572,6 +572,40 @@ body:has(.m365-layout) .fp-diff-col,body:has(.m365-layout) .fp-rid-box{border-ra
 @media(max-width:600px){body:has(.m365-layout) header.top{padding:0 10px;gap:6px}body:has(.m365-layout) header.top .brand{gap:4px;flex-shrink:0}body:has(.m365-layout) header.top .pill{font-size:9px;padding:1px 4px}body:has(.m365-layout) header.top .spacer{flex:0}body:has(.m365-layout) header.top .chip{flex:1;min-width:0;padding:4px 6px;font-size:11px}body:has(.m365-layout) header.top .iconbtn{width:28px;flex:none}}
 
 /* Azure section: summary matrix & findings table */
+.azure-layout{--azure-shadow:0 2px 4px #20355314,0 10px 24px #2035531f;min-width:0}
+[data-theme=dark] .azure-layout{--azure-shadow:0 2px 4px #0005,0 10px 24px #0006}
+.azure-layout .card{min-width:0;border-radius:10px;box-shadow:var(--azure-shadow)}
+.azure-layout>.sec-header{padding:22px}
+.azure-layout .ov-title-row h1{font-weight:650;letter-spacing:-.4px}
+.azure-layout .sec-head-grid{grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:16px;align-items:stretch;margin-top:20px}
+.azure-layout .sec-head-grid>.ov-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.azure-layout .ov-stat{position:relative;min-width:0;min-height:112px;padding:16px 12px 14px 52px;border:1px solid var(--line);border-radius:8px;background:var(--panel);box-shadow:var(--azure-shadow);transition:transform .12s,box-shadow .12s}
+.azure-layout .ov-stat .dash-ico{position:absolute;left:12px;top:17px;width:30px;height:30px;border-radius:8px;background:var(--soft)}
+.azure-layout .ov-stat.bad .dash-ico{background:var(--badbg);color:var(--bad)}
+.azure-layout .ov-stat.warn .dash-ico{background:var(--warnbg);color:var(--warn)}
+.azure-layout .ov-stat.ok .dash-ico{background:var(--okbg);color:var(--ok)}
+.azure-layout .ov-stat.na .dash-ico{background:var(--panel2);color:var(--muted)}
+.azure-layout .ov-stat-v{font-size:26px;font-variant-numeric:tabular-nums}
+.azure-layout .ov-stat-l{font-size:10px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;line-height:1.5;margin-top:6px}
+.azure-layout .posture-card.compact{padding:16px;background:var(--panel);box-shadow:var(--azure-shadow)}
+.azure-layout .posture-card.compact .posture-ring::before{background:var(--panel)}
+.azure-layout .ov-stat:hover,.azure-layout .mcard:hover{transform:translateY(-2px);box-shadow:var(--azure-shadow),0 0 0 1px var(--accent)}
+.azure-layout .ov-stat:focus-visible,.azure-layout .mcard:focus-visible,.azure-layout .ptab:focus-visible,.azure-layout .btn:focus-visible,.azure-layout summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.azure-layout .ptab{border-radius:8px}
+.azure-layout .az-mat-card,.azure-layout .afbar{padding:18px}
+.azure-layout .az-mat-card .card-head-row{gap:8px}
+.azure-layout .az-mat-card .card-head-row h3{margin:0}
+.azure-layout .tw{min-width:0;max-width:100%}
+.azure-layout .az-matrix{min-width:540px}
+.azure-layout .tablebar{padding:12px 14px}
+.azure-layout .facetlist{min-width:min(260px,calc(100vw - 96px));max-width:calc(100vw - 96px)}
+body:has(.azure-layout) .fpanel{box-shadow:-6px 0 24px #20355324}
+[data-theme=dark] body:has(.azure-layout) .fpanel{box-shadow:-6px 0 24px #0006}
+body:has(.azure-layout) .fp-diff-col,body:has(.azure-layout) .fp-rid-box{border-radius:8px}
+body.fpanel-open .azure-layout .sec-head-grid{grid-template-columns:minmax(0,1fr)}
+@media(max-width:1100px){.azure-layout .sec-head-grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.azure-layout>.sec-header,.azure-layout .az-mat-card,.azure-layout .afbar{padding:16px}.azure-layout .sec-head-grid>.ov-stats{grid-template-columns:minmax(0,1fr)}.azure-layout .ov-stat{min-height:82px}.azure-layout .ptab{max-width:100%;text-align:left}.azure-layout .facets input{min-width:0!important;max-width:100%}}
+@media(max-width:600px){body:has(.azure-layout) header.top{padding:0 10px;gap:6px}body:has(.azure-layout) header.top .brand{gap:4px;flex-shrink:0}body:has(.azure-layout) header.top .pill{font-size:9px;padding:1px 4px}body:has(.azure-layout) header.top .spacer{flex:0}body:has(.azure-layout) header.top .chip{flex:1;min-width:0;padding:4px 6px;font-size:11px}body:has(.azure-layout) header.top .iconbtn{width:28px;flex:none}}
 .az-segtabs{margin:4px 0 12px}
 .az-mat-card{margin-bottom:12px}
 .az-matrix td.clickcell:hover{background:var(--soft)}
