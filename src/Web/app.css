@@ -856,3 +856,56 @@ tr.grp td{background:var(--panel2);font-size:13px;padding:6px 12px}tr.grp td inp
   body:has(#main.workspace-page) header.top .chip{flex:1;min-width:0;padding:4px 6px;font-size:11px}
   body:has(#main.workspace-page) header.top .iconbtn{flex:none;width:28px}
 }
+
+/* Customers: keep each nested surface distinct without changing table scrolling. */
+#main[data-page=customers]{--customers-shadow:0 2px 4px #20355314,0 10px 24px #2035531f;--customers-inner-shadow:0 2px 4px #20355320,0 5px 12px #2035531c;min-width:0;padding:28px 32px 36px;background:#f5f7fa}
+[data-theme=dark] #main[data-page=customers]{--customers-shadow:0 2px 4px #0005,0 10px 24px #0006;--customers-inner-shadow:0 2px 4px #0007,0 5px 12px #0006;background:var(--bg)}
+#main[data-page=customers] .page-heading{padding:22px;margin-bottom:20px;border:1px solid var(--line);border-radius:10px;background:var(--panel);box-shadow:var(--customers-shadow)}
+#main[data-page=customers] .page-heading h1{font-size:30px;font-weight:650;letter-spacing:-.6px;line-height:1.2;margin:5px 0 8px}
+#main[data-page=customers] .page-heading .eyebrow{font-size:10px;letter-spacing:1.8px}
+#main[data-page=customers] .page-heading .sub{max-width:980px;line-height:1.65;margin:0}
+#main[data-page=customers]>.toolbar{gap:10px;margin-bottom:16px}
+#main[data-page=customers] .btn{border-radius:6px;box-shadow:var(--customers-inner-shadow)}
+#main[data-page=customers]>.toolbar .btn{margin:0;min-height:36px}
+#main[data-page=customers] .gdapcard,#main[data-page=customers]>.card.flush{min-width:0;max-width:100%;border-radius:10px;box-shadow:var(--customers-shadow)}
+#main[data-page=customers] .gdapcard{padding:22px}
+#main[data-page=customers] .gdaphead{gap:10px 12px;margin-bottom:16px}
+#main[data-page=customers] .gdapgrid{gap:10px;margin-bottom:14px}
+#main[data-page=customers] .gdapstat,#main[data-page=customers] .fchip{box-shadow:var(--customers-inner-shadow)}
+#main[data-page=customers] .gdapstat .badge,#main[data-page=customers] .fchip b,#main[data-page=customers] .tw .badge{box-shadow:var(--customers-inner-shadow)}
+#main[data-page=customers] .gdapdet{min-width:0;padding:12px;margin:12px 0 0;border:1px solid var(--line);border-radius:8px;background:var(--panel2);box-shadow:var(--customers-inner-shadow)}
+#main[data-page=customers] .gdapdet summary{padding:10px 12px;border:1px solid var(--line);border-radius:6px;background:var(--panel);box-shadow:var(--customers-inner-shadow)}
+#main[data-page=customers] .gdapsteps{display:grid;gap:8px;padding:0;margin:12px 0 0}
+#main[data-page=customers] .gdapsteps li,#main[data-page=customers] .gdapdet>label{padding:10px 12px;margin:0;border:1px solid var(--line);border-radius:6px;background:var(--panel);box-shadow:var(--customers-inner-shadow)}
+#main[data-page=customers] .gdapdet>label{display:block;margin:12px 0}
+#main[data-page=customers] input[type=checkbox]{box-shadow:var(--customers-inner-shadow)}
+#main[data-page=customers] .chipbar{gap:10px;margin:4px 0 16px}
+#main[data-page=customers] .card.flush{overflow:visible}
+#main[data-page=customers] .tablebar{gap:12px;padding:12px;margin:14px;border:1px solid var(--line);border-radius:8px;background:var(--panel);box-shadow:var(--customers-inner-shadow)}
+#main[data-page=customers] .tablebar input{min-width:0;max-width:100%;border-radius:6px;box-shadow:var(--customers-inner-shadow)}
+#main[data-page=customers] .tw{min-width:0;border:1px solid var(--line);border-radius:8px;background:var(--panel);box-shadow:var(--customers-inner-shadow)}
+#main[data-page=customers] .card.flush .tw{margin:14px}
+#main[data-page=customers] .gdapdet .tw{margin-top:12px}
+#main[data-page=customers] .card.flush .tw>table{min-width:1000px}
+#main[data-page=customers] .card.flush .tw th,#main[data-page=customers] .card.flush .tw td{overflow-wrap:normal;word-break:normal;padding-left:6px;padding-right:6px}
+#main[data-page=customers] .card.flush .tw th{min-width:0}
+#main[data-page=customers] .card.flush .tw td:nth-child(9)>span:first-child{white-space:nowrap}
+#main[data-page=customers] .gdapdet .tw>table{min-width:900px}
+#main[data-page=customers] .tw tr{box-shadow:0 2px 4px #20355318}
+[data-theme=dark] #main[data-page=customers] .tw tr{box-shadow:0 2px 4px #0006}
+#main[data-page=customers] .note{border-radius:8px;box-shadow:var(--customers-inner-shadow)}
+#main[data-page=customers] .btn:focus-visible,#main[data-page=customers] summary:focus-visible,#main[data-page=customers] input:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+@media(max-width:600px){
+  #main[data-page=customers]{padding:20px 14px 28px}
+  #main[data-page=customers] .page-heading,#main[data-page=customers] .gdapcard{padding:16px}
+  #main[data-page=customers] .page-heading h1{font-size:26px}
+  #main[data-page=customers]>.toolbar .btn{max-width:100%;white-space:normal;text-align:left}
+  #main[data-page=customers] .gdapdet{padding:10px}
+  #main[data-page=customers] .tablebar,#main[data-page=customers] .card.flush .tw{margin:12px}
+  body:has(#main[data-page=customers]) header.top{padding:0 10px;gap:6px}
+  body:has(#main[data-page=customers]) header.top .brand{gap:4px;flex-shrink:0}
+  body:has(#main[data-page=customers]) header.top .pill{font-size:9px;padding:1px 4px}
+  body:has(#main[data-page=customers]) header.top .spacer{flex:0}
+  body:has(#main[data-page=customers]) header.top .chip{flex:1;min-width:0;padding:4px 6px;font-size:11px}
+  body:has(#main[data-page=customers]) header.top .iconbtn{width:28px;flex:none}
+}
