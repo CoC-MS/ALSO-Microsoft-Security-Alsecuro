@@ -23,6 +23,20 @@ Under **Settings > Documentation branding**, choose a company name, accent colou
 
 The advanced template option accepts a `.dotx` based on the bundled ALSO template, retaining its cover fields, contents, logo, footer and named styles. Unsupported or unsafe templates are rejected; if a saved template becomes unusable, exports use the ALSO default and Settings shows a warning. The template uses Archivo and Inter; Arial is specified as the fallback when those fonts are unavailable. Installing Archivo and Inter gives the intended appearance.
 
+### Workspace Status
+
+**Workspace > Status** is a separate, read-only operational overview: 28 grouped checks for identity, Entra/Intune devices, app and Apple credentials, connectors, tenant/licence capacity and access continuity. Select a tile to filter customers; clicking a customer or **View evidence** opens confirmed findings, unknown objects or last usable historical evidence, with local search, sorting and 100-row pages. Historical checks retain their original source timestamps and never contribute to current counts. Checks can overlap and are not an overall security score.
+
+The first entry to Status on each local calendar day attempts each customer once. Further visits, browser reloads and app restarts use `status\<tenant>.json` in this PC's ALSecuro data folder. Staying on the page overnight starts no fetch; re-enter it the next day. **Refresh now** explicitly retries the shown customers. There is no Status startup scan or background schedule. An interrupted or unavailable attempt does not continuously retry. Existing assessment and Health schedules are unchanged.
+
+**Settings > Status settings** has independent user/guest/Entra-device/Intune-device inactivity limits (90 days initially), a credential warning window (30 days), old invitations (30 days), directory sync (24 hours) and Autopilot sync (168 hours). Platform OS minima start unset, not green; supply a numeric Windows build/macOS/iOS/Android version to enable comparisons. Saving only reevaluates local evidence and never changes assessment thresholds or tenant settings.
+
+Status uses existing Graph read permissions only and never opens sign-in or consent. Missing permissions, licences, dates, roles and partial data remain **Not available/Unknown**, never problems or a healthy zero. User/guest inactivity uses the last **successful** sign-in (Entra ID P1; missing history is unknown); risky users require P2. DEP token expiry and Autopilot sync use clearly labelled **Graph beta** sources, which can change or be unavailable. Other Graph sources use v1.0; break-glass and GDAP reuse local Health/customer data with their source timestamps and do not start a Health run.
+
+**Entra devices not in Intune** joins Entra `deviceId` to Intune `azureADDeviceId`, never the directory object ID or device name. A negative result requires complete inventories, valid identifiers and verified active tenant-wide access. Unverified GDAP/custom scoped access, ambiguous enrolment channels, unmappable records and contradictory provider evidence stay unknown. A stale/noncompliant Intune match is still enrolled. The conclusion means no matching inventory record at collection time, not that a device was never enrolled. **No compliance policy** uses Intune's exact default-policy assignment-coverage signal and checks for contradictory applied policies; empty/default-compliant/missing reports are not proof of no assignment or healthy coverage.
+
+Spare licence seats mean **unassigned capacity**, not unused product usage or cost savings. Warning/suspended capacity is not simplistically counted as over-assignment. Policy conflicts/error dashboards, storage, service health, Secure Score, alerts and vulnerabilities are outside this page. Cached evidence is metadata only: no passwords, secrets, certificate blobs or Apple token values.
+
 ## What you get
 
 | | |

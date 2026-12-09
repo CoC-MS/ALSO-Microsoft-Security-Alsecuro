@@ -25,6 +25,7 @@
         id: 'workspace', title: 'Workspace',
         items: [
           { id: 'home', label: 'Home', icon: 'home', href: '#home' },
+          { id: 'status', label: 'Status', icon: 'status', href: '#status' },
           { id: 'customers', label: 'Customers', icon: 'customers', href: '#customers' },
           { id: 'assessment', label: 'Assessment Center', icon: 'assessment', href: '#assessment' },
           { id: 'docs', label: 'Documentation', icon: 'docs', href: '#docs' }

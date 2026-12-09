@@ -1,0 +1,17 @@
+const fs = require('fs');
+const vm = require('vm');
+const assert = require('assert');
+const context = { window: {} };
+vm.runInNewContext(fs.readFileSync('src\\Web\\status.js', 'utf8'), context);
+const status = context.window.AsoStatus;
+const row = (name, count, availability, level) => ({ name, checks: [{ id: 'unmanaged', count, availability, level }] });
+const rows = [row('Synthetic A', 3, 'available', 'amber'), row('Synthetic B', null, 'unavailable', 'unknown'), row('Synthetic C', 0, 'available', 'green')];
+assert.equal(status.summary(rows, 'unmanaged').count, 3, 'Unavailable is never a finding.');
+assert.equal(status.summary([rows[1]], 'unmanaged').count, null, 'All unavailable is not healthy zero.');
+assert.equal(status.summary([rows[1], rows[2]], 'unmanaged').level, 'unknown', 'Unknown coverage blocks all-clear.');
+assert.equal(status.summary([row('A', 0, 'partial', 'unknown')], 'unmanaged').level, 'unknown');
+assert.equal(status.filtered(rows, '', 'unmanaged', 'findings').length, 1, 'Tiles filter by their check only.');
+assert.equal(status.filtered(rows, 'b', 'unmanaged', 'unknown').length, 1);
+assert.equal(status.filtered(rows, '', 'unmanaged', 'all').length, 3);
+assert.equal(status.filtered(rows, 'c', '', 'all').length, 3, 'Search matches full names case-insensitively.');
+console.log('Status aggregation/filter tests passed.');

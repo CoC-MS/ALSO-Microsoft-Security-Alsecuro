@@ -144,6 +144,9 @@ function Remove-AsoCustomers {
     if ($DeleteData) {
         foreach ($id in $ids) {
             if ($id -notmatch '^[0-9a-zA-Z\-]{8,64}$') { continue }
+            $sf = Join-Path (Get-AsoSubDir 'status') "$id.json"
+            try { if (Test-Path -LiteralPath $sf) { Remove-Item -LiteralPath $sf -Force -ErrorAction Stop } }
+            catch { $bad.Add($id); Write-AsoLog "Status cache for removed customer $id could not be deleted: $($_.Exception.Message)" 'WARN' }
             $d = Join-Path (Get-AsoSubDir 'tenants') $id
             if (-not (Test-Path -LiteralPath $d)) { continue }
             try { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction Stop }
@@ -160,6 +163,8 @@ function Complete-AsoPendingDeletes {
     $left = New-Object System.Collections.Generic.List[string]
     foreach ($id in @(Read-AsoJson $pf | Where-Object { $_ } | ForEach-Object { ([string]$_).ToLowerInvariant() })) {
         if ($id -notmatch '^[0-9a-zA-Z\-]{8,64}$' -or (Get-AsoCustomer $id)) { continue }
+        $sf = Join-Path (Get-AsoSubDir 'status') "$id.json"
+        try { if (Test-Path -LiteralPath $sf) { Remove-Item -LiteralPath $sf -Force -ErrorAction Stop } } catch { $left.Add($id); Write-AsoLog "Pending Status cache deletion failed for ${id}: $($_.Exception.Message)" 'WARN' }
         $d = Join-Path (Get-AsoSubDir 'tenants') $id
         try { if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction Stop } } catch { $left.Add($id) }
     }
