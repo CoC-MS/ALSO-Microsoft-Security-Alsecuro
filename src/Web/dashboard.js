@@ -7,6 +7,9 @@
   var C = null; // context injected from app.js
   var PANEL = { list: [], idx: -1, opener: null, keyHandler: null, activeKey: null };
   var POPOVER = null;
+  var OVERVIEW_VIEWS_KEY = 'aso-overview-views-v1';
+  var overviewEditing = false;
+  var currentOverviewView = '';
   var SEVRANK = { critical: 0, high: 1, medium: 2, moderate: 2, low: 3, informational: 4, info: 4, none: 5 };
   var AZ_CATS = ['Identity & Access', 'Compute', 'Network', 'Storage & Data', 'Governance & Compliance', 'Defender for Cloud'];
   var M365_PILLARS_FALLBACK = [
@@ -115,6 +118,10 @@
       mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/>',
       app: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
       shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
+      alert: '<path d="M12 3 2 20h20L12 3zM12 9v5m0 3h.01"/>',
+      bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9m-8 4h4"/>',
+      clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+      check: '<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>',
       info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>'
     };
     var span = el('span', { class: 'dash-ico', 'aria-hidden': 'true' });
@@ -417,8 +424,49 @@
       return false;
     });
     var ord = (L.sectionOrder && L.sectionOrder[sectionId]) || (L.order && L.order[sectionId]) || [];
+    if (sectionId === 'Overview' && !ord.length) { ord = ['priorityActions']; }
     return list.map(function (c, i) { var idx = ord.indexOf(c.id); return { c: c, o: idx < 0 ? 1e6 + i : idx }; })
       .sort(function (a, b) { return a.o - b.o; }).map(function (x) { return x.c; });
+  }
+
+  /* Named Overview views store only card IDs, never customer selections or data. */
+  function readOverviewViews() {
+    try {
+      var raw = localStorage.getItem(OVERVIEW_VIEWS_KEY);
+      if (!raw) { return []; }
+      var views = JSON.parse(raw);
+      if (!Array.isArray(views) || views.some(function (v, i) {
+        return !v || typeof v.name !== 'string' || !v.name.trim() || v.name.length > 60 ||
+          views.slice(0, i).some(function (other) { return other && typeof other.name === 'string' && other.name.toLowerCase() === v.name.toLowerCase(); }) ||
+          !Array.isArray(v.cards) || v.cards.some(function (id) { return typeof id !== 'string' || !id || id.length > 200; }) ||
+          new Set(v.cards).size !== v.cards.length;
+      })) { throw new Error('Invalid saved views'); }
+      return views;
+    } catch (e) {
+      C.toast('Saved Overview views could not be read in this browser. Existing views were not changed.', true);
+      return null;
+    }
+  }
+  function saveOverviewViews(views) {
+    try { localStorage.setItem(OVERVIEW_VIEWS_KEY, JSON.stringify(views)); return true; }
+    catch (e) { C.toast('Could not save the Overview view in this browser. Check browser storage and try again.', true); return false; }
+  }
+  function overviewIds(r, L, catData) { return getSectionCards('Overview', r, L, catData).map(function (c) { return c.id; }); }
+  function applyOverviewCards(L, catData, ids) {
+    var known = catData.byId, selected = ids.filter(function (id) { return Object.prototype.hasOwnProperty.call(known, id); });
+    L.added.Overview = selected.filter(function (id) { var c = known[id]; return !(c.section === 'Overview' && c.defaultVisible); });
+    L.removed.Overview = catData.list.filter(function (c) {
+      return c.section === 'Overview' && c.defaultVisible && selected.indexOf(c.id) < 0;
+    }).map(function (c) { return c.id; });
+    L.sectionOrder.Overview = selected.slice();
+    C.saveUi({ dashLayout: L });
+    if (C.flushUi) { C.flushUi(); }
+    return ids.length - selected.length;
+  }
+  function shouldDeferOverviewRefresh() {
+    var v = C && C.getView();
+    return !!(v && v.dashRoot && dashViewState().section === 'overview' &&
+      (overviewEditing || C.S.dragCard || v.dashRoot.contains(document.activeElement)));
   }
 
   function computeCustomerScope(r, D, customScope) {
@@ -838,8 +886,8 @@
     var node = el('div', { class: 'card posture-card' + (compact ? ' compact' : '') + ' dcard-' + (card.size || 'medium'), tabindex: compact ? '-1' : '0', role: compact ? null : 'button' }, [head, body]);
     if (!compact) {
       var go = function () { setDashView({ section: isM365 ? 'm365' : 'azure', pillar: '', sub: '' }); };
-      node.onclick = function (e) { if (e.target.closest('.info-btn')) { return; } go(); };
-      node.onkeydown = function (e) { if ((e.key === 'Enter' || e.key === ' ') && !e.target.closest('.info-btn')) { e.preventDefault(); go(); } };
+      node.onclick = function (e) { if (e.target.closest('.info-btn,.overview-edit-tools')) { return; } go(); };
+      node.onkeydown = function (e) { if ((e.key === 'Enter' || e.key === ' ') && !e.target.closest('.info-btn,.overview-edit-tools')) { e.preventDefault(); go(); } };
     }
     return node;
   }
@@ -880,10 +928,15 @@
         el('span', { class: 'prio-arr', 'aria-hidden': 'true', text: '→' })
       ]);
       row.onclick = it.go;
+      var ico = it.label === 'Critical findings' ? 'alert' : it.label === 'High findings' ? 'shield' : it.label === 'Outdated assessments' ? 'clock' : it.label === 'Connection issues' ? 'user' : 'info';
+      var icon = svgIcon(ico);
+      if (it.cls) { icon.classList.add('prio-icon-' + it.cls); }
+      row.insertBefore(icon, row.firstChild);
+      row.setAttribute('aria-label', it.label + ': ' + it.count + '. ' + it.sub);
       list.appendChild(row);
     });
     return el('div', { class: 'card priority-card dcard-' + (card.size || 'wide') }, [
-      el('div', { class: 'card-head-row' }, [el('h3', { text: card.title || 'Priority actions' }), el('span', { class: 'muted', text: 'Click any item to inspect' })]),
+      el('div', { class: 'card-head-row' }, [el('h3', {}, [svgIcon('alert'), document.createTextNode(card.title || 'Priority actions')]), el('span', { class: 'muted', text: 'Click any item to inspect' })]),
       list
     ]);
   }
@@ -973,14 +1026,14 @@
       }
       C.dashDetail(card.title || card.label, C.dashAction(drill), tids, 'cat:' + (card.cat || 'M365') + '|' + (card.sub || ''));
     };
-    node.onclick = function (e) { if (e.target.closest('.info-btn')) { return; } go(); };
-    node.onkeydown = function (e) { if ((e.key === 'Enter' || e.key === ' ') && !e.target.closest('.info-btn')) { e.preventDefault(); go(); } };
+    node.onclick = function (e) { if (e.target.closest('.info-btn,.overview-edit-tools')) { return; } go(); };
+    node.onkeydown = function (e) { if ((e.key === 'Enter' || e.key === ' ') && !e.target.closest('.info-btn,.overview-edit-tools')) { e.preventDefault(); go(); } };
     if (sectionId) { attachDragReorder(node, card.id, sectionId); }
     return node;
   }
 
   function attachDragReorder(node, cardId, sectionId) {
-    node.draggable = true;
+    node.draggable = sectionId !== 'Overview' || overviewEditing;
     node.setAttribute('data-cid', cardId);
     node.setAttribute('data-csec', sectionId);
     node.addEventListener('dragstart', function (e) {
@@ -1004,7 +1057,42 @@
       var L = migrateLayout();
       L.sectionOrder[sectionId] = ids;
       C.saveUi({ dashLayout: L }); if (C.flushUi) { C.flushUi(); }
+      if (sectionId === 'Overview') { updateOverviewEditControls(node.parentNode); }
     });
+  }
+
+  function updateOverviewEditControls(canvas) {
+    var cards = Array.prototype.slice.call(canvas.querySelectorAll('[data-csec="Overview"]'));
+    cards.forEach(function (card, i) {
+      var up = card.querySelector('.overview-move-up'), down = card.querySelector('.overview-move-down');
+      if (up) { up.disabled = i === 0; down.disabled = i === cards.length - 1; }
+    });
+    var status = canvas.parentNode.querySelector('.overview-view-status');
+    if (status && currentOverviewView) { status.textContent = 'Current layout may have unsaved changes.'; }
+  }
+
+  function addOverviewMoveControls(node, card) {
+    var title = card.title || card.label || card.id;
+    function move(delta) {
+      var canvas = node.parentNode, cards = Array.prototype.slice.call(canvas.querySelectorAll('[data-csec="Overview"]'));
+      var index = cards.indexOf(node), target = cards[index + delta];
+      if (!target) { return; }
+      var focused = node.contains(document.activeElement) ? document.activeElement : null;
+      canvas.insertBefore(node, delta < 0 ? target : target.nextSibling);
+      var ids = Array.prototype.map.call(canvas.querySelectorAll('[data-csec="Overview"]'), function (x) { return x.getAttribute('data-cid'); });
+      var layout = migrateLayout(); layout.sectionOrder.Overview = ids;
+      C.saveUi({ dashLayout: layout }); if (C.flushUi) { C.flushUi(); }
+      updateOverviewEditControls(canvas);
+      var live = canvas.parentNode.querySelector('.overview-move-status');
+      if (live) { live.textContent = title + ' moved to position ' + (index + delta + 1) + ' of ' + cards.length + '.'; }
+      // The focused arrow can become disabled at an edge; keep focus on its counterpart.
+      if (focused) { (focused.disabled ? node.querySelector(delta < 0 ? '.overview-move-down' : '.overview-move-up') : focused).focus(); }
+    }
+    var up = btn('Move up', 'sm overview-move-up', function (e) { e.stopPropagation(); move(-1); });
+    var down = btn('Move down', 'sm overview-move-down', function (e) { e.stopPropagation(); move(1); });
+    up.setAttribute('aria-label', 'Move ' + title + ' up');
+    down.setAttribute('aria-label', 'Move ' + title + ' down');
+    node.appendChild(el('div', { class: 'overview-edit-tools' }, [el('span', { text: 'Drag to move' }), up, down]));
   }
 
   /* ---------- Card Catalogue & Customization Modal ("Add card" / "Customize") ---------- */
@@ -1246,6 +1334,7 @@
 
   /* ---------- 1. OVERVIEW PAGE ---------- */
   function renderOverview(root, r, rows, tids, L, catData, D) {
+    root.classList.add('overview-layout');
     var allCust = C.withStatus(C.customerRows());
     var scopedCust = tids ? allCust.filter(function (c) { return tids.indexOf(c.tenantId) >= 0; }) : allCust;
     var connIssues = scopedCust.filter(function (c) { return c.statusKey === 'conn'; }).length;
@@ -1269,9 +1358,10 @@
       btn('Reports folder', 'sm', function () { C.api('POST', 'openfolder', { what: 'reports' }); })
     ]);
 
-    function kpiPill(label, val, cls, onClick, reason) {
+    function kpiPill(label, val, cls, onClick, reason, icon) {
       var isNa = val === null || val === undefined;
       var b = el('button', { type: 'button', class: 'ov-stat ' + (isNa ? 'na' : (cls || '')), title: isNa ? (reason || 'Not assessed yet') : label }, [
+        svgIcon(icon),
         el('span', { class: 'ov-stat-v', text: isNa ? 'n/a' : String(val) }),
         el('span', { class: 'ov-stat-l', text: label })
       ]);
@@ -1280,10 +1370,10 @@
     }
 
     var statsRow = el('div', { class: 'ov-stats' }, [
-      kpiPill('Customers', rows.length, 'info', function () { var t = $('#dash-cust-wrap'); if (t) { t.open = true; t.scrollIntoView({ behavior: 'smooth' }); } }),
-      kpiPill('Critical findings', critN, critN ? 'bad' : 'ok', function () { openPriorityFindings('Critical', r, tids); }, 'Not assessed yet'),
-      kpiPill('High findings', highN, highN ? 'warn' : 'ok', function () { openPriorityFindings('High', r, tids); }, 'Not assessed yet'),
-      kpiPill('Security alerts', totalAlerts, totalAlerts ? 'bad' : 'ok', function () { location.hash = '#alerts'; }, 'No alert data yet')
+      kpiPill('Customers', rows.length, 'info', function () { var t = $('#dash-cust-wrap'); if (t) { t.open = true; t.scrollIntoView({ behavior: 'smooth' }); } }, '', 'user'),
+      kpiPill('Critical findings', critN, critN ? 'bad' : 'ok', function () { openPriorityFindings('Critical', r, tids); }, 'Not assessed yet', 'alert'),
+      kpiPill('High findings', highN, highN ? 'warn' : 'ok', function () { openPriorityFindings('High', r, tids); }, 'Not assessed yet', 'shield'),
+      kpiPill('Security alerts', totalAlerts, totalAlerts ? 'bad' : 'ok', function () { location.hash = '#alerts'; }, 'No alert data yet', 'bell')
     ]);
 
     var headerCard = el('div', { class: 'card ov-header' }, [
@@ -1306,6 +1396,69 @@
       return;
     }
 
+    var views = readOverviewViews();
+    var select = el('select', { id: 'overview-view-select', 'aria-label': 'Saved Overview views' });
+    select.appendChild(el('option', { value: '', text: 'Current layout' }));
+    (views || []).forEach(function (v) { select.appendChild(el('option', { value: v.name, text: v.name })); });
+    if (views && views.some(function (v) { return v.name === currentOverviewView; })) { select.value = currentOverviewView; }
+    else { currentOverviewView = ''; }
+    var status = el('span', { class: 'overview-view-status', role: 'status' });
+    function updateViewStatus() {
+      var saved = (views || []).filter(function (v) { return v.name === currentOverviewView; })[0];
+      status.textContent = saved && JSON.stringify(saved.cards) !== JSON.stringify(overviewIds(r, L, catData)) ? 'Current layout has unsaved changes.' : '';
+    }
+    updateViewStatus();
+    select.disabled = !views;
+    function loadSelectedView() {
+      var chosen = select.value, saved = (views || []).filter(function (v) { return v.name === chosen; })[0];
+      if (!saved) { currentOverviewView = ''; updateViewStatus(); return; }
+      if (JSON.stringify(saved.cards) !== JSON.stringify(overviewIds(r, L, catData)) &&
+          !window.confirm('Load this saved view? The current card order and visibility will be replaced. Save it first if you want to keep it.')) {
+        select.value = currentOverviewView; return;
+      }
+      var missing = applyOverviewCards(L, catData, saved.cards);
+      currentOverviewView = chosen;
+      drawDashboard();
+      if (missing) { C.toast(missing + ' saved card(s) are no longer available and were not loaded.', true); }
+      var next = document.getElementById('overview-view-select'); if (next) { next.focus(); }
+    }
+    select.onchange = loadSelectedView;
+    var restoreButton = btn('Restore view', 'sm', loadSelectedView);
+    var nameInput = el('input', { id: 'overview-view-name', type: 'text', maxlength: '60', placeholder: 'Name this view', 'aria-label': 'New view name' });
+    var saveButton = btn('Save view', 'sm', function () {
+      var name = nameInput.value.trim();
+      if (!views) { C.toast('Saved views are unavailable. Check browser storage and try again.', true); return; }
+      if (!name) { C.toast('Enter a name for the view.', true); nameInput.focus(); return; }
+      if (name.length > 60) { C.toast('View names must be 60 characters or fewer.', true); nameInput.focus(); return; }
+      if (views.some(function (v) { return v.name.toLowerCase() === name.toLowerCase(); })) { C.toast('A view with that name already exists. Choose a different name.', true); nameInput.focus(); return; }
+      var nextViews = views.concat([{ name: name, cards: overviewIds(r, L, catData) }]);
+      if (!saveOverviewViews(nextViews)) { return; }
+      currentOverviewView = name; drawDashboard(); C.toast('Overview view saved in this browser.');
+      var next = document.getElementById('overview-view-select'); if (next) { next.focus(); }
+    });
+    var resetButton = btn('Reset layout', 'sm', function () {
+      if (!window.confirm('Reset Overview card order and visibility to the default? Saved views and other dashboard sections will be kept.')) { return; }
+      var defaults = catData.list.filter(function (c) { return c.section === 'Overview' && c.defaultVisible; }).map(function (c) { return c.id; });
+      if (defaults.indexOf('priorityActions') >= 0) { defaults.splice(defaults.indexOf('priorityActions'), 1); defaults.unshift('priorityActions'); }
+      applyOverviewCards(L, catData, defaults); currentOverviewView = ''; drawDashboard();
+      var next = document.getElementById('overview-reset'); if (next) { next.focus(); }
+    });
+    resetButton.id = 'overview-reset';
+    var editButton = btn(overviewEditing ? 'Done editing' : 'Edit layout', 'sm primary', function () {
+      overviewEditing = !overviewEditing;
+      C.getView().dashRefreshPending = false;
+      drawDashboard();
+      var next = document.getElementById('overview-edit'); if (next) { next.focus(); }
+    });
+    editButton.id = 'overview-edit'; editButton.setAttribute('aria-pressed', String(overviewEditing));
+    var viewsCard = el('section', { class: 'card overview-views', 'aria-label': 'Overview layout and saved views' }, [
+      el('div', { class: 'overview-view-heading' }, [el('div', {}, [el('h2', { text: 'Your dashboard views' }), el('p', { class: 'muted', text: 'Save card order and visibility in this browser. Views are tied to this app address and may not survive an app restart. Card sizes remain shared.' })]), status]),
+      el('div', { class: 'overview-view-actions' }, [el('label', { for: 'overview-view-select', text: 'Saved view' }), select, restoreButton, nameInput, saveButton, resetButton, editButton]),
+      overviewEditing ? el('p', { class: 'overview-edit-hint', text: 'Drag cards to rearrange them, or use the move buttons. Save a named view to keep this arrangement.' }) : null,
+      el('span', { class: 'sr-only overview-move-status', 'aria-live': 'polite' })
+    ]);
+    root.appendChild(viewsCard);
+
     // Customizable Overview Card Canvas (posture cards, priority actions, and any added catalogue cards)
     var canvas = el('div', { class: 'dcanvas' });
     var cards = getSectionCards('Overview', r, L, catData);
@@ -1316,12 +1469,14 @@
         var elCard = null;
         if (card.kind === 'posture') { elCard = renderPostureCard(card, r, rows, false, tids); }
         else if (card.kind === 'priority') { elCard = renderPriorityCard(card, r, rows, tids); }
-        else { elCard = renderMetricCard(card, r, rows, tids, 'Overview'); }
+        else { elCard = renderMetricCard(card, r, rows, tids, null); }
         attachDragReorder(elCard, card.id, 'Overview');
+        if (overviewEditing) { addOverviewMoveControls(elCard, card); }
         canvas.appendChild(elCard);
       });
     }
     root.appendChild(canvas);
+    if (overviewEditing) { updateOverviewEditControls(canvas); updateViewStatus(); }
 
     // Inline detail area (when clicking Critical/High/etc.)
     var det = el('div', { class: 'card detail' });
@@ -2593,6 +2748,13 @@
     v.dtiles = el('div'); // sentinel checked by app.js pageRefresh.dashboard
     v.dsections = v.dashRoot;
     m.appendChild(v.dashRoot);
+    v.dashRoot.addEventListener('focusout', function () {
+      setTimeout(function () {
+        if (v.dashRefreshPending && !shouldDeferOverviewRefresh() && !document.querySelector('.catmodal') && !v.dashRoot.querySelector('.facet[open]')) {
+          v.dashRefreshPending = false; drawDashboard();
+        }
+      }, 0);
+    });
     v.dashRoot.appendChild(el('p', { class: 'muted', text: 'Loading dashboard...' }));
   }
 
@@ -2611,6 +2773,8 @@
       if (!L.seen) { L.seen = catData.list.map(function (c) { return c.id; }); C.saveUi({ dashLayout: L }); catData.list.forEach(function (c) { c.isNew = false; }); }
       var dv = dashViewState();
       syncNavActive();
+      v.dashRoot.classList.remove('overview-layout');
+      if (dv.section !== 'overview') { overviewEditing = false; }
       v.dashRoot.textContent = '';
       if (dv.section === 'm365') { renderM365Section(v.dashRoot, r, rows, tids, L, catData, D, dv); }
       else if (dv.section === 'azure') { renderAzureSection(v.dashRoot, r, rows, tids, L, catData, D, dv); }
@@ -2671,6 +2835,7 @@
     syncNavActive: syncNavActive,
     buildDashboardPage: buildDashboardPage,
     drawDashboard: drawDashboard,
+    shouldDeferOverviewRefresh: shouldDeferOverviewRefresh,
     openCardCatalogue: openCardCatalogue,
     openFindingPanel: openFindingPanel,
     closeFindingPanel: closeFindingPanel,

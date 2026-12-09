@@ -2560,7 +2560,11 @@ var pageRefresh = {
       if (view.dlast) {
         if (document.querySelector('.catmodal')) { return; }
         if (view.dfilter && (view.dfilter.querySelector('details[open]') || view.dfilter.contains(document.activeElement))) { return; }
-        if (view.dashRoot && (view.dashRoot.querySelector('.facet[open]') || (document.activeElement && view.dashRoot.contains(document.activeElement) && /^(INPUT|SELECT)$/.test(document.activeElement.tagName)))) { return; }
+        if (view.dashRoot && view.dashRoot.querySelector('.facet[open]')) { return; }
+        if (window.AsoDash && window.AsoDash.shouldDeferOverviewRefresh()) {
+          view.dlast = r; view.dashRefreshPending = true; return;
+        }
+        if (view.dashRoot && document.activeElement && view.dashRoot.contains(document.activeElement) && /^(INPUT|SELECT)$/.test(document.activeElement.tagName)) { return; }
       }
       if (view.dlast && view.dlast.generatedUtc && view.dlast.generatedUtc === r.generatedUtc && view.dsections && view.dsections.childNodes.length) { return; }   // same data: no redraw (keeps the screen and filters stable)
       view.dlast = r;
