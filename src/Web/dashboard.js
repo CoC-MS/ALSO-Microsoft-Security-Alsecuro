@@ -1815,6 +1815,7 @@
 
   /* ---------- 3. AZURE SECTION (Compact nav, segmented tabs, matrix, multi-facet filters, paged table, CSV & XLSX export) ---------- */
   function renderAzureSection(root, r, rows, tids, L, catData, D, dv) {
+    root.classList.add('azure-layout');
     var inScope = function (id) { return !tids || tids.indexOf(id) >= 0; };
     var tab = dv.azTab === 'mdcrecs' ? 'mdcrecs' : 'baseline';
     var baseAll = (r.azureFindings || []).filter(function (x) { return inScope(x.tenantId); });
@@ -1876,6 +1877,7 @@
     // Header card with Azure posture score + info popover + Critical/High + Defender for Cloud Alerts link
     var postureCard = renderPostureCard({ id: 'postureAzure', title: 'Azure', domain: 'azure', size: 'medium' }, r, rows, true, tids);
     var mdcAlertLink = el('button', { type: 'button', class: 'ov-stat ' + (!anyMdc ? 'na' : (mdcAlertsCount ? 'bad' : 'ok')), title: anyMdc ? 'Open Defender for Cloud alerts' : 'Defender for Cloud not enabled or not assessed yet' }, [
+      svgIcon('bell'),
       el('span', { class: 'ov-stat-v', text: anyMdc ? String(mdcAlertsCount || 0) : 'n/a' }),
       el('span', { class: 'ov-stat-l', text: 'Defender for Cloud Alerts →' })
     ]);
@@ -1895,8 +1897,8 @@
       ]),
       el('div', { class: 'sec-head-grid' }, [
         el('div', { class: 'ov-stats' }, [
-          makeStatBtn('Critical findings', critTotal, critTotal ? 'bad' : 'ok', function () { var f = azFilterState(tab); f.severities = ['Critical']; f.allFlags.severities = false; saveAzFilter(f, tab); drawAzureBody(); }, 'No Azure assessment data yet'),
-          makeStatBtn('High findings', highTotal, highTotal ? 'warn' : 'ok', function () { var f = azFilterState(tab); f.severities = ['High']; f.allFlags.severities = false; saveAzFilter(f, tab); drawAzureBody(); }, 'No Azure assessment data yet'),
+          makeStatBtn('Critical findings', critTotal, critTotal ? 'bad' : 'ok', function () { var f = azFilterState(tab); f.severities = ['Critical']; f.allFlags.severities = false; saveAzFilter(f, tab); drawAzureBody(); }, 'No Azure assessment data yet', 'alert'),
+          makeStatBtn('High findings', highTotal, highTotal ? 'warn' : 'ok', function () { var f = azFilterState(tab); f.severities = ['High']; f.allFlags.severities = false; saveAzFilter(f, tab); drawAzureBody(); }, 'No Azure assessment data yet', 'shield'),
           mdcAlertLink
         ]),
         postureCard
@@ -2800,6 +2802,7 @@
       v.dashRefreshPending = false;
       v.dashRoot.classList.remove('overview-layout');
       v.dashRoot.classList.remove('m365-layout');
+      v.dashRoot.classList.remove('azure-layout');
       if (dv.section !== 'overview') { overviewEditing = false; }
       v.dashRoot.textContent = '';
       if (dv.section === 'm365') { renderM365Section(v.dashRoot, r, rows, tids, L, catData, D, dv); }
