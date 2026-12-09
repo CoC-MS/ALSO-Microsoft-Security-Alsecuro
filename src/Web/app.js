@@ -5,7 +5,9 @@ var NAVICON = {"undo": "<path d=\"M9 14L4 9l5-5\"/><path d=\"M4 9h10.5a5.5 5.5 0
 var PAGES = [['home', 'Home'], ['dashboard', 'Dashboard'], ['customers', 'Customers'], ['assessment', 'Assessment Center'], ['reports', 'Reports & History'], ['docs', 'Documentation'], ['alerts', 'Security Alerts'], ['vulns', 'Vulnerabilities'], ['packages', 'Remediation / Deployment'], ['clone', 'Clone & Backup'], ['undo', 'Undo / Delete'], ['activity', 'Activity log'], ['settings', 'Settings'], ['security', 'Security info']];
 NAVICON.activity = NAVICON.reports;
 NAVICON.status = '<path d="M3 12h4l3-8 4 16 3-8h4"/>';
+NAVICON.msp = NAVICON.docs;
 PAGES.splice(1, 0, ['status', 'Status']);
+PAGES.splice(PAGES.findIndex(function (p) { return p[0] === 'docs'; }) + 1, 0, ['msp', 'MSP playbooks']);
 
 /* ---------- helpers ---------- */
 function $(s, r) { return (r || document).querySelector(s); }
@@ -561,7 +563,7 @@ function buildNav() {
   if (window.AsoDash && window.AsoDash.buildNav) { window.AsoDash.buildNav(); return; }
   var nav = $('#nav'); nav.textContent = '';
   var ORDER = [
-    ['Workspace', ['home', 'status', 'customers', 'assessment', 'docs']],
+    ['Workspace', ['home', 'status', 'customers', 'assessment', 'docs', 'msp']],
     ['Security Assessment', ['dashboard', 'vulns', 'alerts', 'reports']],
     ['Changes', ['packages', 'clone', 'undo', 'activity']]
   ];
@@ -647,6 +649,7 @@ function poll() {
 var view = {};
 function show(p) {
   if (window.AsoStatus) { window.AsoStatus.destroy(); }
+  if (window.AsoMsp) { window.AsoMsp.destroy(); }
   if (window.AsoDash && window.AsoDash.closeFindingPanel) { window.AsoDash.closeFindingPanel(); }
   var hq = ''; if (p && p.indexOf('?') > 0) { hq = p.slice(p.indexOf('?') + 1); p = p.slice(0, p.indexOf('?')); }   // e.g. #packages?fix=azure&t=<tenant id> or #dashboard?view=m365&pillar=Identity
   if (window.AsoDash && window.AsoDash.resolveDeepLink) {
@@ -678,7 +681,7 @@ function show(p) {
   else { Array.prototype.forEach.call(document.querySelectorAll('#nav a'), function (a) { a.classList.toggle('on', a.getAttribute('data-p') === p); }); }
   if (isDashInPlace) { window.scrollTo(0, 0); window.AsoDash.drawDashboard(); return; }
   var main = $('#main'); main.textContent = '';
-  main.classList.toggle('workspace-page', ['settings', 'docs', 'security', 'packages', 'clone', 'undo', 'activity'].indexOf(p) >= 0);
+  main.classList.toggle('workspace-page', ['settings', 'docs', 'security', 'packages', 'clone', 'undo', 'activity', 'msp'].indexOf(p) >= 0);
   main.setAttribute('data-page', p);
   view = {}; S.cache.custSig = null; S.cache.repSig = null; S.cache.dsSig = null; S.cache.dsel2 = null; S.cache.cselSig = null; (pageBuilders[p] || pageBuilders.home)(main); refreshPage();
   if (S.autoAlerts) { clearInterval(S.autoAlerts); S.autoAlerts = null; }
@@ -2214,6 +2217,7 @@ function drawRepFilter() {
 }
 var pageBuilders = {
   status: function (m) { window.AsoStatus.mount(m); },
+  msp: function (m) { window.AsoMsp.mount(m); },
   home: function (m) {
     var hero = el('div', { class: 'hero homehero' }, [
       el('div', { class: 'eyebrow', text: 'MSP security console' }), el('h1', { text: 'Secure every customer tenant.' }),
@@ -2315,27 +2319,6 @@ var pageBuilders = {
     var histRows = []; cr.appendChild(ht.el); cr.appendChild(el('h3', { text: 'Created reports' })); cr.appendChild(made.el);
     api('GET', 'history').then(function (r) { histRows = (r && r.rows) || []; ht.set(histRows); }); loadMade();
     m.appendChild(evidenceCard());
-    // playbook: the steps for a rollout to many customers, in the order they are done
-    var pb = card([el('h2', { text: 'Playbook: roll out the baseline to all customers' })]); m.appendChild(pb);
-    pb.appendChild(el('ol', {}, [
-      'Customers: check that every customer is signed in (Customers page). Make your own groups in Settings > Customer groups, for example "Pilot customers" and "Wave 1"; groups by licence are made automatically.',
-      'Back up first: Clone & Backup > Backup status shows who has no backup from the last 30 days - back them up with one click.',
-      'See where you stand: Remediation / Deployment > Baseline status > Check now. It only reads. Accept deviations a customer has on purpose, with a note.',
-      'Deploy: "Deploy what is missing", or Automatic - by licence. Pick a group in the customer step. The preview runs first and changes nothing.',
-      'Readiness: the table shows per customer whether it can be changed and why not. One sign-in covers the GDAP customers with the write app approved; other customers are asked one at a time. Customers that are not ready are left out, not blocked on.',
-      'Pilot: the change runs for one customer first. Check the result, then continue with the others. The run stops by itself when 3 customers in a row fail completely.',
-      'Result: one line per customer. "Deploy again for these customers" repeats the run for those that failed or were not started; the page also remembers them for later ("Continue with these customers").',
-      'Something is wrong: Undo / Delete > Undo, pick the whole run under "Whole runs", preview, then undo - again with a pilot customer first.',
-      'Record it: create a Change report here for the runs of the rollout.'
-    ].map(function (t) { return el('li', { text: t }); })));
-    pb.appendChild(el('h3', { text: 'A customer is not ready - what to do' }));
-    pb.appendChild(el('ul', {}, [
-      'Not ready: GDAP sign-in - press "Sign in once for the GDAP customers" in the readiness table.',
-      'Not ready: approval - the ALSecuro write app is not approved in that customer yet: "Approve the write app" in the readiness table or in Settings.',
-      'Not ready: sign-in - sign in with an admin of the customer (direct customers, or GDAP without the write app).',
-      'Partly ready - your GDAP roles do not cover every kind of change; the missing role is named. The covered kinds run, the others are listed as not started.',
-      'Could not be read (Baseline status) - the read sign-in of that customer has ended: sign in again on the Customers page.'
-    ].map(function (t) { return el('li', { text: t }); })));
   },
   vulns: function (m) {
     m.appendChild(heading('MONITORING', 'Vulnerabilities across customers', 'Critical and high vulnerabilities (CVEs) that Microsoft Defender Vulnerability Management finds on your customers’ devices. Customers without Defender for Endpoint / Defender Vulnerability Management are skipped automatically.'));
@@ -2778,6 +2761,7 @@ var pageRefresh = {
 
 /* ---------- boot ---------- */
 if (window.AsoStatus) { window.AsoStatus.init({ el: el, api: api }); }
+if (window.AsoMsp) { window.AsoMsp.init({ el: el, api: api, customerRows: customerRows }); }
 if (window.AsoDash && window.AsoDash.init) {
   window.AsoDash.init({
     $: $, el: el, btn: btn, note: note, card: card, heading: heading, api: api, act: act, toast: toast, modal: modal,

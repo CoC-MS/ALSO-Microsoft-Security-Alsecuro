@@ -632,6 +632,34 @@ function Get-AsoStatusDetails($Query) {
         @{ ok = $true; tenant = $t.DisplayName; check = $id; availability = $c.availability; reason = $c.reason; observedUtc = $c.observedUtc; total = $items.Count; affectedApplications = $apps; page = $page; pageSize = 100; rows = @($items | Select-Object -Skip (($page - 1) * 100) -First 100) }
     } catch { New-AsoErr (Get-AsoErrText $_) }
 }
+function Get-AsoMspBrief($Query) {
+    try {
+        $t = Get-AsoCustomer ([string]$Query['tenant'])
+        if (-not $t -or -not (Get-AsoStatusGuid $t.TenantId)) { throw 'Unknown Status customer.' }
+        $d = Get-AsoStatusSnapshot $t.TenantId
+        $allowed = @('stale-users', 'disabled-licensed-users', 'inactive-guests', 'users-without-mfa', 'risky-users', 'pending-guest-invites',
+            'stale-entra-devices', 'entra-not-in-intune', 'stale-intune-devices', 'noncompliant-devices', 'devices-in-grace', 'devices-no-compliance-policy', 'unencrypted-devices', 'jailbroken-devices', 'outdated-os',
+            'expiring-app-credentials', 'expiring-apns', 'expiring-dep', 'expiring-vpp', 'expiring-enterprise-certificates', 'threat-connectors', 'autopilot-sync',
+            'directory-sync', 'unassigned-licences', 'overassigned-licences', 'unverified-domains')
+        $registry = @(Get-AsoStatusRegistry | Where-Object { $_.id -in $allowed })
+        $checks = @(Get-AsoStatusChecks $d.sources (Get-AsoStatusSettings) $t)
+        $safe = @(foreach ($r in $registry) {
+            $c = @($checks | Where-Object id -eq $r.id) | Select-Object -First 1
+            [pscustomobject]@{
+                id = [string]$r.id; title = [string]$r.title; group = [string]$r.group; unit = [string]$r.unit
+                availability = [string]$c.availability
+                count = $(if ($c.availability -in 'available', 'partial' -and $null -ne $c.count) { [int]$c.count } else { $null })
+                unknown = [int]$c.unknown
+                observedUtc = $(if ($c.availability -in 'available', 'partial') { [string]$c.observedUtc } else { '' })
+            }
+        })
+        $brand = Get-AsoDocBranding
+        @{ ok = $true; customer = [string]$t.DisplayName; demo = ([string]$t.Source -eq 'Demo')
+            state = $(if ($d) { [string]$d.state } else { 'notCollected' }); collectionError = [bool]$d.error
+            triedUtc = [string]$d.triedUtc; checkedUtc = [string]$d.checkedUtc
+            checks = $safe; branding = @{ name = $brand.name; accent = $brand.accent; footer = $brand.footer; logo = (Get-AsoDocLogoUri) } }
+    } catch { New-AsoErr (Get-AsoErrText $_) }
+}
 function Get-AsoHealthView {
     $cfg = Get-AsoHealthSettings; $now = Get-Date
     $rows = @(Get-AsoCustomers | ForEach-Object {
@@ -1265,6 +1293,7 @@ function Invoke-AsoApi {
         'GET ping' { return @{ ok = $true } }   # heartbeat of an open browser window (keeps the idle shutdown away)
         'GET state' { return Get-AsoApiState }
         'GET status' { return Get-AsoStatusView }
+        'GET msp/brief' { return Get-AsoMspBrief $Query }
         'POST status/refresh' { return Start-AsoStatusJob $Body }
         'POST status/cancel' { if ($script:StatusStop) { $script:StatusStop.Value = $true }; return @{ ok = $true; message = 'Status will stop between source reads.' } }
         'GET status/details' { return Get-AsoStatusDetails $Query }
