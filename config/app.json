@@ -1,5 +1,16 @@
 {
   "productName": "ALSecuro by ALSO Group",
+  "status": {
+    "userDays": 90,
+    "guestDays": 90,
+    "entraDeviceDays": 90,
+    "intuneDeviceDays": 90,
+    "credentialWarnDays": 30,
+    "pendingGuestInviteDays": 30,
+    "directorySyncWarnHours": 24,
+    "autopilotSyncWarnHours": 168,
+    "osMinimumVersions": { "Windows": "", "macOS": "", "iOS": "", "Android": "" }
+  },
   "thresholds": {
     "inactiveUserDays": 90,
     "inactiveGuestDays": 90,
