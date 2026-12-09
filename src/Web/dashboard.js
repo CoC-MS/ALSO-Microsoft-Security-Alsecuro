@@ -1366,22 +1366,30 @@
       btn('Reports folder', 'sm', function () { C.api('POST', 'openfolder', { what: 'reports' }); })
     ]);
 
-    function kpiPill(label, val, cls, onClick, reason, icon) {
+    function kpiPill(label, val, cls, onClick, reason, icon, subtitle) {
       var isNa = val === null || val === undefined;
-      var b = el('button', { type: 'button', class: 'ov-stat ' + (isNa ? 'na' : (cls || '')), title: isNa ? (reason || 'Not assessed yet') : label }, [
+      var detail = subtitle || (isNa ? (reason || 'Not assessed yet') : '');
+      var valueText = isNa ? 'n/a' : String(val);
+      var b = el('button', {
+        type: 'button',
+        class: 'ov-stat ' + (isNa ? 'na' : (cls || '')),
+        title: isNa ? (reason || 'Not assessed yet') : label,
+        'aria-label': label + ': ' + (isNa ? 'Not assessed yet' : valueText) + '. ' + detail
+      }, [
         svgIcon(icon),
-        el('span', { class: 'ov-stat-v', text: isNa ? 'n/a' : String(val) }),
-        el('span', { class: 'ov-stat-l', text: label })
+        el('span', { class: 'ov-stat-l', text: label }),
+        el('span', { class: 'ov-stat-v', text: valueText }),
+        el('span', { class: 'ov-stat-sub', text: detail })
       ]);
       b.onclick = onClick;
       return b;
     }
 
     var statsRow = el('div', { class: 'ov-stats' }, [
-      kpiPill('Customers', rows.length, 'info', function () { var t = $('#dash-cust-wrap'); if (t) { t.open = true; t.scrollIntoView({ behavior: 'smooth' }); } }, '', 'user'),
-      kpiPill('Critical findings', critN, critN ? 'bad' : 'ok', function () { openPriorityFindings('Critical', r, tids); }, 'Not assessed yet', 'alert'),
-      kpiPill('High findings', highN, highN ? 'warn' : 'ok', function () { openPriorityFindings('High', r, tids); }, 'Not assessed yet', 'shield'),
-      kpiPill('Security alerts', totalAlerts, totalAlerts ? 'bad' : 'ok', function () { location.hash = '#alerts'; }, 'No alert data yet', 'bell')
+      kpiPill('Customers', rows.length, 'info', function () { var t = $('#dash-cust-wrap'); if (t) { t.open = true; t.scrollIntoView({ behavior: 'smooth' }); } }, '', 'user', tids ? 'Selected customers' : 'All customers'),
+      kpiPill('Critical findings', critN, critN ? 'bad' : 'ok', function () { openPriorityFindings('Critical', r, tids); }, 'Not assessed yet', 'alert', critN === null || critN === undefined ? 'Not assessed yet' : (critN ? 'Needs attention' : 'No critical findings')),
+      kpiPill('High findings', highN, highN ? 'warn' : 'ok', function () { openPriorityFindings('High', r, tids); }, 'Not assessed yet', 'shield', highN === null || highN === undefined ? 'Not assessed yet' : (highN ? 'Review recommended' : 'No high findings')),
+      kpiPill('Security alerts', totalAlerts, totalAlerts ? 'bad' : 'ok', function () { location.hash = '#alerts'; }, 'No alert data yet', 'bell', totalAlerts === null || totalAlerts === undefined ? 'No alert data yet' : (totalAlerts ? 'Open alerts' : 'No open alerts'))
     ]);
 
     var headerCard = el('div', { class: 'card ov-header' }, [

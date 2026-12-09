@@ -56,6 +56,12 @@ assert(css.includes('.overview-layout .dcanvas{grid-template-columns:repeat(3,mi
 assert(css.includes('.overview-layout .dcanvas>.dcard-small{grid-column:span 1}'));
 assert(css.includes('.overview-layout .dcanvas>.dcard-medium{grid-column:span 2}'));
 assert(css.includes('.overview-layout .dcanvas>.dcard-wide{grid-column:span 3}'));
+assert(css.includes('border:1px solid var(--line);border-radius:8px;background:var(--panel)'));
+assert(css.includes('box-shadow:var(--overview-shadow)'));
+assert(css.includes('text-transform:uppercase'));
+assert(css.includes('transform:translateY(-2px)'));
+assert(css.includes('[data-theme=dark] .overview-layout{--overview-shadow'));
+assert(css.includes('.overview-layout>.detail,.overview-layout>.dcanvas>.card{border-radius:10px;box-shadow:var(--overview-shadow)'));
 assert(css.includes('@media(max-width:1180px){.overview-layout .dcanvas{grid-template-columns:repeat(2,minmax(0,1fr))'));
 assert(css.includes('@media(max-width:720px){.overview-layout .dcanvas{grid-template-columns:minmax(0,1fr)}'));
 
@@ -122,6 +128,17 @@ assert(directClasses[3].includes('overview-section-heading'));
 assert(directClasses[4].includes('dcanvas'), 'The card grid follows the summary.');
 assert.strictEqual(root.childNodes[0].querySelector('.ov-stats'), null);
 assert.strictEqual(root.childNodes[2].childNodes.length, 4);
+const stats = root.childNodes[2].childNodes;
+assert.deepStrictEqual(stats.map(stat => stat.childNodes[1].attrs.text), [
+  'Customers', 'Critical findings', 'High findings', 'Security alerts'
+]);
+assert.deepStrictEqual(stats.map(stat => stat.childNodes[3].attrs.text), [
+  'All customers', 'Needs attention', 'Review recommended', 'Open alerts'
+]);
+assert(stats.every(stat => stat.attrs['aria-label']));
+assert(stats[0].classList.contains('info'));
+assert(stats[1].classList.contains('bad'));
+assert(stats[2].classList.contains('warn'));
 assert(root.childNodes[1].querySelector('#overview-view-select'));
 assert(root.childNodes[1].querySelector('#overview-reset'));
 assert(root.childNodes[1].querySelector('#overview-edit'));

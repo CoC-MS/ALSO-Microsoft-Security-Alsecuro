@@ -415,16 +415,20 @@ td .small{font-size:12px;line-height:1.35;margin-top:3px;max-width:260px}
 /* Security assessment Overview only */
 .overview-layout{--overview-shadow:0 2px 4px #20355314,0 10px 24px #2035531f}
 [data-theme=dark] .overview-layout{--overview-shadow:0 2px 4px #0005,0 10px 24px #0006}
-.overview-layout>.ov-header,.overview-layout>.overview-views,.overview-layout>.ov-cust-det,.overview-layout>.dcanvas>.card{border-radius:10px;box-shadow:var(--overview-shadow)}
+.overview-layout>.ov-header,.overview-layout>.overview-views,.overview-layout>.ov-cust-det,.overview-layout>.detail,.overview-layout>.dcanvas>.card{border-radius:10px;box-shadow:var(--overview-shadow)}
 .overview-layout>.ov-header{padding:22px}
 .overview-layout>.ov-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:0 0 20px}
-.overview-layout .ov-stat{position:relative;min-width:0;min-height:90px;padding:14px 14px 14px 54px;border-top-width:1px;border-radius:8px;box-shadow:0 1px 3px #20355310}
+.overview-layout .ov-stat{position:relative;min-width:0;min-height:104px;padding:13px 14px 12px 54px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--text);box-shadow:var(--overview-shadow);transition:transform .12s ease,box-shadow .12s ease,border-color .12s ease}
+.overview-layout .ov-stat:hover{transform:translateY(-2px);border-color:var(--line);background:var(--panel);box-shadow:var(--overview-shadow),0 0 0 2px var(--accent)}
+.overview-layout .ov-stat:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .overview-layout .ov-stat .dash-ico{position:absolute;left:14px;top:16px;display:grid;place-items:center;width:30px;height:30px;border-radius:8px;color:var(--accent);background:var(--soft)}
 .overview-layout .ov-stat.bad .dash-ico{color:var(--bad);background:var(--badbg)}
 .overview-layout .ov-stat.warn .dash-ico{color:var(--warn);background:var(--warnbg)}
 .overview-layout .ov-stat.ok .dash-ico{color:var(--ok);background:var(--okbg)}
-.overview-layout .ov-stat-v{font-size:23px}
-.overview-layout .ov-stat-l{line-height:1.35}
+.overview-layout .ov-stat.info .ov-stat-v{color:var(--info)}
+.overview-layout .ov-stat-v{font-size:23px;line-height:1.1}
+.overview-layout .ov-stat-l{margin-bottom:2px;color:var(--muted);font-size:10px;font-weight:700;letter-spacing:.08em;line-height:1.35;text-transform:uppercase}
+.overview-layout .ov-stat-sub{margin-top:3px;color:var(--muted);font-size:11px;line-height:1.35}
 .overview-layout>.overview-views{padding:12px 15px;margin-bottom:16px}
 .overview-view-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .overview-view-actions label{font-weight:600}
