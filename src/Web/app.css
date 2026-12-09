@@ -632,6 +632,29 @@ body.fpanel-open .azure-layout .sec-head-grid{grid-template-columns:minmax(0,1fr
 #main[data-page=vulns] .detail .card.flush{margin:0}
 @media(max-width:900px){#main[data-page=vulns]>.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:600px){#main[data-page=vulns]{padding:20px 14px 28px}#main[data-page=vulns] .page-heading h1{font-size:26px}#main[data-page=vulns]>.tiles{grid-template-columns:minmax(0,1fr);gap:12px}#main[data-page=vulns] .tile{min-height:92px}#main[data-page=vulns]>.detail:not(:empty){padding:15px}body:has(#main[data-page=vulns]) header.top{padding:0 10px;gap:6px}body:has(#main[data-page=vulns]) header.top .brand{gap:4px;flex-shrink:0}body:has(#main[data-page=vulns]) header.top .pill{font-size:9px;padding:1px 4px}body:has(#main[data-page=vulns]) header.top .spacer{flex:0}body:has(#main[data-page=vulns]) header.top .chip{flex:1;min-width:0;padding:4px 6px;font-size:11px}body:has(#main[data-page=vulns]) header.top .iconbtn{width:28px;flex:none}}
+
+/* Security Alerts page */
+#main[data-page=alerts]{--alerts-shadow:0 2px 4px #2035531c,0 10px 24px #20355329;--alerts-inner-shadow:0 2px 4px #20355320,0 5px 12px #2035531c;min-width:0;padding:28px 32px 36px;background:#f5f7fa}
+[data-theme=dark] #main[data-page=alerts]{--alerts-shadow:0 2px 4px #0006,0 10px 24px #0008;--alerts-inner-shadow:0 2px 4px #0007,0 5px 12px #0006;background:var(--bg)}
+#main[data-page=alerts] .page-heading h1{font-size:30px;font-weight:650;letter-spacing:-.6px;line-height:1.2;margin:5px 0 8px}
+#main[data-page=alerts] .page-heading .eyebrow{font-size:10px;letter-spacing:1.8px}
+#main[data-page=alerts] .page-heading .sub{max-width:960px;line-height:1.65;margin-bottom:16px}
+#main[data-page=alerts]>.toolbar{margin:0 0 8px}
+#main[data-page=alerts]>.afbar,#main[data-page=alerts]>.card.flush{min-width:0;max-width:100%;border-radius:10px;box-shadow:var(--alerts-shadow)}
+#main[data-page=alerts]>.afbar{padding:18px;margin-bottom:12px}
+#main[data-page=alerts] .afbar .facets{gap:10px;margin-bottom:10px}
+#main[data-page=alerts] .afbar .facets:last-child{margin-bottom:0}
+#main[data-page=alerts] .afbar .facet>summary,#main[data-page=alerts] .afbar .facets>select,#main[data-page=alerts] .afbar .facets>input{border-radius:8px;box-shadow:var(--alerts-inner-shadow)}
+#main[data-page=alerts] .afbar .facet>summary{transition:box-shadow .12s}
+#main[data-page=alerts] .afbar .facet>summary:hover{box-shadow:var(--alerts-inner-shadow),0 0 0 1px var(--accent)}
+#main[data-page=alerts] .facetlist{min-width:min(260px,calc(100vw - 96px));max-width:calc(100vw - 96px)}
+#main[data-page=alerts] .btn:focus-visible,#main[data-page=alerts] summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+#main[data-page=alerts]>.muted{line-height:1.5;margin:0 0 14px}
+#main[data-page=alerts]>.card.flush{margin-bottom:24px}
+#main[data-page=alerts] .tablebar{padding:12px 14px}
+#main[data-page=alerts] .tablebar input{min-width:0;border-radius:8px;box-shadow:var(--alerts-inner-shadow)}
+#main[data-page=alerts] .tw{min-width:0;max-width:100%}
+@media(max-width:600px){#main[data-page=alerts]{padding:20px 14px 28px}#main[data-page=alerts] .page-heading h1{font-size:26px}#main[data-page=alerts]>.afbar{padding:15px}#main[data-page=alerts] .afbar .facets>input{min-width:0!important;max-width:100%}body:has(#main[data-page=alerts]) header.top{padding:0 10px;gap:6px}body:has(#main[data-page=alerts]) header.top .brand{gap:4px;flex-shrink:0}body:has(#main[data-page=alerts]) header.top .pill{font-size:9px;padding:1px 4px}body:has(#main[data-page=alerts]) header.top .spacer{flex:0}body:has(#main[data-page=alerts]) header.top .chip{flex:1;min-width:0;padding:4px 6px;font-size:11px}body:has(#main[data-page=alerts]) header.top .iconbtn{width:28px;flex:none}}
 .az-segtabs{margin:4px 0 12px}
 .az-mat-card{margin-bottom:12px}
 .az-matrix td.clickcell:hover{background:var(--soft)}
