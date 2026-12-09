@@ -909,3 +909,40 @@ tr.grp td{background:var(--panel2);font-size:13px;padding:6px 12px}tr.grp td inp
   body:has(#main[data-page=customers]) header.top .chip{flex:1;min-width:0;padding:4px 6px;font-size:11px}
   body:has(#main[data-page=customers]) header.top .iconbtn{width:28px;flex:none}
 }
+
+/* Home: keep action surfaces distinct within each panel. */
+#main[data-page=home]{--home-shadow:0 2px 4px #20355314,0 10px 24px #2035531f;--home-inner-shadow:0 2px 4px #20355320,0 5px 12px #2035531c;min-width:0;padding:28px 32px 36px;background:#f5f7fa}
+[data-theme=dark] #main[data-page=home]{--home-shadow:0 2px 4px #0005,0 10px 24px #0006;--home-inner-shadow:0 2px 4px #0007,0 5px 12px #0006;background:var(--bg)}
+#main[data-page=home] .homehero,#main[data-page=home] .step{min-width:0;border:1px solid var(--line);border-radius:10px;background:var(--panel);box-shadow:var(--home-shadow)}
+#main[data-page=home] .homehero{padding:24px;margin-bottom:32px}
+#main[data-page=home] .homehero .eyebrow{font-size:10px;font-weight:700;letter-spacing:1.8px;text-transform:uppercase;color:var(--accent)}
+#main[data-page=home] .homehero h1{font-size:30px;font-weight:650;letter-spacing:-.6px;line-height:1.2;margin:5px 0 8px}
+#main[data-page=home] .homehero .sub{line-height:1.65}
+#main[data-page=home] .homehero .homeh{font-size:17px;margin:20px 0 12px}
+#main[data-page=home] .toolbar{gap:10px;margin:0}
+#main[data-page=home] .btn,#main[data-page=home] .homelink{max-width:100%;margin:0;border-radius:6px;box-shadow:var(--home-inner-shadow)}
+#main[data-page=home] .btn{min-height:36px;padding:7px 13px;white-space:normal;text-align:left}
+#main[data-page=home] .btn.big{font-size:14px}
+#main[data-page=home] .homelink{display:inline-flex;align-items:center;min-height:36px;padding:7px 13px;border:1px solid var(--line);background:var(--panel2);color:var(--text);font-weight:600}
+#main[data-page=home] .homelink:hover{border-color:var(--accent);text-decoration:none}
+#main[data-page=home] .grid3{grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}
+#main[data-page=home] .step{display:flex;flex-direction:column;padding:30px 22px 22px;margin:0}
+#main[data-page=home] .stepno{left:22px;box-shadow:var(--home-inner-shadow)}
+#main[data-page=home] .step h2{font-size:18px;margin:0 0 8px}
+#main[data-page=home] .step p{line-height:1.6;margin:0 0 18px}
+#main[data-page=home] .step .toolbar{margin-top:auto}
+#main[data-page=home] .btn:focus-visible,#main[data-page=home] .homelink:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+@media(max-width:1000px){#main[data-page=home] .grid3{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:32px}}
+@media(max-width:600px){
+  #main[data-page=home]{padding:20px 14px 28px}
+  #main[data-page=home] .homehero{padding:18px}
+  #main[data-page=home] .homehero h1{font-size:26px}
+  #main[data-page=home] .grid3{grid-template-columns:minmax(0,1fr)}
+  #main[data-page=home] .step{padding:28px 18px 18px}
+  body:has(#main[data-page=home]) header.top{padding:0 10px;gap:6px}
+  body:has(#main[data-page=home]) header.top .brand{gap:4px;flex-shrink:0}
+  body:has(#main[data-page=home]) header.top .pill{font-size:9px;padding:1px 4px}
+  body:has(#main[data-page=home]) header.top .spacer{flex:0}
+  body:has(#main[data-page=home]) header.top .chip{flex:1;min-width:0;padding:4px 6px;font-size:11px}
+  body:has(#main[data-page=home]) header.top .iconbtn{width:28px;flex:none}
+}
