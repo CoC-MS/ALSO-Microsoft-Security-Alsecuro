@@ -616,6 +616,7 @@ body.fpanel-open .azure-layout .sec-head-grid{grid-template-columns:minmax(0,1fr
 #main[data-page=vulns]>.toolbar{margin:0 0 8px}
 #main[data-page=vulns]>.tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin:12px 0 24px}
 #main[data-page=vulns] .tile{min-width:0;max-width:none;min-height:110px;margin:0;padding:16px 18px;border-radius:10px;box-shadow:var(--vulns-tile-shadow);transition:transform .12s,box-shadow .12s}
+#main[data-page=vulns] .tile.warn{border-color:var(--warn)}
 #main[data-page=vulns] .tile:hover{box-shadow:var(--vulns-tile-shadow),0 0 0 2px var(--accent)}
 #main[data-page=vulns] .tile:focus-visible,#main[data-page=vulns] .btn:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 #main[data-page=vulns] .tile .l{line-height:1.4}
