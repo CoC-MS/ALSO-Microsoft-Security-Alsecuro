@@ -468,6 +468,14 @@
     return !!(v && v.dashRoot && dashViewState().section === 'overview' &&
       (overviewEditing || C.S.dragCard || v.dashRoot.contains(document.activeElement)));
   }
+  function flushPendingOverviewRefresh(v) {
+    setTimeout(function () {
+      if (v.dashRefreshPending && v.dashRoot && document.body.contains(v.dashRoot) &&
+          !shouldDeferOverviewRefresh() && !document.querySelector('.catmodal') && !v.dashRoot.querySelector('.facet[open]')) {
+        v.dashRefreshPending = false; drawDashboard();
+      }
+    }, 0);
+  }
 
   function computeCustomerScope(r, D, customScope) {
     var all = (r && r.customers) || [];
@@ -1305,7 +1313,7 @@
       ]));
     }
 
-    function closeCat() { document.removeEventListener('keydown', onEsc); ov.remove(); }
+    function closeCat() { document.removeEventListener('keydown', onEsc); ov.remove(); flushPendingOverviewRefresh(C.getView()); }
     function onEsc(e) { if (e.key === 'Escape') { closeCat(); } }
     document.addEventListener('keydown', onEsc);
     ov.addEventListener('click', function (e) { if (e.target === ov) { closeCat(); } });
@@ -1427,11 +1435,12 @@
     var nameInput = el('input', { id: 'overview-view-name', type: 'text', maxlength: '60', placeholder: 'Name this view', 'aria-label': 'New view name' });
     var saveButton = btn('Save view', 'sm', function () {
       var name = nameInput.value.trim();
-      if (!views) { C.toast('Saved views are unavailable. Check browser storage and try again.', true); return; }
+      var latestViews = readOverviewViews();
+      if (!latestViews) { return; }
       if (!name) { C.toast('Enter a name for the view.', true); nameInput.focus(); return; }
       if (name.length > 60) { C.toast('View names must be 60 characters or fewer.', true); nameInput.focus(); return; }
-      if (views.some(function (v) { return v.name.toLowerCase() === name.toLowerCase(); })) { C.toast('A view with that name already exists. Choose a different name.', true); nameInput.focus(); return; }
-      var nextViews = views.concat([{ name: name, cards: overviewIds(r, L, catData) }]);
+      if (latestViews.some(function (v) { return v.name.toLowerCase() === name.toLowerCase(); })) { C.toast('A view with that name already exists. Choose a different name.', true); nameInput.focus(); return; }
+      var nextViews = latestViews.concat([{ name: name, cards: overviewIds(r, L, catData) }]);
       if (!saveOverviewViews(nextViews)) { return; }
       currentOverviewView = name; drawDashboard(); C.toast('Overview view saved in this browser.');
       var next = document.getElementById('overview-view-select'); if (next) { next.focus(); }
@@ -2749,11 +2758,7 @@
     v.dsections = v.dashRoot;
     m.appendChild(v.dashRoot);
     v.dashRoot.addEventListener('focusout', function () {
-      setTimeout(function () {
-        if (v.dashRefreshPending && !shouldDeferOverviewRefresh() && !document.querySelector('.catmodal') && !v.dashRoot.querySelector('.facet[open]')) {
-          v.dashRefreshPending = false; drawDashboard();
-        }
-      }, 0);
+      flushPendingOverviewRefresh(v);
     });
     v.dashRoot.appendChild(el('p', { class: 'muted', text: 'Loading dashboard...' }));
   }
@@ -2773,6 +2778,7 @@
       if (!L.seen) { L.seen = catData.list.map(function (c) { return c.id; }); C.saveUi({ dashLayout: L }); catData.list.forEach(function (c) { c.isNew = false; }); }
       var dv = dashViewState();
       syncNavActive();
+      v.dashRefreshPending = false;
       v.dashRoot.classList.remove('overview-layout');
       if (dv.section !== 'overview') { overviewEditing = false; }
       v.dashRoot.textContent = '';

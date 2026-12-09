@@ -2556,6 +2556,7 @@ var pageRefresh = {
     api('GET', 'dashboard').then(function (r) {
       if (r && r.ok === false && view.dstamp) { view.dstamp.textContent = 'The dashboard could not be loaded: ' + (r.error || 'unknown error'); return; }
       if (!view.dtiles || !r) { return; }
+      if (!view.dashRefreshPending && view.dlast && view.dlast.generatedUtc && view.dlast.generatedUtc === r.generatedUtc && view.dsections && view.dsections.childNodes.length) { return; }
       // Avoid interrupting an open filter dropdown, text search input or modal while the user is interacting
       if (view.dlast) {
         if (document.querySelector('.catmodal')) { return; }
@@ -2566,7 +2567,7 @@ var pageRefresh = {
         }
         if (view.dashRoot && document.activeElement && view.dashRoot.contains(document.activeElement) && /^(INPUT|SELECT)$/.test(document.activeElement.tagName)) { return; }
       }
-      if (view.dlast && view.dlast.generatedUtc && view.dlast.generatedUtc === r.generatedUtc && view.dsections && view.dsections.childNodes.length) { return; }   // same data: no redraw (keeps the screen and filters stable)
+      view.dashRefreshPending = false;
       view.dlast = r;
       if (view.dstamp) { view.dstamp.textContent = 'Updated ' + (r.generatedUtc ? new Date(r.generatedUtc).toLocaleTimeString() : r.generated) + ' - data refreshes in the background every ' + r.refreshHours + ' h, Defender alerts every ~90 s.'; }
       drawDashboard();

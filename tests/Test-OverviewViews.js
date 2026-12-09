@@ -42,4 +42,27 @@ assert.strictEqual(ctx.readOverviewViews(), null, 'Ambiguous saved names are rej
 localStorage.setItem = () => { throw new Error('denied'); };
 assert.strictEqual(ctx.saveOverviewViews([]), false);
 assert(messages.pop().error, 'Storage write failures must be reported.');
-console.log('Overview view tests passed.');
+
+async function testRefresh() {
+  const app = fs.readFileSync('src\\Web\\app.js', 'utf8');
+  const refresh = app.slice(app.indexOf('  dashboard: function () {', app.indexOf('var pageRefresh = {')), app.indexOf('  packages: function ()', app.indexOf('var pageRefresh = {')));
+  const view = { dtiles: {}, dlast: { generatedUtc: 'old' }, dsections: { childNodes: [{}] }, dashRoot: { querySelector: () => null, contains: () => false } };
+  let response = { generatedUtc: 'old' }, deferred = true, draws = 0;
+  const context = {
+    view, document: { querySelector: () => null, activeElement: null },
+    window: { AsoDash: { shouldDeferOverviewRefresh: () => deferred } },
+    drawOpsStrip: () => {}, api: () => Promise.resolve(response), drawDashboard: () => { draws++; }
+  };
+  vm.runInNewContext('var pageRefresh = {\n' + refresh + '};', context);
+  context.pageRefresh.dashboard(); await Promise.resolve();
+  assert.strictEqual(view.dashRefreshPending, undefined, 'Unchanged data must not queue a redraw.');
+  response = { generatedUtc: 'new' };
+  context.pageRefresh.dashboard(); await Promise.resolve();
+  assert.strictEqual(view.dashRefreshPending, true, 'Changed data must be deferred while editing.');
+  assert.strictEqual(draws, 0);
+  deferred = false;
+  context.pageRefresh.dashboard(); await Promise.resolve();
+  assert.strictEqual(draws, 1, 'A pending refresh must bypass the unchanged-data guard.');
+  assert.strictEqual(view.dashRefreshPending, false);
+}
+testRefresh().then(() => console.log('Overview view tests passed.')).catch(error => { console.error(error); process.exitCode = 1; });
