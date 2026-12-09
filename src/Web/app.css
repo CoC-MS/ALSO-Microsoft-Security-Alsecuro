@@ -517,6 +517,60 @@ td .small{font-size:12px;line-height:1.35;margin-top:3px;max-width:260px}
 .link-btn:hover{text-decoration:underline}
 .m365-ftbl-card{margin-top:12px}
 
+/* Security assessment Microsoft 365 only: match the Overview card treatment. */
+.m365-layout{--m365-shadow:0 2px 4px #20355314,0 10px 24px #2035531f;--m365-inner-shadow:0 1px 3px #20355312,0 4px 12px #20355314;min-width:0}
+[data-theme=dark] .m365-layout{--m365-shadow:0 2px 4px #0005,0 10px 24px #0006;--m365-inner-shadow:0 1px 3px #0004,0 4px 12px #0005}
+.m365-layout .card{min-width:0;border-radius:10px;box-shadow:var(--m365-shadow)}
+.m365-layout>.sec-header{padding:22px}
+.m365-layout .ov-title-row h1{font-weight:650;letter-spacing:-.4px}
+.m365-layout .sec-head-grid{grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:16px;align-items:stretch;margin-top:20px}
+.m365-layout .sec-head-grid>.ov-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.m365-layout .ov-stat{position:relative;min-width:0;min-height:112px;padding:16px 12px 14px 52px;border:1px solid var(--line);border-radius:8px;background:var(--panel);box-shadow:var(--m365-inner-shadow);transition:transform .12s,box-shadow .12s}
+.m365-layout .ov-stat .dash-ico{position:absolute;left:12px;top:17px;width:30px;height:30px;border-radius:8px;background:var(--soft)}
+.m365-layout .ov-stat.bad .dash-ico{background:var(--badbg);color:var(--bad)}
+.m365-layout .ov-stat.warn .dash-ico{background:var(--warnbg);color:var(--warn)}
+.m365-layout .ov-stat.ok .dash-ico{background:var(--okbg);color:var(--ok)}
+.m365-layout .ov-stat.na .dash-ico{background:var(--panel2);color:var(--muted)}
+.m365-layout .ov-stat-v{font-size:26px;font-variant-numeric:tabular-nums}
+.m365-layout .ov-stat-l{font-size:10px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;line-height:1.5;margin-top:6px}
+.m365-layout .posture-card.compact{padding:16px;background:var(--panel);box-shadow:var(--m365-inner-shadow)}
+.m365-layout .posture-card.compact .posture-ring::before{background:var(--panel)}
+.m365-layout .sec-bar-row{margin:20px 0 12px}
+.m365-layout .sec-bar-row .toolbar{margin-bottom:0}
+.m365-layout .pillar-grid{gap:16px}
+.m365-layout .pillar-card{padding:20px 22px;gap:12px}
+.m365-layout .pillar-name>.dash-ico,.m365-layout .m365-psec-sum>.dash-ico{width:34px;height:34px;border-radius:8px;background:var(--soft)}
+.m365-layout .pillar-count-row{margin-top:0}
+.m365-layout .pillar-num{font-variant-numeric:tabular-nums}
+.m365-layout .pillar-foot{padding-top:12px}
+.m365-layout .pillar-card.selected{background:var(--soft);border-color:var(--accent);box-shadow:var(--m365-shadow),0 0 0 2px var(--accent)}
+.m365-layout .pillar-card:hover,.m365-layout .mcard:hover,.m365-layout .ov-stat:hover{transform:translateY(-2px);box-shadow:var(--m365-shadow),0 0 0 1px var(--accent)}
+.m365-layout .pillar-card:focus-visible,.m365-layout .mcard:focus-visible,.m365-layout .ov-stat:focus-visible,.m365-layout summary:focus-visible,.m365-layout .btn:focus-visible,.m365-layout .link-btn:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.m365-layout .m365-groups{gap:14px}
+.m365-layout .m365-psec-sum,.m365-layout .m365-grp-sum{padding:14px 18px;border-radius:10px;flex-wrap:wrap}
+.m365-layout .m365-grp-title{min-width:100px}
+.m365-layout summary:hover{background:var(--soft)}
+.m365-layout .m365-psec-body{padding:14px;gap:12px;border-radius:0 0 10px 10px}
+.m365-layout .m365-grp{box-shadow:var(--m365-inner-shadow)}
+.m365-layout .m365-grp-body{padding:4px 18px 16px}
+.m365-layout .m365-mgrid{grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:12px;margin:12px 0}
+.m365-layout .m365-mgrid>.mcard{border-radius:8px;box-shadow:var(--m365-inner-shadow)}
+.m365-layout .m365-grp-num{display:grid;place-items:center;min-width:26px;height:26px;border-radius:6px;background:var(--soft);font-size:12px}
+.m365-layout .m365-ftbl-card>.card.flush,.m365-layout .detail>.card.flush{box-shadow:none;border-radius:8px;margin-bottom:0}
+.m365-layout .detailhead{gap:12px;flex-wrap:wrap;margin-bottom:12px}
+.m365-layout .detailhead h3{margin:0}
+.m365-layout .tablebar{padding:12px 14px}
+.m365-layout .tw{max-width:100%}
+.m365-layout .tw>table{min-width:640px}
+.m365-layout .tablebar input{min-width:0}
+.m365-layout .facetlist{min-width:min(260px,calc(100vw - 96px));max-width:calc(100vw - 96px)}
+body:has(.m365-layout) .fpanel{box-shadow:-6px 0 24px #20355324}
+[data-theme=dark] body:has(.m365-layout) .fpanel{box-shadow:-6px 0 24px #0006}
+body:has(.m365-layout) .fp-diff-col,body:has(.m365-layout) .fp-rid-box{border-radius:8px}
+@media(max-width:1100px){.m365-layout .sec-head-grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.m365-layout .sec-head-grid>.ov-stats{grid-template-columns:minmax(0,1fr)}.m365-layout .ov-stat{min-height:82px}.m365-layout>.sec-header,.m365-layout .pillar-card{padding:16px}.m365-layout .pillar-top,.m365-layout .pillar-foot{flex-wrap:wrap}.m365-layout .pillar-name{min-width:0}.m365-layout .m365-psec-sum,.m365-layout .m365-grp-sum{padding:12px}.m365-layout .m365-psec-body{padding:10px}.m365-layout .m365-grp-body{padding:4px 12px 14px}}
+@media(max-width:600px){body:has(.m365-layout) header.top{padding:0 10px;gap:6px}body:has(.m365-layout) header.top .brand{gap:4px;flex-shrink:0}body:has(.m365-layout) header.top .pill{font-size:9px;padding:1px 4px}body:has(.m365-layout) header.top .spacer{flex:0}body:has(.m365-layout) header.top .chip{flex:1;min-width:0;padding:4px 6px;font-size:11px}body:has(.m365-layout) header.top .iconbtn{width:28px;flex:none}}
+
 /* Azure section: summary matrix & findings table */
 .az-segtabs{margin:4px 0 12px}
 .az-mat-card{margin-bottom:12px}

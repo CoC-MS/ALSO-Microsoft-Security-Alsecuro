@@ -7,6 +7,8 @@ function element(tag, attrs, children) {
     tagName: tag.toUpperCase(), attrs: attrs || {}, childNodes: [], parentNode: null,
     setAttribute(name, value) { this.attrs[name] = String(value); },
     appendChild(child) { this.childNodes.push(child); child.parentNode = this; return child; },
+    addEventListener(name, handler) { this['on' + name] = handler; },
+    scrollIntoView() {},
     querySelector(selector) {
       for (const child of this.childNodes) {
         if (matches(child, selector)) return child;
@@ -23,6 +25,7 @@ function element(tag, attrs, children) {
     },
     classList: {
       add(name) { node.attrs.class = ((node.attrs.class || '') + ' ' + name).trim(); },
+      remove(name) { node.attrs.class = (node.attrs.class || '').split(/\s+/).filter(item => item !== name).join(' '); },
       contains(name) { return (node.attrs.class || '').split(/\s+/).includes(name); }
     }
   };
@@ -149,3 +152,72 @@ assert(root.childNodes[4].childNodes[0].classList.contains('priority-card'));
 assert(root.childNodes[4].childNodes[0].classList.contains('dcard-medium'));
 assert(root.childNodes[4].childNodes[1].classList.contains('dcard-small'));
 console.log('Overview layout tests passed.');
+
+// M365 styling must preserve the renderer's controls and clear when navigating away.
+const groups = {};
+let nextView, tableOptions;
+Object.assign(context, {
+  M365_PILLARS_FALLBACK: [],
+  normalizePillarId: value => value,
+  esc: value => value == null ? '' : String(value),
+  normalizeAttentionItem: value => value,
+  groupExpandState: () => groups,
+  setDashView: value => { nextView = value; },
+  getSectionCards: () => [{ id: 'pinned', title: 'Pinned metric', size: 'small' }],
+  openCardCatalogue: () => {},
+  openFindingPanel: () => {}
+});
+C.makeTable = options => { tableOptions = options; return { el: element('table') }; };
+vm.runInNewContext(source.slice(end, source.indexOf('  /* ---------- 3. AZURE SECTION', end)), context);
+const sample = [
+  { tenantId: 'demo-id', sub: 'Identity', groupId: 'authentication', severity: 'Critical', title: 'Synthetic MFA finding' },
+  { tenantId: 'demo-id', sub: 'Identity', groupId: 'priv-access', severity: 'High', title: 'Synthetic roles finding' },
+  { tenantId: 'excluded', sub: 'Identity', groupId: 'authentication', severity: 'Critical', title: 'Out of scope' }
+];
+const data = { dashboardConfig: config, customers: [{ tenantId: 'demo-id', m365HasData: true }], allM365Findings: sample };
+const layout = { shown: [], hidden: [], removed: {} };
+const catalogue = { byId: Object.fromEntries(config.m365Pillars.flatMap(pillar => pillar.groups.flatMap(group => group.metrics || [])).map(id => [id, { id }])) };
+const m365 = element('div');
+context.renderM365Section(m365, data, data.customers, ['demo-id'], layout, catalogue, { customers: [] }, {});
+assert(m365.classList.contains('m365-layout'));
+assert.strictEqual(m365.querySelectorAll('.pillar-card').length, 4);
+assert.strictEqual(m365.querySelectorAll('.m365-grp').length, config.m365Pillars.reduce((sum, pillar) => sum + pillar.groups.length, 0));
+assert.strictEqual(m365.querySelectorAll('.ov-stat').length, 3);
+assert(m365.querySelectorAll('.ov-stat').every(stat => stat.querySelector('.dash-ico')));
+const statsM365 = m365.querySelectorAll('.ov-stat');
+statsM365[0].onclick();
+assert.deepStrictEqual(Array.from(tableOptions.rows, row => row.title), ['Synthetic MFA finding']);
+statsM365[1].onclick();
+assert.deepStrictEqual(Array.from(tableOptions.rows, row => row.title), ['Synthetic roles finding']);
+statsM365[2].onclick();
+assert.strictEqual(context.location.hash, '#alerts');
+m365.querySelector('.pillar-card').onkeydown({ key: 'Enter', preventDefault() {} });
+assert.strictEqual(nextView.pillar, 'Identity');
+const allDetails = [...m365.querySelectorAll('.m365-grp'), ...m365.querySelectorAll('.m365-psec')];
+m365.querySelectorAll('button').find(button => button.attrs.text === 'Expand all').attrs.onclick();
+assert(allDetails.every(detail => detail.open));
+m365.querySelectorAll('button').find(button => button.attrs.text === 'Collapse all').attrs.onclick();
+assert(allDetails.every(detail => !detail.open));
+assert(m365.querySelector('.detail') === view.ddetail);
+const filtered = element('div');
+context.renderM365Section(filtered, data, data.customers, ['demo-id'], layout, catalogue, {}, { pillar: 'Identity' });
+assert.strictEqual(filtered.querySelectorAll('.m365-grp').length, config.m365Pillars[0].groups.length);
+assert.strictEqual(tableOptions.rows.length, 2);
+assert.strictEqual(filtered.querySelectorAll('.m365-psec').length, 0);
+const statWithoutIcon = context.makeStatBtn('Azure critical', 0, 'ok', () => {}, 'No data');
+assert.strictEqual(statWithoutIcon.querySelector('.dash-ico'), null);
+view.dashRoot = m365;
+view.dlast = data;
+Object.assign(context, {
+  computeCustomerScope: r => r.customers,
+  migrateLayout: () => ({ seen: [] }),
+  buildCardCatalogue: () => ({ list: [] }),
+  dashViewState: () => ({ section: 'azure' }),
+  syncNavActive: () => {},
+  renderAzureSection: () => {}
+});
+const drawStart = source.indexOf('  function drawDashboard()');
+vm.runInNewContext(source.slice(drawStart, source.indexOf('  /* ---------- 6.', drawStart)), context);
+context.drawDashboard();
+assert(!m365.classList.contains('m365-layout'), 'M365 styles must not leak into Azure or Overview.');
+console.log('Microsoft 365 layout and interaction tests passed.');
