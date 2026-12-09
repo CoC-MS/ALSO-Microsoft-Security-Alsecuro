@@ -13,7 +13,7 @@ It runs **only on your computer**: a small PowerShell 7 server listens on `127.0
 
 Everything you set up is remembered when you close and re-open the window (selected customers, last page, form fields, theme) and read-only sign-ins are remembered encrypted (see below).
 
-Settings, Documentation, Security info, Remediation / Deployment, Clone & Backup, Undo / Delete and Activity log share a responsive workspace layout with shaded section cards. Settings are grouped by purpose; Security info puts data locations before the onboarding guide. Existing actions, permission requirements and confirmation steps are unchanged.
+Settings, Documentation, MSP playbooks, Security info, Remediation / Deployment, Clone & Backup, Undo / Delete and Activity log share a responsive workspace layout with shaded section cards. Settings are grouped by purpose; Security info puts data locations before the onboarding guide. Existing actions, permission requirements and confirmation steps are unchanged.
 
 ### Documentation branding
 
@@ -36,6 +36,14 @@ Status uses existing Graph read permissions only and never opens sign-in or cons
 **Entra devices not in Intune** joins Entra `deviceId` to Intune `azureADDeviceId`, never the directory object ID or device name. A negative result requires complete inventories, valid identifiers and verified active tenant-wide access. Unverified GDAP/custom scoped access, ambiguous enrolment channels, unmappable records and contradictory provider evidence stay unknown. A stale/noncompliant Intune match is still enrolled. The conclusion means no matching inventory record at collection time, not that a device was never enrolled. **No compliance policy** uses Intune's exact default-policy assignment-coverage signal and checks for contradictory applied policies; empty/default-compliant/missing reports are not proof of no assignment or healthy coverage.
 
 Spare licence seats mean **unassigned capacity**, not unused product usage or cost savings. Warning/suspended capacity is not simplistically counted as over-assignment. Policy conflicts/error dashboards, storage, service health, Secure Score, alerts and vulnerabilities are outside this page. Cached evidence is metadata only: no passwords, secrets, certificate blobs or Apple token values.
+
+### MSP playbooks and customer briefs
+
+**Workspace > MSP playbooks** provides searchable guides for customer reviews, gap briefs, baseline rollout and follow-up. The rollout and customer-readiness guidance previously on Documentation is now in the rollout guide; Documentation's configuration documents, change reports, evidence packs and customer reports remain there.
+
+Guides show one step at a time; **Next** records that you reviewed a step, not that ALSecuro verified or performed it. Progress is kept in browser-local storage per guide and can be reset. It is tied to the app address, which can change after restart. Page links open in a new tab so the walkthrough stays available.
+
+The brief editor uses one explicitly chosen customer's existing local Status cache, without refreshing Microsoft data. Select confirmed counts, inspect details in Status, write cautious impact and next steps, and review the preview before copying text or downloading printable HTML. The HTML uses documentation branding and can be printed or saved as PDF in the browser. Partial/unavailable coverage, unknowns and evidence dates are disclosed; internal access-continuity checks and raw object metadata are excluded. Review all wording and sensitive details before sharing manually. A brief is not an all-clear or a compliance determination.
 
 ## What you get
 

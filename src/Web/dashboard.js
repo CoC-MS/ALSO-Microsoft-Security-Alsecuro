@@ -28,7 +28,8 @@
           { id: 'status', label: 'Status', icon: 'status', href: '#status' },
           { id: 'customers', label: 'Customers', icon: 'customers', href: '#customers' },
           { id: 'assessment', label: 'Assessment Center', icon: 'assessment', href: '#assessment' },
-          { id: 'docs', label: 'Documentation', icon: 'docs', href: '#docs' }
+          { id: 'docs', label: 'Documentation', icon: 'docs', href: '#docs' },
+          { id: 'msp', label: 'MSP playbooks', icon: 'docs', href: '#msp' }
         ]
       },
       {
