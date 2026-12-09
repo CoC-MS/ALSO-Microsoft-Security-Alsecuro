@@ -606,6 +606,32 @@ body.fpanel-open .azure-layout .sec-head-grid{grid-template-columns:minmax(0,1fr
 @media(max-width:1100px){.azure-layout .sec-head-grid{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:600px){.azure-layout>.sec-header,.azure-layout .az-mat-card,.azure-layout .afbar{padding:16px}.azure-layout .sec-head-grid>.ov-stats{grid-template-columns:minmax(0,1fr)}.azure-layout .ov-stat{min-height:82px}.azure-layout .ptab{max-width:100%;text-align:left}.azure-layout .facets input{min-width:0!important;max-width:100%}}
 @media(max-width:600px){body:has(.azure-layout) header.top{padding:0 10px;gap:6px}body:has(.azure-layout) header.top .brand{gap:4px;flex-shrink:0}body:has(.azure-layout) header.top .pill{font-size:9px;padding:1px 4px}body:has(.azure-layout) header.top .spacer{flex:0}body:has(.azure-layout) header.top .chip{flex:1;min-width:0;padding:4px 6px;font-size:11px}body:has(.azure-layout) header.top .iconbtn{width:28px;flex:none}}
+
+/* Vulnerabilities page */
+#main[data-page=vulns]{--vulns-shadow:0 2px 4px #2035531c,0 10px 24px #20355329;--vulns-tile-shadow:0 4px 8px #20355338,0 12px 24px #20355338;min-width:0;padding:28px 32px 36px;background:#f5f7fa}
+[data-theme=dark] #main[data-page=vulns]{--vulns-shadow:0 2px 4px #0006,0 10px 24px #0008;--vulns-tile-shadow:0 4px 8px #000a,0 12px 24px #000b;background:var(--bg)}
+#main[data-page=vulns] .page-heading h1{font-size:30px;font-weight:650;letter-spacing:-.6px;line-height:1.2;margin:5px 0 8px}
+#main[data-page=vulns] .page-heading .eyebrow{font-size:10px;letter-spacing:1.8px}
+#main[data-page=vulns] .page-heading .sub{max-width:960px;line-height:1.65;margin-bottom:16px}
+#main[data-page=vulns]>.toolbar{margin:0 0 8px}
+#main[data-page=vulns]>.tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin:12px 0 24px}
+#main[data-page=vulns] .tile{min-width:0;max-width:none;min-height:110px;margin:0;padding:16px 18px;border-radius:10px;box-shadow:var(--vulns-tile-shadow);transition:transform .12s,box-shadow .12s}
+#main[data-page=vulns] .tile.warn{border-color:var(--warn)}
+#main[data-page=vulns] .tile:hover{box-shadow:var(--vulns-tile-shadow),0 0 0 2px var(--accent)}
+#main[data-page=vulns] .tile:focus-visible,#main[data-page=vulns] .btn:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+#main[data-page=vulns] .tile .l{line-height:1.4}
+#main[data-page=vulns]>h2{font-size:17px;font-weight:650;line-height:1.4;letter-spacing:-.2px;margin:0 0 12px}
+#main[data-page=vulns] .card.flush{min-width:0;max-width:100%;border-radius:10px;box-shadow:var(--vulns-shadow);margin-bottom:24px}
+#main[data-page=vulns] .tablebar{padding:12px 14px}
+#main[data-page=vulns] .tablebar input{min-width:0}
+#main[data-page=vulns] .tw{min-width:0;max-width:100%}
+#main[data-page=vulns] .tw>table{min-width:640px}
+#main[data-page=vulns]>.detail:not(:empty){min-width:0;margin:0 0 24px;padding:20px;border:1px solid var(--line);border-radius:10px;background:var(--panel);box-shadow:var(--vulns-shadow)}
+#main[data-page=vulns] .detailhead{gap:12px;flex-wrap:wrap;margin-bottom:12px}
+#main[data-page=vulns] .detailhead h2{margin:0}
+#main[data-page=vulns] .detail .card.flush{margin:0}
+@media(max-width:900px){#main[data-page=vulns]>.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:600px){#main[data-page=vulns]{padding:20px 14px 28px}#main[data-page=vulns] .page-heading h1{font-size:26px}#main[data-page=vulns]>.tiles{grid-template-columns:minmax(0,1fr);gap:12px}#main[data-page=vulns] .tile{min-height:92px}#main[data-page=vulns]>.detail:not(:empty){padding:15px}body:has(#main[data-page=vulns]) header.top{padding:0 10px;gap:6px}body:has(#main[data-page=vulns]) header.top .brand{gap:4px;flex-shrink:0}body:has(#main[data-page=vulns]) header.top .pill{font-size:9px;padding:1px 4px}body:has(#main[data-page=vulns]) header.top .spacer{flex:0}body:has(#main[data-page=vulns]) header.top .chip{flex:1;min-width:0;padding:4px 6px;font-size:11px}body:has(#main[data-page=vulns]) header.top .iconbtn{width:28px;flex:none}}
 .az-segtabs{margin:4px 0 12px}
 .az-mat-card{margin-bottom:12px}
 .az-matrix td.clickcell:hover{background:var(--soft)}
