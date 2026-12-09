@@ -23,3 +23,7 @@ Uses the existing read-only Azure Resource Graph ARM token (no new permissions r
 - Section 3 (`microsoft.security/assessments`): also projects `properties.metadata.categories`, `description`, and `remediationDescription`, and retains `Status` (`Unhealthy`, `Healthy`, `NotApplicable`) so the Azure dashboard can map recommendations accurately and offer portal-style Status filtering.
 - Section 3b (`microsoft.security/assessments/subassessments`): read-only query for Defender for Cloud vulnerability and secret-scanning sub-assessments (`SubAssessmentsCollected`, `SubAssessments`). Explicitly omits secret values and code snippets — only safe metadata (`SecretType`, `SecretLocation`, CVE IDs, software/product, installed/fixed version, CVSS) is projected.
 
+
+
+## Invoke-AzureSecurityRemediation.ps1 - exact resource selection (ALSECURO PATCH)
+New `-SelectedResource <string[]>` (entries `CONTROL|resourceId`). A control that has entries is limited to exactly those ResourceIds; a control without entries is unrestricted. ALSecuro validates the ids against the customer's own findings before passing them.

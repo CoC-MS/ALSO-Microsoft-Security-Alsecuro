@@ -1,118 +1,273 @@
 {
- "controls": {
-  "CMP-02": {
-   "change": "Managed disks: block public network access (network access policy DenyAll)",
-   "needs": []
-  },
-  "CMP-03": {
-   "change": "Virtual machines: turn on the system-assigned managed identity",
-   "needs": []
-  },
-  "CMP-04": {
-   "change": "App Service: HTTPS only",
-   "needs": []
-  },
-  "CMP-05": {
-   "change": "App Service: minimum TLS 1.2 and FTPS disabled",
-   "needs": []
-  },
-  "CMP-08": {
-   "change": "Container registry: disable the local admin user (clients using admin credentials stop working)",
-   "needs": []
-  },
-  "NET-03": {
-   "change": "Storage accounts: HTTPS only and minimum TLS 1.2",
-   "needs": []
-  },
-  "NET-04": {
-   "change": "Storage accounts: disable anonymous public blob access",
-   "needs": []
-  },
-  "NET-07": {
-   "change": "Storage accounts: disable Shared Key authorization (breaks SAS / account-key clients)",
-   "needs": []
-  },
-  "LOG-01": {
-   "change": "Subscription Activity Log: diagnostic setting to a Log Analytics workspace or storage account",
-   "needs": [
-    "logDest"
-   ]
-  },
-  "LOG-02": {
-   "change": "Key Vault: AuditEvent diagnostic setting",
-   "needs": [
-    "logDest"
-   ]
-  },
-  "LOG-03": {
-   "change": "Virtual networks: flow logs to a storage account",
-   "needs": [
-    "flow"
-   ]
-  },
-  "LOG-04": {
-   "change": "Log Analytics workspaces: retention 90 days",
-   "needs": []
-  },
-  "RES-01": {
-   "change": "Key Vault: purge protection (cannot be turned off again)",
-   "needs": []
-  },
-  "RES-02": {
-   "change": "Storage blobs: soft delete (7 days)",
-   "needs": []
-  },
-  "RES-05": {
-   "change": "Management lock (CanNotDelete) on the resource",
-   "needs": []
-  },
-  "AKS-05": {
-   "change": "AKS: Container Insights monitoring add-on",
-   "needs": [
-    "la"
-   ]
-  },
-  "DB-01": {
-   "change": "Azure SQL: Transparent Data Encryption",
-   "needs": []
-  },
-  "DB-02": {
-   "change": "Azure SQL: auditing and diagnostic setting",
-   "needs": [
-    "logDest"
-   ]
-  },
-  "MDC-01": {
-   "change": "Defender for Cloud: enable the plan (Standard tier - paid)",
-   "needs": []
-  },
-  "MDC-02": {
-   "change": "Defender for Cloud: security contact email and High+ alert notifications",
-   "needs": [
-    "email"
-   ]
-  }
- },
- "inputs": {
-  "logDest": {
-   "id": "logDest",
-   "label": "Where to send the logs (Log Analytics workspace or storage account)",
-   "kind": "workspaceOrStorage"
-  },
-  "la": {
-   "id": "la",
-   "label": "Log Analytics workspace",
-   "kind": "workspace"
-  },
-  "flow": {
-   "id": "flow",
-   "label": "Storage account for flow logs",
-   "kind": "storage"
-  },
-  "email": {
-   "id": "email",
-   "label": "Security contact email",
-   "kind": "email"
-  }
- }
+    "controls":  {
+                     "CMP-02":  {
+                                    "change":  "Managed disks: block public network access (network access policy DenyAll)",
+                                    "needs":  [
+
+                                              ],
+                                    "items":  true
+                                },
+                     "CMP-03":  {
+                                    "change":  "Virtual machines: turn on the system-assigned managed identity",
+                                    "needs":  [
+
+                                              ],
+                                    "items":  true
+                                },
+                     "CMP-04":  {
+                                    "change":  "App Service: HTTPS only",
+                                    "needs":  [
+
+                                              ],
+                                    "items":  true
+                                },
+                     "CMP-05":  {
+                                    "change":  "App Service: minimum TLS 1.2 and FTPS disabled",
+                                    "needs":  [
+
+                                              ],
+                                    "items":  true
+                                },
+                     "CMP-08":  {
+                                    "change":  "Container registry: disable the local admin user (clients using admin credentials stop working)",
+                                    "needs":  [
+
+                                              ],
+                                    "items":  true
+                                },
+                     "NET-03":  {
+                                    "change":  "Storage accounts: HTTPS only and minimum TLS 1.2",
+                                    "needs":  [
+
+                                              ],
+                                    "items":  true
+                                },
+                     "NET-04":  {
+                                    "change":  "Storage accounts: disable anonymous public blob access",
+                                    "needs":  [
+
+                                              ],
+                                    "items":  true
+                                },
+                     "NET-07":  {
+                                    "change":  "Storage accounts: disable Shared Key authorization (breaks SAS / account-key clients)",
+                                    "needs":  [
+
+                                              ],
+                                    "items":  true
+                                },
+                     "LOG-01":  {
+                                    "change":  "Subscription Activity Log: diagnostic setting to a Log Analytics workspace or storage account",
+                                    "needs":  [
+                                                  "logDest"
+                                              ],
+                                    "items":  true
+                                },
+                     "LOG-02":  {
+                                    "change":  "Key Vault: AuditEvent diagnostic setting",
+                                    "needs":  [
+                                                  "logDest"
+                                              ],
+                                    "items":  true
+                                },
+                     "LOG-03":  {
+                                    "change":  "Virtual networks: flow logs to a storage account",
+                                    "needs":  [
+                                                  "flow"
+                                              ],
+                                    "items":  true
+                                },
+                     "LOG-04":  {
+                                    "change":  "Log Analytics workspaces: retention 90 days",
+                                    "needs":  [
+                                                  "retentionDays"
+                                              ],
+                                    "items":  true
+                                },
+                     "RES-01":  {
+                                    "change":  "Key Vault: purge protection (cannot be turned off again)",
+                                    "needs":  [
+
+                                              ],
+                                    "items":  true
+                                },
+                     "RES-02":  {
+                                    "change":  "Storage blobs: soft delete (7 days)",
+                                    "needs":  [
+
+                                              ],
+                                    "items":  true
+                                },
+                     "RES-05":  {
+                                    "change":  "Management lock (CanNotDelete) on the resource",
+                                    "needs":  [
+
+                                              ],
+                                    "items":  true
+                                },
+                     "AKS-05":  {
+                                    "change":  "AKS: Container Insights monitoring add-on",
+                                    "needs":  [
+                                                  "la"
+                                              ],
+                                    "items":  true
+                                },
+                     "DB-01":  {
+                                   "change":  "Azure SQL: Transparent Data Encryption",
+                                   "needs":  [
+
+                                             ],
+                                   "items":  true
+                               },
+                     "DB-02":  {
+                                   "change":  "Azure SQL: auditing and diagnostic setting",
+                                   "needs":  [
+                                                 "logDest"
+                                             ],
+                                   "items":  true
+                               },
+                     "MDC-01":  {
+                                    "change":  "Defender for Cloud: enable the plan (Standard tier - paid)",
+                                    "needs":  [
+
+                                              ],
+                                    "items":  true,
+                                    "subItems":  {
+                                                     "VirtualMachines":  {
+                                                                             "label":  "Defender for Servers",
+                                                                             "needs":  [
+                                                                                           "vmPlan"
+                                                                                       ]
+                                                                         },
+                                                     "StorageAccounts":  {
+                                                                             "label":  "Defender for Storage",
+                                                                             "needs":  [
+
+                                                                                       ],
+                                                                             "note":  "Enabled with the current Defender for Storage plan (per storage account, incl. malware scanning and sensitive data discovery defaults). A plan the subscription already has is kept."
+                                                                         },
+                                                     "AppServices":  {
+                                                                         "label":  "Defender for App Service",
+                                                                         "needs":  [
+
+                                                                                   ]
+                                                                     },
+                                                     "SqlServers":  {
+                                                                        "label":  "Defender for Azure SQL databases",
+                                                                        "needs":  [
+
+                                                                                  ]
+                                                                    },
+                                                     "SqlServerVirtualMachines":  {
+                                                                                      "label":  "Defender for SQL on machines",
+                                                                                      "needs":  [
+
+                                                                                                ]
+                                                                                  },
+                                                     "OpenSourceRelationalDatabases":  {
+                                                                                           "label":  "Defender for open-source relational databases",
+                                                                                           "needs":  [
+
+                                                                                                     ]
+                                                                                       },
+                                                     "CosmosDbs":  {
+                                                                       "label":  "Defender for Cosmos DB",
+                                                                       "needs":  [
+
+                                                                                 ]
+                                                                   },
+                                                     "KeyVaults":  {
+                                                                       "label":  "Defender for Key Vault",
+                                                                       "needs":  [
+
+                                                                                 ]
+                                                                   },
+                                                     "Arm":  {
+                                                                 "label":  "Defender for Resource Manager",
+                                                                 "needs":  [
+
+                                                                           ]
+                                                             },
+                                                     "Containers":  {
+                                                                        "label":  "Defender for Containers",
+                                                                        "needs":  [
+
+                                                                                  ]
+                                                                    },
+                                                     "CloudPosture":  {
+                                                                          "label":  "Defender CSPM",
+                                                                          "needs":  [
+
+                                                                                    ]
+                                                                      },
+                                                     "Api":  {
+                                                                 "label":  "Defender for APIs",
+                                                                 "needs":  [
+
+                                                                           ]
+                                                             },
+                                                     "AI":  {
+                                                                "label":  "Defender for AI services",
+                                                                "needs":  [
+
+                                                                          ]
+                                                            }
+                                                 }
+                                },
+                     "MDC-02":  {
+                                    "change":  "Defender for Cloud: security contact email and High+ alert notifications",
+                                    "needs":  [
+                                                  "email"
+                                              ]
+                                }
+                 },
+    "inputs":  {
+                   "logDest":  {
+                                   "id":  "logDest",
+                                   "label":  "Where to send the logs (Log Analytics workspace or storage account)",
+                                   "kind":  "workspaceOrStorage"
+                               },
+                   "la":  {
+                              "id":  "la",
+                              "label":  "Log Analytics workspace",
+                              "kind":  "workspace"
+                          },
+                   "flow":  {
+                                "id":  "flow",
+                                "label":  "Storage account for flow logs",
+                                "kind":  "storage"
+                            },
+                   "email":  {
+                                 "id":  "email",
+                                 "label":  "Security contact email",
+                                 "kind":  "email"
+                             },
+                   "vmPlan":  {
+                                  "id":  "vmPlan",
+                                  "label":  "Defender for Servers plan",
+                                  "kind":  "choice",
+                                  "param":  "DefenderVmSubPlan",
+                                  "options":  [
+                                                  {
+                                                      "id":  "P1",
+                                                      "name":  "Plan 1 - Defender for Endpoint integration, basic protection (lower cost)"
+                                                  },
+                                                  {
+                                                      "id":  "P2",
+                                                      "name":  "Plan 2 - Plan 1 plus vulnerability assessment, file integrity monitoring, just-in-time VM access"
+                                                  }
+                                              ],
+                                  "note":  "Used only where Defender for Servers is turned on; a plan a subscription already has is kept."
+                              },
+                   "retentionDays":  {
+                                         "id":  "retentionDays",
+                                         "label":  "Retention (days)",
+                                         "kind":  "number",
+                                         "param":  "LogAnalyticsRetentionDays",
+                                         "min":  30,
+                                         "max":  730,
+                                         "default":  90,
+                                         "note":  "Retention above the free period (31 days; 90 with Microsoft Sentinel) can add Log Analytics cost."
+                                     }
+               }
 }

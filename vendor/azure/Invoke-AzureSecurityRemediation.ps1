@@ -175,6 +175,10 @@ param(
     [Parameter()]
     [string[]]$ControlId,
 
+    # ALSECURO PATCH: exact selection 'CONTROL|resourceId', one entry per chosen resource. A control with entries is limited to them; a control without entries is not limited.
+    [Parameter()]
+    [string[]]$SelectedResource,
+
     [Parameter()]
     [string[]]$ResourceGroupName,
 
@@ -424,6 +428,17 @@ foreach ($sid in @($SubscriptionId)) {
 }
 $upperControls = if ($ControlId) { @($ControlId | ForEach-Object { $_.ToUpperInvariant() }) } else { @() }
 
+# ALSECURO PATCH: per-control set of the exact resource ids the operator selected
+$selectedByControl = @{}
+foreach ($sr in @($SelectedResource)) {
+    $p = [string]$sr -split '\|', 2
+    if ($p.Count -eq 2 -and $p[0] -and $p[1]) {
+        $ck = $p[0].Trim().ToUpperInvariant()
+        if (-not $selectedByControl.ContainsKey($ck)) { $selectedByControl[$ck] = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase) }
+        [void]$selectedByControl[$ck].Add($p[1].Trim())
+    }
+}
+
 $candidates = New-Object System.Collections.Generic.List[object]
 $candidateKeySet = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
 
@@ -432,6 +447,8 @@ foreach ($f in $rawFindings) {
     if ($f.Status -ine 'NonCompliant') { continue }
     if ($Area -and $Area.Count -gt 0 -and -not ($Area -contains $f.Area)) { continue }
     if ($upperControls.Count -gt 0 -and -not ($upperControls -contains ([string]$f.ControlId).ToUpperInvariant())) { continue }
+    $selSet = $selectedByControl[([string]$f.ControlId).ToUpperInvariant()]   # ALSECURO PATCH: not selected - never touched
+    if ($null -ne $selSet -and -not $selSet.Contains([string]$f.ResourceId)) { continue }
 
     if ($ResourceGroupName -and $ResourceGroupName.Count -gt 0) {
         $rgOk = $false
