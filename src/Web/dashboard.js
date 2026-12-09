@@ -1391,18 +1391,12 @@
           renderFreshnessBar(r, rows, 'overview')
         ]),
         actions
-      ]),
-      statsRow
+      ])
     ]);
     root.appendChild(headerCard);
 
     var errBanner = renderSourceErrors(rows, 'overview');
     if (errBanner) { root.appendChild(errBanner); }
-
-    if (!rows.length) {
-      root.appendChild(note('No customers yet - add customers on the Customers page (GDAP partner sign-in or direct sign-in), or load the demo customers.'));
-      return;
-    }
 
     var views = readOverviewViews();
     var select = el('select', { id: 'overview-view-select', 'aria-label': 'Saved Overview views' });
@@ -1461,12 +1455,27 @@
     });
     editButton.id = 'overview-edit'; editButton.setAttribute('aria-pressed', String(overviewEditing));
     var viewsCard = el('section', { class: 'card overview-views', 'aria-label': 'Overview layout and saved views' }, [
-      el('div', { class: 'overview-view-heading' }, [el('div', {}, [el('h2', { text: 'Your dashboard views' }), el('p', { class: 'muted', text: 'Save card order and visibility in this browser. Views are tied to this app address and may not survive an app restart. Card sizes remain shared.' })]), status]),
-      el('div', { class: 'overview-view-actions' }, [el('label', { for: 'overview-view-select', text: 'Saved view' }), select, restoreButton, nameInput, saveButton, resetButton, editButton]),
+      el('div', { class: 'overview-view-actions' }, [el('label', { for: 'overview-view-select', text: 'Dashboard view' }), select, restoreButton, nameInput, saveButton, resetButton, editButton, status]),
+      el('p', { class: 'overview-view-note muted', text: 'Views save in this browser for this app address; they may not survive an app restart.' }),
       overviewEditing ? el('p', { class: 'overview-edit-hint', text: 'Drag cards to rearrange them, or use the move buttons. Save a named view to keep this arrangement.' }) : null,
       el('span', { class: 'sr-only overview-move-status', 'aria-live': 'polite' })
     ]);
     root.appendChild(viewsCard);
+    statsRow.setAttribute('aria-label', 'Security overview summary');
+    root.appendChild(statsRow);
+
+    if (!rows.length) {
+      root.appendChild(note('No customers yet - add customers on the Customers page (GDAP partner sign-in or direct sign-in), or load the demo customers.'));
+      return;
+    }
+
+    root.appendChild(el('div', { class: 'overview-section-heading' }, [
+      el('div', {}, [
+        el('h2', { text: 'Your overview' }),
+        el('p', { class: 'muted', text: 'Priority items and posture across the selected customers' })
+      ]),
+      el('span', { class: 'muted', text: tids ? 'Selected customers' : 'All customers' })
+    ]));
 
     // Customizable Overview Card Canvas (posture cards, priority actions, and any added catalogue cards)
     var canvas = el('div', { class: 'dcanvas' });
