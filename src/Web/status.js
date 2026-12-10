@@ -1,7 +1,15 @@
 (function () {
   'use strict';
   var C, active = null;
+  var EXPANDED_KEY = 'aso-status-categories-v1';
+  var CATEGORY_ICONS = { 'Identity & access': 'ID', 'Devices & Intune': 'DV', 'Policies & compliance': 'PC', 'Apps & tenant hygiene': 'AP' };
   var LABEL = { available: 'Available', partial: 'Partial coverage', unavailable: 'Not available', unknown: 'Unknown', notApplicable: 'Not applicable', notConfigured: 'Not configured' };
+  function categoryFor(check) {
+    if (check.group === 'Identity' || check.group === 'Access continuity') { return 'Identity & access'; }
+    if (['noncompliant-devices', 'devices-in-grace', 'devices-no-compliance-policy'].indexOf(check.id) >= 0) { return 'Policies & compliance'; }
+    if (check.group === 'Devices') { return 'Devices & Intune'; }
+    return 'Apps & tenant hygiene';
+  }
   function summary(rows, id) {
     var counts = { count: null, level: 'unknown', available: 0, partial: 0, unavailable: 0, notApplicable: 0, notConfigured: 0 };
     var rank = { unknown: 0, green: 1, amber: 2, red: 3 };
@@ -25,6 +33,37 @@
       return c && (mode === 'all' || (mode === 'findings' ? c.count > 0 : c.availability !== 'available' && c.availability !== 'notApplicable'));
     });
   }
+  function categorySummary(rows, checks) {
+    var counts = { customers: 0, checks: 0, partial: 0, unavailable: 0, notConfigured: 0, notApplicable: 0, oldest: '', missingTime: 0, level: 'unknown' };
+    var affected = {}, hasData = false, red = false, amber = false;
+    rows.forEach(function (row) {
+      var customerAffected = false;
+      checks.forEach(function (definition) {
+        var c = (row.checks || []).filter(function (x) { return x.id === definition.id; })[0];
+        if (!c) { counts.unavailable++; return; }
+        if (c.availability === 'partial') { counts.partial++; }
+        else if (c.availability === 'notConfigured') { counts.notConfigured++; }
+        else if (c.availability === 'notApplicable') { counts.notApplicable++; }
+        else if (c.availability !== 'available' || typeof c.count !== 'number' || c.level === 'unknown') { counts.unavailable++; }
+        if (c.availability === 'available' || c.availability === 'partial') {
+          hasData = true;
+          var time = c.observedUtc && Date.parse(c.observedUtc);
+          if (!Number.isFinite(time)) { counts.missingTime++; }
+          else if (!counts.oldest || time < Date.parse(counts.oldest)) { counts.oldest = c.observedUtc; }
+          if (typeof c.count === 'number' && c.count > 0) {
+            customerAffected = true; affected[definition.id] = true;
+            if (c.level === 'red') { red = true; }
+            else if (c.level === 'amber') { amber = true; }
+          }
+        }
+      });
+      if (customerAffected) { counts.customers++; }
+    });
+    counts.checks = Object.keys(affected).length;
+    counts.level = red ? 'red' : amber ? 'amber' : counts.checks ? 'unknown' :
+      (hasData && !counts.partial && !counts.unavailable && !counts.notConfigured && !counts.missingTime ? 'green' : 'unknown');
+    return counts;
+  }
   function pill(text, level) { return C.el('span', { class: 'status-pill status-' + (level || 'unknown'), text: text }); }
   function button(text, fn) { return C.el('button', { type: 'button', class: 'btn', text: text, onclick: fn }); }
   function checkResult(row, id) { return row.checks.filter(function (x) { return x.id === id; })[0]; }
@@ -32,7 +71,11 @@
   function assertResponse(r) { if (!r || r.ok === false) { throw new Error((r && r.error) || 'The local Status service did not respond.'); } return r; }
   function mount(main) {
     destroy();
-    var el = C.el, st = { root: main, disposed: false, q: '', check: '', mode: 'findings', data: null, timer: null, signature: '', detailSeq: 0 };
+    var el = C.el, st = { root: main, disposed: false, q: '', check: '', category: '', expanded: {}, mode: 'findings', data: null, timer: null, signature: '', detailSeq: 0, storageError: '' };
+    try {
+      var saved = JSON.parse(localStorage.getItem(EXPANDED_KEY) || '{}') || {};
+      Object.keys(CATEGORY_ICONS).forEach(function (key) { if (typeof saved[key] === 'boolean') { st.expanded[key] = saved[key]; } });
+    } catch (e) { st.storageError = 'Category layout could not be restored on this browser.'; }
     active = st;
     var root = el('div', { class: 'status-page' }); main.appendChild(root);
     root.appendChild(el('div', { class: 'eyebrow', text: 'Workspace / read-only operations' }));
@@ -58,6 +101,10 @@
     search.oninput = function () { st.q = search.value; drawTable(); };
     mode.onchange = function () { st.mode = mode.value; drawTable(); };
     function live() { return active === st && !st.disposed; }
+    function saveExpanded() {
+      try { localStorage.setItem(EXPANDED_KEY, JSON.stringify(st.expanded)); st.storageError = ''; }
+      catch (e) { st.storageError = 'Category layout could not be saved on this browser.'; message.textContent = st.storageError; message.classList.add('status-error'); }
+    }
     function fail(e) { if (live()) { message.textContent = 'Status could not be loaded: ' + e.message; message.classList.add('status-error'); refresh.disabled = !!(st.data && st.data.running); } }
     function drawTable() {
       table.textContent = '';
@@ -85,25 +132,87 @@
     }
     function render() {
       if (!live() || !st.data) { return; }
-      tiles.textContent = ''; var groups = {};
+      tiles.textContent = ''; var groups = {}, order = Object.keys(CATEGORY_ICONS);
+      order.forEach(function (group) { groups[group] = []; });
       st.data.registry.forEach(function (r) {
-        if (!groups[r.group]) {
-          var section = el('section', { class: 'status-group' }, [el('h2', { text: r.group })]);
-          groups[r.group] = el('div', { class: 'status-tiles' }); section.appendChild(groups[r.group]); tiles.appendChild(section);
-        }
-        var v = summary(st.data.rows, r.id);
-        var severityLabel = st.data.rows.length && v.notApplicable === st.data.rows.length ? 'Not applicable' : (st.data.rows.length && v.notConfigured === st.data.rows.length ? 'Not configured' : { red: 'Problem', amber: 'Review', green: 'Clear', unknown: 'Coverage unknown' }[v.level]);
-        var b = el('button', { type: 'button', class: 'status-tile status-' + v.level, 'aria-pressed': st.check === r.id, onclick: function () { st.check = st.check === r.id ? '' : r.id; st.mode = 'findings'; mode.value = st.mode; render(); } }, [
-          el('span', { class: 'status-tile-title', text: r.title }), el('strong', { class: 'status-value', text: v.count === null ? '--' : String(v.count) }),
-          el('span', { class: 'status-tile-meta', text: v.available + ' available / ' + v.partial + ' partial / ' + v.unavailable + ' unknown' }),
-          el('span', { class: 'status-tile-meta', text: r.unit + (v.notConfigured ? ' / Not configured: ' + v.notConfigured : '') + (v.notApplicable ? ' / Not applicable: ' + v.notApplicable : '') }),
-          pill(severityLabel, v.level),
-          r.beta ? pill('Graph beta') : null
-        ]);
-        groups[r.group].appendChild(b);
+        groups[categoryFor(r)].push(r);
       });
+      order = order.filter(function (group) { return groups[group].length; });
+      var heading = el('div', { class: 'status-section-head' }, [
+        el('h2', { text: 'Status categories' }),
+        st.category ? button('All categories', function () { st.category = ''; render(); }) : el('span', { class: 'muted', text: 'Select a category to filter checks below.' })
+      ]);
+      var grid = el('div', { class: 'status-category-grid', role: 'group', 'aria-label': 'Status categories' });
+      order.forEach(function (group) {
+        var v = categorySummary(st.data.rows, groups[group]), selected = st.category === group;
+        var label = { red: 'Needs attention', amber: 'Review', green: 'Clear', unknown: 'Coverage unknown' }[v.level];
+        var card = el('button', { type: 'button', class: 'status-category status-' + v.level, 'aria-pressed': selected ? 'true' : 'false', 'data-category': group, onclick: function () {
+          st.category = selected ? '' : group;
+          if (st.category) {
+            st.expanded[group] = true; saveExpanded();
+            if (st.check && !groups[group].some(function (r) { return r.id === st.check; })) { st.check = ''; }
+          }
+          render();
+          var next = Array.from(tiles.querySelectorAll('.status-category')).filter(function (x) { return x.getAttribute('data-category') === group; })[0];
+          if (next) { next.focus(); }
+          if (st.category) { var target = accordion.querySelector('details'); if (target) { target.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } }
+        } }, [
+          el('span', { class: 'status-category-top' }, [el('span', { class: 'status-category-name' }, [el('span', { class: 'status-category-icon', 'aria-hidden': 'true', text: CATEGORY_ICONS[group] }), el('strong', { text: group })]), pill(label, v.level)]),
+          el('span', { class: 'status-category-count', text: v.customers + ' affected customer(s) / ' + v.checks + ' check(s)' }),
+          el('span', { class: 'status-category-meta', text: v.partial + ' partial / ' + v.unavailable + ' unavailable or unknown / ' + v.notConfigured + ' not configured / ' + v.notApplicable + ' not applicable' }),
+          el('span', { class: 'status-category-meta', text: 'Coverage counts are customer-check pairs. Oldest source: ' + date(v.oldest) + (v.missingTime ? ' / ' + v.missingTime + ' missing timestamp(s)' : '') }),
+          el('span', { class: 'status-category-action', text: selected ? 'Selected - click to clear' : 'Filter category' })
+        ]);
+        grid.appendChild(card);
+      });
+      var visible = order.filter(function (group) { return !st.category || group === st.category; });
+      var accordion = el('div', { class: 'status-accordions' });
+      var controls = el('div', { class: 'status-section-head status-checks-head' }, [
+        el('h2', { text: st.category ? st.category + ' checks' : 'All status checks' }),
+        el('div', { class: 'status-tools' }, [
+          st.category ? button('All categories', function () { st.category = ''; render(); }) : null,
+          button('Expand all', function () { visible.forEach(function (group) { st.expanded[group] = true; }); saveExpanded(); render(); tiles.querySelector('.status-expand-all').focus(); }),
+          button('Collapse all', function () { visible.forEach(function (group) { st.expanded[group] = false; }); saveExpanded(); render(); tiles.querySelector('.status-collapse-all').focus(); })
+        ])
+      ]);
+      controls.querySelectorAll('button').forEach(function (b) { if (b.textContent === 'Expand all') { b.classList.add('status-expand-all'); } if (b.textContent === 'Collapse all') { b.classList.add('status-collapse-all'); } });
+      visible.forEach(function (group) {
+        var v = categorySummary(st.data.rows, groups[group]);
+        var section = el('details', { class: 'status-group', 'data-group': group });
+        section.open = typeof st.expanded[group] === 'boolean' ? st.expanded[group] : v.checks > 0;
+        var lastOpen = section.open;
+        var groupSummary = el('summary', { class: 'status-group-summary', 'aria-expanded': section.open ? 'true' : 'false' }, [
+          el('span', { class: 'status-category-icon', 'aria-hidden': 'true', text: CATEGORY_ICONS[group] }), el('strong', { text: group }),
+          el('span', { class: 'muted', text: groups[group].length + ' checks / ' + v.customers + ' affected customer(s)' }),
+          pill(v.checks + ' check(s) with findings', v.level)
+        ]);
+        section.appendChild(groupSummary);
+        section.addEventListener('toggle', function () {
+          if (section.isConnected) {
+            groupSummary.setAttribute('aria-expanded', section.open ? 'true' : 'false');
+            if (section.open !== lastOpen) { lastOpen = section.open; st.expanded[group] = section.open; saveExpanded(); }
+          }
+        });
+        var groupTiles = el('div', { class: 'status-tiles' });
+        groups[group].forEach(function (r) {
+          var check = summary(st.data.rows, r.id);
+          var severityLabel = st.data.rows.length && check.notApplicable === st.data.rows.length ? 'Not applicable' : (st.data.rows.length && check.notConfigured === st.data.rows.length ? 'Not configured' : { red: 'Problem', amber: 'Review', green: 'Clear', unknown: 'Coverage unknown' }[check.level]);
+          groupTiles.appendChild(el('button', { type: 'button', class: 'status-tile status-' + check.level, 'data-check': r.id, 'aria-pressed': st.check === r.id ? 'true' : 'false', onclick: function () {
+            st.check = st.check === r.id ? '' : r.id; st.mode = 'findings'; mode.value = st.mode; st.expanded[group] = true; render();
+            var next = Array.from(tiles.querySelectorAll('.status-tile')).filter(function (x) { return x.getAttribute('data-check') === r.id; })[0];
+            if (next) { next.focus(); }
+          } }, [
+            el('span', { class: 'status-tile-title', text: r.title }), el('strong', { class: 'status-value', text: check.count === null ? '--' : String(check.count) }),
+            el('span', { class: 'status-tile-meta', text: check.available + ' available / ' + check.partial + ' partial / ' + check.unavailable + ' unknown' }),
+            el('span', { class: 'status-tile-meta', text: r.unit + (check.notConfigured ? ' / Not configured: ' + check.notConfigured : '') + (check.notApplicable ? ' / Not applicable: ' + check.notApplicable : '') }),
+            pill(severityLabel, check.level), r.beta ? pill('Graph beta') : null
+          ]));
+        });
+        section.appendChild(groupTiles); accordion.appendChild(section);
+      });
+      tiles.appendChild(heading); tiles.appendChild(grid); tiles.appendChild(controls); tiles.appendChild(accordion);
       refresh.disabled = !!st.data.running; cancel.hidden = !st.data.running;
-      message.textContent = st.data.running ? 'Reading customer sources. Completed snapshots appear here; leaving this page does not start another refresh.' : 'Local snapshots. Unavailable/licence-restricted checks are never counted as problems or healthy zeroes. Select any tile to filter customers.';
+      message.textContent = (st.data.running ? 'Reading customer sources. Completed snapshots appear here; leaving this page does not start another refresh.' : 'Local snapshots. Unavailable/licence-restricted checks are never counted as problems or healthy zeroes. Select a check to filter customers.') + (st.storageError ? ' ' + st.storageError : '');
       message.classList.remove('status-error'); drawTable();
     }
     function openCustomer(row) {
@@ -184,5 +293,5 @@
     };
     parent.appendChild(form);
   }
-  window.AsoStatus = { init: function (context) { C = context; }, mount: mount, destroy: destroy, settings: settings, summary: summary, filtered: filtered };
+  window.AsoStatus = { init: function (context) { C = context; }, mount: mount, destroy: destroy, settings: settings, summary: summary, categorySummary: categorySummary, filtered: filtered };
 }());
