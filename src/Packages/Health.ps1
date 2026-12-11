@@ -110,6 +110,30 @@ function Get-AsoHealthPublicText($Finding) {
     }
 }
 
+function Get-AsoHealthReportResult {
+    <# The stored health check of one customer as a report page (Microsoft 365 > Identity), so it is part of the customer's Microsoft 365 report. $null when no check has run yet.
+       Only used for the report pages: it is not an assessment result and does not count in any score. Texts leave the PC in the report, so account names are left out like in the other documents. #>
+    param($Tenant)
+    $h = Get-AsoHealth $Tenant; if (-not $h) { return $null }
+    $r = New-AsoResult -Id 'BreakGlassHealth' -Title 'Break-glass and GDAP health' -Tenant $Tenant
+    $when = [string]$h.checkedUtc; if (-not $when) { $when = [string]$h.triedUtc }
+    try { $r.GeneratedUtc = ([datetime]$when).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } catch { }
+    $fs = @($h.findings | Where-Object { $_ }); $pr = @($fs | Where-Object { $_.level -eq 'problem' }).Count; $wr = @($fs | Where-Object { $_.level -eq 'warning' }).Count
+    $r.Kpis.Add((New-AsoKpi 'bgProblems' 'Problems' $pr $(if ($pr) { 'bad' } else { 'ok' })))
+    $r.Kpis.Add((New-AsoKpi 'bgWarnings' 'Warnings' $wr $(if ($wr) { 'warn' } else { 'ok' })))
+    $r.Kpis.Add((New-AsoKpi 'bgAccounts' 'Emergency accounts' ([int]$h.accounts) $(if ([int]$h.accounts -ge 2) { 'ok' } else { 'warn' })))
+    if ($h.gdapEnds) { $r.Kpis.Add((New-AsoKpi 'bgGdap' 'GDAP ends' ([string]$h.gdapEnds) 'info')) }
+    foreach ($f in $fs) {
+        $sev = if ($f.level -eq 'problem') { 'High' } else { 'Medium' }
+        $r.Findings.Add((New-AsoFinding -Severity $sev -Title (Get-AsoHealthPublicText $f) -Key ([string]$f.key)))
+    }
+    $rows = @($fs | ForEach-Object { [pscustomobject]@{ Level = $(if ($_.level -eq 'problem') { 'Problem' } else { 'Warning' }); Text = [string]$_.text } })
+    $r.Tables.Add((New-AsoTable -Id 'health' -Title 'What to look at' -Columns @((New-AsoCol 'Level' 'Level' 'badge'), (New-AsoCol 'Text' 'Finding')) -Rows $rows))
+    if ($h.error) { $r.Status = 'Partial'; $r.Notes.Add("The last check could not read everything: $([string]$h.error)") }
+    $r.Notes.Add('Read-only check of the emergency (break-glass) accounts, GDAP and app secrets. Run "Check now" in ALSecuro to refresh it.')
+    $r
+}
+
 function Invoke-AsoHealthCheck {
     <# Runs the check for one customer and stores the result. Returns the stored document plus NewProblems (problems that were not there at the check before). Never throws. #>
     param([Parameter(Mandatory)]$Tenant)

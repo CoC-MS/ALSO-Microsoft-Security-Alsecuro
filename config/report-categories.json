@@ -95,6 +95,10 @@
       "cat": "M365",
       "sub": "Identity"
     },
+    "BreakGlassHealth": {
+      "cat": "M365",
+      "sub": "Identity"
+    },
     "DriftWatch": {
       "cat": "M365",
       "sub": "Identity"

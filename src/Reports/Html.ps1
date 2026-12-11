@@ -161,6 +161,8 @@ function Get-AsoReportNavHtml {
         $c0 = Get-AsoCategory $id; $ct = @($cfg.categories | Where-Object { $_.id -eq $c0.Cat })[0]; $cn = if ($ct) { [string]$ct.title } else { 'Overview' }
         if (-not $byCat.Contains($cn)) { $byCat[$cn] = New-Object System.Collections.Generic.List[object] }; $byCat[$cn].Add([pscustomobject]@{ T = [string]$r.Title; H = "$(ConvertTo-AsoSlug $id).html" })
     }
+    $xr = $null; try { $xr = Get-AsoHealthReportResult ([pscustomobject]@{ TenantId = $TenantId; DisplayName = '' }) } catch { }
+    if ($xr) { $c0 = Get-AsoCategory $xr.Id; $ct = @($cfg.categories | Where-Object { $_.id -eq $c0.Cat })[0]; $cn = if ($ct) { [string]$ct.title } else { 'Overview' }; if (-not $byCat.Contains($cn)) { $byCat[$cn] = New-Object System.Collections.Generic.List[object] }; $byCat[$cn].Add([pscustomobject]@{ T = [string]$xr.Title; H = "$(ConvertTo-AsoSlug $xr.Id).html" }) }
     foreach ($k in $byCat.Keys) { [void]$h.Append("<div class=""grp"">$(& $e $k)</div>"); foreach ($i in $byCat[$k]) { [void]$h.Append("<a href=""$($i.H)""$(if ($i.H -eq $ActiveHref) { ' class="on"' })>$(& $e $i.T)</a>") } }
     $h.ToString()
 }
@@ -350,6 +352,7 @@ function Export-AsoTenantReports {
     param([Parameter(Mandatory)]$Customer, [string]$OutDir = (Get-AsoSubDir 'reports'))
     $tdir = Join-Path (Join-Path $OutDir 'tenants') $Customer.TenantId
     $results = @(Get-AsoAllResultIds | ForEach-Object { Get-AsoResult $Customer.TenantId $_ } | Where-Object { $_ })
+    try { $xr = Get-AsoHealthReportResult $Customer; if ($xr) { $results += $xr } } catch { }   # the break-glass / GDAP check is part of the Microsoft 365 report
     foreach ($r in $results) { try { Export-AsoDetailReport -Result $r -Path (Join-Path $tdir "$(ConvertTo-AsoSlug $r.Id).html") -BackHref 'index.html' } catch { Write-AsoLog "Report page $($r.Id) for $($Customer.DisplayName): $($_.Exception.Message)" 'WARN' } }
     if ($results.Count) { Export-AsoCustomerOverview -Customer $Customer -Results $results -Path (Join-Path $tdir 'index.html') }
     $results.Count
@@ -364,14 +367,15 @@ function Export-AsoDashboard {
     foreach ($c in $customers) {
         $tdir = Join-Path (Join-Path $OutDir 'tenants') $c.TenantId
         $results = @(Get-AsoAllResultIds | ForEach-Object { Get-AsoResult $c.TenantId $_ } | Where-Object { $_ })
-        $cells = @{}; $allF = New-Object System.Collections.Generic.List[object]; $latest = ''
+        $pageRes = $null; $cells = @{}; $allF = New-Object System.Collections.Generic.List[object]; $latest = ''
         foreach ($r in $results) {
             foreach ($k in @($r.Kpis)) { $cells["$($r.Id)|$($k.Key)"] = @{ v = $k.Value; s = $k.Severity; u = $k.Unit } }
             foreach ($f in @($r.Findings)) { $allF.Add($f); $fcx = Get-AsoCategory $r.Id $(if ($r.Id -eq 'AzureBaseline') { ([string]$f.Title) -replace '^Azure: ', '' } else { '' }); $findAll.Add([pscustomobject]@{ Customer = $c.DisplayName; CustomerId = $c.TenantId; Cat = $fcx.Cat; Sub = $fcx.Sub; Area = $r.Title; Severity = $f.Severity; Title = $f.Title; Count = $f.Count; Href = "tenants/$($c.TenantId)/$(ConvertTo-AsoSlug $r.Id).html" }) }
             $gen = ([datetime]$r.GeneratedUtc).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); if ($gen -gt $latest) { $latest = $gen }
             if (-not $SkipTenantPages) { Export-AsoDetailReport -Result $r -Path (Join-Path $tdir "$(ConvertTo-AsoSlug $r.Id).html") -BackHref 'index.html' }
         }
-        if ($results.Count -and -not $SkipTenantPages) { Export-AsoCustomerOverview -Customer $c -Results $results -Path (Join-Path $tdir 'index.html') }
+        if (-not $SkipTenantPages) { try { $xr = Get-AsoHealthReportResult $c; if ($xr) { Export-AsoDetailReport -Result $xr -Path (Join-Path $tdir "$(ConvertTo-AsoSlug $xr.Id).html") -BackHref 'index.html'; $pageRes = @($results) + @($xr) } } catch { } }
+        if ($results.Count -and -not $SkipTenantPages) { Export-AsoCustomerOverview -Customer $c -Results $(if ($pageRes) { $pageRes } else { $results }) -Path (Join-Path $tdir 'index.html') }
         $sev = @{ Critical = 0; High = 0; Medium = 0; Low = 0 }; foreach ($f in $allF) { if ($sev.ContainsKey([string]$f.Severity)) { $sev[[string]$f.Severity]++ } }
         $m365Sc = Get-AsoM365ScoreFromResults -Results $results
         $rowScore = if ($m365Sc.HasData) { $m365Sc.Score } elseif (@($results | Where-Object { [string]$_.Status -notin 'Failed', 'Unavailable' }).Count) { Get-AsoHealthScore $allF } else { $null }
