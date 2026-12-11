@@ -4,7 +4,7 @@
   {
    "feature": "Assessment, dashboard, reports, documentation (read only)",
    "roles": "Global Reader + Security Reader",
-   "note": "Global Reader reads Entra, Intune, Exchange, SharePoint, Teams and the usage reports. Security Reader adds Defender alerts, incidents, Secure Score and vulnerabilities. Reports Reader is only needed if you do not use Global Reader."
+   "note": "Global Reader reads Entra, Intune, Exchange, SharePoint, Teams and the usage reports. Security Reader adds Defender alerts, Secure Score and vulnerabilities. Reports Reader is only needed if you do not use Global Reader."
   },
   {
    "feature": "Approve the ALSecuro app in the customer (one time, and when new permissions are added)",

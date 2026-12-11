@@ -23,11 +23,10 @@
         ]
       },
       {
-        "id": "threat-detection",
-        "title": "Threat Detection",
+        "id": "monitoring",
+        "title": "Monitoring",
         "items": [
-          { "id": "alerts", "label": "Security Alerts", "icon": "alerts", "href": "#alerts" },
-          { "id": "incidents", "label": "Security Incidents", "icon": "incidents", "href": "#incidents" }
+          { "id": "alerts", "label": "Security Alerts", "icon": "alerts", "href": "#alerts" }
         ]
       },
       {
@@ -420,20 +419,6 @@
       "size": "small",
       "drill": "customers",
       "description": "Open Microsoft Defender XDR alerts across customers. Click to open Security Alerts.",
-      "defaultVisible": false
-    },
-    {
-      "id": "incidentsOpen",
-      "title": "Open incidents",
-      "kind": "metric",
-      "section": "Overview",
-      "pillar": "",
-      "metric": "incidentsOpen",
-      "agg": "sum",
-      "sev": "auto",
-      "size": "small",
-      "drill": "customers",
-      "description": "Open Microsoft Defender XDR incidents across customers (new and in progress). Click to open Security Incidents.",
       "defaultVisible": false
     }
   ]

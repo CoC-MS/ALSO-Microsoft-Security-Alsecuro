@@ -211,7 +211,22 @@ function Save-AsoResult($Result) {
 }
 
 function Get-AsoResult([string]$TenantId, [string]$Id) {
-    Read-AsoJson (Join-Path (Get-AsoTenantDir $TenantId) ((ConvertTo-AsoSlug $Id) + '.json'))
+    $path = Join-Path (Get-AsoTenantDir $TenantId) ((ConvertTo-AsoSlug $Id) + '.json')
+    $result = Read-AsoJson $path
+    if ($result -and $Id -eq 'SecurityAlerts') {
+        $tables = @($result.Tables | Where-Object { $_.Id -ne 'incidents' })
+        $kpis = @($result.Kpis | Where-Object { $_.Key -ne 'incidentsActive' })
+        $hasIncidentCache = @($result.Tables | Where-Object { $_.Id -eq 'incidents' }).Count -gt 0 -or
+            @($result.Kpis | Where-Object { $_.Key -eq 'incidentsActive' }).Count -gt 0 -or
+            $result.PSObject.Properties['IncidentsError']
+        if ($hasIncidentCache) {
+            $result.Tables = $tables
+            $result.Kpis = $kpis
+            if ($result.PSObject.Properties['IncidentsError']) { $result.PSObject.Properties.Remove('IncidentsError') }
+            Save-AsoJson -Object $result -Path $path -Depth 14
+        }
+    }
+    $result
 }
 
 function Get-AsoResultHistory([string]$TenantId, [string]$Id) {

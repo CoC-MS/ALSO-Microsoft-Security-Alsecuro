@@ -39,10 +39,9 @@
         ]
       },
       {
-        id: 'threat-detection', title: 'Threat Detection',
+        id: 'monitoring', title: 'Monitoring',
         items: [
-          { id: 'alerts', label: 'Security Alerts', icon: 'alerts', href: '#alerts' },
-          { id: 'incidents', label: 'Security Incidents', icon: 'incidents', href: '#incidents' }
+          { id: 'alerts', label: 'Security Alerts', icon: 'alerts', href: '#alerts' }
         ]
       },
       {
@@ -376,6 +375,17 @@
     L.removed = (L.removed && typeof L.removed === 'object' && !Array.isArray(L.removed)) ? L.removed : {};
     L.sectionOrder = (L.sectionOrder && typeof L.sectionOrder === 'object' && !Array.isArray(L.sectionOrder)) ? L.sectionOrder : {};
     L.customCards = Array.isArray(L.customCards) ? L.customCards : [];
+    ['incidentsOpen'].forEach(function (id) {
+      ['added', 'removed', 'sectionOrder', 'order'].forEach(function (key) {
+        Object.keys(L[key] || {}).forEach(function (section) {
+          if (Array.isArray(L[key][section])) { L[key][section] = L[key][section].filter(function (value) { return value !== id; }); }
+        });
+      });
+      ['pin', 'hidden', 'shown', 'seen'].forEach(function (key) {
+        if (Array.isArray(L[key])) { L[key] = L[key].filter(function (value) { return value !== id; }); }
+      });
+      L.customCards = L.customCards.filter(function (card) { return card && card.id !== id; });
+    });
     // migrate legacy pin/hidden arrays into overview added/removed cleanly (only once)
     if (!L._migratedV2) {
       L._migratedV2 = true;
@@ -448,12 +458,21 @@
       var raw = localStorage.getItem(OVERVIEW_VIEWS_KEY);
       if (!raw) { return []; }
       var views = JSON.parse(raw);
+      var migrated = false;
+      if (Array.isArray(views)) {
+        views.forEach(function (v) {
+          if (!v || !Array.isArray(v.cards)) { return; }
+          var cards = v.cards.filter(function (id) { return id !== 'incidentsOpen'; });
+          if (cards.length !== v.cards.length) { v.cards = cards; migrated = true; }
+        });
+      }
       if (!Array.isArray(views) || views.some(function (v, i) {
         return !v || typeof v.name !== 'string' || !v.name.trim() || v.name.length > 60 ||
           views.slice(0, i).some(function (other) { return other && typeof other.name === 'string' && other.name.toLowerCase() === v.name.toLowerCase(); }) ||
           !Array.isArray(v.cards) || v.cards.some(function (id) { return typeof id !== 'string' || !id || id.length > 200; }) ||
           new Set(v.cards).size !== v.cards.length;
       })) { throw new Error('Invalid saved views'); }
+      if (migrated) { saveOverviewViews(views); }
       return views;
     } catch (e) {
       C.toast('Saved Overview views could not be read in this browser. Existing views were not changed.', true);
@@ -1034,7 +1053,6 @@
       if (card.id === 'cloudScoreAvg' || card.id === 'azureRawScoreAvg' || card.id === 'azureFindings') { setDashView({ section: 'azure', sub: '', azTab: 'baseline' }); return; }
       if (card.id === 'mdcSecureScoreAvg' || card.id === 'mdcRecs') { setDashView({ section: 'azure', sub: '', azTab: 'mdcrecs' }); return; }
       if (card.id === 'alertsOpen') { location.hash = '#alerts'; return; }
-      if (card.id === 'incidentsOpen') { location.hash = '#incidents'; return; }
       if (card.id === 'mdcAlerts') { openSecurityAlerts('Microsoft Defender for Cloud'); return; }
       var drill = card.drill || ('cat:' + (card.cat || 'M365') + '|' + (card.sub || ''));
       if (/^cat:M365\|/i.test(drill)) {
