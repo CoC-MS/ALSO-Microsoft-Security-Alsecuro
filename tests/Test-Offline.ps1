@@ -777,10 +777,11 @@ $apiSt = Get-AsoApiState
 $appJsRaw = Get-Content -Raw (Join-Path $root 'src/Web/app.js')
 $dashJsRaw = Get-Content -Raw (Join-Path $root 'src/Web/dashboard.js')
 $navOk = ($navCfg.showSubCategories -eq $false) -and
-    ($navGrps.Count -ge 3) -and ($navGrps[0].title -eq 'Workspace') -and ($navGrps[1].title -eq 'Security Assessment') -and ($navGrps[2].title -eq 'Changes') -and
+    ($navGrps.Count -ge 4) -and ($navGrps[0].title -eq 'Workspace') -and ($navGrps[1].title -eq 'Reports') -and ($navGrps[2].title -eq 'Threat Detection') -and ($navGrps[3].title -eq 'Changes') -and
     (($wsItems -join ',') -eq 'Home,Customers,Documentation,MSP playbooks') -and
-    (($saItems -join ',') -eq 'Overview,Microsoft 365,Azure,Vulnerabilities,Security Alerts,Reports & History') -and
-    ($acItem.Count -eq 0) -and
+    (($saItems -join ',') -eq 'Overview,Microsoft 365,Azure') -and
+    ($acItem.Count -eq 0) -and ((@($navGrps[2].items | ForEach-Object { [string]$_.label }) -join ',') -eq 'Security Alerts') -and
+    ($dashJsRaw -match "pLow === 'vulns'") -and
     ($null -ne $apiSt.navConfig) -and ($apiSt.navConfig.showSubCategories -eq $false) -and
     ($appJsRaw -notmatch "\['assessment',\s*'Assessment Center'\]") -and ($appJsRaw -match "tab=assess") -and
     ($dashJsRaw -match 'function resolveDeepLink') -and ($dashJsRaw -match 'az-catbar')

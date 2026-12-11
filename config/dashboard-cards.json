@@ -14,15 +14,19 @@
         ]
       },
       {
-        "id": "security-assessment",
-        "title": "Security Assessment",
+        "id": "reports-group",
+        "title": "Reports",
         "items": [
           { "id": "dashboard:overview", "page": "dashboard", "dv": "overview", "label": "Overview", "icon": "dashboard", "href": "#dashboard?view=overview" },
           { "id": "dashboard:m365", "page": "dashboard", "dv": "m365", "branch": "m365", "label": "Microsoft 365", "icon": "m365", "href": "#dashboard?view=m365" },
-          { "id": "dashboard:azure", "page": "dashboard", "dv": "azure", "branch": "azure", "label": "Azure", "icon": "azure", "href": "#dashboard?view=azure" },
-          { "id": "vulns", "label": "Vulnerabilities", "icon": "vulns", "href": "#vulns" },
-          { "id": "alerts", "label": "Security Alerts", "icon": "alerts", "href": "#alerts" },
-          { "id": "reports", "label": "Reports & History", "icon": "reports", "href": "#reports" }
+          { "id": "dashboard:azure", "page": "dashboard", "dv": "azure", "branch": "azure", "label": "Azure", "icon": "azure", "href": "#dashboard?view=azure" }
+        ]
+      },
+      {
+        "id": "threat-detection",
+        "title": "Threat Detection",
+        "items": [
+          { "id": "alerts", "label": "Security Alerts", "icon": "alerts", "href": "#alerts" }
         ]
       },
       {
@@ -32,6 +36,7 @@
           { "id": "packages", "label": "Remediation / Deployment", "icon": "packages", "href": "#packages" },
           { "id": "clone", "label": "Clone & Backup", "icon": "clone", "href": "#clone" },
           { "id": "undo", "label": "Undo / Delete", "icon": "undo", "href": "#undo" },
+          { "id": "reports", "label": "Reports & History", "icon": "reports", "href": "#reports" },
           { "id": "activity", "label": "Activity log", "icon": "activity", "href": "#activity" }
         ]
       }

@@ -190,7 +190,7 @@ assert.deepStrictEqual(Array.from(tableOptions.rows, row => row.title), ['Synthe
 statsM365[1].onclick();
 assert.deepStrictEqual(Array.from(tableOptions.rows, row => row.title), ['Synthetic roles finding']);
 statsM365[2].onclick();
-assert.strictEqual(context.location.hash, '#alerts');
+assert(m365.querySelectorAll('details').some(d => d.attrs && d.attrs.id === 'm365-vulns' && d.open), 'Vulnerabilities stat opens its section');
 m365.querySelector('.pillar-card').onkeydown({ key: 'Enter', preventDefault() {} });
 assert.strictEqual(nextView.pillar, 'Identity');
 const allDetails = [...m365.querySelectorAll('.m365-grp'), ...m365.querySelectorAll('.m365-psec')];

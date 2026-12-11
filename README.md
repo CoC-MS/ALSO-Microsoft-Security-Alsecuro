@@ -164,7 +164,9 @@ Combined posture scores and ALSecuro scores are computed in one shared module (`
 Navigation groups, order, labels and sub-category visibility are configured in one place (`nav` in `config/dashboard-cards.json`):
 
 - **Workspace**: Home, Customers (tabs **Onboard customers** and **Assess customers**; `#assessment` redirects to `#customers?tab=assess`), Documentation, MSP playbooks
-- **Security Assessment**: Overview, Microsoft 365, Azure, Vulnerabilities (`#vulns`), Security Alerts (`#alerts`), Reports & History (`#reports`)
+- **Reports**: Overview, Microsoft 365 (includes a Vulnerabilities section; `#vulns` redirects there), Azure
+- **Threat Detection**: Security Alerts (`#alerts`)
+- **Changes** also lists Reports & History (`#reports`) until it moves into the Activity log
 - **Changes**: Remediation / Deployment, Clone & Backup, Undo / Delete
 
 Category entries live inside the **Microsoft 365** (interactive 2×2 Security pillars) and **Azure** (synchronized Category bar and clickable matrix) pages rather than the left menu (`nav.showSubCategories: false`). Set `nav.showSubCategories: true` in `config/dashboard-cards.json` to re-enable sidebar sub-entries without code changes. Legacy category deep links (for example `#Identity`, `#Compute`, `#m365/Devices`, `#azure/Network`, `#dashboard?cat=Azure&sub=Compute`) open the matching dashboard with that pillar or category preselected.
