@@ -107,14 +107,18 @@ function Invoke-AsoSecurityAlertsAssessment {
         if ((Get-AsoStatusCode $_) -in 401, 403) { $alertsOk = $false; $roleErr = Test-AsoRoleError $_.Exception.Message
             $notes += $(if ($roleErr) { 'Alerts could not be read: the signed-in account has no active Security Reader / Global Reader role (for example an expired PIM activation).' } else { 'Alerts not available: needs Microsoft Defender XDR / Microsoft 365 E5-class licensing and the SecurityAlert.Read.All permission (re-authenticate to consent).' }) }
         else { throw } }
-    try { $inc = @(Invoke-AsoGraph -Tenant $Tenant -Uri "/security/incidents?`$filter=createdDateTime ge $since&`$top=50" -MaxItems 500) } catch { if ((Get-AsoStatusCode $_) -notin 401, 403) { throw } }
+    $incErr = ''
+    try { $inc = @(Invoke-AsoGraph -Tenant $Tenant -Uri "/security/incidents?`$filter=createdDateTime ge $since&`$top=50" -MaxItems 500) }
+    catch { if ((Get-AsoStatusCode $_) -notin 401, 403) { throw }; $incErr = 'Incidents could not be read: needs the SecurityIncident.Read.All permission (re-authenticate to consent) and an active Security Reader / Global Reader role.' }
     if (-not $alertsOk) {
         # never "0 open alerts" when nothing could be read; the alert history file is left as it is
         $r = New-AsoAlertsResult -Tenant $Tenant -Alerts @() -Incidents @() -Days $days -Notes $notes
         $r.Status = $(if ($roleErr) { 'Failed' } else { 'Unavailable' }); Set-AsoKpisUnknown $r @('open', 'openHighCritical', 'new24h', 'unassigned', 'oldestOpenHours', 'incidentsActive'); return $r
     }
     Save-AsoJson -Object @($alerts | ForEach-Object { ConvertTo-AsoAlertRaw $_ }) -Path (Get-AsoAlertsRawPath $Tenant) -Depth 4
-    New-AsoAlertsResult -Tenant $Tenant -Alerts @($alerts | ForEach-Object { ConvertTo-AsoAlertRaw $_ }) -Incidents $inc -Days $days -Notes $notes
+    $res = New-AsoAlertsResult -Tenant $Tenant -Alerts @($alerts | ForEach-Object { ConvertTo-AsoAlertRaw $_ }) -Incidents $inc -Days $days -Notes $notes
+    if ($incErr) { $res | Add-Member -NotePropertyName IncidentsError -NotePropertyValue $incErr -Force; Set-AsoKpisUnknown $res @('incidentsActive') }
+    $res
 }
 
 function Update-AsoAlertsIncremental {
@@ -147,13 +151,15 @@ function Update-AsoAlertsIncremental {
     $all = @($known.Values | Where-Object { $k = $true; try { if ($_.createdDateTime) { $k = ([datetime]$_.createdDateTime).ToUniversalTime() -ge $cut } } catch { }; $k })   # same window as the full pull
     if ($all.Count -lt $known.Count) { $diffN++ }
     $incSince = $cut.ToString('yyyy-MM-ddTHH:mm:ssZ')
-    $inc = @(); try { $inc = @(Invoke-AsoGraph -Tenant $Tenant -Uri "/security/incidents?`$filter=createdDateTime ge $incSince&`$top=50" -MaxItems 500) } catch { }
-    $incSig = (@($inc | ForEach-Object { "$($_.id)|$($_.status)|$($_.lastUpdateDateTime)" } | Sort-Object) -join ';')
+    $inc = @(); $incErr = ''
+    try { $inc = @(Invoke-AsoGraph -Tenant $Tenant -Uri "/security/incidents?`$filter=createdDateTime ge $incSince&`$top=50" -MaxItems 500) } catch { $incErr = 'Incidents could not be read: needs the SecurityIncident.Read.All permission (re-authenticate to consent) and an active Security Reader / Global Reader role.' }
+    $incSig = $incErr + (@($inc | ForEach-Object { "$($_.id)|$($_.status)|$($_.lastUpdateDateTime)" } | Sort-Object) -join ';')
     $staleHours = ((Get-Date).ToUniversalTime() - ([datetime]$prev.GeneratedUtc).ToUniversalTime()).TotalHours
     if (-not $diffN -and $st -and [string]$st.incSig -eq $incSig -and $staleHours -lt 1) { Save-AsoJson -Object @{ pollUtc = $pollUtc; incSig = $incSig } -Path $stFile; return [pscustomobject]@{ New = @() } }   # nothing changed (ages are refreshed at least hourly)
     Save-AsoJson -Object @{ pollUtc = $pollUtc; incSig = $incSig } -Path $stFile
     Save-AsoJson -Object $all -Path $rawPath -Depth 4
     $res = New-AsoAlertsResult -Tenant $Tenant -Alerts $all -Incidents $inc -Days $days -Notes @()
+    if ($incErr) { $res | Add-Member -NotePropertyName IncidentsError -NotePropertyValue $incErr -Force; Set-AsoKpisUnknown $res @('incidentsActive') }
     Save-AsoResult $res
     [pscustomobject]@{ New = $new.ToArray() }
 }

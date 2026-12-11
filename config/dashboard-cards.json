@@ -409,6 +409,20 @@
       "defaultVisible": false
     },
     {
+      "id": "alertsOpen",
+      "title": "Open alerts",
+      "kind": "metric",
+      "section": "Overview",
+      "pillar": "",
+      "metric": "alertsOpen",
+      "agg": "sum",
+      "sev": "auto",
+      "size": "small",
+      "drill": "customers",
+      "description": "Open Microsoft Defender XDR alerts across customers. Click to open Security Alerts.",
+      "defaultVisible": false
+    },
+    {
       "id": "incidentsOpen",
       "title": "Open incidents",
       "kind": "metric",

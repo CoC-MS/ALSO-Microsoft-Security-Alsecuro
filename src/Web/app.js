@@ -1788,8 +1788,17 @@ function remediationProgressCard() {
     var lines = [cols.map(function (c) { return esc(c[1]); }).join(',')]; rows.forEach(function (r) { lines.push(cols.map(function (c) { return esc(r[c[0]]); }).join(',')); });
     var a = el('a', { href: URL.createObjectURL(new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv' })), download: 'remediation-progress.csv' }); document.body.appendChild(a); a.click(); a.remove();
   }
-  box.appendChild(el('div', { class: 'toolbar' }, [btn('Open Undo / Delete', '', function () { location.hash = '#undo'; }), btn('Export CSV', 'sm', csv)])); box.appendChild(t.el);
-  api('GET', 'history').then(function (r) { rows = (r && r.rows) || []; t.set(rows); });
+  var all = [], F = { customers: [], days: 0 }, fbar = el('div', { class: 'facets' });
+  function shown() { var cut = F.days ? Date.now() - F.days * 864e5 : 0; return all.filter(function (r) { if (F.customers.length && F.customers.indexOf(r.tenant) < 0) { return false; } if (cut) { var d = new Date(r.when); if (isNaN(d) || d.getTime() < cut) { return false; } } return true; }); }
+  function apply() { rows = shown(); t.set(rows); drawBar(); }
+  function drawBar() {
+    var counts = {}; all.forEach(function (r) { counts[r.tenant] = (counts[r.tenant] || 0) + 1; }); fbar.textContent = '';
+    fbar.appendChild(facetPicker('Customer', counts, F.customers, function (v) { F.customers = v; apply(); }, 'All customers'));
+    fbar.appendChild(singlePicker('Period', [['0', 'All time'], ['7', 'Last 7 days'], ['30', 'Last 30 days'], ['90', 'Last 90 days']], String(F.days), function (v) { F.days = parseInt(v, 10) || 0; apply(); }));
+    fbar.appendChild(btn('Reset filters', 'sm', function () { F.customers = []; F.days = 0; apply(); }));
+  }
+  box.appendChild(el('div', { class: 'toolbar' }, [btn('Open Undo / Delete', '', function () { location.hash = '#undo'; }), btn('Export CSV', 'sm', csv)])); box.appendChild(fbar); box.appendChild(t.el);
+  api('GET', 'history').then(function (r) { all = (r && r.rows) || []; apply(); });
   return box;
 }
 function exportIncidentsCsv() {

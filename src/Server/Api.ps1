@@ -3286,6 +3286,7 @@ function Api-Incidents($Query) {
             $why = if (@($r.Notes).Count) { [string]@($r.Notes)[0] } else { 'Microsoft Defender XDR incidents are not available for this customer (licence, permission or role).' }
             $cust.Add([pscustomobject]@{ tenantId = $c.TenantId; name = $c.DisplayName; state = $(if ([string]$r.Status -eq 'Failed') { 'Error' } else { 'No access' }); message = $why; count = $null; updated = $r.GeneratedUtc }); continue
         }
+        if ($r.PSObject.Properties['IncidentsError'] -and [string]$r.IncidentsError) { $cust.Add([pscustomobject]@{ tenantId = $c.TenantId; name = $c.DisplayName; state = 'No access'; message = [string]$r.IncidentsError; count = $null; updated = $r.GeneratedUtc }); continue }
         $it = @($r.Tables | Where-Object { $_.Id -eq 'incidents' })[0]; $at = @($r.Tables | Where-Object { $_.Id -eq 'alerts' })[0]
         $byInc = @{}; foreach ($a in @($at.Rows)) { if ([string]$a.IncidentId) { if (-not $byInc.ContainsKey([string]$a.IncidentId)) { $byInc[[string]$a.IncidentId] = New-Object System.Collections.Generic.List[object] }; $byInc[[string]$a.IncidentId].Add($a) } }
         $n = 0
