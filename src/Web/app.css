@@ -946,3 +946,4 @@ tr.grp td{background:var(--panel2);font-size:13px;padding:6px 12px}tr.grp td inp
   body:has(#main[data-page=home]) header.top .chip{flex:1;min-width:0;padding:4px 6px;font-size:11px}
   body:has(#main[data-page=home]) header.top .iconbtn{width:28px;flex:none}
 }
+.toolbar .btn.on{background:var(--primary);color:#fff;border-color:var(--primary);box-shadow:0 0 0 2px var(--soft)}
