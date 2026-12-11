@@ -4,9 +4,7 @@ var S = { state: null, selected: {}, page: 'home', seen: {}, first: true, cache:
 var NAVICON = {"undo": "<path d=\"M9 14L4 9l5-5\"/><path d=\"M4 9h10.5a5.5 5.5 0 0 1 0 11H11\"/>", "home": "<path d=\"M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z\"/>", "dashboard": "<path d=\"M3 3h8v8H3zM13 3h8v5h-8zM13 10h8v11h-8zM3 13h8v8H3z\"/>", "customers": "<path d=\"M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2\"/><circle cx=\"9\" cy=\"7\" r=\"4\"/><path d=\"M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8\"/>", "assessment": "<path d=\"M9 11l3 3 8-8\"/><path d=\"M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9\"/>", "reports": "<path d=\"M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z\"/><path d=\"M14 2v6h6M8 13h8M8 17h8\"/>", "docs": "<path d=\"M4 19.5A2.5 2.5 0 0 1 6.5 17H20\"/><path d=\"M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z\"/>", "alerts": "<path d=\"M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9\"/><path d=\"M13.7 21a2 2 0 0 1-3.4 0\"/>", "vulns": "<path d=\"M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z\"/><path d=\"M12 8v4M12 16h.01\"/>", "packages": "<path d=\"M21 16V8l-9-5-9 5v8l9 5z\"/><path d=\"M3.3 7L12 12l8.7-5M12 22V12\"/>", "clone": "<rect x=\"9\" y=\"9\" width=\"11\" height=\"11\"/><path d=\"M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1\"/>", "security": "<rect x=\"5\" y=\"11\" width=\"14\" height=\"10\"/><path d=\"M8 11V7a4 4 0 0 1 8 0v4\"/>", "settings": "<path d=\"M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6\"/>"};
 var PAGES = [['home', 'Home'], ['dashboard', 'Dashboard'], ['customers', 'Customers'], ['assessment', 'Assessment Center'], ['reports', 'Reports & History'], ['docs', 'Documentation'], ['alerts', 'Security Alerts'], ['vulns', 'Vulnerabilities'], ['packages', 'Remediation / Deployment'], ['clone', 'Clone & Backup'], ['undo', 'Undo / Delete'], ['activity', 'Activity log'], ['settings', 'Settings'], ['security', 'Security info']];
 NAVICON.activity = NAVICON.reports;
-NAVICON.status = '<path d="M3 12h4l3-8 4 16 3-8h4"/>';
 NAVICON.msp = NAVICON.docs;
-PAGES.splice(1, 0, ['status', 'Status']);
 PAGES.splice(PAGES.findIndex(function (p) { return p[0] === 'docs'; }) + 1, 0, ['msp', 'MSP playbooks']);
 
 /* ---------- helpers ---------- */
@@ -563,7 +561,7 @@ function buildNav() {
   if (window.AsoDash && window.AsoDash.buildNav) { window.AsoDash.buildNav(); return; }
   var nav = $('#nav'); nav.textContent = '';
   var ORDER = [
-    ['Workspace', ['home', 'status', 'customers', 'assessment', 'docs', 'msp']],
+    ['Workspace', ['home', 'customers', 'assessment', 'docs', 'msp']],
     ['Security Assessment', ['dashboard', 'vulns', 'alerts', 'reports']],
     ['Changes', ['packages', 'clone', 'undo', 'activity']]
   ];
@@ -648,7 +646,6 @@ function poll() {
 /* ---------- pages ---------- */
 var view = {};
 function show(p) {
-  if (window.AsoStatus) { window.AsoStatus.destroy(); }
   if (window.AsoMsp) { window.AsoMsp.destroy(); }
   if (window.AsoDash && window.AsoDash.closeFindingPanel) { window.AsoDash.closeFindingPanel(); }
   var hq = ''; if (p && p.indexOf('?') > 0) { hq = p.slice(p.indexOf('?') + 1); p = p.slice(0, p.indexOf('?')); }   // e.g. #packages?fix=azure&t=<tenant id> or #dashboard?view=m365&pillar=Identity
@@ -2231,7 +2228,6 @@ function drawRepFilter() {
   bar.appendChild(el('div', { class: 'facets' }, [el('b', { text: 'Show: ' }), pickers[0], pickers[1], cust, btn('Reset filters', 'sm', function () { RF.cat = ''; RF.sub = ''; RF.customers = []; saveUi({ repFilter: RF }); drawRepFilter(); applyRepFilter(); })]));
 }
 var pageBuilders = {
-  status: function (m) { window.AsoStatus.mount(m); },
   msp: function (m) { window.AsoMsp.mount(m); },
   home: function (m) {
     var hero = el('div', { class: 'hero homehero' }, [
@@ -2522,13 +2518,6 @@ var pageBuilders = {
     ]));
     m.appendChild(el('div', { class: 'toolbar' }, [btn('Security and data locations', '', function () { location.hash = '#security'; })]));
     view.set = el('div', { class: 'workspace-sections' }, [el('p', { class: 'muted', text: 'Loading...' })]); m.appendChild(view.set);
-    var statusSettingsBox = card([el('p', { text: 'Loading Status settings...' })]);
-    m.appendChild(statusSettingsBox);
-    api('GET', 'settings').then(function (r) {
-      if (!document.body.contains(statusSettingsBox)) { return; }
-      if (!r || r.ok === false || !r.statusSettings) { statusSettingsBox.textContent = 'Status settings could not be loaded.'; return; }
-      statusSettingsBox.textContent = ''; window.AsoStatus.settings(statusSettingsBox, r.statusSettings);
-    }).catch(function (e) { if (document.body.contains(statusSettingsBox)) { statusSettingsBox.textContent = 'Status settings could not be loaded: ' + e.message; } });
     view.src = makeTable({ key: 'Id', search: false, columns: [{ k: 'Name', l: 'Policy repository (GitHub)' }, { k: 'Repo', l: 'Repository' }, { k: 'Type', l: 'Type' }, { k: 'Commit', l: 'Commit' }, { k: 'Cached', l: 'Cached' }] });
     view.sinfo = el('span', { class: 'muted' });
     m.appendChild(card([el('h2', { text: 'Policy repositories and licensing guides' }), el('p', { class: 'muted', text: 'One-way sync from GitHub.' }), view.src.el, el('div', { class: 'toolbar', style: 'margin-top:8px' }, [btn('Sync policies now', 'primary', function () { act('sync', { force: true }); }), view.sinfo])]));
@@ -2775,7 +2764,6 @@ var pageRefresh = {
 };
 
 /* ---------- boot ---------- */
-if (window.AsoStatus) { window.AsoStatus.init({ el: el, api: api }); }
 if (window.AsoMsp) { window.AsoMsp.init({ el: el, api: api, customerRows: customerRows }); }
 if (window.AsoDash && window.AsoDash.init) {
   window.AsoDash.init({

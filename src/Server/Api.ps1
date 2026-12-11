@@ -569,97 +569,6 @@ function Start-AsoHealthJob {
         "$($rows.Count) customer(s) checked, $(@($rows | Where-Object { $_.Problems -gt 0 }).Count) with problems$(if ($new.Count) { " ($($new.Count) new)" })$(if ($bad.Count) { ", $($bad.Count) could not be read completely" }). Nothing was changed."
     }
 }
-function Start-AsoStatusJob($Body) {
-    $running = @($script:ActiveJobs | Where-Object Name -eq 'Workspace Status') | Select-Object -First 1
-    if ($running) { return @{ ok = $true; jobId = $running.Info.id; running = $true } }
-    if ($null -ne $Body.force -and $Body.force -isnot [bool]) { return New-AsoErr 'force must be true or false.' }
-    $tenants = @(Get-AsoCustomers)
-    if ($Body.tenantIds) {
-        $ids = @($Body.tenantIds)
-        if (@($ids | Where-Object { -not (Get-AsoStatusGuid $_) -or -not (Get-AsoCustomer $_) }).Count) { return New-AsoErr 'Unknown Status customer.' }
-        $tenants = @($tenants | Where-Object { $_.TenantId -in $ids })
-    }
-    $force = $Body.force -eq $true; $today = (Get-Date).ToString('yyyy-MM-dd')
-    if (-not $force) { $tenants = @($tenants | Where-Object { (Get-AsoStatusSnapshot $_.TenantId).attemptDay -ne $today }) }
-    if (-not $tenants.Count) { return @{ ok = $true; running = $false; message = 'Status is already attempted today for these customers.' } }
-    $script:StatusStop = [hashtable]::Synchronized(@{ Value = $false })
-    $jobId = Add-AsoWebJob -Name 'Workspace Status' -Arguments @{ Tenants = $tenants; Force = $force; Stop = $script:StatusStop } -Script {
-        Stop-AsoDemo
-        $n = 0
-        foreach ($t in @($AsoArgs.Tenants)) {
-            if ($AsoArgs.Stop.Value) { break }
-            $n++; Send-AsoMessage "Status: reading $($t.DisplayName) ($n of $(@($AsoArgs.Tenants).Count)). Nothing is changed."
-            try { Invoke-AsoStatusRefresh -Tenant $t -Force:([bool]$AsoArgs.Force) -StopFlag $AsoArgs.Stop }
-            catch { Write-AsoLog "Status cache/refresh failed for $($t.TenantId): $(Get-AsoErrText $_)" 'ERROR'; [pscustomobject]@{ AsoTenantOutcome = $t.DisplayName; TenantId = $t.TenantId; State = 'failed'; Error = (Get-AsoErrText $_) } }
-        }
-    } -OnDone { param($s) "$(@($s.Output | Where-Object { $_.AsoTenantOutcome }).Count) customer(s) attempted. Status uses read access only." }
-    @{ ok = $true; jobId = $jobId; running = $true }
-}
-function Get-AsoStatusView {
-    $settings = Get-AsoStatusSettings
-    $running = Test-AsoJobRunning 'Workspace Status'
-    $rows = @(foreach ($t in Get-AsoCustomers) {
-        $d = Get-AsoStatusSnapshot $t.TenantId
-        $checks = @(Get-AsoStatusChecks $d.sources $settings $t)
-        $interrupted = $d.state -eq 'running' -and -not $running
-        [pscustomobject]@{ tenantId = $t.TenantId; name = $t.DisplayName; demo = $t.Source -eq 'Demo'; state = $(if ($interrupted) { 'interrupted' } elseif ($d) { $d.state } else { 'notCollected' }); error = $(if ($interrupted) { 'The last attempt was interrupted or could not save its result. Check Activity log, then use Refresh now.' } else { [string]$d.error }); triedUtc = [string]$d.triedUtc; checkedUtc = [string]$d.checkedUtc; attemptDay = [string]$d.attemptDay
-            historicalUtc = [string]$d.historical.checkedUtc; checks = @($checks | Select-Object id, availability, reason, level, count, unknown, observedUtc, version) }
-    })
-    @{ ok = $true; registry = @(Get-AsoStatusRegistry); rows = $rows; settings = $settings; running = $running }
-}
-function Get-AsoStatusDetails($Query) {
-    try {
-        $t = Get-AsoCustomer ([string]$Query['tenant'])
-        if (-not $t -or -not (Get-AsoStatusGuid $t.TenantId)) { throw 'Unknown Status customer.' }
-        $id = [string]$Query['check']
-        if ($id -notin @(Get-AsoStatusRegistry | ForEach-Object id)) { throw 'Unknown Status check.' }
-        $page = 1
-        if ($Query['page'] -and (-not [int]::TryParse([string]$Query['page'], [ref]$page) -or $page -lt 1 -or $page -gt 10000000)) { throw 'Invalid Status detail page.' }
-        $mode = [string]$Query['view']; if ($mode -and $mode -notin 'findings', 'unknown', 'historical') { throw 'Unknown evidence view.' }
-        $sort = [string]$Query['sort']; if (-not $sort) { $sort = 'name' }
-        $order = [string]$Query['order']; if (-not $order) { $order = 'asc' }
-        if ($sort -notin 'name', 'principal', 'level' -or $order -notin 'asc', 'desc') { throw 'Invalid Status evidence sort.' }
-        $d = Get-AsoStatusSnapshot $t.TenantId
-        $c = @(Get-AsoStatusChecks $d.sources (Get-AsoStatusSettings) $t | Where-Object id -eq $id)[0]
-        if ($mode -eq 'historical') { $c = @($d.historical.checks | Where-Object id -eq $id) | Select-Object -First 1 }
-        $items = if ($mode -eq 'unknown') { @($c.unknownRows) } else { @($c.rows) }
-        $q = [string]$Query['q']
-        if ($q.Length -gt 200) { throw 'Search is limited to 200 characters.' }
-        if ($q) { $items = @($items | Where-Object { ([string]$_.name).IndexOf($q, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or ([string]$_.principal).IndexOf($q, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or ([string]$_.id).IndexOf($q, [StringComparison]::OrdinalIgnoreCase) -ge 0 }) }
-        $sortProperty = @{ Expression = $(if ($sort -eq 'level') { { @{ unknown = 0; green = 1; amber = 2; red = 3 }[[string]$_.level] } } else { { [string]$_.$sort } }); Descending = $order -eq 'desc' }
-        $items = @($items | Sort-Object $sortProperty, id)
-        $apps = if ($id -in 'expiring-app-credentials', 'expiring-enterprise-certificates') { @($items | ForEach-Object { $_.evidence.objectId } | Where-Object { $_ } | Select-Object -Unique).Count } else { $null }
-        @{ ok = $true; tenant = $t.DisplayName; check = $id; availability = $c.availability; reason = $c.reason; observedUtc = $c.observedUtc; total = $items.Count; affectedApplications = $apps; page = $page; pageSize = 100; rows = @($items | Select-Object -Skip (($page - 1) * 100) -First 100) }
-    } catch { New-AsoErr (Get-AsoErrText $_) }
-}
-function Get-AsoMspBrief($Query) {
-    try {
-        $t = Get-AsoCustomer ([string]$Query['tenant'])
-        if (-not $t -or -not (Get-AsoStatusGuid $t.TenantId)) { throw 'Unknown Status customer.' }
-        $d = Get-AsoStatusSnapshot $t.TenantId
-        $allowed = @('stale-users', 'disabled-licensed-users', 'inactive-guests', 'users-without-mfa', 'risky-users', 'pending-guest-invites',
-            'stale-entra-devices', 'entra-not-in-intune', 'stale-intune-devices', 'noncompliant-devices', 'devices-in-grace', 'devices-no-compliance-policy', 'unencrypted-devices', 'jailbroken-devices', 'outdated-os',
-            'expiring-app-credentials', 'expiring-apns', 'expiring-dep', 'expiring-vpp', 'expiring-enterprise-certificates', 'threat-connectors', 'autopilot-sync',
-            'directory-sync', 'unassigned-licences', 'overassigned-licences', 'unverified-domains')
-        $registry = @(Get-AsoStatusRegistry | Where-Object { $_.id -in $allowed })
-        $checks = @(Get-AsoStatusChecks $d.sources (Get-AsoStatusSettings) $t)
-        $safe = @(foreach ($r in $registry) {
-            $c = @($checks | Where-Object id -eq $r.id) | Select-Object -First 1
-            [pscustomobject]@{
-                id = [string]$r.id; title = [string]$r.title; group = [string]$r.group; unit = [string]$r.unit
-                availability = [string]$c.availability
-                count = $(if ($c.availability -in 'available', 'partial' -and $null -ne $c.count) { [int]$c.count } else { $null })
-                unknown = [int]$c.unknown
-                observedUtc = $(if ($c.availability -in 'available', 'partial') { [string]$c.observedUtc } else { '' })
-            }
-        })
-        $brand = Get-AsoDocBranding
-        @{ ok = $true; customer = [string]$t.DisplayName; demo = ([string]$t.Source -eq 'Demo')
-            state = $(if ($d) { [string]$d.state } else { 'notCollected' }); collectionError = [bool]$d.error
-            triedUtc = [string]$d.triedUtc; checkedUtc = [string]$d.checkedUtc
-            checks = $safe; branding = @{ name = $brand.name; accent = $brand.accent; footer = $brand.footer; logo = (Get-AsoDocLogoUri) } }
-    } catch { New-AsoErr (Get-AsoErrText $_) }
-}
 function Get-AsoHealthView {
     $cfg = Get-AsoHealthSettings; $now = Get-Date
     $rows = @(Get-AsoCustomers | ForEach-Object {
@@ -1292,12 +1201,6 @@ function Invoke-AsoApi {
     switch ($key) {
         'GET ping' { return @{ ok = $true } }   # heartbeat of an open browser window (keeps the idle shutdown away)
         'GET state' { return Get-AsoApiState }
-        'GET status' { return Get-AsoStatusView }
-        'GET msp/brief' { return Get-AsoMspBrief $Query }
-        'POST status/refresh' { return Start-AsoStatusJob $Body }
-        'POST status/cancel' { if ($script:StatusStop) { $script:StatusStop.Value = $true }; return @{ ok = $true; message = 'Status will stop between source reads.' } }
-        'GET status/details' { return Get-AsoStatusDetails $Query }
-        'POST status/settings' { try { $s = Set-AsoStatusSettings $Body; return @{ ok = $true; settings = $s; message = 'Status settings saved on this PC. Cached evidence is reevaluated without Graph.' } } catch { return New-AsoErr (Get-AsoErrText $_) } }
         'GET ping' { return @{ ok = $true } }
         'POST quit' { $script:Web.Running = $false; return @{ ok = $true } }
         'GET purview/log' { return Api-PurviewLog $Query }
@@ -1430,7 +1333,7 @@ function Invoke-AsoApi {
             return @{ ok = $true; message = 'A browser window opens for the sign-in.' }
         }
         'GET diagnostics/api' { return @{ ok = $true; metrics = (Get-AsoApiMetrics) } }   # read-only: counters kept in memory since the app started
-        'GET settings' { $brand = Get-AsoDocBranding; $templateWarning = ''; if ($brand.template) { try { Test-AsoDocTemplate ([Convert]::FromBase64String($brand.template)) } catch { $templateWarning = 'The saved template is unusable; the ALSO default will be used. Choose a valid template or reset it.' } }; return @{ ok = $true; statusSettings = (Get-AsoStatusSettings); apps = (Get-AsoAppStatus); gdapApps = (Get-AsoGdapAppsView); dataDir = (Get-AsoDataDir); version = (Get-AsoLocalVersion); pwsh = $PSVersionTable.PSVersion.ToString(); config = (Get-AsoConfig).thresholds; notify = (Get-AsoNotifyView); background = (Get-AsoBackgroundView); fixRule = (Get-AsoFixRuleView); readOnly = (Test-AsoReadOnlyMode); branding = @{ name = $brand.name; accent = $brand.accent; footer = $brand.footer; hasLogo = [bool]$brand.logo; hasTemplate = [bool]$brand.template; templateWarning = $templateWarning } } }
+        'GET settings' { $brand = Get-AsoDocBranding; $templateWarning = ''; if ($brand.template) { try { Test-AsoDocTemplate ([Convert]::FromBase64String($brand.template)) } catch { $templateWarning = 'The saved template is unusable; the ALSO default will be used. Choose a valid template or reset it.' } }; return @{ ok = $true; apps = (Get-AsoAppStatus); gdapApps = (Get-AsoGdapAppsView); dataDir = (Get-AsoDataDir); version = (Get-AsoLocalVersion); pwsh = $PSVersionTable.PSVersion.ToString(); config = (Get-AsoConfig).thresholds; notify = (Get-AsoNotifyView); background = (Get-AsoBackgroundView); fixRule = (Get-AsoFixRuleView); readOnly = (Test-AsoReadOnlyMode); branding = @{ name = $brand.name; accent = $brand.accent; footer = $brand.footer; hasLogo = [bool]$brand.logo; hasTemplate = [bool]$brand.template; templateWarning = $templateWarning } } }
         'POST branding/set' { try { $old = Get-AsoDocBranding | ConvertTo-Json -Compress; Set-AsoDocBranding $Body; if ($old -cne (Get-AsoDocBranding | ConvertTo-Json -Compress)) { Add-AsoLocalChange 'Documentation branding changed' }; return @{ ok = $true; message = 'Documentation branding saved.' } } catch { return New-AsoErr "Branding was not saved: $($_.Exception.Message)" } }
         'POST readonly/set' { return Api-ReadOnlySet $Body }
         'POST notify/set' { return Api-NotifySet $Body }

@@ -25,7 +25,6 @@
         id: 'workspace', title: 'Workspace',
         items: [
           { id: 'home', label: 'Home', icon: 'home', href: '#home' },
-          { id: 'status', label: 'Status', icon: 'status', href: '#status' },
           { id: 'customers', label: 'Customers', icon: 'customers', href: '#customers' },
           { id: 'assessment', label: 'Assessment Center', icon: 'assessment', href: '#assessment' },
           { id: 'docs', label: 'Documentation', icon: 'docs', href: '#docs' },
@@ -232,6 +231,9 @@
       var catA = normalizeAzureCat(tailA);
       var qA = 'view=azure' + (catA ? '&sub=' + encodeURIComponent(catA) : '');
       return { page: 'dashboard', query: qA, canonicalHash: '#dashboard?' + qA };
+    }
+    if (pLow === 'status') {
+      return { page: 'home', query: '', canonicalHash: '#home' };
     }
     if (pLow === 'overview') {
       return { page: 'dashboard', query: 'view=overview', canonicalHash: '#dashboard?view=overview' };

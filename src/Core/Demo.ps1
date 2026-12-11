@@ -29,57 +29,6 @@ function Initialize-AsoDemo {
 }
 function Stop-AsoDemo { Set-AsoHttpHandler $null }
 
-function Get-AsoStatusDemoSources($Tenant) {
-    # Status fixtures are independent: existing demo assessment calculations are unchanged.
-    $bad = [string]$Tenant.TenantId -like '11111111*'
-    $mixed = [string]$Tenant.TenantId -like '22222222*'
-    $s = @{}; foreach ($spec in Get-AsoStatusSourceSpecs) { $s[$spec.id] = New-AsoStatusSource -Version $(if ($spec.beta) { 'beta' } else { 'v1.0' }) -Path $spec.path }
-    $uid = New-DemoGuid "$($Tenant.TenantId)-status-user"; $did = New-DemoGuid "$($Tenant.TenantId)-status-device"
-    $mid = New-DemoGuid "$($Tenant.TenantId)-status-managed"; $skuId = New-DemoGuid 'status-license'
-    $old = New-DemoDate $(if ($bad) { 140 } else { 4 })
-    $s.users.items = @(ConvertTo-DemoObj @(
-        @{ id = $uid; displayName = 'Alex Synthetic'; userPrincipalName = 'alex@synthetic.example'; userType = 'Member'; accountEnabled = $true; assignedLicenses = @(@{ skuId = $skuId }); signInActivity = @{ lastSuccessfulSignInDateTime = $old } },
-        @{ id = (New-DemoGuid 'status-disabled'); displayName = 'Disabled Synthetic'; userPrincipalName = 'disabled@synthetic.example'; userType = 'Member'; accountEnabled = $false; assignedLicenses = @($(if ($bad) { @{ skuId = $skuId } })) },
-        @{ id = (New-DemoGuid 'status-guest'); displayName = 'Guest Synthetic'; userPrincipalName = 'guest@synthetic.example'; userType = 'Guest'; accountEnabled = $true; externalUserState = 'Accepted'; externalUserStateChangeDateTime = $old; signInActivity = @{ lastSuccessfulSignInDateTime = $old } },
-        @{ id = (New-DemoGuid 'status-pending-guest'); displayName = 'Invited Synthetic'; userPrincipalName = 'invited@synthetic.example'; userType = 'Guest'; accountEnabled = $true; externalUserState = 'PendingAcceptance'; externalUserStateChangeDateTime = $old; signInActivity = $null },
-        @{ id = (New-DemoGuid 'status-missing-history'); displayName = 'New Synthetic User'; userPrincipalName = 'new@synthetic.example'; userType = 'Member'; accountEnabled = $true; assignedLicenses = @(); signInActivity = $null }
-    ))
-    $s.mfa.items = @(ConvertTo-DemoObj @(@{ id = $uid; isMfaRegistered = -not $bad }, @{ id = (New-DemoGuid 'status-missing-history'); isMfaRegistered = $true }))
-    $s.entra.items = @(ConvertTo-DemoObj @(
-        @{ id = (New-DemoGuid 'status-entra-object'); deviceId = $did; displayName = 'SYNTHETIC-WIN-01'; operatingSystem = 'Windows'; accountEnabled = $true; isManaged = $true; approximateLastSignInDateTime = $old },
-        @{ id = (New-DemoGuid 'status-unmatched-object'); deviceId = (New-DemoGuid 'status-unmatched-device'); displayName = 'SYNTHETIC-UNMANAGED'; operatingSystem = 'Windows'; accountEnabled = $true; isManaged = $false; approximateLastSignInDateTime = (New-DemoDate 3) }
-    ))
-    $s.intune.items = @(ConvertTo-DemoObj @(
-        @{ id = $mid; azureADDeviceId = $did; deviceName = 'SYNTHETIC-WIN-01'; operatingSystem = 'Windows'; osVersion = '10.0.19045.5000'; userPrincipalName = 'alex@synthetic.example'; managementAgent = 'mdm'; deviceRegistrationState = 'registered'; deviceEnrollmentType = 'windowsAzureADJoin'; enrolledDateTime = (New-DemoDate 200); lastSyncDateTime = $old; complianceState = $(if ($bad) { 'noncompliant' } else { 'compliant' }); isEncrypted = -not $bad; jailBroken = 'False' },
-        @{ id = (New-DemoGuid 'status-mobile'); azureADDeviceId = (New-DemoGuid 'status-mobile-entra'); deviceName = 'SYNTHETIC-MOBILE-02'; operatingSystem = 'iOS'; osVersion = '17.1'; lastSyncDateTime = (New-DemoDate 1); complianceState = $(if ($bad) { 'inGracePeriod' } else { 'compliant' }); complianceGracePeriodExpirationDateTime = (New-DemoDate -3); jailBroken = $(if ($bad) { 'True' } else { 'False' }); managementAgent = 'mdm'; deviceRegistrationState = 'registered'; deviceEnrollmentType = 'appleBulkWithUser' }
-    ))
-    $s.visibility = New-AsoStatusSource -State $(if ($mixed) { 'unknown' } else { 'available' }) -Reason $(if ($mixed) { 'Synthetic scoped Intune role: tenant-wide visibility cannot be verified.' } else { 'Synthetic tenant-wide administrator evidence.' })
-    $s.coverage = New-AsoStatusSource -Items @(ConvertTo-DemoObj @{ id = 'coverage'; deviceId = $mid; deviceName = 'SYNTHETIC-WIN-01'; state = $(if ($bad) { 'nonCompliant' } else { 'compliant' }) })
-    $s.appliedPolicies = New-AsoStatusSource -Items @(ConvertTo-DemoObj @{ deviceId = $mid; known = $true; policies = @() })
-    if ($bad) { $s.risk.items = @(ConvertTo-DemoObj @{ id = $uid; userDisplayName = 'Alex Synthetic'; userPrincipalName = 'alex@synthetic.example'; riskState = 'atRisk'; riskLevel = 'high'; riskLastUpdatedDateTime = (New-DemoDate 1); isDeleted = $false }) }
-    if ($mixed) { $s.risk = New-AsoStatusSource -State unavailable -Reason 'Synthetic customer has no Entra ID P2 licence.' }
-    $expires = New-DemoDate $(if ($bad) { 2 } elseif ($mixed) { -12 } else { -200 })
-    foreach ($source in 'apps', 'enterprise') {
-        $s[$source].items = @(ConvertTo-DemoObj @{ id = (New-DemoGuid "status-$source"); appId = (New-DemoGuid 'status-app'); displayName = 'Synthetic Integration'; accountEnabled = $true; preferredSingleSignOnMode = 'saml'; keyCredentials = @(@{ keyId = (New-DemoGuid "status-$source-key"); type = 'AsymmetricX509Cert'; usage = 'Sign'; endDateTime = $expires }); passwordCredentials = @() })
-    }
-    $s.apns.items = @(ConvertTo-DemoObj @{ id = 'synthetic-apns'; appleIdentifier = 'synthetic@example.invalid'; expirationDateTime = $expires })
-    $s.dep.items = @(ConvertTo-DemoObj @{ id = 'synthetic-dep'; tokenName = 'Synthetic enrolment'; tokenExpirationDateTime = $expires })
-    $s.vpp.items = @(ConvertTo-DemoObj @{ id = 'synthetic-vpp'; displayName = 'Synthetic purchases'; expirationDateTime = $expires })
-    $s.connectors.items = @(ConvertTo-DemoObj @{ id = 'fc780465-2017-40d4-a0c5-307022471b92'; partnerState = $(if ($bad) { 'unresponsive' } else { 'enabled' }); lastHeartbeatDateTime = (New-DemoDate 1); partnerUnresponsivenessThresholdInDays = 7; windowsEnabled = $true; microsoftDefenderForEndpointAttachEnabled = $true })
-    $s.autopilot.items = @(ConvertTo-DemoObj @{ id = 'synthetic-autopilot'; syncStatus = $(if ($bad) { 'failed' } else { 'completed' }); lastSyncDateTime = (New-DemoDate 1); lastManualSyncTriggerDateTime = (New-DemoDate 1) })
-    $s.autopilotInventory.items = @(ConvertTo-DemoObj @{ id = 'synthetic-autopilot-device' })
-    $s.organization.items = @(ConvertTo-DemoObj @{ id = $Tenant.TenantId; displayName = $Tenant.DisplayName; onPremisesSyncEnabled = $bad; onPremisesLastSyncDateTime = (New-DemoDate 3) })
-    $s.skus.items = @(ConvertTo-DemoObj @(
-        @{ id = 'synthetic-sku'; skuId = $skuId; skuPartNumber = 'SPE_E3'; appliesTo = 'User'; capabilityStatus = 'Enabled'; consumedUnits = 20; prepaidUnits = @{ enabled = 25; warning = 0; suspended = 0; lockedOut = 0 }; servicePlans = @(@{ servicePlanName = 'AAD_PREMIUM_P2'; provisioningStatus = 'Success' }) },
-        @{ id = 'synthetic-excess-sku'; skuPartNumber = 'ENTERPRISEPACK'; appliesTo = 'User'; capabilityStatus = 'Enabled'; consumedUnits = $(if ($bad) { 12 } else { 10 }); prepaidUnits = @{ enabled = 10; warning = 0; suspended = 0; lockedOut = 0 } }
-    ))
-    $s.domains.items = @(ConvertTo-DemoObj @{ id = 'pending.synthetic.example'; isVerified = -not $bad; isDefault = $false; isInitial = $false; authenticationType = 'Managed' })
-    $s.health = New-AsoStatusSource -Version local -Items @(ConvertTo-DemoObj @{ checkedUtc = (New-DemoDate 1); error = ''; findings = @($(if ($bad) { @{ key = 'bg-one'; level = 'warning'; text = 'Synthetic Health: only one emergency account.' } })) })
-    $collectionId = [guid]::NewGuid().ToString()
-    foreach ($source in $s.Values) { $source.collectionId = $collectionId }
-    $s
-}
-
 function Set-AsoDemoTenant($Tenant) {
     $q = 0.5; foreach ($t in Get-AsoDemoTenants) { if ($t.Id -eq $Tenant.TenantId) { $q = $t.Quality } }
     $script:AsoDemoQuality = $q
