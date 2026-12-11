@@ -26,7 +26,8 @@
         "id": "threat-detection",
         "title": "Threat Detection",
         "items": [
-          { "id": "alerts", "label": "Security Alerts", "icon": "alerts", "href": "#alerts" }
+          { "id": "alerts", "label": "Security Alerts", "icon": "alerts", "href": "#alerts" },
+          { "id": "incidents", "label": "Security Incidents", "icon": "incidents", "href": "#incidents" }
         ]
       },
       {
@@ -406,6 +407,20 @@
       "drill": "azureFindings",
       "infoKey": "azureRawScore",
       "description": "Average raw technical compliance percentage from the ALSO Azure baseline script.",
+      "defaultVisible": false
+    },
+    {
+      "id": "incidentsOpen",
+      "title": "Open incidents",
+      "kind": "metric",
+      "section": "Overview",
+      "pillar": "",
+      "metric": "incidentsOpen",
+      "agg": "sum",
+      "sev": "auto",
+      "size": "small",
+      "drill": "customers",
+      "description": "Open Microsoft Defender XDR incidents across customers (new and in progress). Click to open Security Incidents.",
       "defaultVisible": false
     }
   ]

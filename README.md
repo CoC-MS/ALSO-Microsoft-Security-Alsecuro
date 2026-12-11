@@ -165,7 +165,7 @@ Navigation groups, order, labels and sub-category visibility are configured in o
 
 - **Workspace**: Home, Customers (tabs **Onboard customers** and **Assess customers**; `#assessment` redirects to `#customers?tab=assess`), Documentation, MSP playbooks
 - **Reports**: Overview, Microsoft 365 (includes a Vulnerabilities section; `#vulns` redirects there), Azure
-- **Threat Detection**: Security Alerts (`#alerts`)
+- **Threat Detection**: Security Alerts (`#alerts`), Security Incidents (`#incidents`: read-only Defender XDR incidents from Graph `security/incidents` with customer / severity / status / date filters, details side panel, CSV export with formula-injection guard, per-customer no-access and no-data states; uses the already requested `SecurityIncident.Read.All` permission, so no new consent is needed; hidden **Open incidents** catalogue card)
 - **Changes** also lists Reports & History (`#reports`) until it moves into the Activity log
 - **Changes**: Remediation / Deployment, Clone & Backup, Undo / Delete
 

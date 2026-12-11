@@ -41,7 +41,8 @@
       {
         id: 'threat-detection', title: 'Threat Detection',
         items: [
-          { id: 'alerts', label: 'Security Alerts', icon: 'alerts', href: '#alerts' }
+          { id: 'alerts', label: 'Security Alerts', icon: 'alerts', href: '#alerts' },
+          { id: 'incidents', label: 'Security Incidents', icon: 'incidents', href: '#incidents' }
         ]
       },
       {
@@ -1030,6 +1031,7 @@
       if (card.id === 'm365ScoreAvg') { setDashView({ section: 'm365', pillar: '', sub: '' }); return; }
       if (card.id === 'cloudScoreAvg' || card.id === 'azureRawScoreAvg' || card.id === 'azureFindings') { setDashView({ section: 'azure', sub: '', azTab: 'baseline' }); return; }
       if (card.id === 'mdcSecureScoreAvg' || card.id === 'mdcRecs') { setDashView({ section: 'azure', sub: '', azTab: 'mdcrecs' }); return; }
+      if (card.id === 'incidentsOpen') { location.hash = '#incidents'; return; }
       if (card.id === 'mdcAlerts') { openSecurityAlerts('Microsoft Defender for Cloud'); return; }
       var drill = card.drill || ('cat:' + (card.cat || 'M365') + '|' + (card.sub || ''));
       if (/^cat:M365\|/i.test(drill)) {

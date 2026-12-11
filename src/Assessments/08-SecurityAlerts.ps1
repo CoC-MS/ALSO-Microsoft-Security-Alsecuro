@@ -47,13 +47,28 @@ function ConvertTo-AsoAlertRaw($a) {
         tags = @($a.systemTags | ForEach-Object { [string]$_ }); assets = @(Get-AsoAlertAssets $a) }
 }
 
+function ConvertTo-AsoIncidentRow {
+    # One Graph security incident -> one table row. Missing fields stay empty; unknown enum values are kept as text. Alert counts come from the alert rows that carry the incident id.
+    param($Incident, [object[]]$AlertRows)
+    $now = (Get-Date).ToUniversalTime(); $status = [string]$Incident.status; $sev = ([string]$Incident.severity).ToLowerInvariant()
+    $created = $null; try { if ($Incident.createdDateTime) { $created = ([datetime]$Incident.createdDateTime).ToUniversalTime() } } catch { }
+    $updated = $null; try { if ($Incident.lastUpdateDateTime) { $updated = ([datetime]$Incident.lastUpdateDateTime).ToUniversalTime() } } catch { }
+    $own = @($AlertRows | Where-Object { [string]$_.IncidentId -eq [string]$Incident.id })
+    [pscustomobject]@{
+        Id = [string]$Incident.id; Severity = $sev; Status = $status; Name = [string]$Incident.displayName; Classification = [string]$Incident.classification; Determination = [string]$Incident.determination
+        AssignedTo = [string]$Incident.assignedTo; AlertCount = $own.Count; Tags = (@($Incident.systemTags) + @($Incident.customTags) | Where-Object { $_ } | ForEach-Object { [string]$_ }) -join ', '
+        Created = $(if ($created) { $created.ToLocalTime().ToString('yyyy-MM-dd HH:mm') } else { '' }); Updated = $(if ($updated) { $updated.ToLocalTime().ToString('yyyy-MM-dd HH:mm') } else { '' })
+        CreatedUtc = $(if ($created) { $created.ToString('o') } else { '' }); AgeHours = $(if ($created) { [math]::Max(0, [int][math]::Floor(($now - $created).TotalHours)) } else { $null })
+        Open = ($status -notin 'resolved', 'redirected'); Link = [string]$Incident.incidentWebUrl }
+}
+
 function New-AsoAlertsResult {
     param($Tenant, [object[]]$Alerts, [object[]]$Incidents, [int]$Days, [string[]]$Notes)
     $res = New-AsoResult -Id 'SecurityAlerts' -Title 'Defender alerts and incidents' -Tenant $Tenant
     $now = (Get-Date).ToUniversalTime(); $cut = $now.AddDays(-$Days)
     $rank = @{ high = 0; medium = 1; low = 2; informational = 3; unknown = 4 }
     $rows = @($Alerts | Where-Object { $_.createdDateTime -and ([datetime]$_.createdDateTime).ToUniversalTime() -ge $cut } | ForEach-Object {
-            $created = ([datetime]$_.createdDateTime).ToUniversalTime(); $open = [string]$_.status -ne 'resolved'
+            $created = ([datetime]$_.createdDateTime).ToUniversalTime(); $open = [string]$_.status -notin 'resolved', 'redirected'
             [pscustomobject]@{
                 Id = [string]$_.id; Severity = [string]$_.severity; Status = [string]$_.status; Title = [string]$_.title; Source = [string]$_.serviceSource; Category = [string]$_.category
                 Created = $created.ToLocalTime().ToString('yyyy-MM-dd HH:mm'); AgeHours = [math]::Max(0, [int][math]::Floor(($now - $created).TotalHours))
@@ -76,9 +91,8 @@ function New-AsoAlertsResult {
     $res.Tables.Add((New-AsoTable 'alerts' 'Alerts' @((New-AsoCol Severity 'Severity' badge), (New-AsoCol Status 'Status' badge), (New-AsoCol Title 'Alert'), (New-AsoCol Source 'Source'), (New-AsoCol Category 'Category'), (New-AsoCol Created 'Created' date), (New-AsoCol AgeHours 'Age (h)' number),
                 (New-AsoCol AssignedTo 'Assigned to'), (New-AsoCol Classification 'Classification'), (New-AsoCol Determination 'Determination'), (New-AsoCol DetectionSource 'Detection source'), (New-AsoCol ThreatName 'Threat'), (New-AsoCol Mitre 'MITRE techniques'), (New-AsoCol Tags 'Tags'), (New-AsoCol Assets 'Impacted assets'), (New-AsoCol IncidentId 'Incident'), (New-AsoCol Link 'Defender portal link')) `
             @($rows | Sort-Object @{e = { -[int]$_.Open } }, @{e = { $rank[$_.Severity] } }, @{e = { $_.AgeHours } })))
-    $res.Tables.Add((New-AsoTable 'incidents' 'Incidents' @((New-AsoCol Severity 'Severity' badge), (New-AsoCol Status 'Status' badge), (New-AsoCol Name 'Incident'), (New-AsoCol Classification 'Classification'), (New-AsoCol AssignedTo 'Assigned to'), (New-AsoCol Created 'Created' date), (New-AsoCol Updated 'Updated' date), (New-AsoCol Link 'Defender portal link')) `
-            @($Incidents | ForEach-Object { [pscustomobject]@{ Severity = [string]$_.severity; Status = [string]$_.status; Name = [string]$_.displayName; Classification = [string]$_.classification; AssignedTo = [string]$_.assignedTo
-                        Created = if ($_.createdDateTime) { ([datetime]$_.createdDateTime).ToUniversalTime().ToLocalTime().ToString('yyyy-MM-dd HH:mm') } else { '' }; Updated = if ($_.lastUpdateDateTime) { ([datetime]$_.lastUpdateDateTime).ToUniversalTime().ToLocalTime().ToString('yyyy-MM-dd HH:mm') } else { '' }; Link = [string]$_.incidentWebUrl } } | Sort-Object Created -Descending)))
+    $incRows = @($Incidents | ForEach-Object { ConvertTo-AsoIncidentRow -Incident $_ -AlertRows $rows } | Sort-Object CreatedUtc -Descending)
+    $res.Tables.Add((New-AsoTable 'incidents' 'Incidents' @((New-AsoCol Severity 'Severity' badge), (New-AsoCol Status 'Status' badge), (New-AsoCol Name 'Incident'), (New-AsoCol AlertCount 'Alerts' number), (New-AsoCol Classification 'Classification'), (New-AsoCol Determination 'Determination'), (New-AsoCol AssignedTo 'Assigned to'), (New-AsoCol Created 'Created' date), (New-AsoCol Updated 'Updated' date), (New-AsoCol Link 'Defender portal link')) $incRows))
     $res
 }
 
