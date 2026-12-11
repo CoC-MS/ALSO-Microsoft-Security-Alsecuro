@@ -1,0 +1,15 @@
+﻿const fs=require('fs'),assert=require('assert');
+const src=fs.readFileSync(__dirname+'/../src/Web/app.js','utf8');
+const grab=n=>{const i=src.indexOf('function '+n);let d=0,j=src.indexOf('{',i);for(let k=j;;k++){if(src[k]==='{')d++;if(src[k]==='}'&&--d===0)return src.slice(i,k+1);}};
+const code=['alertPretty','incPretty','incClass','incMatches'].map(grab).join('\n')+"\nvar INC_FACETS=[['tenant','Customer'],['severity','Severity'],['status','Status'],['assignedTo','Assigned to']];var ALERT_RANGES=[['24h','L',24],['7d','L',168]];";
+const f=new Function(code+';return {incPretty,incClass,incMatches};')();
+assert.strictEqual(f.incPretty('status','active'),'New');
+assert.strictEqual(f.incPretty('status','redirected'),'Resolved');
+assert.strictEqual(f.incPretty('severity','high'),'High');
+assert.strictEqual(f.incClass({}),'(not classified yet)');
+assert.strictEqual(f.incClass({classification:'truePositive',determination:'malware'}),'True Positive / Malware');
+const r={name:'X',id:'1',tenant:'Contoso',status:'inProgress',severity:'high',assignedTo:'',ageHours:30};
+assert.ok(f.incMatches(r,{f:{status:['In progress'],assignedTo:['(unassigned)']},range:'7d',q:'contoso'}));
+assert.ok(!f.incMatches(r,{f:{},range:'24h',q:''}));
+assert.ok(f.incMatches({name:'Y',id:'2',tenant:'T'},{f:{},range:'all',q:''}));
+console.log('Test-Incidents OK');

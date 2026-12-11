@@ -8,23 +8,26 @@
         "title": "Workspace",
         "items": [
           { "id": "home", "label": "Home", "icon": "home", "href": "#home" },
-          { "id": "status", "label": "Status", "icon": "status", "href": "#status" },
           { "id": "customers", "label": "Customers", "icon": "customers", "href": "#customers" },
-          { "id": "assessment", "label": "Assessment Center", "icon": "assessment", "href": "#assessment" },
           { "id": "docs", "label": "Documentation", "icon": "docs", "href": "#docs" },
           { "id": "msp", "label": "MSP playbooks", "icon": "docs", "href": "#msp" }
         ]
       },
       {
-        "id": "security-assessment",
-        "title": "Security Assessment",
+        "id": "reports-group",
+        "title": "Reports",
         "items": [
           { "id": "dashboard:overview", "page": "dashboard", "dv": "overview", "label": "Overview", "icon": "dashboard", "href": "#dashboard?view=overview" },
           { "id": "dashboard:m365", "page": "dashboard", "dv": "m365", "branch": "m365", "label": "Microsoft 365", "icon": "m365", "href": "#dashboard?view=m365" },
-          { "id": "dashboard:azure", "page": "dashboard", "dv": "azure", "branch": "azure", "label": "Azure", "icon": "azure", "href": "#dashboard?view=azure" },
-          { "id": "vulns", "label": "Vulnerabilities", "icon": "vulns", "href": "#vulns" },
+          { "id": "dashboard:azure", "page": "dashboard", "dv": "azure", "branch": "azure", "label": "Azure", "icon": "azure", "href": "#dashboard?view=azure" }
+        ]
+      },
+      {
+        "id": "threat-detection",
+        "title": "Threat Detection",
+        "items": [
           { "id": "alerts", "label": "Security Alerts", "icon": "alerts", "href": "#alerts" },
-          { "id": "reports", "label": "Reports & History", "icon": "reports", "href": "#reports" }
+          { "id": "incidents", "label": "Security Incidents", "icon": "incidents", "href": "#incidents" }
         ]
       },
       {
@@ -403,6 +406,34 @@
       "drill": "azureFindings",
       "infoKey": "azureRawScore",
       "description": "Average raw technical compliance percentage from the ALSO Azure baseline script.",
+      "defaultVisible": false
+    },
+    {
+      "id": "alertsOpen",
+      "title": "Open alerts",
+      "kind": "metric",
+      "section": "Overview",
+      "pillar": "",
+      "metric": "alertsOpen",
+      "agg": "sum",
+      "sev": "auto",
+      "size": "small",
+      "drill": "customers",
+      "description": "Open Microsoft Defender XDR alerts across customers. Click to open Security Alerts.",
+      "defaultVisible": false
+    },
+    {
+      "id": "incidentsOpen",
+      "title": "Open incidents",
+      "kind": "metric",
+      "section": "Overview",
+      "pillar": "",
+      "metric": "incidentsOpen",
+      "agg": "sum",
+      "sev": "auto",
+      "size": "small",
+      "drill": "customers",
+      "description": "Open Microsoft Defender XDR incidents across customers (new and in progress). Click to open Security Incidents.",
       "defaultVisible": false
     }
   ]
