@@ -51,7 +51,6 @@
           { id: 'packages', label: 'Remediation / Deployment', icon: 'packages', href: '#packages' },
           { id: 'clone', label: 'Clone & Backup', icon: 'clone', href: '#clone' },
           { id: 'undo', label: 'Undo / Delete', icon: 'undo', href: '#undo' },
-          { id: 'reports', label: 'Reports & History', icon: 'reports', href: '#reports' },
           { id: 'activity', label: 'Activity log', icon: 'reports', href: '#activity' }
         ]
       }
@@ -238,6 +237,9 @@
     }
     if (pLow === 'vulns' || pLow === 'vulnerabilities') {
       return { page: 'dashboard', query: 'view=m365&vulns=1', canonicalHash: '#dashboard?view=m365&vulns=1' };
+    }
+    if (pLow === 'reports') {
+      return { page: 'activity', query: 'cat=history', canonicalHash: '#activity?cat=history' };
     }
     if (pLow === 'status') {
       return { page: 'home', query: '', canonicalHash: '#home' };

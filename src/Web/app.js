@@ -2,7 +2,7 @@
 'use strict';
 var S = { state: null, selected: {}, page: 'home', seen: {}, first: true, cache: {}, timer: null, autoAlerts: null, logPos: 0, ui: {}, uiPatch: {}, uiTimer: null, alertSeq: null };
 var NAVICON = {"undo": "<path d=\"M9 14L4 9l5-5\"/><path d=\"M4 9h10.5a5.5 5.5 0 0 1 0 11H11\"/>", "home": "<path d=\"M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z\"/>", "dashboard": "<path d=\"M3 3h8v8H3zM13 3h8v5h-8zM13 10h8v11h-8zM3 13h8v8H3z\"/>", "customers": "<path d=\"M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2\"/><circle cx=\"9\" cy=\"7\" r=\"4\"/><path d=\"M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8\"/>", "assessment": "<path d=\"M9 11l3 3 8-8\"/><path d=\"M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9\"/>", "reports": "<path d=\"M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z\"/><path d=\"M14 2v6h6M8 13h8M8 17h8\"/>", "docs": "<path d=\"M4 19.5A2.5 2.5 0 0 1 6.5 17H20\"/><path d=\"M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z\"/>", "alerts": "<path d=\"M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9\"/><path d=\"M13.7 21a2 2 0 0 1-3.4 0\"/>", "incidents": "<path d=\"M12 3l9 16H3z\"/><path d=\"M12 10v4M12 17h.01\"/>", "vulns": "<path d=\"M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z\"/><path d=\"M12 8v4M12 16h.01\"/>", "packages": "<path d=\"M21 16V8l-9-5-9 5v8l9 5z\"/><path d=\"M3.3 7L12 12l8.7-5M12 22V12\"/>", "clone": "<rect x=\"9\" y=\"9\" width=\"11\" height=\"11\"/><path d=\"M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1\"/>", "security": "<rect x=\"5\" y=\"11\" width=\"14\" height=\"10\"/><path d=\"M8 11V7a4 4 0 0 1 8 0v4\"/>", "settings": "<path d=\"M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6\"/>"};
-var PAGES = [['home', 'Home'], ['dashboard', 'Dashboard'], ['customers', 'Customers'], ['reports', 'Reports & History'], ['docs', 'Documentation'], ['alerts', 'Security Alerts'], ['incidents', 'Security Incidents'], ['packages', 'Remediation / Deployment'], ['clone', 'Clone & Backup'], ['undo', 'Undo / Delete'], ['activity', 'Activity log'], ['settings', 'Settings'], ['security', 'Security info']];
+var PAGES = [['home', 'Home'], ['dashboard', 'Dashboard'], ['customers', 'Customers'], ['docs', 'Documentation'], ['alerts', 'Security Alerts'], ['incidents', 'Security Incidents'], ['packages', 'Remediation / Deployment'], ['clone', 'Clone & Backup'], ['undo', 'Undo / Delete'], ['activity', 'Activity log'], ['settings', 'Settings'], ['security', 'Security info']];
 NAVICON.activity = NAVICON.reports;
 NAVICON.msp = NAVICON.docs;
 PAGES.splice(PAGES.findIndex(function (p) { return p[0] === 'docs'; }) + 1, 0, ['msp', 'MSP playbooks']);
@@ -564,7 +564,7 @@ function buildNav() {
     ['Workspace', ['home', 'customers', 'docs', 'msp']],
     ['Reports', ['dashboard']],
     ['Threat Detection', ['alerts', 'incidents']],
-    ['Changes', ['packages', 'clone', 'undo', 'reports', 'activity']]
+    ['Changes', ['packages', 'clone', 'undo', 'activity']]
   ];
   var byId = {}; PAGES.forEach(function (p) { byId[p[0]] = p; });
   ORDER.forEach(function (g) {
@@ -1766,6 +1766,32 @@ function drawIncFilters() {
   [['Active incidents', op.length], ['High severity', op.filter(function (r) { return /^(high|critical)$/i.test(r.severity); }).length], ['Created in 24 h', shown.filter(function (r) { return r.ageHours !== null && r.ageHours <= 24; }).length], ['Assigned / unassigned', op.filter(function (r) { return r.assignedTo; }).length + ' / ' + op.filter(function (r) { return !r.assignedTo; }).length]].forEach(function (c) { view.incCards.appendChild(el('div', { class: 'card incstat' }, [el('b', { text: String(c[1]) }), el('span', { class: 'muted', text: c[0] })])); });
   view.inc.set(shown.map(function (x, i) { x.k = i; return x; })); view.incShown = shown; restoreFacetOpen(bar, openSt);
 }
+var ACT_CATS = ['All activity', 'Assessments & history', 'Remediation progress', 'Changes', 'Information', 'Diagnostics'];
+function activitySummary(open) {
+  var box = card([el('h2', { text: 'All activity' }), el('p', { class: 'muted', text: 'Loading...' })]);
+  api('GET', 'history').then(function (r) {
+    var h = (r && r.rows) || [];
+    box.textContent = ''; box.appendChild(el('h2', { text: 'All activity' }));
+    box.appendChild(el('p', { class: 'muted', text: 'Everything recorded by this ALSecuro instance. Pick a category to filter and export.' }));
+    box.appendChild(el('div', { class: 'incstats' }, [['Assessments & history', customerRows().length + ' customer(s)'], ['Remediation progress', h.length + ' run(s)'], ['Changes', 'Verified change log'], ['Information', 'Job history']].map(function (c) { return el('button', { class: 'card incstat', type: 'button', onclick: function () { open(c[0]); } }, [el('b', { text: c[1] }), el('span', { class: 'muted', text: c[0] })]); })));
+    box.appendChild(el('h3', { text: 'Latest remediation runs' }));
+    var t = makeTable({ key: 'id', max: 260, columns: [{ k: 'when', l: 'When' }, { k: 'tenant', l: 'Customer' }, { k: 'what', l: 'Run' }, { k: 'status', l: 'Status', t: 'badge' }], empty: 'No changes were made with ALSecuro yet.' }); t.set(h.slice(0, 20)); box.appendChild(t.el);
+  }).catch(function () { box.textContent = 'Activity could not be loaded.'; });
+  return box;
+}
+function remediationProgressCard() {
+  var box = card([el('h2', { text: 'Remediation progress' }), el('p', { class: 'muted', text: 'What ALSecuro fixed or deployed, with status and the restore points kept on this PC. Use Undo / Delete to roll a run back; re-check results appear on the next assessment.' })]), rows = [];
+  var t = makeTable({ key: 'id', max: 420, columns: [{ k: 'when', l: 'When' }, { k: 'tenant', l: 'Customer' }, { k: 'what', l: 'Run' }, { k: 'createdN', l: 'Created', num: true }, { k: 'changedN', l: 'Changed', num: true }, { k: 'deletedN', l: 'Deleted', num: true }, { k: 'status', l: 'Status', t: 'badge' }], empty: 'No changes were made with ALSecuro yet.' });
+  function csv() {
+    var cols = [['when', 'When'], ['tenant', 'Customer'], ['what', 'Run'], ['createdN', 'Created'], ['changedN', 'Changed'], ['deletedN', 'Deleted'], ['status', 'Status']];
+    function esc(v) { v = v === null || v === undefined ? '' : String(v); if (/^[=+\-@\t\r]/.test(v)) { v = "'" + v; } return '"' + v.replace(/"/g, '""') + '"'; }
+    var lines = [cols.map(function (c) { return esc(c[1]); }).join(',')]; rows.forEach(function (r) { lines.push(cols.map(function (c) { return esc(r[c[0]]); }).join(',')); });
+    var a = el('a', { href: URL.createObjectURL(new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv' })), download: 'remediation-progress.csv' }); document.body.appendChild(a); a.click(); a.remove();
+  }
+  box.appendChild(el('div', { class: 'toolbar' }, [btn('Open Undo / Delete', '', function () { location.hash = '#undo'; }), btn('Export CSV', 'sm', csv)])); box.appendChild(t.el);
+  api('GET', 'history').then(function (r) { rows = (r && r.rows) || []; t.set(rows); });
+  return box;
+}
 function exportIncidentsCsv() {
   var cols = [['tenant', 'Customer'], ['severity', 'Severity'], ['name', 'Incident'], ['status', 'Status'], ['classification', 'Classification'], ['determination', 'Determination'], ['assignedTo', 'Assigned to'], ['alertCount', 'Alerts'], ['created', 'Created'], ['updated', 'Last updated'], ['tags', 'Tags'], ['link', 'Link']];
   function esc(v) { v = v === null || v === undefined ? '' : String(v); if (/^[=+\-@\t\r]/.test(v)) { v = "'" + v; } return '"' + v.replace(/"/g, '""') + '"'; }
@@ -2297,7 +2323,7 @@ var pageBuilders = {
     m.appendChild(hero);
     var steps = el('div', { class: 'grid3' });
     [['1', 'Assess', 'Scan your tenants. New customers are assessed automatically, and everything refreshes in the background.', [['Assess all customers', 'primary', function () { act('assess', { all: true, skipSignedOut: true }); }], ['Open Assess customers', '', '#customers?tab=assess']]],
-     ['2', 'Defend', 'Read the results and monitor: critical findings first, Defender alerts across all customers, one report per customer.', [['Open dashboard', 'primary', '#dashboard'], ['Alerts', '', '#alerts'], ['Reports', '', '#reports']]],
+     ['2', 'Defend', 'Read the results and monitor: critical findings first, Defender alerts across all customers, one report per customer.', [['Open dashboard', 'primary', '#dashboard'], ['Alerts', '', '#alerts'], ['Reports', '', '#activity?cat=history']]],
      ['3', 'Remediate', 'Fix the gaps: deploy the ALSO policies and tenant-wide settings, with a preview first and undo for every change.', [['Fix gaps', 'primary', '#packages'], ['Clone and backup', '', '#clone']]]].forEach(function (x) {
       var btns = x[3].map(function (b) { return typeof b[2] === 'string' ? el('a', { class: 'btn ' + b[1], href: b[2], text: b[0] }) : btn(b[0], b[1], b[2]); });
       steps.appendChild(el('div', { class: 'card pillar step' }, [el('div', { class: 'stepno', text: x[0] }), el('h2', { text: x[1] }), el('p', { class: 'muted', text: x[2] }), el('div', { class: 'toolbar' }, btns)]));
@@ -2371,8 +2397,8 @@ var pageBuilders = {
     m.appendChild(el('p', { class: 'muted', text: 'Policies come from the ALSO GitHub repositories (see the status line at the bottom for the last sync).' }));
 
   },
-  reports: function (m) {
-    m.appendChild(heading('REPORTS', 'Customer reports', 'The full report per customer: every assessment with its findings and detailed tables (admins, apps and permissions, MFA, devices, Conditional Access, alerts, tenant settings). Reports are rebuilt from the latest results every time you open one.'));
+  activityHistory: function (m) {
+    m.appendChild(el('p', { class: 'muted', text: 'The full report per customer: every assessment with its findings and detailed tables (admins, apps and permissions, MFA, devices, Conditional Access, alerts, tenant settings), score history and remediation restore points. Reports are rebuilt from the latest results every time you open one.' }));
     view.RF = repState(); view.rfBar = el('div', { class: 'afbar card' }); m.appendChild(view.rfBar); view.repCats = []; drawRepFilter(); var rv = view; api('GET', 'categories').then(function (r) { if (view !== rv) { return; } view.repCats = (r && r.categories) || []; drawRepFilter(); });
     view.rep = makeTable({ key: 'tenantId', select: 'single', max: 260, columns: [{ k: 'name', l: 'Customer' }, { k: 'score', l: 'Findings score (100 = no findings)', t: 'score', go: function (r) { openReport(r.tenantId); } }, { k: 'critical', l: 'Critical', num: true, go: function (r) { openReport(r.tenantId); } }, { k: 'high', l: 'High', num: true, go: function (r) { openReport(r.tenantId); } }, { k: 'lastAssessed', l: 'Last assessed', render: lastAssessedCell }, { k: 'tenantId', l: 'Report', render: reportCell }], empty: 'No customers yet.', onChange: function (ids) { if (ids.length) { openReport(ids[0]); } } });   // reports always open in their own browser tab
     m.appendChild(view.rep.el);
@@ -2565,7 +2591,10 @@ var pageBuilders = {
     var tabs = el('div', { class: 'toolbar workspace-tabs', 'aria-label': 'Activity views' }), content = el('div');
     function open(which) {
       content.textContent = ''; tabs.textContent = '';
-      ['Changes', 'Information', 'Diagnostics'].forEach(function (name) { var tab = btn(name, name === which ? 'primary' : '', function () { open(name); }); tab.setAttribute('aria-pressed', name === which ? 'true' : 'false'); tabs.appendChild(tab); });
+      ACT_CATS.forEach(function (name) { var tab = btn(name, name === which ? 'primary' : '', function () { open(name); }); tab.setAttribute('aria-pressed', name === which ? 'true' : 'false'); tabs.appendChild(tab); });
+      if (which === 'All activity') { content.appendChild(activitySummary(open)); return; }
+      if (which === 'Assessments & history') { pageBuilders.activityHistory(content); pageRefresh.activity(); return; }
+      if (which === 'Remediation progress') { content.appendChild(remediationProgressCard()); return; }
       if (which === 'Changes') { content.appendChild(changeLogCard()); return; }
       var box = card([el('h2', { text: which }), el('p', { class: 'muted', text: 'Loading...' })]); content.appendChild(box);
       if (which === 'Information') {
@@ -2585,7 +2614,8 @@ var pageBuilders = {
         }).catch(function () { box.textContent = 'Diagnostics could not be loaded.'; });
       }
     }
-    m.appendChild(tabs); m.appendChild(content); open('Changes');
+    var cm = /[?&]cat=(history|remediation|changes|information|diagnostics|all)(?:&|$)/.exec(location.hash); var CAT = { history: 'Assessments & history', remediation: 'Remediation progress', changes: 'Changes', information: 'Information', diagnostics: 'Diagnostics', all: 'All activity' };
+    m.appendChild(tabs); m.appendChild(content); open(cm ? CAT[cm[1]] : 'All activity');
   },
   settings: function (m) {
     m.appendChild(heading('SETTINGS', 'Settings', 'Policy sync and thresholds. Activity and security information have their own pages.'));
@@ -2625,7 +2655,7 @@ var pageRefresh = {
     var assessed = rows.filter(function (r) { return r.score !== null && r.score !== undefined; }); var crit = rows.reduce(function (a, r) { return a + (r.critical || 0); }, 0);
     t.textContent = rows.length ? rows.length + ' customer' + (rows.length === 1 ? '' : 's') + ' - ' + assessed.length + ' assessed - ' + crit + ' critical finding' + (crit === 1 ? '' : 's') + (S.state && S.state.fixQueue && S.state.fixQueue.customers ? ' - fix queue: ' + S.state.fixQueue.customers + ' customer(s), ' + S.state.fixQueue.items + ' item(s) (Remediation / Deployment, Baseline status)' : '') : 'No customers yet - onboard your first customer above.';
   },
-  reports: function () { if (view.rep && S.cache.repSig !== JSON.stringify(customerRows())) { S.cache.repSig = JSON.stringify(customerRows()); applyRepFilter(); drawRepFilter(); } },
+  activity: function () { if (view.rep && S.cache.repSig !== JSON.stringify(customerRows())) { S.cache.repSig = JSON.stringify(customerRows()); applyRepFilter(); drawRepFilter(); } },
   customers: function () { var rows = customerRows(), sig = JSON.stringify(rows) + '|' + selIds().join(','); var wsig = JSON.stringify(rows.map(function (c) { return [c.name, !!c.action, c.missingPerms || null]; })); if (view.custwarn && view.custwarnSig !== wsig) { view.custwarnSig = wsig; var ra = rows.filter(function (c) { return c.action; }); view.custwarn.textContent = ''; if (ra.length) { view.custwarn.appendChild(note(ra.length + ' customer(s) need a sign-in before their data can refresh: ' + ra.map(function (c) { return c.name; }).join(', ') + '. Use the Re-authenticate button in the table.', 'warn')); } var rp = rows.filter(function (c) { return c.missingPerms; }); if (rp.length) { var pn = note(rp.length + ' customer(s) miss permissions that this ALSecuro version uses (' + rp.map(function (c) { return c.name; }).join(', ') + '). Until they are approved these reports are not refreshed: ' + Object.keys(rp.reduce(function (m, c) { (c.missingPerms.sections || []).forEach(function (x) { m[x] = 1; }); return m; }, {})).join(', ') + '. ', 'warn'); pn.appendChild(btn('Update permissions (' + rp.length + ')', 'sm primary', function () { act('perms/update', { tenantIds: rp.map(function (c) { return c.tenantId; }) }); })); view.custwarn.appendChild(pn); } } var cf = S.ui.custFilter || ''; sig += '|' + cf + '|' + ((S.state && S.state.refreshHours) || ''); if (view.tbl && S.cache.custSig !== sig) { S.cache.custSig = sig; S.cache.custInit = true; var all = withStatus(rows); drawCustChips(all, cf); drawGdapPanel(all, cf); var vis = all.filter(custFilterFn(cf)); view.custVisible = vis; view.tbl.set(vis); view.tbl.setSelected(selIds().filter(function (i) { return vis.some(function (c) { return c.tenantId === i; }); })); } if (S.ui.custTab === 'assess' && pageRefresh.assessment) { pageRefresh.assessment(); } },
   dashboard: function () {
     drawOpsStrip();

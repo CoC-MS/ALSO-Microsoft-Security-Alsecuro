@@ -781,6 +781,7 @@ $navOk = ($navCfg.showSubCategories -eq $false) -and
     (($wsItems -join ',') -eq 'Home,Customers,Documentation,MSP playbooks') -and
     (($saItems -join ',') -eq 'Overview,Microsoft 365,Azure') -and
     ($acItem.Count -eq 0) -and ((@($navGrps[2].items | ForEach-Object { [string]$_.label }) -join ',') -eq 'Security Alerts,Security Incidents') -and
+    ((@($navGrps[3].items | ForEach-Object { [string]$_.label }) -join ',') -eq 'Remediation / Deployment,Clone & Backup,Undo / Delete,Activity log') -and ($dashJsRaw -match "pLow === 'reports'") -and
     ($dashJsRaw -match "pLow === 'vulns'") -and
     ($null -ne $apiSt.navConfig) -and ($apiSt.navConfig.showSubCategories -eq $false) -and
     ($appJsRaw -notmatch "\['assessment',\s*'Assessment Center'\]") -and ($appJsRaw -match "tab=assess") -and
