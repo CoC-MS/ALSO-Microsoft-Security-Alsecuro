@@ -2300,7 +2300,6 @@ var pageBuilders = {
       big('Manually', 'You pick the ALSO packages yourself, and their tier (Business Premium, E5 and so on) - for example only Windows, only Conditional Access or only Defender for Office 365. A preview comes before anything changes.', subTool('packages', 'manual')),
       big('Import your own JSON files', 'Your own policy JSON files for Intune, Defender and Entra (Conditional Access): choose a folder, compare it with the customers and deploy what is missing.', subTool('packages', 'import'))]));
     m.appendChild(baselineCard());
-    m.appendChild(healthCard());
     var lr = lastRunNote('deploy', 'Last deployment', function (ids, v) { openDeployWizard({ mode: v.mode === 'manual' ? 'manual' : 'auto', fixedMode: true, tenantIds: ids, title: v.mode === 'manual' ? 'Manual deployment' : 'Automatic deployment - by licence' }); }); if (lr) { m.appendChild(lr); }
     m.appendChild(el('p', { class: 'muted', text: 'Policies come from the ALSO GitHub repositories (see the status line at the bottom for the last sync).' }));
 
@@ -2312,6 +2311,7 @@ var pageBuilders = {
     m.appendChild(view.rep.el);
     view.repbar = el('div', { class: 'toolbar' }); m.appendChild(view.repbar);
     view.repframe = el('iframe', { class: 'iframe tall', title: 'Customer report', sandbox: 'allow-scripts allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals allow-top-navigation-by-user-activation' });   /* the report runs without access to the console's API */ view.repbox = el('div', { class: 'card flush', style: 'display:none' }, [view.repframe]); m.appendChild(view.repbox);
+    m.appendChild(healthCard());
     if (window.AsoDash && window.AsoDash.enhanceReportsPage) { window.AsoDash.enhanceReportsPage(m); }
   },
   docs: function (m) {
