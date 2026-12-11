@@ -23,11 +23,10 @@
         ]
       },
       {
-        "id": "threat-detection",
-        "title": "Threat Detection",
+        "id": "monitoring",
+        "title": "Monitoring",
         "items": [
-          { "id": "alerts", "label": "Security Alerts", "icon": "alerts", "href": "#alerts" },
-          { "id": "incidents", "label": "Security Incidents", "icon": "incidents", "href": "#incidents" }
+          { "id": "alerts", "label": "Security Alerts", "icon": "alerts", "href": "#alerts" }
         ]
       },
       {
@@ -290,6 +289,76 @@
   ],
   "overviewCards": [
     {
+      "id": "selectedCustomers",
+      "title": "Customers",
+      "kind": "metric",
+      "section": "Overview",
+      "pillar": "",
+      "metric": "@customers",
+      "agg": "sum",
+      "sev": "info",
+      "size": "small",
+      "action": "customers",
+      "description": "Number of customers currently selected for the dashboard.",
+      "defaultVisible": true
+    },
+    {
+      "id": "criticalM365",
+      "title": "Critical findings M365",
+      "kind": "metric",
+      "section": "Overview",
+      "pillar": "",
+      "metric": "m365Critical",
+      "agg": "sum",
+      "sev": "auto",
+      "size": "small",
+      "action": "nav:m365",
+      "description": "Critical Microsoft 365 assessment findings across the selected customers.",
+      "defaultVisible": true
+    },
+    {
+      "id": "criticalAzureBaseline",
+      "title": "Critical findings Azure",
+      "kind": "metric",
+      "section": "Overview",
+      "pillar": "",
+      "metric": "azCritical",
+      "agg": "sum",
+      "sev": "auto",
+      "size": "small",
+      "action": "nav:azure-baseline-critical",
+      "description": "Critical non-compliant ALSO Azure baseline findings only. Defender for Cloud recommendations are counted separately on the Azure page.",
+      "defaultVisible": true
+    },
+    {
+      "id": "criticalAlerts",
+      "title": "Critical alerts",
+      "kind": "metric",
+      "section": "Overview",
+      "pillar": "",
+      "metric": "alertsCritical",
+      "agg": "sum",
+      "sev": "auto",
+      "size": "small",
+      "action": "nav:alerts-critical",
+      "description": "Open Critical alerts from Defender XDR and Defender for Cloud, using the Security Alerts page data and status rules.",
+      "defaultVisible": true
+    },
+    {
+      "id": "criticalVulnerabilities",
+      "title": "Critical vulnerabilities",
+      "kind": "metric",
+      "section": "Overview",
+      "pillar": "",
+      "metric": "vulnCritical",
+      "agg": "sum",
+      "sev": "auto",
+      "size": "small",
+      "action": "nav:vulnerabilities-critical",
+      "description": "Critical vulnerabilities from the Microsoft 365 Vulnerabilities section for selected customers.",
+      "defaultVisible": true
+    },
+    {
       "id": "postureM365",
       "title": "Microsoft 365",
       "kind": "posture",
@@ -299,7 +368,7 @@
       "metric": "m365PostureScore",
       "agg": "posture",
       "sev": "auto",
-      "size": "small",
+      "size": "medium",
       "action": "nav:m365",
       "description": "Combined Microsoft 365 security posture score (ALSecuro Score M365 + Microsoft Secure Score).",
       "defaultVisible": true
@@ -314,7 +383,7 @@
       "metric": "azurePostureScore",
       "agg": "posture",
       "sev": "auto",
-      "size": "small",
+      "size": "medium",
       "action": "nav:azure",
       "description": "Combined Azure security posture score (ALSecuro Score Cloud + Defender for Cloud when applicable).",
       "defaultVisible": true
@@ -330,7 +399,7 @@
       "sev": "info",
       "size": "medium",
       "action": "",
-      "description": "Cross-customer priority items: critical findings, high findings, outdated assessments, connection issues and failed operations (24 h).",
+      "description": "Critical Microsoft 365 and ALSO Azure baseline findings, open Critical alerts, Critical vulnerabilities, outdated assessments, connection issues and failed operations (24 h), in a fixed order.",
       "defaultVisible": true
     },
     {
@@ -410,7 +479,7 @@
     },
     {
       "id": "alertsOpen",
-      "title": "Open alerts",
+      "title": "Security alerts",
       "kind": "metric",
       "section": "Overview",
       "pillar": "",
@@ -419,21 +488,7 @@
       "sev": "auto",
       "size": "small",
       "drill": "customers",
-      "description": "Open Microsoft Defender XDR alerts across customers. Click to open Security Alerts.",
-      "defaultVisible": false
-    },
-    {
-      "id": "incidentsOpen",
-      "title": "Open incidents",
-      "kind": "metric",
-      "section": "Overview",
-      "pillar": "",
-      "metric": "incidentsOpen",
-      "agg": "sum",
-      "sev": "auto",
-      "size": "small",
-      "drill": "customers",
-      "description": "Open Microsoft Defender XDR incidents across customers (new and in progress). Click to open Security Incidents.",
+      "description": "All open Defender XDR and Defender for Cloud alerts across customers. Click to open Security Alerts.",
       "defaultVisible": false
     }
   ]

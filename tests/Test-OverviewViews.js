@@ -12,7 +12,11 @@ const C = {
   flushUi: () => { C.flushed = true; }
 };
 const localStorage = { getItem: () => stored, setItem: (key, value) => { stored = value; } };
-const ctx = { C, localStorage, OVERVIEW_VIEWS_KEY: 'views', Set, document: {}, overviewEditing: false };
+const ctx = {
+  C, localStorage, OVERVIEW_VIEWS_KEY: 'views', OVERVIEW_REQUIRED_CARDS: [
+    'selectedCustomers', 'criticalM365', 'criticalAzureBaseline', 'criticalAlerts', 'criticalVulnerabilities'
+  ], Set, document: {}, overviewEditing: false
+};
 vm.runInNewContext(code, ctx);
 const cards = [
   { id: 'priorityActions', section: 'Overview', defaultVisible: true },
@@ -34,6 +38,14 @@ assert(C.flushed, 'Applying a view persists the existing dashboard layout.');
 assert.strictEqual(ctx.saveOverviewViews([{ name: 'Morning', cards: ['optional', 'priorityActions'] }]), true);
 assert(!stored.includes('private'), 'Saved browser views must not contain customer data.');
 assert.strictEqual(ctx.readOverviewViews()[0].name, 'Morning');
+stored = JSON.stringify([{ name: 'Legacy', version: 1, cards: ['incidentsOpen', 'priorityActions'] }]);
+const migrated = ctx.readOverviewViews();
+assert.deepStrictEqual(Array.from(migrated[0].cards), [
+  'priorityActions', 'selectedCustomers', 'criticalM365', 'criticalAzureBaseline', 'criticalAlerts', 'criticalVulnerabilities'
+]);
+assert.strictEqual(migrated[0].version, 2);
+assert.strictEqual(JSON.parse(stored)[0].cards.includes('incidentsOpen'), false, 'Legacy incident cards are silently removed.');
+assert.strictEqual(ctx.readOverviewViews()[0].cards.length, 6, 'The layout migration is idempotent.');
 stored = '{broken';
 assert.strictEqual(ctx.readOverviewViews(), null);
 assert(messages.pop().error, 'Corrupt storage must be reported.');

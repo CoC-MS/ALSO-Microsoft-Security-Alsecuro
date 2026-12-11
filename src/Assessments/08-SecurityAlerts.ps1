@@ -1,7 +1,7 @@
 # Microsoft Graph returns 'unknownFutureValue' for alert sources added after an enum was published (Sentinel, Defender for Cloud, DLP, Insider Risk ...)
 # unless the client asks for them with this documented header (evolvable enums).
 $script:AsoAlertEnumPrefer = 'include-unknown-enum-members'
-# Microsoft Defender XDR alerts + incidents (Graph security API, read-only) for cross-customer monitoring.
+# Microsoft Defender XDR alerts (Graph security API, read-only) for cross-customer monitoring.
 # A full pull runs with each assessment; Update-AsoAlertsIncremental then keeps it current by fetching only what changed (every ~90 s).
 
 function Get-AsoAlertsRawPath($Tenant) { Join-Path (Get-AsoTenantDir $Tenant.TenantId) 'alerts-raw.json' }
@@ -47,24 +47,9 @@ function ConvertTo-AsoAlertRaw($a) {
         tags = @($a.systemTags | ForEach-Object { [string]$_ }); assets = @(Get-AsoAlertAssets $a) }
 }
 
-function ConvertTo-AsoIncidentRow {
-    # One Graph security incident -> one table row. Missing fields stay empty; unknown enum values are kept as text. Alert counts come from the alert rows that carry the incident id.
-    param($Incident, [object[]]$AlertRows)
-    $now = (Get-Date).ToUniversalTime(); $status = [string]$Incident.status; $sev = ([string]$Incident.severity).ToLowerInvariant()
-    $created = $null; try { if ($Incident.createdDateTime) { $created = ([datetime]$Incident.createdDateTime).ToUniversalTime() } } catch { }
-    $updated = $null; try { if ($Incident.lastUpdateDateTime) { $updated = ([datetime]$Incident.lastUpdateDateTime).ToUniversalTime() } } catch { }
-    $own = @($AlertRows | Where-Object { [string]$_.IncidentId -eq [string]$Incident.id })
-    [pscustomobject]@{
-        Id = [string]$Incident.id; Severity = $sev; Status = $status; Name = [string]$Incident.displayName; Classification = [string]$Incident.classification; Determination = [string]$Incident.determination
-        AssignedTo = [string]$Incident.assignedTo; AlertCount = $own.Count; Tags = (@($Incident.systemTags) + @($Incident.customTags) | Where-Object { $_ } | ForEach-Object { [string]$_ }) -join ', '
-        Created = $(if ($created) { $created.ToLocalTime().ToString('yyyy-MM-dd HH:mm') } else { '' }); Updated = $(if ($updated) { $updated.ToLocalTime().ToString('yyyy-MM-dd HH:mm') } else { '' })
-        CreatedUtc = $(if ($created) { $created.ToString('o') } else { '' }); AgeHours = $(if ($created) { [math]::Max(0, [int][math]::Floor(($now - $created).TotalHours)) } else { $null })
-        Open = ($status -notin 'resolved', 'redirected'); Link = [string]$Incident.incidentWebUrl }
-}
-
 function New-AsoAlertsResult {
-    param($Tenant, [object[]]$Alerts, [object[]]$Incidents, [int]$Days, [string[]]$Notes)
-    $res = New-AsoResult -Id 'SecurityAlerts' -Title 'Defender alerts and incidents' -Tenant $Tenant
+    param($Tenant, [object[]]$Alerts, [int]$Days, [string[]]$Notes)
+    $res = New-AsoResult -Id 'SecurityAlerts' -Title 'Defender alerts' -Tenant $Tenant
     $now = (Get-Date).ToUniversalTime(); $cut = $now.AddDays(-$Days)
     $rank = @{ high = 0; medium = 1; low = 2; informational = 3; unknown = 4 }
     $rows = @($Alerts | Where-Object { $_.createdDateTime -and ([datetime]$_.createdDateTime).ToUniversalTime() -ge $cut } | ForEach-Object {
@@ -83,7 +68,6 @@ function New-AsoAlertsResult {
     $res.Kpis.Add((New-AsoKpi 'new24h' 'New in last 24 h' $new24.Count 'info'))
     $res.Kpis.Add((New-AsoKpi 'unassigned' 'Unassigned (medium and high)' $unassigned.Count $(if ($unassigned.Count) { 'warn' } else { 'ok' })))
     $res.Kpis.Add((New-AsoKpi 'oldestOpenHours' 'Oldest open alert (hours)' $oldest 'info'))
-    $res.Kpis.Add((New-AsoKpi 'incidentsActive' 'Active incidents' @($Incidents | Where-Object { $_.status -ne 'resolved' }).Count 'info'))
     if ($hc.Count) { $res.Findings.Add((New-AsoFinding -Severity Critical -Title 'Open high-severity Defender alerts' -Detail ((@($hc | Select-Object -First 4 -ExpandProperty Title)) -join '; ') -Count $hc.Count -Recommendation 'Triage in the Microsoft Defender portal (links in the alerts list).')) }
     if ($unassigned.Count) { $res.Findings.Add((New-AsoFinding -Severity Medium -Title 'Medium/high alerts nobody owns' -Count $unassigned.Count -Recommendation 'Assign alerts to an analyst.')) }
     foreach ($n in $Notes) { if ($n) { $res.Notes.Add($n) } }
@@ -91,15 +75,13 @@ function New-AsoAlertsResult {
     $res.Tables.Add((New-AsoTable 'alerts' 'Alerts' @((New-AsoCol Severity 'Severity' badge), (New-AsoCol Status 'Status' badge), (New-AsoCol Title 'Alert'), (New-AsoCol Source 'Source'), (New-AsoCol Category 'Category'), (New-AsoCol Created 'Created' date), (New-AsoCol AgeHours 'Age (h)' number),
                 (New-AsoCol AssignedTo 'Assigned to'), (New-AsoCol Classification 'Classification'), (New-AsoCol Determination 'Determination'), (New-AsoCol DetectionSource 'Detection source'), (New-AsoCol ThreatName 'Threat'), (New-AsoCol Mitre 'MITRE techniques'), (New-AsoCol Tags 'Tags'), (New-AsoCol Assets 'Impacted assets'), (New-AsoCol IncidentId 'Incident'), (New-AsoCol Link 'Defender portal link')) `
             @($rows | Sort-Object @{e = { -[int]$_.Open } }, @{e = { $rank[$_.Severity] } }, @{e = { $_.AgeHours } })))
-    $incRows = @($Incidents | ForEach-Object { ConvertTo-AsoIncidentRow -Incident $_ -AlertRows $rows } | Sort-Object CreatedUtc -Descending)
-    $res.Tables.Add((New-AsoTable 'incidents' 'Incidents' @((New-AsoCol Severity 'Severity' badge), (New-AsoCol Status 'Status' badge), (New-AsoCol Name 'Incident'), (New-AsoCol AlertCount 'Alerts' number), (New-AsoCol Classification 'Classification'), (New-AsoCol Determination 'Determination'), (New-AsoCol AssignedTo 'Assigned to'), (New-AsoCol Created 'Created' date), (New-AsoCol Updated 'Updated' date), (New-AsoCol Link 'Defender portal link')) $incRows))
     $res
 }
 
 function Invoke-AsoSecurityAlertsAssessment {
     param([Parameter(Mandatory)]$Tenant, $Config)
     $t = $Config.thresholds; $days = if ($t.alertLookbackDays) { [int]$t.alertLookbackDays } else { 30 }
-    $notes = @(); $alerts = @(); $inc = @()
+    $notes = @(); $alerts = @()
     $since = (Get-Date).ToUniversalTime().AddDays(-$days).ToString('yyyy-MM-ddTHH:mm:ssZ')
     $alertsOk = $true; $roleErr = $false
     try { $alerts = @(Invoke-AsoGraph -Tenant $Tenant -Uri "/security/alerts_v2?`$filter=createdDateTime ge $since&`$top=500" -MaxItems 2000 -Prefer $script:AsoAlertEnumPrefer) }
@@ -107,17 +89,13 @@ function Invoke-AsoSecurityAlertsAssessment {
         if ((Get-AsoStatusCode $_) -in 401, 403) { $alertsOk = $false; $roleErr = Test-AsoRoleError $_.Exception.Message
             $notes += $(if ($roleErr) { 'Alerts could not be read: the signed-in account has no active Security Reader / Global Reader role (for example an expired PIM activation).' } else { 'Alerts not available: needs Microsoft Defender XDR / Microsoft 365 E5-class licensing and the SecurityAlert.Read.All permission (re-authenticate to consent).' }) }
         else { throw } }
-    $incErr = ''
-    try { $inc = @(Invoke-AsoGraph -Tenant $Tenant -Uri "/security/incidents?`$filter=createdDateTime ge $since&`$top=50" -MaxItems 500) }
-    catch { if ((Get-AsoStatusCode $_) -notin 401, 403) { throw }; $incErr = 'Incidents could not be read: needs the SecurityIncident.Read.All permission (re-authenticate to consent) and an active Security Reader / Global Reader role.' }
     if (-not $alertsOk) {
         # never "0 open alerts" when nothing could be read; the alert history file is left as it is
-        $r = New-AsoAlertsResult -Tenant $Tenant -Alerts @() -Incidents @() -Days $days -Notes $notes
-        $r.Status = $(if ($roleErr) { 'Failed' } else { 'Unavailable' }); Set-AsoKpisUnknown $r @('open', 'openHighCritical', 'new24h', 'unassigned', 'oldestOpenHours', 'incidentsActive'); return $r
+        $r = New-AsoAlertsResult -Tenant $Tenant -Alerts @() -Days $days -Notes $notes
+        $r.Status = $(if ($roleErr) { 'Failed' } else { 'Unavailable' }); Set-AsoKpisUnknown $r @('open', 'openHighCritical', 'new24h', 'unassigned', 'oldestOpenHours'); return $r
     }
     Save-AsoJson -Object @($alerts | ForEach-Object { ConvertTo-AsoAlertRaw $_ }) -Path (Get-AsoAlertsRawPath $Tenant) -Depth 4
-    $res = New-AsoAlertsResult -Tenant $Tenant -Alerts @($alerts | ForEach-Object { ConvertTo-AsoAlertRaw $_ }) -Incidents $inc -Days $days -Notes $notes
-    if ($incErr) { $res | Add-Member -NotePropertyName IncidentsError -NotePropertyValue $incErr -Force; Set-AsoKpisUnknown $res @('incidentsActive') }
+    $res = New-AsoAlertsResult -Tenant $Tenant -Alerts @($alerts | ForEach-Object { ConvertTo-AsoAlertRaw $_ }) -Days $days -Notes $notes
     $res
 }
 
@@ -150,16 +128,11 @@ function Update-AsoAlertsIncremental {
     $cut = (Get-Date).ToUniversalTime().AddDays(-$days)
     $all = @($known.Values | Where-Object { $k = $true; try { if ($_.createdDateTime) { $k = ([datetime]$_.createdDateTime).ToUniversalTime() -ge $cut } } catch { }; $k })   # same window as the full pull
     if ($all.Count -lt $known.Count) { $diffN++ }
-    $incSince = $cut.ToString('yyyy-MM-ddTHH:mm:ssZ')
-    $inc = @(); $incErr = ''
-    try { $inc = @(Invoke-AsoGraph -Tenant $Tenant -Uri "/security/incidents?`$filter=createdDateTime ge $incSince&`$top=50" -MaxItems 500) } catch { $incErr = 'Incidents could not be read: needs the SecurityIncident.Read.All permission (re-authenticate to consent) and an active Security Reader / Global Reader role.' }
-    $incSig = $incErr + (@($inc | ForEach-Object { "$($_.id)|$($_.status)|$($_.lastUpdateDateTime)" } | Sort-Object) -join ';')
     $staleHours = ((Get-Date).ToUniversalTime() - ([datetime]$prev.GeneratedUtc).ToUniversalTime()).TotalHours
-    if (-not $diffN -and $st -and [string]$st.incSig -eq $incSig -and $staleHours -lt 1) { Save-AsoJson -Object @{ pollUtc = $pollUtc; incSig = $incSig } -Path $stFile; return [pscustomobject]@{ New = @() } }   # nothing changed (ages are refreshed at least hourly)
-    Save-AsoJson -Object @{ pollUtc = $pollUtc; incSig = $incSig } -Path $stFile
+    if (-not $diffN -and $staleHours -lt 1) { Save-AsoJson -Object @{ pollUtc = $pollUtc } -Path $stFile; return [pscustomobject]@{ New = @() } }   # nothing changed (ages are refreshed at least hourly)
+    Save-AsoJson -Object @{ pollUtc = $pollUtc } -Path $stFile
     Save-AsoJson -Object $all -Path $rawPath -Depth 4
-    $res = New-AsoAlertsResult -Tenant $Tenant -Alerts $all -Incidents $inc -Days $days -Notes @()
-    if ($incErr) { $res | Add-Member -NotePropertyName IncidentsError -NotePropertyValue $incErr -Force; Set-AsoKpisUnknown $res @('incidentsActive') }
+    $res = New-AsoAlertsResult -Tenant $Tenant -Alerts $all -Days $days -Notes @()
     Save-AsoResult $res
     [pscustomobject]@{ New = $new.ToArray() }
 }

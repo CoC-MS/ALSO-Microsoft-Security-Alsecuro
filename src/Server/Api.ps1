@@ -1496,7 +1496,7 @@ function Invoke-AsoApi {
         'POST azurewritesignin' { $na = New-AsoNeedApps; if ($na) { return $na }; $sel = @(Get-AsoTenantsFromBody $Body); if (@($sel | Where-Object { $_.Via -and -not (Test-AsoOwnRoute $_ 'Arm') }).Count) { [void](Start-AsoPartnerAzure -Write) }; foreach ($c in @($sel | Where-Object { -not $_.Via -or (Test-AsoOwnRoute $_ 'Arm') })) { [void](Add-AsoWebJob -Name "Azure changes sign-in $($c.DisplayName)" -Arguments @{ T = $c.TenantId; U = [string]$c.SignedInAs } -Script { Connect-AsoAzureWrite -TenantId $AsoArgs.T -LoginHint $AsoArgs.U | Out-Null } -OnDone { param($s) 'Azure changes sign-in complete.' }) }; return @{ ok = $true } }
         'POST consent' { $na = New-AsoNeedApps; if ($na) { return $na }; $t = @(Get-AsoTenantsFromBody $Body | Where-Object { $_.Source -ne 'Demo' }); if (-not $t.Count) { return New-AsoErr 'Select customers first.' }
             foreach ($c in $t) { [void](Add-AsoWebJob -Name "Grant access $($c.DisplayName)" -Arguments @{ T = $c } -Script { Grant-AsoConsent -Tenant $AsoArgs.T -Kind Graph } -OnDone { param($s) 'Access granted.' }) }; return @{ ok = $true; message = 'A browser window opens: sign in with your partner account and approve the app for the customer.' } }
-        'GET vulns' { return Api-Vulns }
+        'GET vulns' { return Api-Vulns $Query }
         'GET dashboard' {
             # the dashboard is polled every few seconds: rebuild it only when a customer's results (or the customer list / config) changed
             $cfgTick = try { ([IO.FileInfo]::new((Join-Path (Get-AsoRoot) 'config/dashboard-cards.json'))).LastWriteTimeUtc.Ticks } catch { 0 }
@@ -1512,7 +1512,6 @@ function Invoke-AsoApi {
         'GET library' { return Api-Library }
         'POST azure/check' { return Api-AzureCheck $Body }
         'GET alerts' { return Api-Alerts $Query }
-        'GET incidents' { return Api-Incidents $Query }
         'POST alerts/refresh' { return Api-AlertsRefresh $Body }
         # --- stage 1 / sources ---
         'GET sources' { return @{ ok = $true; sources = @(Get-AsoPolicySourceStatus); text = $script:SyncText } }
@@ -2177,7 +2176,7 @@ function Api-Dashboard {
             }
         }
         $matrix.Add([pscustomobject]@{ tenantId = $r.tenantId; name = $r.name; domain = $r.domain; session = $r.session; action = $r.action; score = $r.score; critical = $r.critical; high = $r.high; m365Score = $m365ScoreVal; m365HasData = $r.m365HasData; m365Reason = $r.m365Reason; m365Critical = $r.m365Critical; m365High = $r.m365High; secureScoreReason = $r.secureScoreReason; azureScore = $azureHealthScoreVal; azureRawScore = $azureRawScoreVal; mdcSecureScore = $mdcScoreVal; azureReason = $azScoreObj.Reason; mdcReason = $azScoreObj.MdcReason; m365Posture = $m365Posture; azurePosture = $azurePosture; m365PostureScore = $m365Posture.Score; azurePostureScore = $azurePosture.Score; azHasBaseline = $azIsScript; azHasMdc = $azHasMdc; azMdcSubCollected = [bool]$azMdcSubCollected; azMdcUnknownHints = @($azMdcUnknownHints); azSubStats = $azSubStats; azEvaluated = $az['evaluated']; azCritical = $azCrit; m365Pillars = $m365Pillars; m365Groups = $m365Groups; freshness = $r.freshness; refreshError = $r.refreshError; sourceErrors = @($r.sourceErrors)
-                alertsHigh = $(if ($saValid -and $null -ne $sa['openHighCritical']) { [int]$sa['openHighCritical'] } else { $null }); alertsOpen = $(if ($saValid) { $sa['open'] } else { $null }); incidentsOpen = $(if ($saValid -and $null -ne $sa['incidentsActive']) { [int]$sa['incidentsActive'] } else { $null }); appsOwners = $(if ($null -ne $total) { "$with / $total" } else { '' }); appsNoOwner = $ea['noOwner']
+                alertsHigh = $(if ($saValid -and $null -ne $sa['openHighCritical']) { [int]$sa['openHighCritical'] } else { $null }); alertsOpen = $(if ($saValid) { $sa['open'] } else { $null }); appsOwners = $(if ($null -ne $total) { "$with / $total" } else { '' }); appsNoOwner = $ea['noOwner']
                 secureScore = $r.secureScore; vulnCritical = $vk['critical']; vulnHigh = $vk['high']; vulnExploit = $vk['exploitable']; drift = $ts['drift']; tsHigh = $ts['highDrift']; azureNc = $az['nonCompliant']; azureHigh = $azHigh; mdcRecs = $az['mdcRecommendations']; mdcHighRecs = $az['mdcHighRecs']; mdcAlerts = $az['mdcAlerts']; mdcHighAlerts = $az['mdcHighAlerts']; azureDriftNew = $az['driftNew']; mfaPct = $am['mfaPct']; globalAdmins = $ro['gaActive']; gaEligible = $ro['gaEligible']; permPriv = $ro['permanentPriv']; guestPriv = $ro['guestPriv']; adminNoMfa = $am['adminNoMfa']; adminNoPhish = $am['adminNoPhishRes']; criticalApps = $ea['riskCritical']; dangerousApps = $ea['dangerousAppPerms']; expiredCreds = $ea['expiredCreds']; caGaps = $ca['gaps']; nonCompliant = $dv['nonCompliant']; inactiveDevices = $dv['inactiveIntune']; unencWindows = $dv['unencryptedWindows']; unencMacOS = $dv['unencryptedmacOS']; unencAndroid = $dv['unencryptedAndroid']; unencIos = $dv['unencryptediOS']; unencTotal = $dv['unencryptedAll']; notUpdated = $dv['notUpdated']
                 inactiveSites = $sg['inactiveSites']; m365NoOwner = $sg['m365NoOwner']; azureStandingOwner = $ro['azureStandingOwner']; azureEligible = $ro['azureEligible']; entraActivePriv = $rp['entraActivePriv']; entraEligiblePriv = $rp['entraEligiblePriv']; azureActivePriv = $rp['azureActivePriv']; azureEligiblePriv = $rp['azureEligiblePriv']; gaAll = $rp['gaAll']; azureOwnerUaa = $rp['azureOwnerUaa']; driftIdentity = $dsub.Identity; driftDevices = $dsub.Devices; driftApps = $dsub.Apps; driftData = $dsub.Data; azSubs = $azsubs; azure = $azure; plan = $r.plan; lastAssessed = $r.lastAssessed; ageMinutes = $r.ageMinutes; stale = ($null -ne $r.ageMinutes -and $r.ageMinutes -gt ($ah * 90)) })
         $mo = $matrix[$matrix.Count - 1]
@@ -3178,14 +3177,17 @@ function Api-HistoryUndo($Body) {
 }
 
 
-function Api-Vulns {
+function Api-Vulns($Query) {
     $cust = New-Object System.Collections.Generic.List[object]; $cves = @{}; $soft = @{}; $dev = New-Object System.Collections.Generic.List[object]
-    foreach ($c in Get-AsoCustomers) {
+    $tenantIds = @(); if ($Query -and $Query['tenantIds']) { $tenantIds = @(([string]$Query['tenantIds'] -split ',') | Where-Object { $_ -match '^[0-9a-fA-F\-]{36}$' }) }
+    $customers = @(Get-AsoCustomers | Where-Object { -not $tenantIds.Count -or $tenantIds -contains [string]$_.TenantId })
+    foreach ($c in $customers) {
         $r = Get-AsoResult $c.TenantId 'Vulnerabilities'
-        if (-not $r) { $cust.Add([pscustomobject]@{ tenantId = $c.TenantId; name = $c.DisplayName; state = 'Not assessed yet'; critical = $null; high = $null; medium = $null; exploitable = $null; exposedDevices = $null; devicesCritical = $null; updated = '' }); continue }
+        if (-not $r) { $cust.Add([pscustomobject]@{ tenantId = $c.TenantId; name = $c.DisplayName; state = 'Not assessed yet'; stale = $false; critical = $null; high = $null; medium = $null; exploitable = $null; exposedDevices = $null; devicesCritical = $null; updated = '' }); continue }
         $k = Get-AsoKpiMap $r
-        if ($r.Status -eq 'Unavailable') { $cust.Add([pscustomobject]@{ tenantId = $c.TenantId; name = $c.DisplayName; state = $(if (@($r.Notes).Count) { [string]@($r.Notes)[0] } else { 'No Defender vulnerability data (skipped)' }); critical = $null; high = $null; medium = $null; exploitable = $null; exposedDevices = $null; devicesCritical = $null; updated = $r.GeneratedUtc }); continue }
-        $cust.Add([pscustomobject]@{ tenantId = $c.TenantId; name = $c.DisplayName; state = 'OK'; critical = $k['critical']; high = $k['high']; medium = $k['medium']; exploitable = $k['exploitable']; exposedDevices = $k['exposedDevices']; devicesCritical = $k['devicesCritical']; updated = $r.GeneratedUtc })
+        if ($r.Status -eq 'Unavailable') { $cust.Add([pscustomobject]@{ tenantId = $c.TenantId; name = $c.DisplayName; state = $(if (@($r.Notes).Count) { [string]@($r.Notes)[0] } else { 'No Defender vulnerability data (skipped)' }); stale = $false; critical = $null; high = $null; medium = $null; exploitable = $null; exposedDevices = $null; devicesCritical = $null; updated = $r.GeneratedUtc }); continue }
+        $stale = [string]$r.Status -eq 'Failed'
+        $cust.Add([pscustomobject]@{ tenantId = $c.TenantId; name = $c.DisplayName; state = $(if ($stale) { 'Stale (last good data)' } else { 'OK' }); stale = $stale; critical = $k['critical']; high = $k['high']; medium = $k['medium']; exploitable = $k['exploitable']; exposedDevices = $k['exposedDevices']; devicesCritical = $k['devicesCritical']; updated = $r.GeneratedUtc })
         foreach ($t in @($r.Tables)) {
             foreach ($row in @($t.Rows)) {
                 switch ($t.Id) {
@@ -3196,8 +3198,13 @@ function Api-Vulns {
             }
         }
     }
-    $okc = @($cust | Where-Object { $_.state -eq 'OK' })
-    @{ ok = $true; totals = @{ customers = $cust.Count; withData = $okc.Count; critical = [int](($okc | Measure-Object critical -Sum).Sum); high = [int](($okc | Measure-Object high -Sum).Sum); exploitable = [int](($okc | Measure-Object exploitable -Sum).Sum); exposedDevices = [int](($okc | Measure-Object exposedDevices -Sum).Sum); devicesCritical = [int](($okc | Measure-Object devicesCritical -Sum).Sum) }
+    $known = @($cust | Where-Object { $null -ne $_.critical })
+    $sumByField = @{}
+    foreach ($field in @('critical', 'high', 'exploitable', 'exposedDevices', 'devicesCritical')) {
+        $fieldRows = @($cust | Where-Object { $null -ne $_.$field })
+        $sumByField[$field] = if ($cust.Count -gt 0 -and $fieldRows.Count -eq $cust.Count) { [int](($fieldRows | Measure-Object -Property $field -Sum).Sum) } else { $null }
+    }
+    @{ ok = $true; totals = @{ customers = $cust.Count; withData = $known.Count; critical = $sumByField.critical; high = $sumByField.high; exploitable = $sumByField.exploitable; exposedDevices = $sumByField.exposedDevices; devicesCritical = $sumByField.devicesCritical }
         customers = @($cust | Sort-Object @{e = { -[int]$_.critical } }, @{e = { -[int]$_.high } }); cves = @($cves.Values | Sort-Object @{e = { if ($_.exploit -eq 'Yes') { 0 } else { 1 } } }, @{e = { -[double]$_.cvss } } | Select-Object -First 300)
         software = @($soft.Values | Sort-Object @{e = { -$_.critical } }, @{e = { -$_.high } } | Select-Object -First 60); devices = @($dev | Sort-Object @{e = { -$_.critical } }, @{e = { -$_.high } } | Select-Object -First 100) }
 }
@@ -3247,18 +3254,22 @@ function Api-AzureCheck($Body) {
 function Api-Alerts($Query) {
     # All alerts of the last 30 days (Defender XDR + Microsoft Defender for Cloud); the page filters them like the Defender portal.
     $rows = New-Object System.Collections.Generic.List[object]
+    $criticalOpenByTenant = New-Object System.Collections.Generic.List[object]
     foreach ($c in Get-AsoCustomers) {
         $r = Get-AsoResult $c.TenantId 'SecurityAlerts'
         $tbl = if ($r) { @($r.Tables | Where-Object { $_.Id -eq 'alerts' })[0] } else { $null }
+        $xdrCritical = 0
         if ($tbl) {
             foreach ($a in @($tbl.Rows)) {
                 $rows.Add([pscustomobject]@{ tenant = $c.DisplayName; tenantId = $c.TenantId; severity = [string]$a.Severity; status = [string]$a.Status; title = [string]$a.Title; source = [string]$a.Source; detectionSource = [string]$a.DetectionSource; category = [string]$a.Category
                         created = [string]$a.Created; ageHours = $a.AgeHours; assignedTo = [string]$a.AssignedTo; classification = [string]$a.Classification; determination = [string]$a.Determination; threat = [string]$a.ThreatName; mitre = [string]$a.Mitre
                         tags = [string]$a.Tags; assets = [string]$a.Assets; incidentId = [string]$a.IncidentId; link = [string]$a.Link; open = [bool]$a.Open })
+                if ($a.Open -and [string]$a.Severity -ieq 'critical') { $xdrCritical++ }
             }
         }
         $az = Get-AsoResult $c.TenantId 'AzureBaseline'
         $at = if ($az) { @($az.Tables | Where-Object { $_.Id -eq 'mdcalerts' })[0] } else { $null }
+        $mdcCritical = 0
         if ($at) {
             foreach ($m in @($at.Rows)) {
                 $st = [string]$m.Status; $isOpen = $st -notin 'Dismissed', 'Resolved'
@@ -3267,46 +3278,23 @@ function Api-Alerts($Query) {
                 $rows.Add([pscustomobject]@{ tenant = $c.DisplayName; tenantId = $c.TenantId; severity = $sevLow; status = $(if ($isOpen) { 'new' } else { 'resolved' }); title = [string]$m.Alert; source = 'microsoftDefenderForCloud'; detectionSource = $(if ($m.PSObject.Properties['Product'] -and $m.Product) { [string]$m.Product } else { 'Microsoft Defender for Cloud' }); category = $(if ($m.PSObject.Properties['Intent'] -and $m.Intent) { [string]$m.Intent } else { 'CloudSecurity' })
                         created = [string]$m.Time; ageHours = $ageH; assignedTo = ''; classification = ''; determination = ''; threat = $(if ($m.PSObject.Properties['AlertType']) { [string]$m.AlertType } else { '' }); mitre = ''
                         tags = 'Azure'; assets = (@($m.Subscription, $m.Entity | Where-Object { $_ }) -join ' / '); incidentId = $(if ($m.PSObject.Properties['AlertId']) { [string]$m.AlertId } else { '' }); link = "https://portal.azure.com/$($c.TenantId)/#view/Microsoft_Azure_Security/SecurityMenuBlade/~/7"; open = $isOpen })
+                if ($isOpen -and [string]$m.Severity -ieq 'critical') { $mdcCritical++ }
             }
         }
+        $azureSubCount = $null; try { if ($null -ne $c.AzureSubCount) { $azureSubCount = [int]$c.AzureSubCount } } catch { }
+        $mdcKnown = ($null -ne $azureSubCount -and $azureSubCount -eq 0) -or [bool]$at
+        $criticalOpenByTenant.Add([pscustomobject]@{
+            tenantId = [string]$c.TenantId
+            criticalOpen = $xdrCritical + $mdcCritical
+            available = [bool]($tbl -and $mdcKnown)
+            stale = [bool]($r -and [string]$r.Status -eq 'Failed')
+        })
     }
     $mode = [string]$Query['filter']
     $all = @($rows | Sort-Object @{e = { switch ([string]$_.severity) { 'critical' { 0 } 'high' { 1 } 'medium' { 2 } 'low' { 3 } 'informational' { 4 } default { 5 } } } }, @{e = { [int]$_.ageHours } })
     $f = if ($mode -eq 'open') { @($all | Where-Object { $_.open }) } elseif ($mode -eq 'high') { @($all | Where-Object { $_.open -and $_.severity -in 'high', 'critical' }) } else { $all }
     $hi = @($rows | Where-Object { $_.open -and $_.severity -in 'high', 'critical' }).Count
-    @{ ok = $true; rows = @($f | Select-Object -First 5000); open = @($rows | Where-Object open).Count; high = $hi; total = $rows.Count; customers = @($rows | Select-Object -ExpandProperty tenant -Unique).Count }
-}
-function Api-Incidents($Query) {
-    # Defender XDR incidents of every customer (read-only; same data pull as the alerts: Graph security/incidents, SecurityIncident.Read.All). Per-customer states say why a customer has no rows.
-    $rows = New-Object System.Collections.Generic.List[object]; $cust = New-Object System.Collections.Generic.List[object]
-    foreach ($c in Get-AsoCustomers) {
-        $r = Get-AsoResult $c.TenantId 'SecurityAlerts'
-        if (-not $r) { $cust.Add([pscustomobject]@{ tenantId = $c.TenantId; name = $c.DisplayName; state = 'Not assessed yet'; count = $null; updated = '' }); continue }
-        if ([string]$r.Status -in 'Failed', 'Unavailable') {
-            $why = if (@($r.Notes).Count) { [string]@($r.Notes)[0] } else { 'Microsoft Defender XDR incidents are not available for this customer (licence, permission or role).' }
-            $cust.Add([pscustomobject]@{ tenantId = $c.TenantId; name = $c.DisplayName; state = $(if ([string]$r.Status -eq 'Failed') { 'Error' } else { 'No access' }); message = $why; count = $null; updated = $r.GeneratedUtc }); continue
-        }
-        if ($r.PSObject.Properties['IncidentsError'] -and [string]$r.IncidentsError) { $cust.Add([pscustomobject]@{ tenantId = $c.TenantId; name = $c.DisplayName; state = 'No access'; message = [string]$r.IncidentsError; count = $null; updated = $r.GeneratedUtc }); continue }
-        $it = @($r.Tables | Where-Object { $_.Id -eq 'incidents' })[0]; $at = @($r.Tables | Where-Object { $_.Id -eq 'alerts' })[0]
-        $byInc = @{}; foreach ($a in @($at.Rows)) { if ([string]$a.IncidentId) { if (-not $byInc.ContainsKey([string]$a.IncidentId)) { $byInc[[string]$a.IncidentId] = New-Object System.Collections.Generic.List[object] }; $byInc[[string]$a.IncidentId].Add($a) } }
-        $n = 0
-        foreach ($i in @($it.Rows)) {
-            $n++; $rel = @(); if ($byInc.ContainsKey([string]$i.Id)) { $rel = @($byInc[[string]$i.Id]) }
-            $assets = @($rel | ForEach-Object { [string]$_.Assets -split ', ' } | Where-Object { $_ } | Select-Object -Unique | Select-Object -First 12)
-            $mitre = @($rel | ForEach-Object { [string]$_.Mitre -split ', ' } | Where-Object { $_ } | Select-Object -Unique | Select-Object -First 12)
-            $cats = @($rel | ForEach-Object { [string]$_.Category } | Where-Object { $_ } | Select-Object -Unique | Select-Object -First 8)
-            $rows.Add([pscustomobject]@{ tenant = $c.DisplayName; tenantId = $c.TenantId; id = [string]$i.Id; severity = [string]$i.Severity; status = [string]$i.Status; name = [string]$i.Name; classification = [string]$i.Classification; determination = [string]$i.Determination
-                    assignedTo = [string]$i.AssignedTo; alertCount = [int]$i.AlertCount; created = [string]$i.Created; updated = [string]$i.Updated; createdUtc = [string]$i.CreatedUtc; ageHours = $i.AgeHours; tags = [string]$i.Tags; open = [bool]$i.Open; link = [string]$i.Link
-                    assets = ($assets -join ', '); mitre = ($mitre -join ', '); categories = ($cats -join ', ')
-                    alerts = @($rel | Select-Object -First 15 | ForEach-Object { [pscustomobject]@{ title = [string]$_.Title; severity = [string]$_.Severity; status = [string]$_.Status; link = [string]$_.Link } }) })
-        }
-        $cust.Add([pscustomobject]@{ tenantId = $c.TenantId; name = $c.DisplayName; state = $(if ($n) { 'OK' } else { 'No incidents' }); count = $n; updated = $r.GeneratedUtc })
-    }
-    $rank = @{ critical = 0; high = 1; medium = 2; low = 3; informational = 4 }
-    $all = @($rows | Sort-Object @{e = { -[int]$_.open } }, @{e = { $v = $rank[[string]$_.severity]; if ($null -eq $v) { 5 } else { $v } } }, @{e = { [int]$_.ageHours } })
-    $open = @($all | Where-Object open)
-    @{ ok = $true; rows = @($all | Select-Object -First 5000); customers = $cust.ToArray(); open = $open.Count; high = @($open | Where-Object { $_.severity -in 'high', 'critical' }).Count; unassigned = @($open | Where-Object { -not $_.assignedTo }).Count
-        assigned = @($open | Where-Object { $_.assignedTo }).Count; new24h = @($all | Where-Object { $null -ne $_.ageHours -and [int]$_.ageHours -le 24 }).Count; total = $all.Count }
+    @{ ok = $true; rows = @($f | Select-Object -First 5000); open = @($rows | Where-Object open).Count; high = $hi; total = $rows.Count; customers = @($rows | Select-Object -ExpandProperty tenant -Unique).Count; criticalOpenByTenant = $criticalOpenByTenant.ToArray() }
 }
 function Api-AlertsRefresh($Body) {
     $t = @(Get-AsoTenantsFromBody $Body -AllIfEmpty | Where-Object { $_.Source -eq 'Demo' -or (Test-AsoSignedIn -Tenant $_) } | Where-Object { $_.Source -eq 'Demo' -or -not @(Get-AsoMissingScopes -Tenant $_ -Needed (Get-AsoReadScopesFor @('SecurityAlerts'))).Count }); if (-not $t.Count) { return New-AsoErr 'No signed-in customers with the Defender alerts permission (run an assessment and approve the permissions first).' }

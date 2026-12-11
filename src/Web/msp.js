@@ -33,12 +33,12 @@
       prerequisites: 'Have the previous review and any agreed exceptions available.',
       steps: ['Review the latest assessment results and their coverage under Customers > Assess customers; refresh explicitly when current data is needed.', 'Compare only evidence collected on a comparable basis and check agreed baseline exceptions.', 'Review relevant change and backup history, then agree and document the next steps with the customer.'],
       warning: 'A change in a count can reflect different coverage rather than an improvement or regression.', result: 'A follow-up with supported observations and agreed actions.',
-      links: [['Assess customers', '#customers?tab=assess'], ['Remediation / Deployment', '#packages'], ['Clone & Backup', '#clone'], ['Documentation', '#docs']] }
+      links: [['Assess customers', '#customers?section=assess'], ['Remediation / Deployment', '#packages'], ['Clone & Backup', '#clone'], ['Documentation', '#docs']] }
   ];
   var walkthroughs = {
     start: [
       { title: 'Choose a customer', action: 'Check the customer and its read access on Customers.', result: 'You know which customer you are reviewing and whether access is available.', link: ['Open Customers', '#customers'] },
-      { title: 'Check the evidence', action: 'Review the customer under Assess customers, including the last run and coverage.', result: 'You know what was checked and what remains unknown.', link: ['Open Assess customers', '#customers?tab=assess'], warning: true },
+      { title: 'Check the evidence', action: 'Review the customer under Assess customers, including the last run and coverage.', result: 'You know what was checked and what remains unknown.', link: ['Open Assess customers', '#customers?section=assess'], warning: true },
       { title: 'Review assessment details', action: 'Use the Activity log (Assessments & history) to inspect relevant, current assessment evidence.', result: 'You have evidence to support the next conversation.', link: ['Open Activity log', '#activity?cat=history'] }
     ],
     rollout: [
@@ -53,7 +53,7 @@
       { title: 'Record the rollout', action: 'Create a change report for the rollout runs in Documentation.', result: 'A change report is available for review or sharing.', link: ['Open Documentation', '#docs'] }
     ],
     followup: [
-      { title: 'Review current evidence', action: 'Check the assessment dates and coverage; refresh explicitly when current data is needed.', result: 'You know how current and complete the evidence is.', link: ['Open Assess customers', '#customers?tab=assess'] },
+      { title: 'Review current evidence', action: 'Check the assessment dates and coverage; refresh explicitly when current data is needed.', result: 'You know how current and complete the evidence is.', link: ['Open Assess customers', '#customers?section=assess'] },
       { title: 'Compare and review exceptions', action: 'Compare only like-for-like evidence and check agreed baseline exceptions.', result: 'Differences and exceptions are understood in context.', link: ['Open Remediation / Deployment', '#packages'], warning: true },
       { title: 'Agree next steps', action: 'Review relevant changes and backups, then agree next steps with the customer.', result: 'The follow-up has documented actions.', link: ['Open Clone & Backup', '#clone'], extraLink: ['Open Documentation', '#docs'] }
     ]

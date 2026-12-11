@@ -57,7 +57,7 @@ $script:AsoGraphScopes = @(
     'AuditLog.Read.All', 'Reports.Read.All', 'UserAuthenticationMethod.Read.All',
     'Policy.Read.All', 'Sites.Read.All', 'Device.Read.All',
     'DeviceManagementManagedDevices.Read.All', 'DeviceManagementConfiguration.Read.All', 'DeviceManagementApps.Read.All', 'DeviceManagementServiceConfig.Read.All',
-    'SecurityAlert.Read.All', 'SecurityIncident.Read.All', 'SharePointTenantSettings.Read.All', 'SecurityEvents.Read.All', 'ThreatHunting.Read.All'
+    'SecurityAlert.Read.All', 'SharePointTenantSettings.Read.All', 'SecurityEvents.Read.All', 'ThreatHunting.Read.All'
 )
 $script:AsoPartnerScopes = @('DelegatedAdminRelationship.Read.All', 'Organization.Read.All')
 
@@ -73,7 +73,7 @@ $script:AsoSectionScopes = @{
     ConditionalAccess = @('Policy.Read.All', 'Application.Read.All', 'Group.Read.All')
     TenantSettings    = @('Policy.Read.All', 'Application.Read.All', 'RoleManagementPolicy.Read.Directory', 'SharePointTenantSettings.Read.All', 'DeviceManagementServiceConfig.Read.All', 'DeviceManagementConfiguration.Read.All', 'DeviceManagementApps.Read.All')
     Licensing         = @('User.Read.All')
-    SecurityAlerts    = @('SecurityAlert.Read.All', 'SecurityIncident.Read.All')
+    SecurityAlerts    = @('SecurityAlert.Read.All')
     SecureScore       = @('SecurityEvents.Read.All')
     Vulnerabilities   = @('ThreatHunting.Read.All')
     UsersInventory    = @('User.Read.All', 'AuditLog.Read.All', 'Reports.Read.All', 'IdentityRiskyUser.Read.All', 'IdentityRiskEvent.Read.All', 'UserAuthenticationMethod.Read.All', 'RoleManagement.Read.Directory', 'RoleEligibilitySchedule.Read.Directory', 'RoleAssignmentSchedule.Read.Directory', 'GroupMember.Read.All', 'PrivilegedEligibilitySchedule.Read.AzureADGroup', 'PrivilegedAssignmentSchedule.Read.AzureADGroup')

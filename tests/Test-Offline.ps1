@@ -777,10 +777,10 @@ $apiSt = Get-AsoApiState
 $appJsRaw = Get-Content -Raw (Join-Path $root 'src/Web/app.js')
 $dashJsRaw = Get-Content -Raw (Join-Path $root 'src/Web/dashboard.js')
 $navOk = ($navCfg.showSubCategories -eq $false) -and
-    ($navGrps.Count -ge 4) -and ($navGrps[0].title -eq 'Workspace') -and ($navGrps[1].title -eq 'Reports') -and ($navGrps[2].title -eq 'Threat Detection') -and ($navGrps[3].title -eq 'Changes') -and
+    ($navGrps.Count -ge 4) -and ($navGrps[0].title -eq 'Workspace') -and ($navGrps[1].title -eq 'Reports') -and ($navGrps[2].title -eq 'Monitoring') -and ($navGrps[3].title -eq 'Changes') -and
     (($wsItems -join ',') -eq 'Home,Customers,Documentation,MSP playbooks') -and
     (($saItems -join ',') -eq 'Overview,Microsoft 365,Azure') -and
-    ($acItem.Count -eq 0) -and ((@($navGrps[2].items | ForEach-Object { [string]$_.label }) -join ',') -eq 'Security Alerts,Security Incidents') -and
+    ($acItem.Count -eq 0) -and ((@($navGrps[2].items | ForEach-Object { [string]$_.label }) -join ',') -eq 'Security Alerts') -and
     ((@($navGrps[3].items | ForEach-Object { [string]$_.label }) -join ',') -eq 'Remediation / Deployment,Clone & Backup,Undo / Delete,Activity log') -and ($dashJsRaw -match "pLow === 'reports'") -and
     ($dashJsRaw -match "pLow === 'vulns'") -and
     ($null -ne $apiSt.navConfig) -and ($apiSt.navConfig.showSubCategories -eq $false) -and
@@ -1031,7 +1031,7 @@ Remove-Item function:Invoke-RestMethod
 $auSt.Sessions.Remove("Graph|$auP"); $auSt.Sessions.Remove("Graph|$auC"); $auSt.NeedsReauth.Clear(); $auSt.Tokens.Clear(); Set-AsoHttpHandler $auH
 # every Graph path an assessment calls is covered by the permissions of ITS section (onboarding asks for the union of all sections)
 $auNeed = [ordered]@{ '/reports/get' = 'Reports.Read.All'; 'userRegistrationDetails' = 'AuditLog.Read.All'; 'roleManagementPolicies' = 'RoleManagementPolicy.Read.Directory'; 'identityProtection/riskyUsers' = 'IdentityRiskyUser.Read.All'; 'riskDetections' = 'IdentityRiskEvent.Read.All'
-    'security/alerts_v2' = 'SecurityAlert.Read.All'; 'security/incidents' = 'SecurityIncident.Read.All'; 'secureScores' = 'SecurityEvents.Read.All'; 'runHuntingQuery' = 'ThreatHunting.Read.All'; 'deviceManagement/managedDevices' = 'DeviceManagementManagedDevices.Read.All'
+    'security/alerts_v2' = 'SecurityAlert.Read.All'; 'secureScores' = 'SecurityEvents.Read.All'; 'runHuntingQuery' = 'ThreatHunting.Read.All'; 'deviceManagement/managedDevices' = 'DeviceManagementManagedDevices.Read.All'
     'identity/conditionalAccess' = 'Policy.Read.All'; 'roleManagement/directory' = 'RoleManagement.Read.Directory'; 'oauth2PermissionGrants' = 'DelegatedPermissionGrant.Read.All'; 'deviceManagement/roleScopeTags' = 'DeviceManagementRBAC.Read.All' }
 $auGaps = @()
 foreach ($f in Get-ChildItem (Join-Path $root 'src/Assessments') -Filter *.ps1) {
