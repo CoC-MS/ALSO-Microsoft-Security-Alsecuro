@@ -772,18 +772,17 @@ $navCfg = $dCfg.nav
 $navGrps = @($navCfg.groups)
 $wsItems = @($navGrps[0].items | ForEach-Object { [string]$_.label })
 $saItems = @($navGrps[1].items | ForEach-Object { [string]$_.label })
-$acItem = @($navGrps[0].items | Where-Object { $_.id -eq 'assessment' })[0]
+$acItem = @($navGrps[0].items | Where-Object { $_.id -eq 'assessment' -or $_.id -eq 'status' })
 $apiSt = Get-AsoApiState
 $appJsRaw = Get-Content -Raw (Join-Path $root 'src/Web/app.js')
 $dashJsRaw = Get-Content -Raw (Join-Path $root 'src/Web/dashboard.js')
 $navOk = ($navCfg.showSubCategories -eq $false) -and
     ($navGrps.Count -ge 3) -and ($navGrps[0].title -eq 'Workspace') -and ($navGrps[1].title -eq 'Security Assessment') -and ($navGrps[2].title -eq 'Changes') -and
-    (($wsItems -join ',') -eq 'Home,Customers,Assessment Center,Documentation') -and
+    (($wsItems -join ',') -eq 'Home,Customers,Documentation,MSP playbooks') -and
     (($saItems -join ',') -eq 'Overview,Microsoft 365,Azure,Vulnerabilities,Security Alerts,Reports & History') -and
-    ($acItem -and $acItem.href -eq '#assessment') -and
+    ($acItem.Count -eq 0) -and
     ($null -ne $apiSt.navConfig) -and ($apiSt.navConfig.showSubCategories -eq $false) -and
-    ($appJsRaw -match "\['assessment',\s*'Assessment Center'\]") -and
-    ($appJsRaw -match "heading\('DETECT',\s*'Assessment Center'") -and
+    ($appJsRaw -notmatch "\['assessment',\s*'Assessment Center'\]") -and ($appJsRaw -match "tab=assess") -and
     ($dashJsRaw -match 'function resolveDeepLink') -and ($dashJsRaw -match 'az-catbar')
 # 9. Unified ALSecuro M365 score (same across Overview, M365 posture, Assessment Center & reports; no false 0%; n/a when missing; deduplication; percent scaling; multi-customer mixed availability)
 $secAss = Api-SecAssess

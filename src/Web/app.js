@@ -2,7 +2,7 @@
 'use strict';
 var S = { state: null, selected: {}, page: 'home', seen: {}, first: true, cache: {}, timer: null, autoAlerts: null, logPos: 0, ui: {}, uiPatch: {}, uiTimer: null, alertSeq: null };
 var NAVICON = {"undo": "<path d=\"M9 14L4 9l5-5\"/><path d=\"M4 9h10.5a5.5 5.5 0 0 1 0 11H11\"/>", "home": "<path d=\"M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z\"/>", "dashboard": "<path d=\"M3 3h8v8H3zM13 3h8v5h-8zM13 10h8v11h-8zM3 13h8v8H3z\"/>", "customers": "<path d=\"M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2\"/><circle cx=\"9\" cy=\"7\" r=\"4\"/><path d=\"M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8\"/>", "assessment": "<path d=\"M9 11l3 3 8-8\"/><path d=\"M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9\"/>", "reports": "<path d=\"M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z\"/><path d=\"M14 2v6h6M8 13h8M8 17h8\"/>", "docs": "<path d=\"M4 19.5A2.5 2.5 0 0 1 6.5 17H20\"/><path d=\"M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z\"/>", "alerts": "<path d=\"M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9\"/><path d=\"M13.7 21a2 2 0 0 1-3.4 0\"/>", "vulns": "<path d=\"M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z\"/><path d=\"M12 8v4M12 16h.01\"/>", "packages": "<path d=\"M21 16V8l-9-5-9 5v8l9 5z\"/><path d=\"M3.3 7L12 12l8.7-5M12 22V12\"/>", "clone": "<rect x=\"9\" y=\"9\" width=\"11\" height=\"11\"/><path d=\"M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1\"/>", "security": "<rect x=\"5\" y=\"11\" width=\"14\" height=\"10\"/><path d=\"M8 11V7a4 4 0 0 1 8 0v4\"/>", "settings": "<path d=\"M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6\"/>"};
-var PAGES = [['home', 'Home'], ['dashboard', 'Dashboard'], ['customers', 'Customers'], ['assessment', 'Assessment Center'], ['reports', 'Reports & History'], ['docs', 'Documentation'], ['alerts', 'Security Alerts'], ['vulns', 'Vulnerabilities'], ['packages', 'Remediation / Deployment'], ['clone', 'Clone & Backup'], ['undo', 'Undo / Delete'], ['activity', 'Activity log'], ['settings', 'Settings'], ['security', 'Security info']];
+var PAGES = [['home', 'Home'], ['dashboard', 'Dashboard'], ['customers', 'Customers'], ['reports', 'Reports & History'], ['docs', 'Documentation'], ['alerts', 'Security Alerts'], ['vulns', 'Vulnerabilities'], ['packages', 'Remediation / Deployment'], ['clone', 'Clone & Backup'], ['undo', 'Undo / Delete'], ['activity', 'Activity log'], ['settings', 'Settings'], ['security', 'Security info']];
 NAVICON.activity = NAVICON.reports;
 NAVICON.msp = NAVICON.docs;
 PAGES.splice(PAGES.findIndex(function (p) { return p[0] === 'docs'; }) + 1, 0, ['msp', 'MSP playbooks']);
@@ -561,7 +561,7 @@ function buildNav() {
   if (window.AsoDash && window.AsoDash.buildNav) { window.AsoDash.buildNav(); return; }
   var nav = $('#nav'); nav.textContent = '';
   var ORDER = [
-    ['Workspace', ['home', 'customers', 'assessment', 'docs', 'msp']],
+    ['Workspace', ['home', 'customers', 'docs', 'msp']],
     ['Security Assessment', ['dashboard', 'vulns', 'alerts', 'reports']],
     ['Changes', ['packages', 'clone', 'undo', 'activity']]
   ];
@@ -658,6 +658,8 @@ function show(p) {
       }
     }
   }
+  if (p === 'assessment') { p = 'customers'; hq = 'tab=assess'; try { history.replaceState(null, '', '#customers?tab=assess'); } catch (e) { } }
+  if (p === 'customers') { var ct = /(?:^|&)tab=(onboard|assess)(?:&|$)/.exec(hq); if (ct) { S.ui.custTab = ct[1]; saveUi({ custTab: ct[1] }); } }
   if (!PAGES.some(function (x) { return x[0] === p; })) { p = 'home'; }
   var isDashInPlace = (p === 'dashboard' && S.page === 'dashboard' && view && view.dashRoot && view.dlast);
   if (hq) {
@@ -2239,7 +2241,7 @@ var pageBuilders = {
       el('p', { class: 'muted', id: 'homestatus' })]);
     m.appendChild(hero);
     var steps = el('div', { class: 'grid3' });
-    [['1', 'Assess', 'Scan your tenants. New customers are assessed automatically, and everything refreshes in the background.', [['Assess all customers', 'primary', function () { act('assess', { all: true, skipSignedOut: true }); }], ['Open Assessment Center', '', '#assessment']]],
+    [['1', 'Assess', 'Scan your tenants. New customers are assessed automatically, and everything refreshes in the background.', [['Assess all customers', 'primary', function () { act('assess', { all: true, skipSignedOut: true }); }], ['Open Assess customers', '', '#customers?tab=assess']]],
      ['2', 'Defend', 'Read the results and monitor: critical findings first, Defender alerts across all customers, one report per customer.', [['Open dashboard', 'primary', '#dashboard'], ['Alerts', '', '#alerts'], ['Reports', '', '#reports']]],
      ['3', 'Remediate', 'Fix the gaps: deploy the ALSO policies and tenant-wide settings, with a preview first and undo for every change.', [['Fix gaps', 'primary', '#packages'], ['Clone and backup', '', '#clone']]]].forEach(function (x) {
       var btns = x[3].map(function (b) { return typeof b[2] === 'string' ? el('a', { class: 'btn ' + b[1], href: b[2], text: b[0] }) : btn(b[0], b[1], b[2]); });
@@ -2248,8 +2250,21 @@ var pageBuilders = {
     m.appendChild(steps);
   },
   customers: function (m) {
-    m.appendChild(heading('CUSTOMERS', 'Customers', 'Select the customers the other pages work on. Sign-ins are remembered encrypted on this PC (read-only) - see Security info for exactly where.'));
-    m.appendChild(el('div', { class: 'toolbar' }, [btn('+ Sign in to a customer', 'primary', function () { onboardStart('signin'); }), btn('Partner sign-in (GDAP import)', '', function () { onboardStart('partner'); }), btn('Connect Azure for GDAP customers', '', function () { modal('Azure for GDAP customers', 'One Azure sign-in with your PARTNER account reaches the Azure of every GDAP customer: Azure plan (CSP) subscriptions through GDAP / Admin Agents and subscriptions where your partner group has an Azure role. ALSecuro then checks every GDAP customer and shows in the Azure column who has Azure. Nothing is changed.', { ok: 'Sign in and check', cancel: 'Cancel' }).then(function (ok) { if (ok) { act('partner/azure'); } }); }), btn('Assess selected', '', function () { var s = needSel(); if (s.length) { act('assess', { tenantIds: s, skipSignedOut: true }); } }), btn('Assess all', '', function () { act('assess', { all: true, skipSignedOut: true }); }), btn('Load demo customers', '', function () { act('demo'); }), btn('Remove selected', 'danger', function () { var s = needSel(); if (s.length) { act('remove', { tenantIds: s }); } }), btn('Sign out everywhere', '', function () { act('signout'); })]));
+    m.appendChild(heading('CUSTOMERS', 'Customers', 'Onboard customers, then assess them. Select the customers the other pages work on. Sign-ins are remembered encrypted on this PC (read-only) - see Security info for exactly where.'));
+    var tabs = el('div', { class: 'ptabs', role: 'tablist', 'aria-label': 'Customers sections' }), onboardPanel = el('div', { role: 'tabpanel' }), assessPanel = el('div', { role: 'tabpanel' }), tabBtns = {};
+    function setTab(id, persist) {
+      if (id !== 'assess') { id = 'onboard'; }
+      S.ui.custTab = id; if (persist) { saveUi({ custTab: id }); }
+      onboardPanel.hidden = id !== 'onboard'; assessPanel.hidden = id !== 'assess';
+      Object.keys(tabBtns).forEach(function (k) { var on = k === id; tabBtns[k].classList.toggle('on', on); tabBtns[k].setAttribute('aria-selected', on ? 'true' : 'false'); });
+      if (id === 'assess' && pageRefresh.assessment) { pageRefresh.assessment(); }
+    }
+    [['onboard', 'Onboard customers'], ['assess', 'Assess customers']].forEach(function (d) { var b = el('button', { type: 'button', role: 'tab', class: 'ptab', text: d[1], onclick: function () { setTab(d[0], true); } }); tabBtns[d[0]] = b; tabs.appendChild(b); });
+    m.appendChild(tabs); m.appendChild(onboardPanel); m.appendChild(assessPanel);
+    pageBuilders.assessment(assessPanel);
+    view.setCustTab = setTab; setTab(S.ui.custTab, false);
+    var mo = m; m = onboardPanel;
+    m.appendChild(el('div', { class: 'toolbar' }, [btn('+ Sign in to a customer', 'primary', function () { onboardStart('signin'); }), btn('Partner sign-in (GDAP import)', '', function () { onboardStart('partner'); }), btn('Connect Azure for GDAP customers', '', function () { modal('Azure for GDAP customers', 'One Azure sign-in with your PARTNER account reaches the Azure of every GDAP customer: Azure plan (CSP) subscriptions through GDAP / Admin Agents and subscriptions where your partner group has an Azure role. ALSecuro then checks every GDAP customer and shows in the Azure column who has Azure. Nothing is changed.', { ok: 'Sign in and check', cancel: 'Cancel' }).then(function (ok) { if (ok) { act('partner/azure'); } }); }), btn('Load demo customers', '', function () { act('demo'); }), btn('Remove selected', 'danger', function () { var s = needSel(); if (s.length) { act('remove', { tenantIds: s }); } }), btn('Sign out everywhere', '', function () { act('signout'); })]));
     view.gdapBox = el('div'); m.appendChild(view.gdapBox);
     view.custChips = el('div', { class: 'chipbar', role: 'toolbar', 'aria-label': 'Filter customers by status' }); m.appendChild(view.custChips);
     // a filter hides rows: customers selected but hidden by the filter stay selected (only the visible ones change)
@@ -2257,6 +2272,7 @@ var pageBuilders = {
     m.appendChild(view.tbl.el);
     view.custwarn = el('div'); m.appendChild(view.custwarn);
     m.appendChild(note('Direct customers that need a new sign-in show a Re-authenticate button. GDAP customers never need one - they use your partner sign-in.'));
+    m = mo;
   },
   dashboard: function (m) {
     if (window.AsoDash && window.AsoDash.buildDashboardPage) { window.AsoDash.buildDashboardPage(m); return; }
@@ -2397,11 +2413,11 @@ var pageBuilders = {
     m.appendChild(el('div', { class: 'toolbar' }, [btn('Open golden folder', 'sm', function () { api('POST', 'openfolder', { what: 'golden' }).then(handle); })]));
   },
   assessment: function (m) {
-    m.appendChild(heading('DETECT', 'Assessment Center', 'One security score per customer: tenant-wide settings (including email authentication), apps and permissions, admin roles, MFA, inactive users, devices, Conditional Access, licences and Defender alerts. Azure is added automatically for customers that have subscriptions. Assessments also refresh in the background.'));
+    m.appendChild(el('p', { class: 'sub', text: 'One security score per customer: tenant-wide settings (including email authentication), apps and permissions, admin roles, MFA, inactive users, devices, Conditional Access, licences and Defender alerts. Azure is added automatically for customers that have subscriptions. Assessments also refresh in the background. The selection is shared with Onboard customers.' }));
     var checks = el('div', { class: 'checks' }); view.ac = {}; var saved = S.ui.assess || {};
     ((S.state && S.state.assessments) || []).forEach(function (a) { var c = check(a.title, saved[a.id] !== false); c.input.onchange = function () { var o = {}; Object.keys(view.ac).forEach(function (k) { o[k] = view.ac[k].checked; }); saveUi({ assess: o }); }; view.ac[a.id] = c.input; checks.appendChild(c.el); });
     function run(all) { var ids = Object.keys(view.ac).filter(function (k) { return view.ac[k].checked; }); if (!ids.length) { toast('Tick at least one section to assess.', true); return; } var s = all ? [] : needSel(); if (!all && !s.length) { return; } act('assess', { tenantIds: s, all: all, ids: ids, skipSignedOut: true }); }
-    m.appendChild(card([el('div', { class: 'toolbar' }, [btn('Assess selected customers', 'primary', function () { run(false); }), btn('Assess all customers', '', function () { run(true); }), btn('Open dashboard', '', function () { location.hash = '#dashboard'; })]), el('details', {}, [el('summary', { text: 'Choose what to assess (all selected by default)' }), checks]), el('p', { class: 'muted', text: 'Read-only. Takes a few minutes per customer. Customers that need a re-authentication are skipped and flagged.' })]));
+    m.appendChild(card([el('div', { class: 'toolbar' }, [btn('Assess selected customers', 'primary', function () { run(false); }), btn('Assess all customers', '', function () { run(true); }), btn('Open dashboard', '', function () { location.hash = '#dashboard?view=overview'; })]), el('details', {}, [el('summary', { text: 'Choose what to assess (all selected by default)' }), checks]), el('p', { class: 'muted', text: 'Read-only. Takes a few minutes per customer. Customers that need a re-authentication are skipped and flagged.' })]));
     view.saWarn = el('div'); m.appendChild(view.saWarn);
     var pctCell = function (field, reasonField) {
       return function (td, row) {
@@ -2548,7 +2564,7 @@ var pageRefresh = {
     t.textContent = rows.length ? rows.length + ' customer' + (rows.length === 1 ? '' : 's') + ' - ' + assessed.length + ' assessed - ' + crit + ' critical finding' + (crit === 1 ? '' : 's') + (S.state && S.state.fixQueue && S.state.fixQueue.customers ? ' - fix queue: ' + S.state.fixQueue.customers + ' customer(s), ' + S.state.fixQueue.items + ' item(s) (Remediation / Deployment, Baseline status)' : '') : 'No customers yet - onboard your first customer above.';
   },
   reports: function () { if (view.rep && S.cache.repSig !== JSON.stringify(customerRows())) { S.cache.repSig = JSON.stringify(customerRows()); applyRepFilter(); drawRepFilter(); } },
-  customers: function () { var rows = customerRows(), sig = JSON.stringify(rows) + '|' + selIds().join(','); var wsig = JSON.stringify(rows.map(function (c) { return [c.name, !!c.action, c.missingPerms || null]; })); if (view.custwarn && view.custwarnSig !== wsig) { view.custwarnSig = wsig; var ra = rows.filter(function (c) { return c.action; }); view.custwarn.textContent = ''; if (ra.length) { view.custwarn.appendChild(note(ra.length + ' customer(s) need a sign-in before their data can refresh: ' + ra.map(function (c) { return c.name; }).join(', ') + '. Use the Re-authenticate button in the table.', 'warn')); } var rp = rows.filter(function (c) { return c.missingPerms; }); if (rp.length) { var pn = note(rp.length + ' customer(s) miss permissions that this ALSecuro version uses (' + rp.map(function (c) { return c.name; }).join(', ') + '). Until they are approved these reports are not refreshed: ' + Object.keys(rp.reduce(function (m, c) { (c.missingPerms.sections || []).forEach(function (x) { m[x] = 1; }); return m; }, {})).join(', ') + '. ', 'warn'); pn.appendChild(btn('Update permissions (' + rp.length + ')', 'sm primary', function () { act('perms/update', { tenantIds: rp.map(function (c) { return c.tenantId; }) }); })); view.custwarn.appendChild(pn); } } var cf = S.ui.custFilter || ''; sig += '|' + cf + '|' + ((S.state && S.state.refreshHours) || ''); if (view.tbl && S.cache.custSig !== sig) { S.cache.custSig = sig; S.cache.custInit = true; var all = withStatus(rows); drawCustChips(all, cf); drawGdapPanel(all, cf); var vis = all.filter(custFilterFn(cf)); view.custVisible = vis; view.tbl.set(vis); view.tbl.setSelected(selIds().filter(function (i) { return vis.some(function (c) { return c.tenantId === i; }); })); } },
+  customers: function () { var rows = customerRows(), sig = JSON.stringify(rows) + '|' + selIds().join(','); var wsig = JSON.stringify(rows.map(function (c) { return [c.name, !!c.action, c.missingPerms || null]; })); if (view.custwarn && view.custwarnSig !== wsig) { view.custwarnSig = wsig; var ra = rows.filter(function (c) { return c.action; }); view.custwarn.textContent = ''; if (ra.length) { view.custwarn.appendChild(note(ra.length + ' customer(s) need a sign-in before their data can refresh: ' + ra.map(function (c) { return c.name; }).join(', ') + '. Use the Re-authenticate button in the table.', 'warn')); } var rp = rows.filter(function (c) { return c.missingPerms; }); if (rp.length) { var pn = note(rp.length + ' customer(s) miss permissions that this ALSecuro version uses (' + rp.map(function (c) { return c.name; }).join(', ') + '). Until they are approved these reports are not refreshed: ' + Object.keys(rp.reduce(function (m, c) { (c.missingPerms.sections || []).forEach(function (x) { m[x] = 1; }); return m; }, {})).join(', ') + '. ', 'warn'); pn.appendChild(btn('Update permissions (' + rp.length + ')', 'sm primary', function () { act('perms/update', { tenantIds: rp.map(function (c) { return c.tenantId; }) }); })); view.custwarn.appendChild(pn); } } var cf = S.ui.custFilter || ''; sig += '|' + cf + '|' + ((S.state && S.state.refreshHours) || ''); if (view.tbl && S.cache.custSig !== sig) { S.cache.custSig = sig; S.cache.custInit = true; var all = withStatus(rows); drawCustChips(all, cf); drawGdapPanel(all, cf); var vis = all.filter(custFilterFn(cf)); view.custVisible = vis; view.tbl.set(vis); view.tbl.setSelected(selIds().filter(function (i) { return vis.some(function (c) { return c.tenantId === i; }); })); } if (S.ui.custTab === 'assess' && pageRefresh.assessment) { pageRefresh.assessment(); } },
   dashboard: function () {
     drawOpsStrip();
     api('GET', 'dashboard').then(function (r) {

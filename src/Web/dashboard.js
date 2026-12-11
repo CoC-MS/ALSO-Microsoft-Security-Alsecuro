@@ -26,7 +26,6 @@
         items: [
           { id: 'home', label: 'Home', icon: 'home', href: '#home' },
           { id: 'customers', label: 'Customers', icon: 'customers', href: '#customers' },
-          { id: 'assessment', label: 'Assessment Center', icon: 'assessment', href: '#assessment' },
           { id: 'docs', label: 'Documentation', icon: 'docs', href: '#docs' },
           { id: 'msp', label: 'MSP playbooks', icon: 'docs', href: '#msp' }
         ]
@@ -923,7 +922,7 @@
       { label: 'Outdated assessments', sub: 'Never assessed, last refresh failed, or stale data', count: String(staleN), cls: staleN ? 'b-warn' : 'b-ok', go: function () { C.setCustFilter('stale'); } }
     ];
     if (srcErrs.length) {
-      items.push({ label: 'Data fetch errors', sub: srcErrs.slice(0, 2).map(function (e) { return e.tenant + ' (' + e.source + ')'; }).join(', '), count: String(srcErrs.length), cls: 'b-warn', go: function () { location.hash = '#assessment'; } });
+      items.push({ label: 'Data fetch errors', sub: srcErrs.slice(0, 2).map(function (e) { return e.tenant + ' (' + e.source + ')'; }).join(', '), count: String(srcErrs.length), cls: 'b-warn', go: function () { location.hash = '#customers?tab=assess'; } });
     }
     if (scopedCust.length) {
       items.push({ label: 'Connection issues', sub: 'Sign-in, GDAP or approval needed before data can refresh', count: String(connN), cls: connN ? 'b-bad' : 'b-ok', go: function () { C.setCustFilter('conn'); } });
