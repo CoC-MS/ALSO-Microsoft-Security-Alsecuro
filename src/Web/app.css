@@ -725,51 +725,50 @@ tr.grp td{background:var(--panel2);font-size:13px;padding:6px 12px}tr.grp td inp
 .groupbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:4px 0 8px}.groupbar:empty{display:none}.groupbar button.chip{border-radius:999px;padding:3px 11px;font-size:12px}.groupbar button.chip.own{border-style:dashed}.groupbar button.chip.on{background:var(--accent);color:#fff;border-color:var(--accent)}
 .retrybar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.retrybar span{flex:1 1 320px}select.custfilter{max-width:340px}
 
-/* Assessment Center: keep elevation on the nested surfaces, not just their panels. */
-#main[data-page=assessment]{--assessment-shadow:0 2px 4px #20355314,0 10px 24px #2035531f;--assessment-inner-shadow:0 2px 4px #20355318,0 5px 12px #2035531c;min-width:0;padding:28px 32px 36px;background:#f5f7fa}
-[data-theme=dark] #main[data-page=assessment]{--assessment-shadow:0 2px 4px #0005,0 10px 24px #0006;--assessment-inner-shadow:0 2px 4px #0006,0 5px 12px #0005;background:var(--bg)}
-#main[data-page=assessment] .page-heading,#main[data-page=assessment] .card{min-width:0;max-width:100%;border:1px solid var(--line);border-radius:10px;background:var(--panel);box-shadow:var(--assessment-shadow)}
-#main[data-page=assessment] .page-heading{padding:22px;margin-bottom:20px}
-#main[data-page=assessment] .page-heading h1{font-size:30px;font-weight:650;letter-spacing:-.6px;line-height:1.2;margin:5px 0 8px}
-#main[data-page=assessment] .page-heading .eyebrow{font-size:10px;font-weight:700;letter-spacing:1.8px;color:var(--accent)}
-#main[data-page=assessment] .page-heading .sub{max-width:980px;line-height:1.65;margin:0}
-#main[data-page=assessment]>.card:not(.flush){padding:22px}
-#main[data-page=assessment] .toolbar{gap:10px;margin-bottom:16px}
-#main[data-page=assessment] .btn{border-radius:6px;box-shadow:var(--assessment-inner-shadow)}
-#main[data-page=assessment] .toolbar .btn{margin:0;min-height:36px}
-#main[data-page=assessment] details{padding:12px;margin:0;background:var(--panel2);border:1px solid var(--line);border-radius:8px;box-shadow:var(--assessment-inner-shadow)}
-#main[data-page=assessment] summary{padding:10px 12px;background:var(--panel);border:1px solid var(--line);border-radius:6px;box-shadow:var(--assessment-inner-shadow)}
-#main[data-page=assessment] .checks{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr));gap:12px;margin:14px 0 0}
-#main[data-page=assessment] .checks label{min-width:0;padding:10px 12px;gap:8px;overflow-wrap:anywhere;border:1px solid var(--line);border-radius:6px;background:var(--panel);box-shadow:var(--assessment-inner-shadow);cursor:pointer}
-#main[data-page=assessment] .checks label:has(input:checked){background:var(--soft)}
-#main[data-page=assessment] input[type=checkbox]{flex-shrink:0;box-shadow:var(--assessment-inner-shadow)}
-#main[data-page=assessment] .checks label:hover,#main[data-page=assessment] summary:hover{border-color:var(--accent)}
-#main[data-page=assessment] .btn:focus-visible,#main[data-page=assessment] summary:focus-visible,#main[data-page=assessment] input:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
-#main[data-page=assessment] .note{padding:12px 15px;margin:0 0 14px;border:1px solid var(--accent);border-left-width:4px;border-radius:8px;box-shadow:var(--assessment-inner-shadow);overflow-wrap:anywhere}
-#main[data-page=assessment] .note.warn{border-color:var(--warn)}
-#main[data-page=assessment] .note.bad{border-color:var(--bad)}
-#main[data-page=assessment]>h2{font-size:17px;font-weight:650;letter-spacing:-.2px;margin:4px 0 12px}
-#main[data-page=assessment] .card.flush{overflow:visible}
-#main[data-page=assessment] .tablebar{gap:12px;padding:12px;margin:14px;border:1px solid var(--line);border-radius:8px;box-shadow:var(--assessment-inner-shadow)}
-#main[data-page=assessment] .tablebar input{min-width:0;max-width:100%;border-radius:6px;box-shadow:var(--assessment-inner-shadow)}
-#main[data-page=assessment] .tw{min-width:0;margin:14px;border:1px solid var(--line);border-radius:8px;background:var(--panel);box-shadow:var(--assessment-inner-shadow)}
-#main[data-page=assessment] .tw>table{min-width:1000px}
-#main[data-page=assessment] th,#main[data-page=assessment] td{padding:11px 12px}
-#main[data-page=assessment] th{color:var(--muted);font-size:11px}
+/* Customers panels and their nested assessment controls keep their own elevation. */
+#main[data-page=customers] .customer-panel{min-width:0;max-width:100%;padding:22px;border-radius:10px;box-shadow:0 2px 4px #20355314,0 10px 24px #2035531f}
+[data-theme=dark] #main[data-page=customers] .customer-panel{box-shadow:0 2px 4px #0005,0 10px 24px #0006}
+#main[data-page=customers] .customer-panel+.customer-panel{margin-top:20px}
+#main[data-page=customers] .customer-panel>h2{font-size:19px;font-weight:650;letter-spacing:-.2px;margin:0 0 6px}
+#main[data-page=customers] .customer-panel>p{max-width:980px;line-height:1.65}
+#main[data-page=customers] .customer-assess .assessment-actions{padding:18px;margin:16px 0;box-shadow:0 2px 4px #20355314,0 8px 18px #2035531a}
+[data-theme=dark] #main[data-page=customers] .customer-assess .assessment-actions{box-shadow:0 2px 4px #0005,0 8px 18px #0006}
+#main[data-page=customers] .customer-assess .toolbar{gap:10px;margin:0 0 14px}
+#main[data-page=customers] .customer-assess .btn{border-radius:6px;box-shadow:0 2px 4px #20355318,0 5px 12px #2035531c}
+[data-theme=dark] #main[data-page=customers] .customer-assess .btn{box-shadow:0 2px 4px #0006,0 5px 12px #0005}
+#main[data-page=customers] .customer-assess .toolbar .btn{margin:0;min-height:36px}
+#main[data-page=customers] .customer-assess .assessment-choices{padding:14px;margin:0 0 14px;box-shadow:0 2px 4px #20355318,0 5px 12px #2035531c}
+[data-theme=dark] #main[data-page=customers] .customer-assess .assessment-choices{box-shadow:0 2px 4px #0006,0 5px 12px #0005}
+#main[data-page=customers] .customer-assess .assessment-choices h3{margin:0 0 10px;font-size:15px}
+#main[data-page=customers] .customer-assess .assessment-selectors{margin:0}
+#main[data-page=customers] .customer-assess .checks{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr));gap:12px;margin:14px 0 0}
+#main[data-page=customers] .customer-assess .checks label{min-width:0;padding:10px 12px;gap:8px;overflow-wrap:anywhere;border:1px solid var(--line);border-radius:6px;background:var(--panel);box-shadow:0 2px 4px #20355318,0 5px 12px #2035531c;cursor:pointer}
+[data-theme=dark] #main[data-page=customers] .customer-assess .checks label{box-shadow:0 2px 4px #0006,0 5px 12px #0005}
+#main[data-page=customers] .customer-assess .checks label:has(input:checked){background:var(--soft)}
+#main[data-page=customers] .customer-assess input[type=checkbox]{flex-shrink:0}
+#main[data-page=customers] .customer-assess .checks label:hover{border-color:var(--accent)}
+#main[data-page=customers] .customer-assess .btn:focus-visible,#main[data-page=customers] .customer-assess input:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+#main[data-page=customers] .customer-assess .note{padding:12px 15px;margin:0 0 14px;border:1px solid var(--accent);border-left-width:4px;border-radius:8px;box-shadow:0 2px 4px #20355318,0 5px 12px #2035531c;overflow-wrap:anywhere}
+[data-theme=dark] #main[data-page=customers] .customer-assess .note{box-shadow:0 2px 4px #0006,0 5px 12px #0005}
+#main[data-page=customers] .customer-assess .note.warn{border-color:var(--warn)}
+#main[data-page=customers] .customer-assess .note.bad{border-color:var(--bad)}
+#main[data-page=customers] .customer-assess .tablebar{gap:12px;padding:12px;margin:14px;border:1px solid var(--line);border-radius:8px;box-shadow:0 2px 4px #20355318,0 5px 12px #2035531c}
+#main[data-page=customers] .customer-assess .tablebar input{min-width:0;max-width:100%;border-radius:6px}
+#main[data-page=customers] .customer-assess .tw{min-width:0;margin:14px;border:1px solid var(--line);border-radius:8px;background:var(--panel);box-shadow:0 2px 4px #20355318,0 5px 12px #2035531c}
+[data-theme=dark] #main[data-page=customers] .customer-assess .tablebar,[data-theme=dark] #main[data-page=customers] .customer-assess .tw{box-shadow:0 2px 4px #0006,0 5px 12px #0005}
+#main[data-page=customers] .customer-assess .tw>table{min-width:900px}
+#main[data-page=customers] .customer-onboard .tw{min-width:0;margin:14px 0;border:1px solid var(--line);border-radius:8px;box-shadow:0 2px 4px #20355318,0 5px 12px #2035531c}
+[data-theme=dark] #main[data-page=customers] .customer-onboard .tw{box-shadow:0 2px 4px #0006,0 5px 12px #0005}
+#main[data-page=customers] .customer-assess th,#main[data-page=customers] .customer-assess td{padding:11px 12px}
+#main[data-page=customers] .customer-assess th{color:var(--muted);font-size:11px}
+#main[data-page=customers] .assessment-progress:empty{display:none}
 @media(max-width:600px){
-  #main[data-page=assessment]{padding:20px 14px 28px}
-  #main[data-page=assessment] .page-heading,#main[data-page=assessment]>.card:not(.flush){padding:16px}
-  #main[data-page=assessment] .page-heading h1{font-size:26px}
-  #main[data-page=assessment] .toolbar{align-items:stretch}
-  #main[data-page=assessment] .toolbar .btn{max-width:100%;white-space:normal;text-align:left}
-  #main[data-page=assessment] details{padding:10px}
-  #main[data-page=assessment] .tablebar,#main[data-page=assessment] .tw{margin:12px}
-  body:has(#main[data-page=assessment]) header.top{padding:0 10px;gap:6px}
-  body:has(#main[data-page=assessment]) header.top .brand{gap:4px;flex-shrink:0}
-  body:has(#main[data-page=assessment]) header.top .pill{font-size:9px;padding:1px 4px;margin-left:0}
-  body:has(#main[data-page=assessment]) header.top .spacer{flex:0}
-  body:has(#main[data-page=assessment]) header.top .chip{flex:1;min-width:0;padding:4px 6px;font-size:11px}
-  body:has(#main[data-page=assessment]) header.top .iconbtn{width:28px;flex:none}
+  #main[data-page=customers] .customer-panel{padding:16px}
+  #main[data-page=customers] .customer-assess .assessment-actions{padding:14px}
+  #main[data-page=customers] .customer-assess .toolbar{align-items:stretch}
+  #main[data-page=customers] .customer-assess .toolbar .btn{max-width:100%;white-space:normal;text-align:left}
+  #main[data-page=customers] .customer-assess .assessment-choices{padding:10px}
+  #main[data-page=customers] .customer-assess .tablebar,#main[data-page=customers] .customer-assess .tw{margin:12px}
 }
 
 /* Workspace refresh is opt-in for the operational pages. */

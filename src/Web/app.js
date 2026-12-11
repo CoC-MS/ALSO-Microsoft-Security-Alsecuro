@@ -1,7 +1,7 @@
 (function () {
 'use strict';
 var S = { state: null, selected: {}, page: 'home', seen: {}, first: true, cache: {}, timer: null, autoAlerts: null, logPos: 0, ui: {}, uiPatch: {}, uiTimer: null, alertSeq: null };
-var NAVICON = {"undo": "<path d=\"M9 14L4 9l5-5\"/><path d=\"M4 9h10.5a5.5 5.5 0 0 1 0 11H11\"/>", "home": "<path d=\"M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z\"/>", "dashboard": "<path d=\"M3 3h8v8H3zM13 3h8v5h-8zM13 10h8v11h-8zM3 13h8v8H3z\"/>", "customers": "<path d=\"M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2\"/><circle cx=\"9\" cy=\"7\" r=\"4\"/><path d=\"M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8\"/>", "assessment": "<path d=\"M9 11l3 3 8-8\"/><path d=\"M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9\"/>", "reports": "<path d=\"M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z\"/><path d=\"M14 2v6h6M8 13h8M8 17h8\"/>", "docs": "<path d=\"M4 19.5A2.5 2.5 0 0 1 6.5 17H20\"/><path d=\"M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z\"/>", "alerts": "<path d=\"M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9\"/><path d=\"M13.7 21a2 2 0 0 1-3.4 0\"/>", "incidents": "<path d=\"M12 3l9 16H3z\"/><path d=\"M12 10v4M12 17h.01\"/>", "vulns": "<path d=\"M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z\"/><path d=\"M12 8v4M12 16h.01\"/>", "packages": "<path d=\"M21 16V8l-9-5-9 5v8l9 5z\"/><path d=\"M3.3 7L12 12l8.7-5M12 22V12\"/>", "clone": "<rect x=\"9\" y=\"9\" width=\"11\" height=\"11\"/><path d=\"M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1\"/>", "security": "<rect x=\"5\" y=\"11\" width=\"14\" height=\"10\"/><path d=\"M8 11V7a4 4 0 0 1 8 0v4\"/>", "settings": "<path d=\"M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6\"/>"};
+var NAVICON = {"undo": "<path d=\"M9 14L4 9l5-5\"/><path d=\"M4 9h10.5a5.5 5.5 0 0 1 0 11H11\"/>", "home": "<path d=\"M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z\"/>", "dashboard": "<path d=\"M3 3h8v8H3zM13 3h8v5h-8zM13 10h8v11h-8zM3 13h8v8H3z\"/>", "customers": "<path d=\"M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2\"/><circle cx=\"9\" cy=\"7\" r=\"4\"/><path d=\"M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8\"/>", "assessment": "<path d=\"M9 11l3 3 8-8\"/><path d=\"M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9\"/>", "reports": "<path d=\"M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z\"/><path d=\"M14 2v6h6M8 13h8M8 17h8\"/>", "docs": "<path d=\"M4 19.5A2.5 2.5 0 0 1 6.5 17H20\"/><path d=\"M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z\"/>", "alerts": "<path d=\"M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9\"/><path d=\"M13.7 21a2 2 0 0 1-3.4 0\"/>", "vulns": "<path d=\"M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z\"/><path d=\"M12 8v4M12 16h.01\"/>", "packages": "<path d=\"M21 16V8l-9-5-9 5v8l9 5z\"/><path d=\"M3.3 7L12 12l8.7-5M12 22V12\"/>", "clone": "<rect x=\"9\" y=\"9\" width=\"11\" height=\"11\"/><path d=\"M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1\"/>", "security": "<rect x=\"5\" y=\"11\" width=\"14\" height=\"10\"/><path d=\"M8 11V7a4 4 0 0 1 8 0v4\"/>", "settings": "<path d=\"M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6\"/>"};
 var PAGES = [['home', 'Home'], ['dashboard', 'Dashboard'], ['customers', 'Customers'], ['docs', 'Documentation'], ['alerts', 'Security Alerts'], ['packages', 'Remediation / Deployment'], ['clone', 'Clone & Backup'], ['undo', 'Undo / Delete'], ['activity', 'Activity log'], ['settings', 'Settings'], ['security', 'Security info']];
 NAVICON.activity = NAVICON.reports;
 NAVICON.msp = NAVICON.docs;
@@ -660,8 +660,8 @@ function show(p) {
       }
     }
   }
-  if (p === 'assessment') { p = 'customers'; hq = 'tab=assess'; try { history.replaceState(null, '', '#customers?tab=assess'); } catch (e) { } }
-  if (p === 'customers') { var ct = /(?:^|&)tab=(onboard|assess)(?:&|$)/.exec(hq); if (ct) { S.ui.custTab = ct[1]; saveUi({ custTab: ct[1] }); } }
+  if (p === 'assessment') { p = 'customers'; hq = 'section=assess'; try { history.replaceState(null, '', '#customers?section=assess'); } catch (e) { } }
+  var showAssessPanel = p === 'customers' && /(?:^|&)(?:tab=assess|section=assess)(?:&|$)/.test(hq);
   if (!PAGES.some(function (x) { return x[0] === p; })) { p = 'home'; }
   var isDashInPlace = (p === 'dashboard' && S.page === 'dashboard' && view && view.dashRoot && view.dlast);
   if (hq) {
@@ -684,7 +684,12 @@ function show(p) {
   var main = $('#main'); main.textContent = '';
   main.classList.toggle('workspace-page', ['settings', 'docs', 'security', 'packages', 'clone', 'undo', 'activity', 'msp'].indexOf(p) >= 0);
   main.setAttribute('data-page', p);
-  view = {}; S.cache.custSig = null; S.cache.repSig = null; S.cache.dsSig = null; S.cache.dsel2 = null; S.cache.cselSig = null; (pageBuilders[p] || pageBuilders.home)(main); refreshPage();
+  view = {}; S.cache.custSig = null; S.cache.repSig = null; S.cache.dsSig = null; S.cache.dsel2 = null; S.cache.cselSig = null; (pageBuilders[p] || pageBuilders.home)(main);
+  if (showAssessPanel && view.assessPanel) {
+    var assessAnchor = view.assessPanel;
+    setTimeout(function () { if (!document.body.contains(assessAnchor)) { return; } assessAnchor.scrollIntoView({ behavior: 'smooth', block: 'start' }); assessAnchor.classList.add('panel-highlight'); setTimeout(function () { assessAnchor.classList.remove('panel-highlight'); }, 1800); }, 0);
+  }
+  refreshPage();
   if (S.autoAlerts) { clearInterval(S.autoAlerts); S.autoAlerts = null; }
 }
 function setAlertTitle() { document.title = (S.unseenAlerts ? '(' + S.unseenAlerts + ') ' : '') + (S.pageTitle || 'ALSecuro'); }
@@ -2278,7 +2283,7 @@ var pageBuilders = {
       el('p', { class: 'muted', id: 'homestatus' })]);
     m.appendChild(hero);
     var steps = el('div', { class: 'grid3' });
-    [['1', 'Assess', 'Scan your tenants. New customers are assessed automatically, and everything refreshes in the background.', [['Assess all customers', 'primary', function () { act('assess', { all: true, skipSignedOut: true }); }], ['Open Assess customers', '', '#customers?tab=assess']]],
+    [['1', 'Assess', 'Scan your tenants. New customers are assessed automatically, and everything refreshes in the background.', [['Assess all customers', 'primary', function () { act('assess', { all: true, skipSignedOut: true }); }], ['Open Assess customers', '', '#customers?section=assess']]],
      ['2', 'Defend', 'Read the results and monitor: critical findings first, Defender alerts across all customers, one report per customer.', [['Open dashboard', 'primary', '#dashboard'], ['Alerts', '', '#alerts'], ['Reports', '', '#activity?cat=history']]],
      ['3', 'Remediate', 'Fix the gaps: deploy the ALSO policies and tenant-wide settings, with a preview first and undo for every change.', [['Fix gaps', 'primary', '#packages'], ['Clone and backup', '', '#clone']]]].forEach(function (x) {
       var btns = x[3].map(function (b) { return typeof b[2] === 'string' ? el('a', { class: 'btn ' + b[1], href: b[2], text: b[0] }) : btn(b[0], b[1], b[2]); });
@@ -2288,18 +2293,15 @@ var pageBuilders = {
   },
   customers: function (m) {
     m.appendChild(heading('CUSTOMERS', 'Customers', 'Onboard customers, then assess them. Select the customers the other pages work on. Sign-ins are remembered encrypted on this PC (read-only) - see Security info for exactly where.'));
-    var tabs = el('div', { class: 'ptabs', role: 'tablist', 'aria-label': 'Customers sections' }), onboardPanel = el('div', { role: 'tabpanel' }), assessPanel = el('div', { role: 'tabpanel' }), tabBtns = {};
-    function setTab(id, persist) {
-      if (id !== 'assess') { id = 'onboard'; }
-      S.ui.custTab = id; if (persist) { saveUi({ custTab: id }); }
-      onboardPanel.hidden = id !== 'onboard'; assessPanel.hidden = id !== 'assess';
-      Object.keys(tabBtns).forEach(function (k) { var on = k === id; tabBtns[k].classList.toggle('on', on); tabBtns[k].setAttribute('aria-selected', on ? 'true' : 'false'); });
-      if (id === 'assess' && pageRefresh.assessment) { pageRefresh.assessment(); }
-    }
-    [['onboard', 'Onboard customers'], ['assess', 'Assess customers']].forEach(function (d) { var b = el('button', { type: 'button', role: 'tab', class: 'ptab', text: d[1], onclick: function () { setTab(d[0], true); } }); tabBtns[d[0]] = b; tabs.appendChild(b); });
-    m.appendChild(tabs); m.appendChild(onboardPanel); m.appendChild(assessPanel);
+    var onboardPanel = card([], 'customer-panel customer-onboard');
+    onboardPanel.id = 'customers-onboard';
+    onboardPanel.appendChild(el('h2', { text: 'Onboard customers' }));
+    onboardPanel.appendChild(el('p', { class: 'muted', text: 'Connect customers, review their access and select which customers to work with across ALSecuro.' }));
+    var assessPanel = card([], 'customer-panel customer-assess');
+    assessPanel.id = 'customers-assess';
+    m.appendChild(onboardPanel); m.appendChild(assessPanel);
+    view.assessPanel = assessPanel;
     pageBuilders.assessment(assessPanel);
-    view.setCustTab = setTab; setTab(S.ui.custTab, false);
     var mo = m; m = onboardPanel;
     m.appendChild(el('div', { class: 'toolbar' }, [btn('+ Sign in to a customer', 'primary', function () { onboardStart('signin'); }), btn('Partner sign-in (GDAP import)', '', function () { onboardStart('partner'); }), btn('Connect Azure for GDAP customers', '', function () { modal('Azure for GDAP customers', 'One Azure sign-in with your PARTNER account reaches the Azure of every GDAP customer: Azure plan (CSP) subscriptions through GDAP / Admin Agents and subscriptions where your partner group has an Azure role. ALSecuro then checks every GDAP customer and shows in the Azure column who has Azure. Nothing is changed.', { ok: 'Sign in and check', cancel: 'Cancel' }).then(function (ok) { if (ok) { act('partner/azure'); } }); }), btn('Load demo customers', '', function () { act('demo'); }), btn('Remove selected', 'danger', function () { var s = needSel(); if (s.length) { act('remove', { tenantIds: s }); } }), btn('Sign out everywhere', '', function () { act('signout'); })]));
     view.gdapBox = el('div'); m.appendChild(view.gdapBox);
@@ -2450,12 +2452,46 @@ var pageBuilders = {
     m.appendChild(el('div', { class: 'toolbar' }, [btn('Open golden folder', 'sm', function () { api('POST', 'openfolder', { what: 'golden' }).then(handle); })]));
   },
   assessment: function (m) {
+    m.appendChild(el('h2', { text: 'Assess customers', id: 'assessment-heading' }));
     m.appendChild(el('p', { class: 'sub', text: 'One security score per customer: tenant-wide settings (including email authentication), apps and permissions, admin roles, MFA, inactive users, devices, Conditional Access, licences and Defender alerts. Azure is added automatically for customers that have subscriptions. Assessments also refresh in the background. The selection is shared with Onboard customers.' }));
     var checks = el('div', { class: 'checks' }); view.ac = {}; var saved = S.ui.assess || {};
-    ((S.state && S.state.assessments) || []).forEach(function (a) { var c = check(a.title, saved[a.id] !== false); c.input.onchange = function () { var o = {}; Object.keys(view.ac).forEach(function (k) { o[k] = view.ac[k].checked; }); saveUi({ assess: o }); }; view.ac[a.id] = c.input; checks.appendChild(c.el); });
+    function saveChoices() {
+      var selected = 0, o = {};
+      Object.keys(view.ac).forEach(function (k) { o[k] = view.ac[k].checked; if (view.ac[k].checked) { selected++; } });
+      saveUi({ assess: o });
+      chooseBtn.textContent = selected === Object.keys(view.ac).length ? 'Choose what to assess' : 'Choose what to assess (' + selected + ' of ' + Object.keys(view.ac).length + ')';
+    }
+    ((S.state && S.state.assessments) || []).forEach(function (a) { var c = check(a.title, saved[a.id] !== false); c.input.onchange = saveChoices; view.ac[a.id] = c.input; checks.appendChild(c.el); });
+    var chooseBtn = btn('Choose what to assess', '', function () {
+      choices.hidden = !choices.hidden;
+      chooseBtn.setAttribute('aria-expanded', String(!choices.hidden));
+    });
+    chooseBtn.setAttribute('aria-controls', 'assessment-choices');
+    chooseBtn.setAttribute('aria-expanded', 'false');
+    var choices = card([
+      el('h3', { text: 'Choose what to assess' }),
+      el('div', { class: 'toolbar assessment-selectors' }, [
+        btn('Select all', 'sm', function () { Object.keys(view.ac).forEach(function (k) { view.ac[k].checked = true; }); saveChoices(); }),
+        btn('Clear', 'sm', function () { Object.keys(view.ac).forEach(function (k) { view.ac[k].checked = false; }); saveChoices(); })
+      ]),
+      checks
+    ], 'assessment-choices');
+    choices.id = 'assessment-choices'; choices.hidden = true;
     function run(all) { var ids = Object.keys(view.ac).filter(function (k) { return view.ac[k].checked; }); if (!ids.length) { toast('Tick at least one section to assess.', true); return; } var s = all ? [] : needSel(); if (!all && !s.length) { return; } act('assess', { tenantIds: s, all: all, ids: ids, skipSignedOut: true }); }
-    m.appendChild(card([el('div', { class: 'toolbar' }, [btn('Assess selected customers', 'primary', function () { run(false); }), btn('Assess all customers', '', function () { run(true); }), btn('Open dashboard', '', function () { location.hash = '#dashboard?view=overview'; })]), el('details', {}, [el('summary', { text: 'Choose what to assess (all selected by default)' }), checks]), el('p', { class: 'muted', text: 'Read-only. Takes a few minutes per customer. Customers that need a re-authentication are skipped and flagged.' })]));
-    view.saWarn = el('div'); m.appendChild(view.saWarn);
+    view.saProgress = el('p', { class: 'assessment-progress muted', role: 'status' });
+    m.appendChild(card([
+      el('div', { class: 'toolbar' }, [
+        btn('Assess selected customers', 'primary', function () { run(false); }),
+        btn('Assess all customers', '', function () { run(true); }),
+        chooseBtn,
+        btn('Open dashboard', '', function () { location.hash = '#dashboard?view=overview'; })
+      ]),
+      choices,
+      el('p', { class: 'muted', text: 'Read-only. Takes a few minutes per customer. Customers that need a re-authentication are skipped and flagged.' }),
+      view.saProgress
+    ], 'assessment-actions'));
+    saveChoices();
+    view.saWarn = el('div', { class: 'assessment-warnings' }); m.appendChild(view.saWarn);
     var pctCell = function (field, reasonField) {
       return function (td, row) {
         var v = row[field];
@@ -2605,7 +2641,7 @@ var pageRefresh = {
     t.textContent = rows.length ? rows.length + ' customer' + (rows.length === 1 ? '' : 's') + ' - ' + assessed.length + ' assessed - ' + crit + ' critical finding' + (crit === 1 ? '' : 's') + (S.state && S.state.fixQueue && S.state.fixQueue.customers ? ' - fix queue: ' + S.state.fixQueue.customers + ' customer(s), ' + S.state.fixQueue.items + ' item(s) (Remediation / Deployment, Baseline status)' : '') : 'No customers yet - onboard your first customer above.';
   },
   activity: function () { if (view.rep && S.cache.repSig !== JSON.stringify(customerRows())) { S.cache.repSig = JSON.stringify(customerRows()); applyRepFilter(); drawRepFilter(); } },
-  customers: function () { var rows = customerRows(), sig = JSON.stringify(rows) + '|' + selIds().join(','); var wsig = JSON.stringify(rows.map(function (c) { return [c.name, !!c.action, c.missingPerms || null]; })); if (view.custwarn && view.custwarnSig !== wsig) { view.custwarnSig = wsig; var ra = rows.filter(function (c) { return c.action; }); view.custwarn.textContent = ''; if (ra.length) { view.custwarn.appendChild(note(ra.length + ' customer(s) need a sign-in before their data can refresh: ' + ra.map(function (c) { return c.name; }).join(', ') + '. Use the Re-authenticate button in the table.', 'warn')); } var rp = rows.filter(function (c) { return c.missingPerms; }); if (rp.length) { var pn = note(rp.length + ' customer(s) miss permissions that this ALSecuro version uses (' + rp.map(function (c) { return c.name; }).join(', ') + '). Until they are approved these reports are not refreshed: ' + Object.keys(rp.reduce(function (m, c) { (c.missingPerms.sections || []).forEach(function (x) { m[x] = 1; }); return m; }, {})).join(', ') + '. ', 'warn'); pn.appendChild(btn('Update permissions (' + rp.length + ')', 'sm primary', function () { act('perms/update', { tenantIds: rp.map(function (c) { return c.tenantId; }) }); })); view.custwarn.appendChild(pn); } } var cf = S.ui.custFilter || ''; sig += '|' + cf + '|' + ((S.state && S.state.refreshHours) || ''); if (view.tbl && S.cache.custSig !== sig) { S.cache.custSig = sig; S.cache.custInit = true; var all = withStatus(rows); drawCustChips(all, cf); drawGdapPanel(all, cf); var vis = all.filter(custFilterFn(cf)); view.custVisible = vis; view.tbl.set(vis); view.tbl.setSelected(selIds().filter(function (i) { return vis.some(function (c) { return c.tenantId === i; }); })); } if (S.ui.custTab === 'assess' && pageRefresh.assessment) { pageRefresh.assessment(); } },
+  customers: function () { var rows = customerRows(), sig = JSON.stringify(rows) + '|' + selIds().join(','); var wsig = JSON.stringify(rows.map(function (c) { return [c.name, !!c.action, c.missingPerms || null]; })); if (view.custwarn && view.custwarnSig !== wsig) { view.custwarnSig = wsig; var ra = rows.filter(function (c) { return c.action; }); view.custwarn.textContent = ''; if (ra.length) { view.custwarn.appendChild(note(ra.length + ' customer(s) need a sign-in before their data can refresh: ' + ra.map(function (c) { return c.name; }).join(', ') + '. Use the Re-authenticate button in the table.', 'warn')); } var rp = rows.filter(function (c) { return c.missingPerms; }); if (rp.length) { var pn = note(rp.length + ' customer(s) miss permissions that this ALSecuro version uses (' + rp.map(function (c) { return c.name; }).join(', ') + '). Until they are approved these reports are not refreshed: ' + Object.keys(rp.reduce(function (m, c) { (c.missingPerms.sections || []).forEach(function (x) { m[x] = 1; }); return m; }, {})).join(', ') + '. ', 'warn'); pn.appendChild(btn('Update permissions (' + rp.length + ')', 'sm primary', function () { act('perms/update', { tenantIds: rp.map(function (c) { return c.tenantId; }) }); })); view.custwarn.appendChild(pn); } } var cf = S.ui.custFilter || ''; sig += '|' + cf + '|' + ((S.state && S.state.refreshHours) || ''); if (view.tbl && S.cache.custSig !== sig) { S.cache.custSig = sig; S.cache.custInit = true; var all = withStatus(rows); drawCustChips(all, cf); drawGdapPanel(all, cf); var vis = all.filter(custFilterFn(cf)); view.custVisible = vis; view.tbl.set(vis); view.tbl.setSelected(selIds().filter(function (i) { return vis.some(function (c) { return c.tenantId === i; }); })); } if (view.sa && pageRefresh.assessment) { pageRefresh.assessment(); } },
   dashboard: function () {
     drawOpsStrip();
     api('GET', 'dashboard').then(function (r) {
@@ -2633,17 +2669,29 @@ var pageRefresh = {
     if (view.dsel2) { var cr = customerRows(); var cs = JSON.stringify(cr.map(function (c) { return c.tenantId; })); if (S.cache.dsel2 !== cs) { S.cache.dsel2 = cs; view.dsel2.set(cr); } }
     api('GET', 'docs').then(function (r) { if (view.docs) { view.docs.set(r.rows || []); } });
   },
-  vulns: function () {
-    api('GET', 'vulns').then(function (r) {
+  vulns: function (options) {
+    if (options) { view.vulnOptions = options; }
+    options = options || view.vulnOptions || {};
+    var tenantQuery = options.tenantIds && options.tenantIds.length ? '?tenantIds=' + encodeURIComponent(options.tenantIds.join(',')) : '';
+    api('GET', 'vulns' + tenantQuery).then(function (r) {
       if (!view.vtiles || !r || r.ok === false) { return; } var t = r.totals; view.vtiles.textContent = '';
       view.vlast = r;
-      [['Critical vulnerabilities', t.critical, t.critical ? 'bad' : 'ok', 'critical'], ['High vulnerabilities', t.high, t.high ? 'warn' : 'ok', 'high'], ['With a known exploit', t.exploitable, t.exploitable ? 'bad' : 'ok', 'exploit'], ['Devices with a critical CVE', t.devicesCritical, t.devicesCritical ? 'bad' : 'ok', 'devCrit'], ['Devices with any CVE', t.exposedDevices, '', 'devAny'], ['Customers with data', t.withData + ' / ' + t.customers, 'first', 'customers']].forEach(function (x) {
-        var tl = el('div', { class: 'tile click ' + (x[2] || ''), tabindex: '0', role: 'button', title: 'Click for details' }, [el('div', { class: 'v', text: String(x[1]) }), el('div', { class: 'l', text: x[0] }), el('div', { class: 'hint', text: 'Click for details' })]);
+      var includesStale = (r.customers || []).some(function (c) { return !!c.stale; });
+      [['Critical vulnerabilities', t.critical, t.critical === null ? 'na' : (t.critical ? 'bad' : 'ok'), 'critical'], ['High vulnerabilities', t.high, t.high === null ? 'na' : (t.high ? 'warn' : 'ok'), 'high'], ['With a known exploit', t.exploitable, t.exploitable === null ? 'na' : (t.exploitable ? 'bad' : 'ok'), 'exploit'], ['Devices with a critical CVE', t.devicesCritical, t.devicesCritical === null ? 'na' : (t.devicesCritical ? 'bad' : 'ok'), 'devCrit'], ['Devices with any CVE', t.exposedDevices, t.exposedDevices === null ? 'na' : '', 'devAny'], ['Customers with data', t.withData + ' / ' + t.customers, 'first', 'customers']].forEach(function (x) {
+        var missing = x[1] === null || x[1] === undefined;
+        var hint = missing ? 'Not collected for all selected customers' : (includesStale ? 'Includes stale last good data · click for details' : 'Click for details');
+        var tl = el('div', { class: 'tile click ' + (x[2] || ''), tabindex: '0', role: 'button', title: hint }, [el('div', { class: 'v', text: missing ? 'n/a' : String(x[1]) }), el('div', { class: 'l', text: x[0] }), el('div', { class: 'hint', text: hint })]);
         var go = function () { vulnDetail(x[3], x[0], x[1]); }; tl.onclick = go; tl.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } };
         view.vtiles.appendChild(tl);
       });
       if (view.vopen) { vulnDetail(view.vopen.kind, view.vopen.label, view.vopen.total, true); }   // refreshed data: the open details follow
-      view.vcust.set(r.customers || []); view.vcves.set(r.cves || []); view.vsoft.set(r.software || []); view.vdev.set((r.devices || []).map(function (x, i) { x.k = i; return x; }));
+      if (options.severity === 'Critical') {
+        view.vopen = { kind: 'critical', label: 'Critical vulnerabilities', total: t.critical };
+        vulnDetail('critical', 'Critical vulnerabilities', t.critical, true);
+      }
+      var cves = r.cves || [];
+      if (options.severity === 'Critical') { cves = cves.filter(function (x) { return String(x.severity || '').toLowerCase() === 'critical'; }); }
+      view.vcust.set(r.customers || []); view.vcves.set(cves); view.vsoft.set(r.software || []); view.vdev.set((r.devices || []).map(function (x, i) { x.k = i; return x; }));
     });
   },
   alerts: function () {
@@ -2659,6 +2707,10 @@ var pageRefresh = {
     api('GET', 'backup/location').then(function (r) { if (view.bkloc && r) { view.bkloc.textContent = 'Backups are stored in: ' + (r.dir ? r.dir + '  (trusted location confirmed)' : 'the ALSecuro data folder on this PC (' + r.effective + ')  - choose a trusted location in "Back up customers".'); } });
   },
   assessment: function () {
+    if (view.saProgress) {
+      var jobs = ((S.state && S.state.jobs) || []).filter(function (j) { return /assessment/i.test(j.name || '') && (j.state === 'running' || j.state === 'queued'); });
+      view.saProgress.textContent = jobs.length ? 'Assessment ' + (jobs.some(function (j) { return j.state === 'running'; }) ? 'in progress' : 'queued') + (S.state.progress && S.state.progress.text ? ': ' + S.state.progress.text : '.') : '';
+    }
     api('GET', 'secassess').then(function (r) {
       if (r && r.ok === false) { toast(r.error, true); return; }
       var rows = (r && r.rows) || [];
@@ -2829,7 +2881,7 @@ if (window.AsoDash && window.AsoDash.init) {
     ageText: ageText, reportCell: reportCell, openReport: openReport, dashDetail: dashDetail, dashAction: dashAction,
     dashOpen: dashOpen, dashLayout: dashLayout, saveUi: saveUi, flushUi: flushUi, customerRows: customerRows, withStatus: withStatus,
     isStaleRow: isStaleRow, jobBad: jobBad, setCustFilter: setCustFilter, S: S, getView: function () { return view; },
-    mountVulns: function (host) { pageBuilders.vulns(host); pageRefresh.vulns(); },
+    mountVulns: function (host, options) { pageBuilders.vulns(host); pageRefresh.vulns(options); },
     show: show, refreshPage: refreshPage, updateChrome: updateChrome, setAlertTitle: setAlertTitle, alertPretty: alertPretty, PAGES: PAGES, NAVICON: NAVICON,
     openPrintableDashboard: function () {
       var w = null; try { w = window.open('about:blank', '_blank'); } catch (e) { w = null; }
