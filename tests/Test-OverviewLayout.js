@@ -51,8 +51,8 @@ function matches(node, selector) {
 const config = JSON.parse(fs.readFileSync('config\\dashboard-cards.json', 'utf8'));
 const defaults = Object.fromEntries(config.overviewCards.map(card => [card.id, card]));
 assert.strictEqual(defaults.priorityActions.size, 'medium');
-assert.strictEqual(defaults.postureM365.size, 'small');
-assert.strictEqual(defaults.postureAzure.size, 'small');
+assert.strictEqual(defaults.postureM365.size, 'medium');
+assert.strictEqual(defaults.postureAzure.size, 'medium');
 
 const css = fs.readFileSync('src\\Web\\app.css', 'utf8');
 assert(css.includes('.overview-layout .dcanvas{grid-template-columns:repeat(3,minmax(0,1fr))'));
@@ -64,7 +64,10 @@ assert(css.includes('box-shadow:var(--overview-shadow)'));
 assert(css.includes('text-transform:uppercase'));
 assert(css.includes('transform:translateY(-2px)'));
 assert(css.includes('[data-theme=dark] .overview-layout{--overview-shadow'));
-assert(css.includes('.overview-layout>.detail,.overview-layout>.dcanvas>.card{border-radius:10px;box-shadow:var(--overview-shadow)'));
+assert(css.includes('.overview-layout>.ov-header,.overview-layout>.overview-views,.overview-layout>.ov-cust-det,.overview-layout>.detail,.overview-layout>.dcanvas>.card,.overview-layout>.priority-card{border-radius:10px;box-shadow:var(--overview-shadow)'));
+assert(css.includes('.overview-layout .overview-posture-row{grid-template-columns:repeat(2,minmax(0,1fr))'));
+assert(css.indexOf('.overview-layout .overview-posture-row>.dcard-medium{grid-column:span 1}') > css.indexOf('.overview-layout .dcanvas>.dcard-medium{grid-column:span 2}'), 'Overview posture cards must override the generic medium-card column span.');
+assert(css.includes('.overview-layout .ov-stat{position:relative;min-width:0'));
 assert(css.includes('@media(max-width:1180px){.overview-layout .dcanvas{grid-template-columns:repeat(2,minmax(0,1fr))'));
 assert(css.includes('@media(max-width:720px){.overview-layout .dcanvas{grid-template-columns:minmax(0,1fr)}'));
 
@@ -72,11 +75,7 @@ const source = fs.readFileSync('src\\Web\\dashboard.js', 'utf8');
 const start = source.indexOf('  function renderOverview(');
 const end = source.indexOf('  /* ---------- 2. MICROSOFT 365 SECTION', start);
 assert(start >= 0 && end > start, 'The Overview renderer must be found.');
-const cards = [
-  { id: 'priorityActions', title: 'Priority actions', kind: 'priority', size: 'medium' },
-  { id: 'postureM365', title: 'Microsoft 365', kind: 'posture', size: 'small' },
-  { id: 'postureAzure', title: 'Azure', kind: 'posture', size: 'small' }
-];
+const cards = config.overviewCards.filter(card => card.section === 'Overview' && card.defaultVisible);
 const view = {};
 const C = {
   S: { ui: {}, state: {} },
@@ -88,9 +87,17 @@ const C = {
   reportCell: () => {},
   saveUi: () => {},
   toast: () => {},
-  flushUi: () => {}
+  flushUi: () => {},
+  setCustFilter: () => {}
 };
 const document = { createTextNode: text => ({ textContent: String(text) }) };
+const metricValues = {
+  selectedCustomers: { value: 1 },
+  criticalM365: { value: 2 },
+  criticalAzureBaseline: { value: 3 },
+  criticalAlerts: { value: 4 },
+  criticalVulnerabilities: { value: 5 }
+};
 const context = {
   C, document, window: { confirm: () => true }, location: { hash: '' },
   overviewEditing: false, currentOverviewView: '',
@@ -101,10 +108,24 @@ const context = {
   renderFreshnessBar: () => element('div', { class: 'fresh-bar' }),
   renderSourceErrors: () => null,
   makeCompactCustPicker: () => element('button', { text: 'Customers' }),
-  computeSum: () => 1,
   getSectionCards: () => cards,
   readOverviewViews: () => [],
   overviewIds: () => cards.map(card => card.id),
+  loadCriticalAlertSummary: () => ({ rows: [] }),
+  loadCriticalVulnerabilitySummary: () => ({}),
+  overviewMetricValues: () => metricValues,
+  overviewMetricSpec: id => ({ value: metricValues[id].value, caption: 'Needs attention', cls: 'bad', icon: 'alert', go: () => {} }),
+  countAcrossRows: (rows, field, available) => ({
+    value: rows.length && rows.every(row => (!available || available(row)) && row[field] !== undefined) ? rows.reduce((sum, row) => sum + Number(row[field]), 0) : null,
+    known: rows.length,
+    total: rows.length
+  }),
+  renderOverviewMetricCard: (card, spec) => element('button', { class: 'ov-stat ' + spec.cls, 'aria-label': card.title, onclick: spec.go }, [
+    element('span', { class: 'dash-ico' }),
+    element('span', { text: card.title }),
+    element('span', { text: String(spec.value) }),
+    element('span', { text: spec.caption })
+  ]),
   renderPriorityCard: card => element('div', { class: 'card priority-card dcard-' + card.size }),
   renderPostureCard: card => element('div', { class: 'card posture-card dcard-' + card.size }),
   renderMetricCard: card => element('div', { class: 'card mcard dcard-' + card.size }),
@@ -128,29 +149,26 @@ assert(directClasses[0].includes('ov-header'), 'The page header remains separate
 assert(directClasses[1].includes('overview-views'), 'The saved-view toolbar is a separate panel.');
 assert(directClasses[2].includes('ov-stats'), 'Summary metrics are outside the header.');
 assert(directClasses[3].includes('overview-section-heading'));
-assert(directClasses[4].includes('dcanvas'), 'The card grid follows the summary.');
+assert(directClasses[4].includes('overview-posture-row'), 'Posture cards share their own row.');
+assert(directClasses[5].includes('priority-card'), 'Priority actions follow posture cards.');
 assert.strictEqual(root.childNodes[0].querySelector('.ov-stats'), null);
-assert.strictEqual(root.childNodes[2].childNodes.length, 4);
+assert.strictEqual(root.childNodes[2].childNodes.length, 5);
 const stats = root.childNodes[2].childNodes;
 assert.deepStrictEqual(stats.map(stat => stat.childNodes[1].attrs.text), [
-  'Customers', 'Critical findings', 'High findings', 'Security alerts'
+  'Customers', 'Critical findings M365', 'Critical findings Azure', 'Critical alerts', 'Critical vulnerabilities'
 ]);
-assert.deepStrictEqual(stats.map(stat => stat.childNodes[3].attrs.text), [
-  'All customers', 'Needs attention', 'Review recommended', 'Open alerts'
+assert.deepStrictEqual(stats.map(stat => stat.childNodes[2].attrs.text), [
+  '1', '2', '3', '4', '5'
 ]);
 assert(stats.every(stat => stat.attrs['aria-label']));
-assert(stats[0].classList.contains('info'));
-assert(stats[1].classList.contains('bad'));
-assert(stats[2].classList.contains('warn'));
 assert(root.childNodes[1].querySelector('#overview-view-select'));
 assert(root.childNodes[1].querySelector('#overview-reset'));
 assert(root.childNodes[1].querySelector('#overview-edit'));
 assert.deepStrictEqual(root.childNodes[4].childNodes.map(card => card.attrs['data-cid']), [
-  'priorityActions', 'postureM365', 'postureAzure'
+  'postureM365', 'postureAzure'
 ]);
-assert(root.childNodes[4].childNodes[0].classList.contains('priority-card'));
-assert(root.childNodes[4].childNodes[0].classList.contains('dcard-medium'));
-assert(root.childNodes[4].childNodes[1].classList.contains('dcard-small'));
+assert(root.childNodes[5].classList.contains('priority-card'));
+assert(root.childNodes[5].classList.contains('dcard-medium'));
 console.log('Overview layout tests passed.');
 
 // M365 styling must preserve the renderer's controls and clear when navigating away.
@@ -182,15 +200,13 @@ context.renderM365Section(m365, data, data.customers, ['demo-id'], layout, catal
 assert(m365.classList.contains('m365-layout'));
 assert.strictEqual(m365.querySelectorAll('.pillar-card').length, 4);
 assert.strictEqual(m365.querySelectorAll('.m365-grp').length, config.m365Pillars.reduce((sum, pillar) => sum + pillar.groups.length, 0));
-assert.strictEqual(m365.querySelectorAll('.ov-stat').length, 3);
+assert.strictEqual(m365.querySelectorAll('.ov-stat').length, 2);
 assert(m365.querySelectorAll('.ov-stat').every(stat => stat.querySelector('.dash-ico')));
 const statsM365 = m365.querySelectorAll('.ov-stat');
 statsM365[0].onclick();
 assert.deepStrictEqual(Array.from(tableOptions.rows, row => row.title), ['Synthetic MFA finding']);
 statsM365[1].onclick();
 assert.deepStrictEqual(Array.from(tableOptions.rows, row => row.title), ['Synthetic roles finding']);
-statsM365[2].onclick();
-assert(m365.querySelectorAll('details').some(d => d.attrs && d.attrs.id === 'm365-vulns' && d.open), 'Vulnerabilities stat opens its section');
 m365.querySelector('.pillar-card').onkeydown({ key: 'Enter', preventDefault() {} });
 assert.strictEqual(nextView.pillar, 'Identity');
 const allDetails = [...m365.querySelectorAll('.m365-grp'), ...m365.querySelectorAll('.m365-psec')];

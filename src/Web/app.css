@@ -416,9 +416,9 @@ td .small{font-size:12px;line-height:1.35;margin-top:3px;max-width:260px}
 /* Security assessment Overview only */
 .overview-layout{--overview-shadow:0 2px 4px #20355314,0 10px 24px #2035531f}
 [data-theme=dark] .overview-layout{--overview-shadow:0 2px 4px #0005,0 10px 24px #0006}
-.overview-layout>.ov-header,.overview-layout>.overview-views,.overview-layout>.ov-cust-det,.overview-layout>.detail,.overview-layout>.dcanvas>.card{border-radius:10px;box-shadow:var(--overview-shadow)}
+.overview-layout>.ov-header,.overview-layout>.overview-views,.overview-layout>.ov-cust-det,.overview-layout>.detail,.overview-layout>.dcanvas>.card,.overview-layout>.priority-card{border-radius:10px;box-shadow:var(--overview-shadow)}
 .overview-layout>.ov-header{padding:22px}
-.overview-layout>.ov-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:0 0 20px}
+.overview-layout>.ov-stats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;margin:0 0 20px}
 .overview-layout .ov-stat{position:relative;min-width:0;min-height:104px;padding:13px 14px 12px 54px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--text);box-shadow:var(--overview-shadow);transition:transform .12s ease,box-shadow .12s ease,border-color .12s ease}
 .overview-layout .ov-stat:hover{transform:translateY(-2px);border-color:var(--line);background:var(--panel);box-shadow:var(--overview-shadow),0 0 0 2px var(--accent)}
 .overview-layout .ov-stat:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
@@ -442,10 +442,27 @@ td .small{font-size:12px;line-height:1.35;margin-top:3px;max-width:260px}
 .overview-section-heading p{margin:3px 0 0;font-size:12px}
 .overview-edit-hint{margin:14px 0 0;padding:10px 12px;border:1px solid var(--line);border-radius:7px;background:var(--soft);font-size:13px}
 .overview-layout .dcanvas{grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.overview-layout .overview-posture-row{grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch}
 .overview-layout .dcanvas>.dcard-small{grid-column:span 1}
 .overview-layout .dcanvas>.dcard-medium{grid-column:span 2}
 .overview-layout .dcanvas>.dcard-wide{grid-column:span 3}
+.overview-layout .overview-posture-row>.dcard-medium{grid-column:span 1}
 .overview-layout .dcanvas>.card{min-width:0;padding:20px}
+.overview-layout .overview-posture-row>.posture-card{height:100%;min-height:250px}
+.overview-layout .posture-body{display:grid;grid-template-columns:112px minmax(0,1fr);align-content:start;align-items:start;gap:14px;flex:1}
+.overview-layout .posture-ring{width:104px;height:104px}
+.overview-layout .posture-ring::before{inset:9px}
+.overview-layout .posture-val{font-size:21px}
+.overview-layout .posture-comps{display:grid;gap:8px;margin-top:8px}
+.overview-layout .posture-score-chip{padding:7px 9px;border:1px solid var(--line);border-radius:7px;background:var(--panel2);box-shadow:0 2px 6px #20355312}
+.overview-layout .posture-score-label{display:flex;justify-content:space-between;gap:8px;font-size:11px;color:var(--muted)}
+.overview-layout .posture-score-label strong{color:var(--text);font-variant-numeric:tabular-nums}
+.overview-layout .posture-score-track{height:5px;margin-top:6px;overflow:hidden;border-radius:4px;background:var(--soft)}
+.overview-layout .posture-score-track span{display:block;height:100%;border-radius:inherit;background:var(--accent)}
+.overview-layout .posture-updated{margin-top:5px;font-size:11px}
+.overview-layout .posture-view{grid-column:2;justify-self:start}
+.overview-layout .posture-empty{grid-column:1/-1;display:grid;justify-items:start;align-content:center;gap:10px;min-height:150px;padding:18px;border:1px solid var(--line);border-radius:8px;background:var(--panel2);box-shadow:0 2px 8px #20355312}
+.overview-layout>.priority-card{margin:0 0 16px;padding:20px}
 .overview-layout .posture-card:hover,.overview-layout .posture-card:focus-visible,.overview-layout .mcard:hover,.overview-layout .mcard:focus-visible{box-shadow:var(--overview-shadow),0 0 0 2px var(--accent)}
 .overview-layout .card-head-row h3{display:flex;align-items:center;gap:8px}
 .overview-layout .card-head-row h3 .dash-ico,.overview-layout .prio-row>.dash-ico{display:grid;place-items:center;flex:none;width:32px;height:32px;border-radius:8px;background:var(--soft);color:var(--accent)}
@@ -456,9 +473,9 @@ td .small{font-size:12px;line-height:1.35;margin-top:3px;max-width:260px}
 .overview-edit-tools{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:auto;padding-top:12px;border-top:1px dashed var(--line);font-size:12px;color:var(--muted);cursor:grab}
 .overview-edit-tools .btn{font-size:12px}
 .overview-move-status{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}
-@media(max-width:1180px){.overview-layout .dcanvas{grid-template-columns:repeat(2,minmax(0,1fr))}.overview-layout .dcanvas>.dcard-small{grid-column:span 1}.overview-layout .dcanvas>.dcard-medium,.overview-layout .dcanvas>.dcard-wide{grid-column:span 2}}
+@media(max-width:1180px){.overview-layout .dcanvas{grid-template-columns:repeat(2,minmax(0,1fr))}.overview-layout .dcanvas>.dcard-small{grid-column:span 1}.overview-layout .dcanvas>.dcard-medium,.overview-layout .dcanvas>.dcard-wide{grid-column:span 2}.overview-layout>.ov-stats{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:900px){.overview-layout>.ov-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:720px){.overview-layout .dcanvas{grid-template-columns:minmax(0,1fr)}.overview-layout .dcanvas>.dcard-small,.overview-layout .dcanvas>.dcard-medium,.overview-layout .dcanvas>.dcard-wide{grid-column:span 1}}
+@media(max-width:720px){.overview-layout .dcanvas{grid-template-columns:minmax(0,1fr)}.overview-layout .dcanvas>.dcard-small,.overview-layout .dcanvas>.dcard-medium,.overview-layout .dcanvas>.dcard-wide{grid-column:span 1}.overview-layout .overview-posture-row{grid-template-columns:minmax(0,1fr)}.overview-layout .posture-body{grid-template-columns:96px minmax(0,1fr)}.overview-layout .posture-ring{width:88px;height:88px}.overview-layout .posture-view{grid-column:2}}
 @media(max-width:480px){.overview-layout>.ov-header,.overview-layout>.overview-views,.overview-layout .dcanvas>.card{padding:15px}.overview-layout>.ov-stats{grid-template-columns:1fr}.overview-view-actions>*{max-width:100%}}
 
 /* Generic metric card (catalogue & M365 group metrics) */
