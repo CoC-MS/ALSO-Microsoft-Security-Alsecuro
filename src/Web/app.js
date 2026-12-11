@@ -1690,8 +1690,23 @@ function drawAlertFilters() {
   var shown = rows.filter(function (r) { return alertMatches(r, A, null, univ); });
   view.asum.textContent = shown.length + ' of ' + rows.length + ' alert(s) shown - ' + shown.filter(function (r) { return r.open; }).length + ' open, ' + shown.filter(function (r) { return r.open && /^(high|critical)$/i.test(r.severity); }).length + ' high severity, across ' + Object.keys(shown.reduce(function (m, r) { m[r.tenant] = 1; return m; }, {})).length + ' customer(s). ' + ((S.state && S.state.alertsText) || '');
   view.alerts.set(shown.map(function (x, i) { x.k = i; return x; })); view.alertShown = shown;
-  restoreFacetOpen(bar, openSt);
+  restoreFacetOpen(bar, openSt); alertPresetMark(A);
 }
+var ALERT_PRESET_BTNS = {};
+function alertPresetBtn(name, label) { var b = btn(label, 'sm', function () { alertPreset(name); }); b.setAttribute('aria-pressed', 'false'); ALERT_PRESET_BTNS[name] = b; return b; }
+function alertPresetActive(A) {
+  // which quick filter the current filters equal exactly (none when the admin changed anything else)
+  function same(x, y) { x = (x || []).slice().sort().join('|'); y = (y || []).slice().sort().join('|'); return x === y; }
+  var ks = ['status', 'severity', 'assignedTo'], other = ks.some(function (k) { return false; });
+  function is(st, sev, as, range) { return same(A.f.status, st) && same(A.f.severity, sev) && same(A.f.assignedTo, as) && (A.range || '30d') === range && !A.q && !A.asset && !A.incident && Object.keys(A.f).every(function (k) { return ks.indexOf(k) >= 0 || !(A.f[k] || []).length; }); }
+  if (is(['New', 'In progress'], [], [], '30d')) { return 'open'; }
+  if (is(['New', 'In progress'], ['High', 'Critical'], [], '30d')) { return 'high'; }
+  if (is(['New', 'In progress'], [], ['(unassigned)'], '30d')) { return 'unassigned'; }
+  if (is([], [], [], '24h')) { return 'new24'; }
+  if (is([], [], [], '30d')) { return 'all'; }
+  return '';
+}
+function alertPresetMark(A) { var a = alertPresetActive(A); Object.keys(ALERT_PRESET_BTNS).forEach(function (k) { var b = ALERT_PRESET_BTNS[k], on = k === a; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); }); }
 function alertPreset(name) {
   var A = { f: {}, range: '30d', q: '', asset: '', incident: '' };
   if (name === 'open') { A.f.status = ['New', 'In progress']; } else if (name === 'high') { A.f.status = ['New', 'In progress']; A.f.severity = ['High', 'Critical']; } else if (name === 'unassigned') { A.f.status = ['New', 'In progress']; A.f.assignedTo = ['(unassigned)']; } else if (name === 'new24') { A.range = '24h'; }
@@ -2352,7 +2367,7 @@ var pageBuilders = {
     });
     function upd() { var st = nState(); nb.textContent = st === 'granted' ? '🔔 Desktop notifications on - send a test' : st === 'denied' ? '🔕 Desktop notifications blocked' : st === 'none' ? 'Desktop notifications not supported' : '🔔 Turn on desktop notifications'; }
     upd();
-    m.appendChild(el('div', { class: 'toolbar' }, [btn('Refresh now', 'primary', function () { act('alerts/refresh', { tenantIds: selIds(), all: !selIds().length }); }), btn('Open', 'sm', function () { alertPreset('open'); }), btn('High and critical, open', 'sm', function () { alertPreset('high'); }), btn('Unassigned', 'sm', function () { alertPreset('unassigned'); }), btn('New in 24 h', 'sm', function () { alertPreset('new24'); }), btn('All', 'sm', function () { alertPreset('all'); }), btn('Export CSV', 'sm', exportAlertsCsv), el('span', { style: 'flex:1 1 auto' }), nb]));
+    m.appendChild(el('div', { class: 'toolbar' }, [btn('Refresh now', '', function () { act('alerts/refresh', { tenantIds: selIds(), all: !selIds().length }); }), alertPresetBtn('open', 'Open'), alertPresetBtn('high', 'High and critical, open'), alertPresetBtn('unassigned', 'Unassigned'), alertPresetBtn('new24', 'New in 24 h'), alertPresetBtn('all', 'All'), btn('Export CSV', 'sm', exportAlertsCsv), el('span', { style: 'flex:1 1 auto' }), nb]));
     m.appendChild(view.afBar); m.appendChild(view.asum); m.appendChild(view.alerts.el);
   },
   clone: function (m) {
